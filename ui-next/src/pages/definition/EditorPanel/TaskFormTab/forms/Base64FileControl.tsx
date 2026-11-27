@@ -10,21 +10,26 @@ import {
   TextField,
   alpha,
 } from "@mui/material";
-import { FileZip, UploadSimple } from "@phosphor-icons/react";
+import { File as FileIcon, FileZip, UploadSimple } from "@phosphor-icons/react";
 import {
-  MAX_ZIP_BYTES,
+  MAX_FILE_BYTES,
   SUMMARY_MIN_LENGTH,
   decodedSize,
   isZipBase64,
-} from "./zipFile";
+} from "./base64File";
 
-function ZipFileControl(props: ControlProps) {
+function Base64FileControl(props: ControlProps) {
   const { visible, enabled, path, schema, handleChange, data, label, errors } =
     props;
+  const zip =
+    "contentMediaType" in schema &&
+    schema.contentMediaType === "application/zip";
+  const kind = zip ? "ZIP" : "file";
+  const icon = zip ? <FileZip size={18} /> : <FileIcon size={18} />;
   const reader = useRef<FileReader | null>(null);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState("");
-  // The last removed ZIP, kept so the removal can be undone. The original file
+  // The last removed value, kept so the removal can be undone. The original file
   // may not be on the user's machine (e.g. it came from a saved workflow).
   const [removed, setRemoved] = useState<string | null>(null);
 
@@ -40,7 +45,7 @@ function ZipFileControl(props: ControlProps) {
   }, [visible, path, schema]);
 
   // Once the field has a value again (typed, pasted or chosen), the removed
-  // ZIP is no longer what the user would expect "Undo" to bring back.
+  // value is no longer what the user would expect "Undo" to bring back.
   useEffect(() => {
     if (data) setRemoved(null);
   }, [data]);
@@ -52,14 +57,12 @@ function ZipFileControl(props: ControlProps) {
     event.target.value = "";
     if (!file) return;
     setError("");
-    if (!file.name.toLowerCase().endsWith(".zip")) {
+    if (zip && !file.name.toLowerCase().endsWith(".zip")) {
       setError("Choose a .zip file.");
       return;
     }
-    if (file.size === 0 || file.size > MAX_ZIP_BYTES) {
-      setError(
-        "Choose a non-empty ZIP up to 10 MiB. Use a cloud location for larger packages.",
-      );
+    if (file.size === 0 || file.size > MAX_FILE_BYTES) {
+      setError(`Choose a non-empty ${kind} up to 10 MiB.`);
       return;
     }
     reader.current?.abort();
@@ -79,7 +82,7 @@ function ZipFileControl(props: ControlProps) {
         !encoded ||
         (schema.maxLength !== undefined && encoded.length > schema.maxLength)
       ) {
-        setError("The ZIP exceeds this field's size limit.");
+        setError(`The ${kind} exceeds this field's size limit.`);
         return;
       }
       setRemoved(null);
@@ -89,7 +92,7 @@ function ZipFileControl(props: ControlProps) {
       if (reader.current !== active) return;
       reader.current = null;
       setReading(false);
-      setError("Unable to read the ZIP. Choose it again.");
+      setError(`Unable to read the ${kind}. Choose it again.`);
     };
     active.readAsDataURL(file);
   };
@@ -99,12 +102,12 @@ function ZipFileControl(props: ControlProps) {
   // summarized too, since rendering them in a text field is slow.
   const summarized =
     typeof data === "string" &&
-    (isZipBase64(data) || data.length >= SUMMARY_MIN_LENGTH);
+    ((zip && isZipBase64(data)) || data.length >= SUMMARY_MIN_LENGTH);
   const validationError = summarized ? errors : "";
   const canUndoRemoval = removed !== null && !data;
   const showHelperText = Boolean(error || validationError) || !summarized;
 
-  const removeZip = () => {
+  const removeFile = () => {
     setError("");
     setRemoved(data);
     handleChange(path, undefined);
@@ -120,8 +123,8 @@ function ZipFileControl(props: ControlProps) {
     <input
       hidden
       type="file"
-      aria-label={`Choose ZIP for ${label}`}
-      accept=".zip,application/zip"
+      aria-label={`Choose ${kind} for ${label}`}
+      accept={zip ? ".zip,application/zip" : undefined}
       disabled={!enabled || reading}
       onChange={chooseFile}
     />
@@ -135,7 +138,11 @@ function ZipFileControl(props: ControlProps) {
         <TextField
           fullWidth
           label={label}
-          value={reading ? "Reading ZIP…" : `ZIP file · ${decodedSize(data)}`}
+          value={
+            reading
+              ? `Reading ${kind}…`
+              : `${zip ? "ZIP file" : "File"} · ${decodedSize(data)}`
+          }
           error={Boolean(validationError)}
           disabled={!enabled}
           sx={{
@@ -151,9 +158,7 @@ function ZipFileControl(props: ControlProps) {
             input: {
               readOnly: true,
               startAdornment: (
-                <InputAdornment position="start">
-                  <FileZip size={18} aria-hidden style={{ display: "block" }} />
-                </InputAdornment>
+                <InputAdornment position="start">{icon}</InputAdornment>
               ),
               endAdornment: (
                 <InputAdornment position="end" sx={{ gap: 1 }}>
@@ -170,7 +175,7 @@ function ZipFileControl(props: ControlProps) {
                     variant="text"
                     size="small"
                     disabled={!enabled || reading}
-                    onClick={removeZip}
+                    onClick={removeFile}
                     // The app theme unsets text-button hover; restore MUI's
                     // tint so Remove reads as clickable.
                     sx={{
@@ -204,14 +209,14 @@ function ZipFileControl(props: ControlProps) {
             startIcon={<UploadSimple size={16} aria-hidden />}
             disabled={!enabled || reading}
           >
-            {reading ? "Reading ZIP…" : "Choose ZIP"}
+            {reading ? `Reading ${kind}…` : `Choose ${kind}`}
             {fileInput}
           </Button>
         </>
       )}
       {canUndoRemoval && !error ? (
         <FormHelperText component="div" role="status">
-          ZIP removed.{" "}
+          {zip ? "ZIP" : "File"} removed.{" "}
           <Button
             variant="text"
             size="small"
@@ -230,13 +235,15 @@ function ZipFileControl(props: ControlProps) {
         >
           {error ||
             validationError ||
-            "Choose a ZIP up to 10 MiB, or paste Base64 above. Larger packages require a cloud location."}
+            (zip
+              ? "Choose a ZIP up to 10 MiB, or paste Base64 above. Larger packages require a cloud location."
+              : "Choose a file up to 10 MiB, or paste Base64 above.")}
         </FormHelperText>
       ) : null}
     </Box>
   );
 }
 
-const ZipFileControlRenderer = withJsonFormsControlProps(ZipFileControl);
+const Base64FileControlRenderer = withJsonFormsControlProps(Base64FileControl);
 
-export default ZipFileControlRenderer;
+export default Base64FileControlRenderer;

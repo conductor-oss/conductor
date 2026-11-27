@@ -93,10 +93,14 @@ export const useRichAddTaskMenu = (
     (state) => state.context.searchQuery,
   );
 
-  const handleChangeMenuType = (menuType: "quick" | "advanced") => {
+  const handleChangeMenuType = (
+    menuType: "quick" | "advanced",
+    includeProviderMatches = false,
+  ) => {
     richAddTaskMenuActor.send({
       type: RichAddTaskMenuEventTypes.SET_MENU_TYPE,
       menuType,
+      includeProviderMatches,
     });
   };
 

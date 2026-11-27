@@ -68,6 +68,7 @@ export interface RichAddTaskMenuMachineContext {
   operationContext?: OperationContextData;
   authHeaders?: AuthHeaders;
   searchQuery: string;
+  expandedProviderQuery?: string;
   nodes: NodeData[];
   hoveredItem: string;
   selectedTab: RichAddMenuTabs;
@@ -142,6 +143,7 @@ export type SetSelectedTabEvent = {
 
 export type SetMenuTypeEvent = {
   type: RichAddTaskMenuEventTypes.SET_MENU_TYPE;
+  includeProviderMatches?: boolean;
   menuType: "quick" | "advanced";
 };
 

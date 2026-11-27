@@ -1,6 +1,6 @@
 import { and, isStringControl, rankWith, schemaMatches } from "@jsonforms/core";
 
-export const MAX_ZIP_BYTES = 10 * 1024 * 1024;
+export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
 // Browsers take hundreds of milliseconds to lay out an input holding
 // megabytes of text, so larger values are summarized instead of shown.
@@ -22,8 +22,8 @@ export function decodedSize(base64: string) {
   return `${bytes} B`;
 }
 
-// Picks the ZIP control for string fields declared as Base64-encoded ZIPs.
-export const zipFileTester = rankWith(
+// Only opt in fields explicitly declared as a ZIP or arbitrary binary content.
+export const base64FileTester = rankWith(
   5,
   and(
     isStringControl,
@@ -32,7 +32,8 @@ export const zipFileTester = rankWith(
         "contentEncoding" in schema &&
         "contentMediaType" in schema &&
         schema.contentEncoding === "base64" &&
-        schema.contentMediaType === "application/zip",
+        (schema.contentMediaType === "application/zip" ||
+          schema.contentMediaType === "application/octet-stream"),
     ),
   ),
 );

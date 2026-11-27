@@ -12,6 +12,11 @@ import * as guards from "./guards";
 
 const MINIMUM_CHARS_TO_SEARCH = 3;
 
+// Expanding provider matches loads the catalog even for a one-character query.
+const isConnectedAppSearch = (context: RichAddTaskMenuMachineContext) =>
+  context.menuType === "advanced" &&
+  context.expandedProviderQuery === context.searchQuery;
+
 export const richAddTaskMenuMachine = createMachine<
   RichAddTaskMenuMachineContext,
   RichAddTaskMenuEvents
@@ -117,6 +122,10 @@ export const richAddTaskMenuMachine = createMachine<
                 },
               },
               [MainStates.IDLE]: {
+                always: {
+                  cond: isConnectedAppSearch,
+                  target: MainStates.FETCH_FOR_TASK_DEFINITIONS,
+                },
                 after: {
                   500: {
                     target: MainStates.FETCH_FOR_TASK_DEFINITIONS,
@@ -164,6 +173,10 @@ export const richAddTaskMenuMachine = createMachine<
                 },
               },
               [MainStates.WITH_TASK_DEFINITIONS]: {
+                always: {
+                  cond: isConnectedAppSearch,
+                  target: MainStates.FETCH_FOR_INTEGRATIONS,
+                },
                 after: {
                   500: {
                     target: MainStates.FETCH_FOR_INTEGRATIONS,

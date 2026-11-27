@@ -1,4 +1,5 @@
 import {
+  materialAnyOfStringOrEnumControlTester,
   materialCells,
   materialRenderers,
 } from "@jsonforms/material-renderers";
@@ -17,6 +18,7 @@ import { GearIcon } from "@phosphor-icons/react";
 import { ConductorAutoComplete } from "components/ui/inputs";
 import { IntegrationIcon } from "components/IntegrationIcon";
 import { useNavigate } from "react-router";
+import { labelScale } from "theme/styles";
 import { colors } from "theme/tokens/variables";
 import { TaskType } from "types";
 import { updateField } from "utils/fieldHelpers";
@@ -32,8 +34,9 @@ import TaskFormSection from "./TaskFormSection";
 import { TaskFormProps } from "./types";
 import { useMemo } from "react";
 import { UISchemaElement } from "@jsonforms/core";
-import ZipFileControl from "./ZipFileControl";
-import { zipFileTester } from "./zipFile";
+import Base64FileControl from "./Base64FileControl";
+import SuggestedStringControl from "./SuggestedStringControl";
+import { base64FileTester } from "./base64File";
 import {
   formAjv,
   protectTaskInputs,
@@ -41,8 +44,12 @@ import {
 } from "./integrationTaskFormData";
 
 const renderers = [
-  ...materialRenderers,
-  { tester: zipFileTester, renderer: ZipFileControl },
+  ...materialRenderers.map((entry) =>
+    entry.tester === materialAnyOfStringOrEnumControlTester
+      ? { ...entry, renderer: SuggestedStringControl }
+      : entry,
+  ),
+  { tester: base64FileTester, renderer: Base64FileControl },
 ];
 
 // Extends the app theme rather than replacing it, so controls rendered by
@@ -175,7 +182,7 @@ const formThemeOverrides: ThemeOptions = {
     MuiFormHelperText: {
       styleOverrides: {
         root: {
-          fontSize: "0.857em",
+          fontSize: `${labelScale}em`,
           color: "#494949",
           paddingLeft: "8px",
           marginTop: "4px",
@@ -212,6 +219,19 @@ export const IntegrationTaskForm = ({ task, onChange }: TaskFormProps) => {
 
   const { integrations, isLoading: isLoadingIntegrations } =
     useIntegrationProviders();
+  const savedConnection = task.inputParameters?.integrationName;
+  const activeConnectionNames = integrations
+    .filter(
+      (connection) =>
+        connection.enabled !== false &&
+        (!task.inputParameters?.integrationType ||
+          connection.type === task.inputParameters.integrationType),
+    )
+    .map((connection) => connection.name);
+  const savedOutsideList =
+    Boolean(savedConnection) &&
+    !activeConnectionNames.includes(savedConnection);
+  const savedUnavailable = savedOutsideList && !isLoadingIntegrations;
   const { tools, isLoading: isLoadingTools } = useIntegrationApis(
     task?.inputParameters?.integrationName,
     integrations.find(
@@ -380,15 +400,14 @@ export const IntegrationTaskForm = ({ task, onChange }: TaskFormProps) => {
                       id="integration-name-dropdown"
                       fullWidth
                       label="Integration"
-                      options={(integrations || [])
-                        .filter(
-                          (i) =>
-                            i.status === "active" &&
-                            i.enabled !== false &&
-                            (!task.inputParameters?.integrationType ||
-                              i.type === task.inputParameters.integrationType),
-                        )
-                        .map((i) => i.name)}
+                      options={
+                        savedOutsideList
+                          ? [...activeConnectionNames, savedConnection]
+                          : activeConnectionNames
+                      }
+                      getOptionDisabled={(option) =>
+                        savedOutsideList && option === savedConnection
+                      }
                       onChange={(__, val) => {
                         // Get the selected integration's type
                         const selectedIntegration = (integrations || []).find(
@@ -408,7 +427,11 @@ export const IntegrationTaskForm = ({ task, onChange }: TaskFormProps) => {
                       autoFocus
                       required
                       disableClearable
-                      getOptionLabel={(option) => option}
+                      getOptionLabel={(option) =>
+                        option === savedConnection && savedUnavailable
+                          ? `${option} (unavailable)`
+                          : option
+                      }
                       loading={isLoadingIntegrations}
                     />
                   </Grid>

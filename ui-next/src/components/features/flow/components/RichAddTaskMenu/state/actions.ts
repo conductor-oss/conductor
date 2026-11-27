@@ -230,6 +230,8 @@ export const persistMenuType = assign<
   SetMenuTypeEvent
 >({
   menuType: (context, event) => event.menuType,
+  expandedProviderQuery: (context, event) =>
+    event.includeProviderMatches ? context.searchQuery : undefined,
 });
 
 export const persistSelectedIntegration = assign<

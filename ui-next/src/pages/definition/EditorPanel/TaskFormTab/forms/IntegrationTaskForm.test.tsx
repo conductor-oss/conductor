@@ -1,11 +1,17 @@
 import { useState } from "react";
 import { MemoryRouter } from "react-router";
 import { Provider as ThemeProvider } from "theme/material/provider";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { IntegrationTaskForm } from "./IntegrationTaskForm";
 import { TaskFormProps } from "./types";
-import { SUMMARY_MIN_LENGTH } from "./zipFile";
+import { SUMMARY_MIN_LENGTH } from "./base64File";
 import { useFetch } from "utils/query";
 
 const FORM_SCHEMA = {
@@ -83,7 +89,9 @@ vi.mock("utils/hooks/useIntegrationProviders", () => ({
       { name: "firebase", type: "firebase", status: "active" },
     ],
   }),
-  useIntegrationApis: () => ({ tools: [{ api: "Create Function" }] }),
+  useIntegrationApis: () => ({
+    tools: [{ api: "Create Function" }, { api: "List Functions" }],
+  }),
 }));
 vi.mock("./MaybeVariable", () => ({
   MaybeVariable: ({ children }: { children: React.ReactNode }) => children,
@@ -121,6 +129,63 @@ describe("IntegrationTaskForm", () => {
       data: { inputSchema: { data: FORM_SCHEMA } },
       isLoading: false,
     } as ReturnType<typeof useFetch>);
+  it.each([
+    ["region", "us-west-2", "east", "us-east-1", "${workflow.input.region}"],
+    ["runtime", "nodejs22.x", "py", "python3.12", "python3.99"],
+  ])(
+    "preserves typed %s values on blur and commits explicit suggestions",
+    async (field, initial, query, selected, custom) => {
+      const description = `Choose a ${field} or enter a value`;
+      serveSchema({
+        type: "object",
+        properties: {
+          [field]: {
+            type: "string",
+            anyOf: [{ enum: [initial, selected] }, { type: "string" }],
+            description,
+          },
+        },
+      });
+      render(<Harness initial={{ [field]: initial }} />);
+      const combo = await screen.findByRole("combobox", {
+        name: new RegExp(field, "i"),
+      });
+      expect(screen.queryByText(description)).not.toBeInTheDocument();
+      fireEvent.focus(combo);
+      expect(screen.getByText(description)).toBeVisible();
+      fireEvent.change(combo, { target: { value: query } });
+      await waitFor(() =>
+        expect(
+          within(screen.getByRole("listbox"))
+            .getAllByRole("option")
+            .map((option) => option.textContent),
+        ).toEqual([selected]),
+      );
+      const option = screen.getByRole("option");
+      fireEvent.mouseMove(option);
+      fireEvent.blur(combo);
+      await waitFor(() => expect(input()[field]).toBe(query));
+      expect(combo).toHaveValue(query);
+      const partial = selected.slice(0, -2);
+      fireEvent.focus(combo);
+      fireEvent.change(combo, { target: { value: partial } });
+      fireEvent.keyDown(combo, { key: "ArrowDown" });
+      fireEvent.blur(combo);
+      await waitFor(() => expect(input()[field]).toBe(partial));
+      expect(combo).toHaveValue(partial);
+      fireEvent.focus(combo);
+      fireEvent.change(combo, { target: { value: selected.slice(0, -1) } });
+      fireEvent.keyDown(combo, { key: "ArrowDown" });
+      fireEvent.keyDown(combo, { key: "Enter" });
+      await waitFor(() => expect(input()[field]).toBe(selected));
+      fireEvent.change(combo, { target: { value: custom } });
+      fireEvent.blur(combo);
+      await waitFor(() => expect(input()[field]).toBe(custom));
+      expect(combo).toHaveValue(custom);
+      expect(screen.queryByText(description)).not.toBeInTheDocument();
+    },
+  );
+
   it("offers only active connections for the task's provider when changing connections", async () => {
     serve();
     render(<Harness initial={{ integrationType: "aws-lambda" }} />);
@@ -133,6 +198,62 @@ describe("IntegrationTaskForm", () => {
     fireEvent.click(screen.getByRole("option", { name: "other-lambda" }));
     await waitFor(() => expect(input().integrationName).toBe("other-lambda"));
     expect(input().integrationType).toBe("aws-lambda");
+  });
+  it("keeps an unavailable connection visible until an active replacement is selected", async () => {
+    serve();
+    render(
+      <Harness
+        initial={{
+          integrationName: "former-connection",
+          integrationType: "aws-lambda",
+        }}
+      />,
+    );
+    const select = screen.getByRole("combobox", { name: /^integration/i });
+    expect(select).toHaveValue("former-connection (unavailable)");
+    expect(input().integrationName).toBe("former-connection");
+    fireEvent.mouseDown(select);
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual([
+      "test-integration",
+      "other-lambda",
+      "former-connection (unavailable)",
+    ]);
+    expect(
+      screen.getByRole("option", { name: "former-connection (unavailable)" }),
+    ).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(screen.getByRole("option", { name: "other-lambda" }));
+    await waitFor(() => expect(input().integrationName).toBe("other-lambda"));
+  });
+  it("keeps existing task identifiers when the selected tool changes", () => {
+    vi.mocked(useFetch).mockReturnValue({
+      data: null,
+      isLoading: false,
+    } as ReturnType<typeof useFetch>);
+    const task = {
+      name: "MyCustomTask",
+      taskReferenceName: "OldRef",
+      inputParameters: {
+        method: "Create Function",
+        integrationName: "test-integration",
+        integrationType: "aws-lambda",
+      },
+    };
+    const onChange = vi.fn();
+    render(
+      <ThemeProvider>
+        <MemoryRouter>
+          <IntegrationTaskForm task={task} onChange={onChange} />
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: /^tool/i }));
+    fireEvent.click(screen.getByRole("option", { name: "List Functions" }));
+    expect(onChange).toHaveBeenCalledWith({
+      ...task,
+      inputParameters: { ...task.inputParameters, method: "List Functions" },
+    });
   });
   it("uses standard enum and visibility rules, clears inactive data and preserves unrelated inputs", async () => {
     serve();
@@ -446,6 +567,30 @@ const serveSchema = (schema: object, isLoading = false) =>
     data: isLoading ? undefined : { inputSchema: { data: schema } },
     isLoading,
   } as ReturnType<typeof useFetch>);
+
+it("accepts arbitrary binary files and manual Base64 on a storage field", async () => {
+  serveSchema({
+    type: "object",
+    properties: {
+      payload: {
+        type: "string",
+        contentEncoding: "base64",
+        contentMediaType: "application/octet-stream",
+      },
+    },
+  });
+  render(<Harness initial={{ payload: "${workflow.input.payload}" }} />);
+  const text = await screen.findByRole("textbox", { name: /payload/i });
+  expect(text).toHaveValue("${workflow.input.payload}");
+  const picker = screen.getByLabelText(/choose file for/i);
+  expect(picker).not.toHaveAttribute("accept");
+  fireEvent.change(picker, {
+    target: { files: [new File([new Uint8Array([0, 255, 128])], "image.bin")] },
+  });
+  await waitFor(() => expect(input().payload).toBe("AP+A"));
+  fireEvent.change(text, { target: { value: "aGVsbG8=" } });
+  await waitFor(() => expect(input().payload).toBe("aGVsbG8="));
+});
 
 it.each([
   { type: "string" },
