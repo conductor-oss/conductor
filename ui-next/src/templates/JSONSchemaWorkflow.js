@@ -50,7 +50,7 @@ export const newWorkflowTemplate = (ownerEmail) => {
 
   return {
     ...NEW_WORKFLOW_TEMPLATE,
-    name: `new_workflow_${suffix}`,
+    name: `NewWorkflow_${suffix}`,
     ownerEmail,
   };
 };

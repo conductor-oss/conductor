@@ -6,13 +6,14 @@ export const itemMatchesSelectedTask = (
 ) => selectedTab === RichAddMenuTabs.ALL_TAB || selectedTab === item.category;
 
 export const itemNameIncludesText = (
-  item: BaseTaskMenuItem,
+  item: BaseTaskMenuItem & { integrationType?: string },
   searchQuery: string,
 ) => {
   const query = searchQuery?.toLowerCase();
   return (
     item?.name?.toLowerCase()?.includes(query) ||
-    item?.type?.toLowerCase()?.includes(query)
+    item?.type?.toLowerCase()?.includes(query) ||
+    item?.integrationType?.toLowerCase()?.includes(query)
   );
 };
 

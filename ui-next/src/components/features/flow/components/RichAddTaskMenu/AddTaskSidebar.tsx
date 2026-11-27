@@ -41,7 +41,7 @@ import {
   IntegrationDef,
   SubWorkflowTaskDef,
 } from "types";
-import snakeCase from "lodash/snakeCase";
+import deburr from "lodash/deburr";
 import { getSequentiallySuffix } from "utils/strings";
 import { pluralizeResults } from "utils/helpers";
 import { getInitials } from "utils/utils";
@@ -235,7 +235,7 @@ const AddTaskSidebar = ({
       if (Array.isArray(newTask)) {
         newTask = newTask.map((task) => {
           const sequentialName = getSequentiallySuffix({
-            name: snakeCase(task.taskReferenceName),
+            name: task.taskReferenceName,
             refNames: taskRefNames,
           });
 
@@ -250,7 +250,7 @@ const AddTaskSidebar = ({
       }
 
       const sequentialName = getSequentiallySuffix({
-        name: snakeCase(newTask.taskReferenceName),
+        name: newTask.taskReferenceName,
         refNames: taskRefNames,
       });
 
@@ -403,11 +403,18 @@ const AddTaskSidebar = ({
   }, [handleCloseMenu, setOpen, workflowDefinitionActor]);
 
   const handleAddToolTask = (tool: any) => {
+    const name =
+      deburr(tool.api)
+        .replace(/([A-Z])([A-Z][a-z])/g, "$1_$2")
+        .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+        .toLowerCase()
+        .match(/[\p{L}\p{N}]+/gu)
+        ?.join("_") || "integration";
     return handleAddTaskBelow(() =>
       getSequentialTask({
         overrides: {
-          name: tool?.api,
-          taskReferenceName: `${tool?.api}_ref`,
+          name,
+          taskReferenceName: `${name}_ref`,
           description: tool?.description,
           inputParameters: {
             integrationName:
