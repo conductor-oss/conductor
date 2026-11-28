@@ -16,7 +16,10 @@ import org.springframework.boot.jackson.autoconfigure.JsonMapperBuilderCustomize
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.cfg.ConstructorDetector;
 import tools.jackson.databind.cfg.DateTimeFeature;
 
 import static tools.jackson.databind.DeserializationFeature.FAIL_ON_IGNORED_PROPERTIES;
@@ -41,6 +44,19 @@ public class ObjectMapperBuilderConfiguration {
                                 FAIL_ON_NULL_FOR_PRIMITIVES)
                         .disable(FAIL_ON_EMPTY_BEANS)
                         .enable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS)
+                        // Restore Jackson 2's no-arg-constructor binding for DTOs that declare both
+                        // a no-arg and an all-args constructor, so field initializers (e.g. a
+                        // version = 1 default) are not silently replaced by Java defaults when the
+                        // property is omitted. Kept in step with ObjectMapperProvider.
+                        .changeDefaultVisibility(
+                                visibility ->
+                                        visibility.withCreatorVisibility(
+                                                JsonAutoDetect.Visibility.ANY))
+                        .constructorDetector(
+                                ConstructorDetector.DEFAULT.withAllowImplicitWithDefaultConstructor(
+                                        false))
+                        .enable(MapperFeature.ALLOW_FINAL_FIELDS_AS_MUTATORS)
+                        .enable(MapperFeature.USE_GETTERS_AS_SETTERS)
                         .changeDefaultPropertyInclusion(
                                 value ->
                                         JsonInclude.Value.construct(
