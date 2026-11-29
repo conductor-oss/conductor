@@ -61,7 +61,10 @@ continuation drew goes, and the code draws it again), and `MC_NFailRunning` a ma
 while another lane's task runs.
 
 `TLA2TOOLS=/path/to/tla2tools.jar python3 check.py` runs every model, 32 mutants that each break one
-rule and must be caught, and 27 outcomes the models must reach. It takes a few seconds.
+rule and must be caught, and 27 outcomes the models must reach. It takes a few seconds. It uses the
+model-checking engine in `specs/workflow-semantics`, which comes with `Workflow.tla` in the decider
+change (#1846) and is not on this branch yet. Until it is, run it from a tree that has both
+directories.
 
 `check_runs.py` compares real native executions on a server with these promises, using what they
 stored: tasks, the definition that grew, and the markers with their end times (applied is
@@ -114,6 +117,18 @@ infrastructure failures decide is then part of what the code does not determine 
 attempts of a task whose worker died, when the per-process `check_status` counter reports done, a
 `charge` that fails because its worker died), and everything else is checked as before.
 
+On 2026-11-28, with the java-sdk at `909e00120` and this branch's server on SQLite:
+
+- **`check.py`:** passed, run with `specs/workflow-semantics`.
+- **`check_drawing.py`:** the catalogue (14 programs, 84 executions) and seed 2 (74 programs, 296
+  executions) had no failing execution, and every execution replayed.
+- **`branches.Check`:** passed 126 of 126.
+- **`kitchensink_spec.py`:** proved the odd and failure executions of a `kitchensink.Main` run and
+  their 12 children. The even execution was a counterexample, the JOIN under "Found by this work,
+  open". `kitchensink_mutants.py` rejected 19 of 19.
+- **Over all 525 native executions on the server:** `check_paths.py` passed every one, and
+  `check_runs.py` reported only that JOIN.
+
 None of these checkers passes on no evidence: `check_runs.py` fails when it finds no native
 execution, `check_paths.py` when given none, and `check_drawing.py` when it ran no program or when
 an execution it recorded got no verdict from the replay (the replay tool failing or stopping early).
@@ -129,6 +144,17 @@ an execution it recorded got no verdict from the replay (the replay tool failing
 4. A preview name for an untaken switch case could repeat a name from an earlier fragment, which failed
    the workflow. The expanded kitchen sink found this.
 
+**Found by this work, open.**
+
+1. A JOIN's recorded `endTime` can come after the code that waited on it continued. In a kitchen
+   sink execution of 2026-11-28 (`3ff979ad`), the main lane's continuation on `fork_8_join` was
+   applied at +113071 ms and drew `if_depth_2` at +113099 ms, but the join's `endTime` is +113261 ms,
+   later than its own `updateTime` (+113194 ms). The server offers that continuation only once the
+   join has completed, so the join's end time was written again after it completed. The cause in
+   the server is not found yet. `kitchensink_spec.py` (T4 at `if_depth_2`) and `check_runs.py`
+   (`AppliedInOrder` at `fork_8_join`) both report it. `check_runs.py` found no such case in the 720
+   executions of 2026-11-15, and `kitchensink_spec.py` none in the three of 2026-11-17.
+
 **What this does not show yet.** The link to `Workflow.tla` is by matching properties, not by a
 formal refinement between the two modules, because `async` and joins that name lanes have no
 equivalent there. Real executions are compared by their final state and timestamps, not step by
@@ -139,7 +165,15 @@ Not modelled: the handler lane (signals, updates, variables, queries), which run
 lane's continuations, and whose messages a completion waits for (modelled only as a worker's
 deferred report); retrying a run from a task that failed, which reruns that task by the decider's
 rules (`Workflow.tla`); an operator skipping a task the code waits for; server-side loops (`forEach`, `repeatUntil`), which are DO_WHILE tasks to the
-protocol. The model leaves out calls that do not pause the code, the separate database writes of a lease or a
+protocol. Also not modelled: a worker keeping an execution's code in memory between
+continuations, and the server offering its next continuation to that worker's own queue first and
+to the shared queue after the pin timeout. The model's worker always replays from the top. The SDK
+continues from memory only when the server hands back the stamp of the worker's own last
+completion: that completion was the last to apply, and nothing has changed what the code did
+since. Otherwise it replays. Continuing from memory then reaches what a replay would, as long as
+the code is deterministic, which replay itself relies on (`ReplayIsStable`). The java-sdk's
+`durability.Failover` kills, pauses and cuts off the worker that holds an execution, and checks
+that another worker continues it. The model leaves out calls that do not pause the code, the separate database writes of a lease or a
 completion (it treats each as one step), a worker reading state that is newer than its lease, and
 a queue delivering one message twice (a duplicate result is modelled). Reference names are fixed per
 node, so "each lane gets its own results" cannot fail in the model. Generated programs
