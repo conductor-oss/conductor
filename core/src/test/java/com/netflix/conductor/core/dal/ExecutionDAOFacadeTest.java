@@ -88,6 +88,33 @@ public class ExecutionDAOFacadeTest {
     }
 
     @Test
+    public void testUpdateTaskIfNotTerminalWritesOnlyWhatTheStoreAccepts() {
+        TaskModel task = new TaskModel();
+        task.setTaskId("task-id");
+        task.setStatus(TaskModel.Status.SCHEDULED);
+
+        when(executionDAO.updateTaskIfNotTerminal(task)).thenReturn(true);
+        assertTrue(executionDAOFacade.updateTaskIfNotTerminal(task));
+        when(executionDAO.updateTaskIfNotTerminal(task)).thenReturn(false);
+        assertFalse(executionDAOFacade.updateTaskIfNotTerminal(task));
+
+        // never the unconditional write, which would put a finished task back
+        verify(executionDAO, never()).updateTask(any());
+    }
+
+    @Test
+    public void testExtendLeaseDoesNotPutAFinishedTaskBack() {
+        TaskModel task = new TaskModel();
+        task.setTaskId("task-id");
+        task.setStatus(TaskModel.Status.IN_PROGRESS);
+
+        executionDAOFacade.extendLease(task);
+
+        verify(executionDAO, times(1)).updateTaskIfNotTerminal(task);
+        verify(executionDAO, never()).updateTask(any());
+    }
+
+    @Test
     public void testGetWorkflow() throws Exception {
         when(executionDAO.getWorkflow(any(), anyBoolean())).thenReturn(new WorkflowModel());
         Workflow workflow = executionDAOFacade.getWorkflow("workflowId", true);

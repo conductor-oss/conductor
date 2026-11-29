@@ -59,7 +59,6 @@ import com.netflix.conductor.core.execution.tasks.*;
 import com.netflix.conductor.core.listener.TaskStatusListener;
 import com.netflix.conductor.core.listener.WorkflowStatusListener;
 import com.netflix.conductor.core.metadata.MetadataMapperService;
-import com.netflix.conductor.core.sync.local.LocalOnlyLock;
 import com.netflix.conductor.core.utils.ExternalPayloadStorageUtils;
 import com.netflix.conductor.core.utils.IDGenerator;
 import com.netflix.conductor.core.utils.ParametersUtils;
@@ -222,8 +221,8 @@ public class TestWorkflowExecutor {
         when(properties.getWorkflowOffsetTimeout()).thenReturn(Duration.ofSeconds(30));
         when(properties.getLockLeaseTime()).thenReturn(Duration.ofSeconds(30));
         when(properties.getLockTimeToTry()).thenReturn(Duration.ofMillis(500));
-        // a task update takes its task's lock; the workflow lock stays unstubbed (a decide skips)
-        when(executionLockService.acquireLock(startsWith("taskUpdate:"))).thenReturn(true);
+        // a worker's update writes the task unless it finished meanwhile; by default it did not
+        when(executionDAOFacade.updateTaskIfNotTerminal(any(TaskModel.class))).thenReturn(true);
 
         workflowExecutor =
                 new WorkflowExecutorOps(
@@ -3193,7 +3192,7 @@ public class TestWorkflowExecutor {
         workflowExecutor.updateTask(taskResult);
         verify(queueDAO, times(1)).postpone(anyString(), anyString(), anyInt(), anyLong());
         ArgumentCaptor<TaskModel> argumentCaptor = ArgumentCaptor.forClass(TaskModel.class);
-        verify(executionDAOFacade, times(1)).updateTask(argumentCaptor.capture());
+        verify(executionDAOFacade, times(1)).updateTaskIfNotTerminal(argumentCaptor.capture());
         assertEquals(TaskModel.Status.SCHEDULED, argumentCaptor.getAllValues().get(0).getStatus());
         assertEquals(
                 taskResult.getCallbackAfterSeconds(),
@@ -3232,7 +3231,7 @@ public class TestWorkflowExecutor {
         workflowExecutor.updateTask(taskResult);
         verify(queueDAO, times(1)).postpone(anyString(), anyString(), anyInt(), anyLong());
         ArgumentCaptor<TaskModel> argumentCaptor = ArgumentCaptor.forClass(TaskModel.class);
-        verify(executionDAOFacade, times(1)).updateTask(argumentCaptor.capture());
+        verify(executionDAOFacade, times(1)).updateTaskIfNotTerminal(argumentCaptor.capture());
         assertEquals(TaskModel.Status.SCHEDULED, argumentCaptor.getAllValues().get(0).getStatus());
         assertEquals(0, argumentCaptor.getAllValues().get(0).getCallbackAfterSeconds());
         assertEquals(taskResult.getWorkerId(), argumentCaptor.getAllValues().get(0).getWorkerId());
@@ -3241,8 +3240,8 @@ public class TestWorkflowExecutor {
     /**
      * A worker's IN_PROGRESS update (with a callback) and an external completion of the same task
      * arrive together. The IN_PROGRESS update reads the task first and is slow to write it back.
-     * The completion must not be undone by that stale write: without the task's update lock, the
-     * task ended SCHEDULED again after it had completed.
+     * The store's conditional write must keep the completion: an unconditional write put the task
+     * back to SCHEDULED after it had completed.
      */
     @Test
     public void testConcurrentUpdatesDoNotPutAFinishedTaskBack() throws Exception {
@@ -3260,8 +3259,7 @@ public class TestWorkflowExecutor {
         AtomicReference<TaskModel> store = new AtomicReference<>(stored);
         when(executionDAOFacade.getWorkflowModel(workflowId, false)).thenReturn(workflow);
 
-        // the task store: a read returns a copy; the IN_PROGRESS update's read stalls until
-        // released
+        // a read returns a copy; the IN_PROGRESS update's read stalls until released
         CountDownLatch slowReadStarted = new CountDownLatch(1);
         CountDownLatch releaseSlowRead = new CountDownLatch(1);
         AtomicReference<Thread> slowThread = new AtomicReference<>();
@@ -3275,6 +3273,22 @@ public class TestWorkflowExecutor {
                             }
                             return read;
                         });
+        // the store's writes: the conditional one compares and sets, as a database does in one
+        // statement; the unconditional one overwrites
+        when(executionDAOFacade.updateTaskIfNotTerminal(any(TaskModel.class)))
+                .thenAnswer(
+                        invocation -> {
+                            TaskModel update = ((TaskModel) invocation.getArgument(0)).copy();
+                            while (true) {
+                                TaskModel current = store.get();
+                                if (current.getStatus().isTerminal()) {
+                                    return false;
+                                }
+                                if (store.compareAndSet(current, update)) {
+                                    return true;
+                                }
+                            }
+                        });
         doAnswer(
                         invocation -> {
                             store.set(((TaskModel) invocation.getArgument(0)).copy());
@@ -3282,20 +3296,6 @@ public class TestWorkflowExecutor {
                         })
                 .when(executionDAOFacade)
                 .updateTask(any(TaskModel.class));
-        // the task's update lock, as a real lock
-        LocalOnlyLock lock = new LocalOnlyLock();
-        when(executionLockService.acquireLock(startsWith("taskUpdate:")))
-                .thenAnswer(
-                        invocation ->
-                                lock.acquireLock(
-                                        invocation.getArgument(0), 5, 30, TimeUnit.SECONDS));
-        doAnswer(
-                        invocation -> {
-                            lock.releaseLock(invocation.getArgument(0));
-                            return null;
-                        })
-                .when(executionLockService)
-                .releaseLock(startsWith("taskUpdate:"));
 
         TaskResult inProgress = new TaskResult();
         inProgress.setWorkflowInstanceId(workflowId);
@@ -3312,12 +3312,9 @@ public class TestWorkflowExecutor {
         slowThread.set(slow);
         slow.start();
         assertTrue(slowReadStarted.await(10, TimeUnit.SECONDS));
-        Thread fast = new Thread(() -> workflowExecutor.updateTask(completed));
-        fast.start();
-        fast.join(500); // without the lock the completion is written now, before the stale write
+        workflowExecutor.updateTask(completed); // the completion lands while the slow update waits
         releaseSlowRead.countDown();
         slow.join(10_000);
-        fast.join(10_000);
 
         assertEquals(TaskModel.Status.COMPLETED, store.get().getStatus());
         assertEquals("done", store.get().getOutputData().get("result"));
@@ -3325,70 +3322,38 @@ public class TestWorkflowExecutor {
     }
 
     @Test
-    public void testUpdateTaskHoldsTheTaskLockForTheReadAndTheWriteOnly() {
+    public void testAnUpdateThatLostToAnotherOneIsIgnored() {
         String workflowId = "test-workflow-id";
         WorkflowModel workflow = new WorkflowModel();
         workflow.setWorkflowId(workflowId);
         workflow.setStatus(WorkflowModel.Status.RUNNING);
         workflow.setWorkflowDefinition(new WorkflowDef());
-        TaskModel simpleTask = new TaskModel();
-        simpleTask.setTaskType(TaskType.SIMPLE.name());
-        simpleTask.setReferenceTaskName("simpleTask");
-        simpleTask.setWorkflowInstanceId(workflowId);
-        simpleTask.setTaskId("simple-task-id");
-        simpleTask.setStatus(TaskModel.Status.IN_PROGRESS);
+        TaskModel read = new TaskModel();
+        read.setTaskType(TaskType.SIMPLE.name());
+        read.setReferenceTaskName("simpleTask");
+        read.setWorkflowInstanceId(workflowId);
+        read.setTaskId("simple-task-id");
+        read.setStatus(TaskModel.Status.IN_PROGRESS);
+        TaskModel finished = read.copy();
+        finished.setStatus(TaskModel.Status.COMPLETED);
         when(executionDAOFacade.getWorkflowModel(workflowId, false)).thenReturn(workflow);
-        when(executionDAOFacade.getTaskModel(simpleTask.getTaskId())).thenReturn(simpleTask);
+        // read IN_PROGRESS; by the write, another update had completed it
+        when(executionDAOFacade.getTaskModel(read.getTaskId())).thenReturn(read, finished);
+        when(executionDAOFacade.updateTaskIfNotTerminal(any(TaskModel.class))).thenReturn(false);
 
         TaskResult taskResult = new TaskResult();
         taskResult.setWorkflowInstanceId(workflowId);
-        taskResult.setTaskId(simpleTask.getTaskId());
-        taskResult.setStatus(TaskResult.Status.COMPLETED);
-        workflowExecutor.updateTask(taskResult);
+        taskResult.setTaskId(read.getTaskId());
+        taskResult.setStatus(TaskResult.Status.IN_PROGRESS);
+        taskResult.setCallbackAfterSeconds(60);
 
-        String lockId = WorkflowExecutorOps.taskUpdateLockId(simpleTask.getTaskId());
-        var order = inOrder(executionLockService, executionDAOFacade);
-        order.verify(executionLockService).acquireLock(lockId);
-        order.verify(executionDAOFacade).getTaskModel(simpleTask.getTaskId());
-        order.verify(executionDAOFacade).updateTask(any(TaskModel.class));
-        order.verify(executionLockService).releaseLock(lockId);
-        // the decide that follows takes the workflow's lock after the task's is released
-        order.verify(executionLockService).acquireLock(workflowId);
-    }
+        TaskModel result = workflowExecutor.updateTask(taskResult);
 
-    @Test
-    public void testUpdateTaskThatCannotTakeTheTaskLockChangesNothing() {
-        TaskResult taskResult = new TaskResult();
-        taskResult.setWorkflowInstanceId("test-workflow-id");
-        taskResult.setTaskId("busy-task-id");
-        taskResult.setStatus(TaskResult.Status.COMPLETED);
-        when(executionLockService.acquireLock(WorkflowExecutorOps.taskUpdateLockId("busy-task-id")))
-                .thenReturn(false);
-
-        assertThrows(TransientException.class, () -> workflowExecutor.updateTask(taskResult));
-        verify(executionDAOFacade, never()).getTaskModel(anyString());
+        assertEquals(TaskModel.Status.COMPLETED, result.getStatus());
         verify(executionDAOFacade, never()).updateTask(any(TaskModel.class));
-        verify(executionLockService, never()).releaseLock(anyString());
-    }
-
-    @Test
-    public void testExtendLeaseTakesTheTaskLock() {
-        TaskModel task = new TaskModel();
-        task.setTaskId("leased-task-id");
-        task.setStatus(TaskModel.Status.IN_PROGRESS);
-        when(executionDAOFacade.getTaskModel(task.getTaskId())).thenReturn(task);
-        TaskResult taskResult = new TaskResult();
-        taskResult.setTaskId(task.getTaskId());
-        taskResult.setExtendLease(true);
-
-        assertNull(workflowExecutor.updateTask(taskResult));
-
-        String lockId = WorkflowExecutorOps.taskUpdateLockId(task.getTaskId());
-        var order = inOrder(executionLockService, executionDAOFacade);
-        order.verify(executionLockService).acquireLock(lockId);
-        order.verify(executionDAOFacade).getTaskModel(task.getTaskId());
-        order.verify(executionDAOFacade).extendLease(task);
-        order.verify(executionLockService).releaseLock(lockId);
+        verify(taskStatusListener, never()).onTaskInProgressIfEnabled(any());
+        // the update that completed the task decides the workflow; this one does not
+        verify(executionLockService, never()).acquireLock(workflowId);
     }
 
     @Test
