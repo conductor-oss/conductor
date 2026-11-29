@@ -940,11 +940,46 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
     public TaskModel updateTask(TaskResult taskResult) {
         if (taskResult == null) {
             throw new IllegalArgumentException("Task object is null");
-        } else if (taskResult.isExtendLease()) {
-            extendLease(taskResult);
-            return null;
         }
+        // An update reads the task, checks that it has not finished, and writes it back whole.
+        // Two updates of the same task (a worker's result and an external completion, a lease
+        // extension and a result) must not interleave, or the later write carries a stale read
+        // and puts a finished task back to SCHEDULED or IN_PROGRESS. The lock is the task's own,
+        // held for the read and the write only: the decide that follows runs after it is
+        // released.
+        String lockId = taskUpdateLockId(taskResult.getTaskId());
+        if (!executionLockService.acquireLock(lockId)) {
+            throw new TransientException(
+                    String.format(
+                            "Task %s is being updated by another request; retry the update",
+                            taskResult.getTaskId()));
+        }
+        TaskUpdate update;
+        try {
+            if (taskResult.isExtendLease()) {
+                extendLease(taskResult);
+                return null;
+            }
+            update = applyTaskResult(taskResult);
+        } finally {
+            executionLockService.releaseLock(lockId);
+        }
+        if (update.evaluate()) {
+            decide(taskResult.getWorkflowInstanceId());
+        }
+        return update.task();
+    }
 
+    /** The lock that serializes the updates of one task. */
+    static String taskUpdateLockId(String taskId) {
+        return "taskUpdate:" + taskId;
+    }
+
+    /** A task as an update left it, and whether its workflow is to be evaluated now. */
+    private record TaskUpdate(TaskModel task, boolean evaluate) {}
+
+    /** Applies a worker's result to its task, under the task's update lock. */
+    private TaskUpdate applyTaskResult(TaskResult taskResult) {
         String workflowId = taskResult.getWorkflowInstanceId();
         WorkflowModel workflowInstance = executionDAOFacade.getWorkflowModel(workflowId, false);
 
@@ -971,7 +1006,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     taskQueueName);
             Monitors.recordUpdateConflict(
                     task.getTaskType(), workflowInstance.getWorkflowName(), task.getStatus());
-            return task;
+            return new TaskUpdate(task, false);
         }
 
         if (workflowInstance.getStatus().isTerminal()) {
@@ -986,7 +1021,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     task.getTaskType(),
                     workflowInstance.getWorkflowName(),
                     workflowInstance.getStatus());
-            return task;
+            return new TaskUpdate(task, false);
         }
 
         // for system tasks, setting to SCHEDULED would mean restarting the task which
@@ -1135,10 +1170,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     task.getStatus());
         }
 
-        if (!isLazyEvaluateWorkflow(workflowInstance.getWorkflowDefinition(), task)) {
-            decide(workflowId);
-        }
-        return task;
+        return new TaskUpdate(
+                task, !isLazyEvaluateWorkflow(workflowInstance.getWorkflowDefinition(), task));
     }
 
     private void notifyTaskStatusListener(TaskModel task) {
