@@ -281,7 +281,7 @@ operator checks that a worker task failing once is retried rather than raised.
 | Replies and handled message ids | workflow variables `__replies`, `__seen` | `nativeState.replies` (every handled message) |
 | Continuation routing | `taskToDomain[<codeType>]`, the worker's id captured per execution | the shared queue of the code type; task domains do not apply, whatever the start's `taskToDomain` (01 §3); an execution a worker keeps in memory is offered to that worker's own domain first (pinning, 01 §3) |
 | Poll | batch poll of the `CODE` task type | the same batch poll of the code type; a decide offers the marker (leased) and `ExecutionService.poll` hands out the finished task itself (or a synthetic task for the bootstrap and handler lanes, with an entry whose `metadata` names the continuation) |
-| Complete | `POST /api/tasks` on the `CODE` task | `POST /api/tasks/update-v2` on the awaited task's id or the synthetic id; stale completions get 409 |
+| Complete | `POST /api/tasks` on the `CODE` task | `POST /api/tasks` (the Java SDK) or `update-v2` on the awaited task's id or the synthetic id; stale completions get 409 |
 | Fencing | owner refusal, stale-write guard, response and poll timeouts with retry | one leased marker per execution, `(n, retryCount)` check under the execution lock |
 | Deferral | the attempt set aside as `CANCELED`, retried with the next retry count | the marker's lease released with `retryCount + 1`, the reason on the workflow's `reasonForIncompletion`; offered again at once under the same message id, delivered after the backoff |
 | Replay input | `CODE` outputs with `applied`, `step`, `resumedWith`; `RECORD` outputs | the applied markers, the bootstrap's included, ordered by `endTime` |

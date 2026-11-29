@@ -1,7 +1,7 @@
 # 02. SDK to server protocol
 
 Everything in this document is JSON that travels over existing endpoints: workflow definition
-registration, workflow start, the task batch poll, the task update (`update-v2`), task update by
+registration, workflow start, the task batch poll, the task update (plain or `update-v2`), task update by
 reference, and the workflow message queue. No endpoint exists only for native workflows. Field
 names are those of `TaskContinuation`, `NativeState`, `NativeContinuationService` (server) and
 `Registration`, `Workers`, `Replayer`, `Entries` (SDK).
@@ -324,7 +324,8 @@ highest seen is fenced.
 
 ## 7. Completion
 
-`POST /api/tasks/update-v2` with a `TaskResult` (`TaskClient.updateTaskV2`). `taskId` is the id the
+`POST /api/tasks` with a `TaskResult` (`TaskClient.updateTask`), the plain task update, as the
+Java SDK sends it. `POST /api/tasks/update-v2` applies a completion the same way (below). `taskId` is the id the
 poll returned: the awaited task's id, or a synthetic id. `WorkflowExecutorOps.updateTask` applies a
 continuation's completion under the execution lock, followed by the decide it triggers in the same
 acquisition: a synthetic id, or a task the code paused on (its entry names a continuation) whose
@@ -386,12 +387,15 @@ offered again at once (`Completion.waitsForHandlers`, in memory only): `repairAn
 handler lane first while messages are queued, and the main lane once the slot is free and none
 are.
 
-A task returned here comes from the same poll (`TaskResource.updateTaskV2` polls the task type
-after the update), so its marker is leased. `WorkflowExecutorOps.updateTask` returns a `Task` of the code type
-(a stand-in, not the awaited task), and `update-v2` then polls the code type in the stand-in's domain, which is the
-`pin` domain of a completion that applied with one (the worker's own queue, where the decide that
-followed offered the execution's next continuation) and none otherwise (the shared queue), so the
-worker's next continuation comes back in the same request (204 when that poll finds none). A deferred
+Through `update-v2` the reply carries the worker's next continuation, if one is already waiting.
+`WorkflowExecutorOps.updateTask` returns a `Task` of the code type (a stand-in, not the awaited
+task). `TaskResource.updateTaskV2` then polls the code type, without waiting, in the stand-in's
+domain. That is the `pin` domain of a completion that applied with one (the worker's own queue,
+where the decide that followed offered the execution's next continuation), and no domain otherwise
+(the shared queue). It answers 204 when that poll finds none. For any other task, update-v2
+long-polls 100 ms. A task it returns comes from that poll, so its marker is leased. The Java SDK
+sends the plain update instead: its runner's own poll is always outstanding, and a reply held for
+a poll would delay the news that the completion applied. A deferred
 completion is not an error; the marker is offered again at its new `retryCount`, with the reason on
 the workflow (except a main lane waiting for the handler lane).
 
@@ -544,7 +548,7 @@ The task row the server writes for the switch has `outputData.selectedCase: "1"`
 | Register schedules | `POST /api/scheduler/schedules` | scheduler module |
 | Start | `POST /api/workflow` | `WorkflowResource` |
 | Poll continuations | `GET /api/tasks/poll/batch/{tasktype}`, without `domain` and with the worker's pin domain | `TaskResource` |
-| Complete a continuation | `POST /api/tasks/update-v2` | `TaskResource` |
+| Complete a continuation | `POST /api/tasks` (`update-v2` also works) | `TaskResource` |
 | Complete a `WAIT` by reference (external callbacks, human tasks) | `POST /api/tasks/{workflowId}/{taskRefName}/{status}` | `TaskResource` |
 | Signal, update | `POST /api/workflow/{workflowId}/messages` | `WorkflowMessageQueueResource` |
 | Query (runs in the client, on an instance restored from the execution's variables) | `GET /api/workflow/{workflowId}` | `WorkflowResource` |

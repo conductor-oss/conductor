@@ -237,7 +237,7 @@ update path, but none has been run.
 
 No new endpoint. A continuation finishes with the task update every worker uses:
 
-`POST /api/tasks/update-v2` with a `TaskResult`
+`POST /api/tasks` with a `TaskResult` (as the Java SDK sends it; `update-v2` is applied the same way)
 
 ```json
 {
@@ -263,16 +263,18 @@ It gains one rule, decided after loading the target: a result for one of the two
 or for a task whose marker is `LEASED` while the result's output carries `protocol`, is a
 continuation completion and goes to `completeContinuation`; any other result is an ordinary task
 result, as when the worker that ran `greet` reports it. The ordinary path never runs for a
-completion, so the awaited task's status stays what the worker that executed it set. The
-update-v2 variant is used because it returns a task: the server answers with a stand-in of the
-code type, so the worker's next continuation comes back in the same
-request. (The plan had the SDK read the marker's new state from the response; it does not need
-to.)
+completion, so the awaited task's status stays what the worker that executed it set. Through
+update-v2, the server answers with a stand-in of the code type. It hands back the worker's next
+continuation if one is already waiting, without the long poll other task updates get. The Java SDK
+sends the plain update instead: its runner's own poll is always outstanding, and a reply held for
+a poll would delay the news that the completion applied. (The plan had the SDK read the marker's
+new state from the response; it does not need to.)
 
 `NativeContinuationService.complete`, under the execution lock:
 
 1. **Validate the lease.** The marker must be `LEASED` at this `n` with this `retryCount`. Otherwise
-   `ConflictException` (`409`): a late, duplicate or superseded completion. The SDK stops; nothing
+   `ConflictException` (`409`): a late, duplicate or superseded completion. The SDK stops, after
+   `TaskRunner`'s retries (section 3); nothing
    is lost, because the marker either already advanced or was re-leased to another worker.
 2. **Validate the fragment**: unique reference names, types with a mapper, no TERMINATE, every
    entry with `metadata.lane`, inline definitions populated through `populateTaskDefinitions`.
@@ -410,7 +412,7 @@ Internals:
   definition for the code type. `WorkflowDef` accepts an empty task list for a native definition,
   and `NativeDriver.initialize` (through `NativeContinuationService.initialize`) empties the execution's copy either way.
 - Polling: each hosted workflow is a `Worker` of its code type on a `TaskRunner` (virtual threads,
-  update-v2, no domain; a second runner polls the worker's pin domain while it holds executions in
+  plain task updates, no domain; a second runner polls the worker's pin domain while it holds executions in
   memory, section 9), with `threadCount`, `pollingInterval` and `pollTimeout` from
   `conductor.workflow.<name>.*`, `conductor.workflow.all.*` or `@Workflow` (20, 100 ms, 500 ms).
   `process(Task)` returns the completion: the lane and number come from
@@ -421,9 +423,9 @@ Internals:
   segments are the applied markers, the bootstrap's and those on tasks (latest attempt per
   reference name), ordered by `endTime`; each segment's `resumedWith` and
   `recorded` are read from its
-  marker; markers carry no result or error, so a joined lane's outcome comes from its replay. `TaskRunner` sends it with
-  update-v2: a `4xx` other than 408 and 429 (`409` means stale) is final; anything else is retried
-  three times, 2 s apart. The SDK's vendored `Task` and
+  marker; markers carry no result or error, so a joined lane's outcome comes from its replay. `TaskRunner` sends it as a
+  plain task update, not update-v2, whose long poll for a next task would hold the reply. It retries a failure three times, 2 s apart, as for any task, a stale `409` too
+  (java-sdk#195 makes a `4xx` other than 408 and 429 final). The SDK's vendored `Task` and
   `Workflow` classes gain `continuation` and `nativeState`, and its `WorkflowTask` gains
   `metadata`, as on the server.
 - `Replayer`: no `codeEntry`, `terminate` or RECORD entries. A pause puts
@@ -541,7 +543,7 @@ Order followed: 1, 2 and 3 together (a completion with any protocol other than 2
 | `delta` against the lane's previous record | `resumedWith`, the variables the continuation started from |
 | `lane` in the completion output | not sent; the server reads the lane from the task's entry (`metadata.lane`), or from the synthetic id |
 | `metadata.lanes` on the fork entry | not needed; each entry carries `metadata.lane` |
-| the SDK reads the marker's new state from the `update-v2` response | the response is a stand-in task of the code type; `update-v2` then polls the continuation queue |
+| the SDK reads the marker's new state from the `update-v2` response | the SDK reads nothing from the response and sends the plain task update; through `update-v2` the response is a stand-in task of the code type, and `update-v2` then polls the continuation queue without waiting |
 | a message to a class without handlers is refused with 409 | queued, then a decide runs; with no handler marker nothing is offered, so no wake-up is pushed |
 | marker repairs in the sweeper's task-repair loop | `repairAndWake` in every decide of a native workflow |
 | the handler marker keeps its `n` between runs | a fresh marker for `n + 1` after each applied run (`TaskContinuation.handlerRun`) |

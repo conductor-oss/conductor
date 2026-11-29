@@ -206,8 +206,9 @@ unless `Completion.waitsForHandlers` (in memory, never stored) is set (pushed af
 delete it: the offer reuses the message id); on `finished` (the code raised, or its fragment was
 rejected) calls `terminate(workflow, new TerminateWorkflowException(reason, FAILED, causeTask))`.
 A code that returned is completed by the decider (`checkForWorkflowCompletion`, `NativeDriver.isComplete`). It returns a
-stand-in `TaskModel` of the code type, `COMPLETED`, so `update-v2` polls the continuation queue
-for this worker's next continuation.
+stand-in `TaskModel` of the code type, `COMPLETED`. Through `update-v2`, `TaskResource.updateTaskV2`
+then polls the continuation queue for this worker's next continuation, without waiting: it returns
+one only if one is already there.
 
 `NativeContinuationService.complete`, in memory, under the lock the caller holds:
 
