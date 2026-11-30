@@ -18,7 +18,11 @@ import java.util.List;
 import org.conductoross.conductor.model.file.*;
 import org.springframework.validation.annotation.Validated;
 
+import com.netflix.conductor.common.run.SearchResult;
+
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 
@@ -40,6 +44,26 @@ public interface FileStorageService {
      * blank.
      */
     FileUploadResponse createFile(@NotNull @Valid FileUploadRequest request);
+
+    /**
+     * Lists the uploaded files a workflow can read: those owned by any member of its workflow
+     * family (self, ancestors, descendants), oldest first. Files still uploading are omitted. Uses
+     * the same family rule as {@link #getDownloadUrl}, so every listed file can be downloaded by
+     * the caller.
+     *
+     * @param start Start index of pagination
+     * @param size Number of entries
+     * @return one page of files; {@code totalHits} counts every file of the family
+     */
+    SearchResult<FileHandle> listFiles(
+            @NotBlank String workflowId,
+            @Min(value = 0, message = "start cannot be negative") int start,
+            @Min(value = 0, message = "size cannot be negative")
+                    @Max(
+                            value = 5_000,
+                            message =
+                                    "Cannot return more than {value} files. Please use pagination.")
+                    int size);
 
     /** Issues a fresh presigned upload URL when the exact owning workflow requests it. */
     FileUploadUrlResponse getUploadUrl(@NotBlank String workflowId, @NotBlank String fileId);

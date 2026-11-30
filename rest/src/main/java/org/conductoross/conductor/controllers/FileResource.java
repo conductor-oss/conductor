@@ -24,6 +24,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
+import com.netflix.conductor.common.run.SearchResult;
+
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -51,6 +53,16 @@ public class FileResource {
     @Operation(summary = "Create a file record and get upload URL")
     public FileUploadResponse createFile(@Valid @RequestBody FileUploadRequest request) {
         return fileStorageService.createFile(request);
+    }
+
+    @GetMapping
+    @Operation(summary = "List uploaded files visible to a workflow's family")
+    public SearchResult<FileHandle> listFiles(
+            // Optional here so the service's validation answers 400, not a generic 500.
+            @RequestParam(value = "workflowId", required = false) String workflowId,
+            @RequestParam(value = "start", defaultValue = "0", required = false) int start,
+            @RequestParam(value = "size", defaultValue = "100", required = false) int size) {
+        return fileStorageService.listFiles(workflowId, start, size);
     }
 
     @GetMapping("/{workflowId}/{fileId}/upload-url")

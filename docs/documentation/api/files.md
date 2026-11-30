@@ -170,6 +170,53 @@ The response is `200 OK`:
 
 `fileSize`, `createdAt`, and `updatedAt` are numeric values; timestamps are epoch milliseconds.
 
+## List files
+
+```http
+GET /api/files?workflowId={workflowId}&start=0&size=100
+```
+
+Returns the uploaded files the workflow can read: files owned by the workflow and by every member
+of its workflow family (ancestors and descendants). Files still uploading are omitted.
+
+| Parameter | Required | Default | Description |
+|---|---|---|---|
+| `workflowId` | Yes | | The workflow whose family's files are listed. |
+| `start` | No | `0` | Index of the first file to return. |
+| `size` | No | `100` | Number of files to return. At most `5000`. |
+
+The response is `200 OK`. `results` holds one page of the same metadata objects as
+[Read metadata](#read-metadata), oldest first. `totalHits` is the number of files in the whole
+family, so a caller pages by increasing `start` until it reaches `totalHits`:
+
+<!-- TODO: verify against live server -->
+
+```json
+{
+  "totalHits": 1,
+  "results": [
+    {
+      "fileHandleId": "conductor://file/<file-id>",
+      "fileName": "report.pdf",
+      "contentType": "application/pdf",
+      "fileSize": 0,
+      "contentHash": "<backend content hash>",
+      "storageType": "CONDUCTOR",
+      "uploadStatus": "UPLOADED",
+      "workflowId": "<owning workflow id>",
+      "taskId": "optional-task-id",
+      "createdAt": 0,
+      "updatedAt": 0
+    }
+  ]
+}
+```
+
+The family rule matches downloads, so the caller can download every listed file. Sibling
+workflows are not in each other's family.
+
+A `size` above `5000`, or a negative `start` or `size`, returns `400 Bad Request`.
+
 ## Download
 
 ### 1. Get a download URL

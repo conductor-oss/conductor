@@ -32,6 +32,7 @@ import org.conductoross.conductor.model.file.StorageType;
 import org.junit.Before;
 import org.junit.Test;
 
+import com.netflix.conductor.common.run.SearchResult;
 import com.netflix.conductor.core.exception.AccessForbiddenException;
 import com.netflix.conductor.core.exception.ConflictException;
 import com.netflix.conductor.core.exception.NonTransientException;
@@ -413,6 +414,76 @@ public class FileStorageServiceImplTest {
         service.abortMultipartUpload(WORKFLOW_ID, fileId, "upload-123");
 
         assertTrue(fileStorage.wasMultipartUploadAborted(storagePath, "upload-123"));
+    }
+
+    @Test
+    public void testListFilesReturnsUploadedFilesOfTheWholeFamily() {
+        String parentId = "wf-parent";
+        String childId = "wf-child";
+        service =
+                new FileStorageServiceImpl(
+                        fileStorage,
+                        fileMetadataDAO,
+                        properties,
+                        wfId -> Set.of(parentId, childId));
+
+        // Created child first, but dated later, so the order must come from the sort.
+        String childFile = uploadFile("notes.md", childId);
+        String parentFile = uploadFile("plan.md", parentId);
+        fileMetadataDAO.getFileMetadata(childFile).setCreatedAt(Instant.ofEpochMilli(2_000));
+        fileMetadataDAO.getFileMetadata(parentFile).setCreatedAt(Instant.ofEpochMilli(1_000));
+        service.createFile(newRequestWithWorkflow("pending.md", childId));
+        uploadFile("other.md", "wf-unrelated");
+
+        SearchResult<FileHandle> page = service.listFiles(childId, 0, 100);
+        List<FileHandle> files = page.getResults();
+
+        assertEquals(2, page.getTotalHits());
+        assertEquals(
+                List.of(
+                        FileIdToFileHandleIdConverter.toFileHandleId(parentFile),
+                        FileIdToFileHandleIdConverter.toFileHandleId(childFile)),
+                files.stream().map(FileHandle::getFileHandleId).toList());
+    }
+
+    @Test
+    public void testListFilesReturnsTheRequestedPageAndTheTotal() {
+        String first = uploadFile("a.md", WORKFLOW_ID);
+        String second = uploadFile("b.md", WORKFLOW_ID);
+        String third = uploadFile("c.md", WORKFLOW_ID);
+        fileMetadataDAO.getFileMetadata(first).setCreatedAt(Instant.ofEpochMilli(1_000));
+        fileMetadataDAO.getFileMetadata(second).setCreatedAt(Instant.ofEpochMilli(2_000));
+        fileMetadataDAO.getFileMetadata(third).setCreatedAt(Instant.ofEpochMilli(3_000));
+
+        SearchResult<FileHandle> page = service.listFiles(WORKFLOW_ID, 1, 1);
+        SearchResult<FileHandle> pastTheEnd = service.listFiles(WORKFLOW_ID, 3, 1);
+
+        assertEquals(3, page.getTotalHits());
+        assertEquals(
+                List.of(FileIdToFileHandleIdConverter.toFileHandleId(second)),
+                page.getResults().stream().map(FileHandle::getFileHandleId).toList());
+        assertEquals(3, pastTheEnd.getTotalHits());
+        assertTrue(pastTheEnd.getResults().isEmpty());
+    }
+
+    @Test
+    public void testListFilesIsEmptyWhenTheFamilyHasNoFiles() {
+        SearchResult<FileHandle> page = service.listFiles(WORKFLOW_ID, 0, 100);
+        assertEquals(0, page.getTotalHits());
+        assertTrue(page.getResults().isEmpty());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testListFilesRequiresWorkflowId() {
+        service.listFiles(" ", 0, 100);
+    }
+
+    private String uploadFile(String name, String workflowId) {
+        FileUploadResponse created = service.createFile(newRequestWithWorkflow(name, workflowId));
+        String fileId = FileIdToFileHandleIdConverter.toFileId(created.getFileHandleId());
+        simulateFileOnStorage(fileId);
+        service.confirmUpload(workflowId, fileId);
+        return fileId;
     }
 
     private String createTestFileId() {

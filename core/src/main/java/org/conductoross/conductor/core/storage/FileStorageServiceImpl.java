@@ -14,6 +14,7 @@ package org.conductoross.conductor.core.storage;
 
 import java.io.InputStream;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -27,6 +28,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.stereotype.Service;
 
+import com.netflix.conductor.common.run.SearchResult;
 import com.netflix.conductor.core.exception.AccessForbiddenException;
 import com.netflix.conductor.core.exception.ConflictException;
 import com.netflix.conductor.core.exception.NonTransientException;
@@ -78,6 +80,24 @@ public class FileStorageServiceImpl implements FileStorageService {
         long expiresAt = Instant.now().plus(properties.getSignedUrlExpiration()).toEpochMilli();
 
         return FileModelConverter.toFileUploadResponse(model, uploadUrl, expiresAt);
+    }
+
+    @Override
+    public SearchResult<FileHandle> listFiles(String workflowId, int start, int size) {
+        if (workflowId == null || workflowId.isBlank()) {
+            throw new IllegalArgumentException("workflowId is required");
+        }
+        // The id breaks createdAt ties, so a page boundary does not move between calls.
+        List<FileHandle> files =
+                workflowFamilyResolver.getFamily(workflowId).stream()
+                        .flatMap(member -> fileMetadataDAO.getFilesByWorkflowId(member).stream())
+                        .filter(model -> model.getUploadStatus() == FileUploadStatus.UPLOADED)
+                        .map(FileModelConverter::toFileHandle)
+                        .sorted(
+                                Comparator.comparingLong(FileHandle::getCreatedAt)
+                                        .thenComparing(FileHandle::getFileHandleId))
+                        .toList();
+        return new SearchResult<>(files.size(), files.stream().skip(start).limit(size).toList());
     }
 
     @Override
