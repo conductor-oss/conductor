@@ -1117,8 +1117,12 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
 
         // Throw a TransientException if below operations fail to avoid workflow
         // inconsistencies.
+        boolean written;
         try {
-            executionDAOFacade.updateTask(task);
+            // The check above read the task; another update of the same task may have finished it
+            // since. The write is conditional on the stored task not having finished, in the store
+            // itself, so that update is never undone.
+            written = executionDAOFacade.updateTaskIfNotTerminal(task);
         } catch (Exception e) {
             String errorMsg =
                     String.format(
@@ -1127,6 +1131,19 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             LOGGER.error(errorMsg, e);
             Monitors.recordTaskUpdateError(task.getTaskType(), workflowInstance.getWorkflowName());
             throw new TransientException(errorMsg, e);
+        }
+        if (!written) {
+            // finished by another update between the read and the write: as above, the update is
+            // ignored; that update decides the workflow
+            TaskModel stored = executionDAOFacade.getTaskModel(task.getTaskId());
+            LOGGER.info(
+                    "Task: {} was finished by another update while this one was applied; update ignored",
+                    task.getTaskId());
+            Monitors.recordUpdateConflict(
+                    task.getTaskType(),
+                    workflowInstance.getWorkflowName(),
+                    stored != null ? stored.getStatus() : task.getStatus());
+            return stored != null ? stored : task;
         }
 
         try {
