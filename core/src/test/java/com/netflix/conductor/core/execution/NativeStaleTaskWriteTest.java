@@ -230,6 +230,20 @@ public class NativeStaleTaskWriteTest {
                         })
                 .when(store)
                 .updateTask(any());
+        // a worker's result is saved only if the stored task has not finished, as one step
+        when(store.updateTaskIfNotTerminal(any()))
+                .thenAnswer(
+                        i -> {
+                            TaskModel task = i.getArgument(0);
+                            synchronized (rows) {
+                                TaskModel stored = read(task.getTaskId());
+                                if (stored != null && stored.getStatus().isTerminal()) {
+                                    return false;
+                                }
+                                save(task);
+                                return true;
+                            }
+                        });
         ConductorProperties properties = new ConductorProperties();
         dao =
                 new ExecutionDAOFacade(
@@ -416,10 +430,11 @@ public class NativeStaleTaskWriteTest {
         assertEquals(TaskModel.Status.COMPLETED, read("id-a").getStatus());
         applyContinuation("id-a");
 
-        // delivery A saves its copy of the task
+        // delivery A saves its copy of the task; the store refuses it, the task has finished
         goA.countDown();
         runA.join(10_000);
 
+        assertEquals(TaskModel.Status.COMPLETED, read("id-a").getStatus());
         assertAppliedAsItWas("id-a");
     }
 }
