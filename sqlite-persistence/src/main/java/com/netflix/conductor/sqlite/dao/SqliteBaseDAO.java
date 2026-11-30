@@ -94,6 +94,7 @@ public abstract class SqliteBaseDAO {
 
         try (Connection tx = dataSource.getConnection()) {
             boolean previousAutoCommitMode = tx.getAutoCommit();
+            boolean began = true;
             try {
                 if (write && tx.isWrapperFor(SQLiteConnection.class)) {
                     // the mode of this BEGIN only: a commit begins the next transaction at once,
@@ -104,6 +105,14 @@ public abstract class SqliteBaseDAO {
                     config.setTransactionMode(TransactionMode.IMMEDIATE);
                     try {
                         tx.setAutoCommit(false);
+                    } catch (SQLException busy) {
+                        // the write lock was not free within the busy timeout. The driver has
+                        // already recorded auto-commit as off, with no transaction open: put it
+                        // back without the COMMIT that restoring it would run, so that this
+                        // failure, which is retried, is the one the caller gets
+                        began = false;
+                        resetAutoCommitAfterFailedBegin(tx);
+                        throw busy;
                     } finally {
                         config.setTransactionMode(previousMode);
                     }
@@ -129,7 +138,9 @@ public abstract class SqliteBaseDAO {
                     throw new NonTransientException(th.getMessage(), th);
                 }
             } finally {
-                tx.setAutoCommit(previousAutoCommitMode);
+                if (began) {
+                    tx.setAutoCommit(previousAutoCommitMode);
+                }
             }
         } catch (SQLException ex) {
             throw new NonTransientException(ex.getMessage(), ex);
@@ -138,6 +149,19 @@ public abstract class SqliteBaseDAO {
                     "{} : took {}ms",
                     callingMethod,
                     Duration.between(start, Instant.now()).toMillis());
+        }
+    }
+
+    /**
+     * After a BEGIN that failed, the driver holds auto-commit as off but no transaction is open.
+     * Setting it back on runs a COMMIT, which fails; the driver has then recorded auto-commit as on
+     * all the same, which is the state the pooled connection must go back in.
+     */
+    private static void resetAutoCommitAfterFailedBegin(Connection tx) {
+        try {
+            tx.setAutoCommit(true);
+        } catch (SQLException ignored) {
+            // "cannot commit - no transaction is active": expected
         }
     }
 
