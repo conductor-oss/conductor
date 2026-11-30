@@ -1005,8 +1005,9 @@ public class AMQPObservableQueueTest {
         message.setId("msg-1");
         message.setReceipt(UUID.randomUUID().toString()); // Simulate Event.cancel() UUID
 
-        // This should not throw NumberFormatException, nor any other exception
-        observableQueue.ack(Collections.singletonList(message));
+        // This should not throw NumberFormatException, nor any other exception, and should return
+        // an empty failed list
+        assertTrue(observableQueue.ack(Collections.singletonList(message)).isEmpty());
 
         // Channel should not be used for basicAck since the receipt was invalid
         verify(channel, Mockito.never()).basicAck(anyLong(), anyBoolean());

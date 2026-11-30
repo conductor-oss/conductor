@@ -24,7 +24,7 @@ public class RabbitMQContainerTest {
 
     @Container
     private static final RabbitMQContainer rabbitMQContainer =
-            new RabbitMQContainer("rabbitmq:3-management");
+            new RabbitMQContainer("rabbitmq:3.13-management");
 
     @Test
     public void testRabbitMQContainerStarts() {

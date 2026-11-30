@@ -1,5 +1,5 @@
 /*
- * Copyright 2023 Conductor Authors.
+ * Copyright 2026 Conductor Authors.
  * <p>
  * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
  * the License. You may obtain a copy of the License at
@@ -43,7 +43,7 @@ public class AMQPObservableQueueIntegrationTest {
 
     @Container
     private static final RabbitMQContainer rabbitMQContainer =
-            new RabbitMQContainer("rabbitmq:3-management")
+            new RabbitMQContainer("rabbitmq:3.13-management")
                     .withStartupTimeout(Duration.ofSeconds(60));
 
     private ConnectionFactory factory;
