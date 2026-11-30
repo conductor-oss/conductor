@@ -684,7 +684,7 @@ public class TestWorkflowExecutor {
 
         assertEquals(TaskModel.Status.COMPLETED, p.getStatus());
         assertEquals("https", p.getOutputData().get("protocol"));
-        verify(executionDAOFacade).updateTask(p);
+        verify(executionDAOFacade).updateTaskIfNotTerminal(p);
     }
 
     @Test
