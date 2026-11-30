@@ -62,10 +62,10 @@ public class ObjectMapperProvider {
      *
      * <p>The creator-visibility, constructor-detector and mutator settings restore Jackson 2's
      * binding of DTOs that declare both a no-arg and an all-args constructor (common for Lombok
-     * {@code @NoArgsConstructor}/{@code @AllArgsConstructor} POJOs). Jackson 3 otherwise prefers the
-     * all-args constructor and passes Java defaults for omitted properties, silently dropping the
-     * field initializers Jackson 2 preserved via the no-arg constructor (e.g. a {@code version = 1}
-     * default arriving as {@code 0}).
+     * {@code @NoArgsConstructor}/{@code @AllArgsConstructor} POJOs). Jackson 3 otherwise prefers
+     * the all-args constructor and passes Java defaults for omitted properties, silently dropping
+     * the field initializers Jackson 2 preserved via the no-arg constructor (e.g. a {@code version
+     * = 1} default arriving as {@code 0}).
      */
     private static ObjectMapper _getObjectMapper() {
         return JsonMapper.builder()

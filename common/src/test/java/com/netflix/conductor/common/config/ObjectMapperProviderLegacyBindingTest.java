@@ -34,8 +34,8 @@ import static org.junit.Assert.assertTrue;
  * -parameters} (so Jackson can see the all-args constructor as an implicit creator), which this
  * module is not. Rather than bend the build to force that, this asserts the effective mapper
  * configuration that produces the behaviour — the exact settings a regression would drop — on both
- * the standalone {@link ObjectMapperProvider} mapper and the Spring-managed mapper built via
- * {@link ObjectMapperBuilderConfiguration}.
+ * the standalone {@link ObjectMapperProvider} mapper and the Spring-managed mapper built via {@link
+ * ObjectMapperBuilderConfiguration}.
  */
 public class ObjectMapperProviderLegacyBindingTest {
 
@@ -57,7 +57,8 @@ public class ObjectMapperProviderLegacyBindingTest {
     private static void assertLegacyBinding(ObjectMapper mapper) {
         DeserializationConfig config = mapper.deserializationConfig();
 
-        // Prefer the no-arg constructor over an implicit all-args one, so field initializers survive
+        // Prefer the no-arg constructor over an implicit all-args one, so field initializers
+        // survive
         // for properties absent from the JSON (e.g. a version = 1 default would otherwise be 0).
         assertFalse(
                 "implicit all-args constructor must not win over the no-arg constructor",
