@@ -501,39 +501,35 @@ public class SqliteExecutionDAO extends SqliteBaseDAO
 
         List<WorkflowModel> workflows = new LinkedList<>();
 
-        withTransaction(
-                tx -> {
-                    // @formatter:off
-                    String GET_ALL_WORKFLOWS_FOR_WORKFLOW_DEF =
-                            "SELECT workflow_id FROM workflow_def_to_workflow "
-                                    + "WHERE workflow_def = ? AND date_str BETWEEN ? AND ?";
-                    // @formatter:on
+        // @formatter:off
+        String GET_ALL_WORKFLOWS_FOR_WORKFLOW_DEF =
+                "SELECT workflow_id FROM workflow_def_to_workflow "
+                        + "WHERE workflow_def = ? AND date_str BETWEEN ? AND ?";
+        // @formatter:on
 
-                    List<String> workflowIds =
-                            query(
-                                    tx,
-                                    GET_ALL_WORKFLOWS_FOR_WORKFLOW_DEF,
-                                    q ->
-                                            q.addParameter(workflowName)
-                                                    .addParameter(dateStr(startTime))
-                                                    .addParameter(dateStr(endTime))
-                                                    .executeScalarList(String.class));
-                    workflowIds.forEach(
-                            workflowId -> {
-                                try {
-                                    WorkflowModel wf = getWorkflow(workflowId);
-                                    if (wf.getCreateTime() >= startTime
-                                            && wf.getCreateTime() <= endTime) {
-                                        workflows.add(wf);
-                                    }
-                                } catch (Exception e) {
-                                    logger.error(
-                                            "Unable to load workflow id {} with name {}",
-                                            workflowId,
-                                            workflowName,
-                                            e);
-                                }
-                            });
+        // a read: deferred, so it takes no write lock, and each workflow is loaded after it
+        List<String> workflowIds =
+                queryWithTransaction(
+                        GET_ALL_WORKFLOWS_FOR_WORKFLOW_DEF,
+                        q ->
+                                q.addParameter(workflowName)
+                                        .addParameter(dateStr(startTime))
+                                        .addParameter(dateStr(endTime))
+                                        .executeScalarList(String.class));
+        workflowIds.forEach(
+                workflowId -> {
+                    try {
+                        WorkflowModel wf = getWorkflow(workflowId);
+                        if (wf.getCreateTime() >= startTime && wf.getCreateTime() <= endTime) {
+                            workflows.add(wf);
+                        }
+                    } catch (Exception e) {
+                        logger.error(
+                                "Unable to load workflow id {} with name {}",
+                                workflowId,
+                                workflowName,
+                                e);
+                    }
                 });
 
         return workflows;
@@ -592,9 +588,10 @@ public class SqliteExecutionDAO extends SqliteBaseDAO
     public List<EventExecution> getEventExecutions(
             String eventHandlerName, String eventName, String messageId, int max) {
         try {
-            List<EventExecution> executions = Lists.newLinkedList();
-            withTransaction(
+            // a read: deferred, so it takes no write lock
+            return getWithRetriedTransactions(
                     tx -> {
+                        List<EventExecution> executions = Lists.newLinkedList();
                         for (int i = 0; i < max; i++) {
                             String executionId =
                                     messageId + "_"
@@ -613,8 +610,8 @@ public class SqliteExecutionDAO extends SqliteBaseDAO
                             }
                             executions.add(ee);
                         }
+                        return executions;
                     });
-            return executions;
         } catch (Exception e) {
             String message =
                     String.format(
