@@ -75,7 +75,8 @@ public class AssistantsRunApi {
      * Creates a thread, posts the prompt, starts a run, and returns the thread id. Note, this is
      * not about JVM thread, but rather the agent conversation thread
      */
-    public String createThreadAndRun(Target target, AssistantsAuth auth, String prompt) {
+    public String createThreadAndRun(
+            Target target, AssistantsAuth auth, String prompt, Map<String, Object> rawConfig) {
         JsonNode thread = post(target, auth, "/threads", MAPPER.createObjectNode());
         String threadId = thread.path("id").asText();
 
@@ -84,7 +85,7 @@ public class AssistantsRunApi {
         message.put("content", prompt);
         post(target, auth, "/threads/" + threadId + "/messages", message);
 
-        startRun(target, auth, threadId);
+        startRun(target, auth, threadId, rawConfig);
         return threadId;
     }
 
@@ -204,12 +205,16 @@ public class AssistantsRunApi {
 
     /** Continues the conversation: appends a user message and starts a fresh run on the thread. */
     public void addMessageAndStartRun(
-            Target target, AssistantsAuth auth, String threadId, String content) {
+            Target target,
+            AssistantsAuth auth,
+            String threadId,
+            String content,
+            Map<String, Object> rawConfig) {
         ObjectNode message = MAPPER.createObjectNode();
         message.put("role", "user");
         message.put("content", content);
         post(target, auth, "/threads/" + threadId + "/messages", message);
-        startRun(target, auth, threadId);
+        startRun(target, auth, threadId, rawConfig);
     }
 
     /** Cancels whichever run is currently newest on the thread. */
@@ -242,9 +247,11 @@ public class AssistantsRunApi {
         return run.path("required_action").path("submit_tool_outputs").path("tool_calls");
     }
 
-    private void startRun(Target target, AssistantsAuth auth, String threadId) {
+    private void startRun(
+            Target target, AssistantsAuth auth, String threadId, Map<String, Object> rawConfig) {
         ObjectNode runBody = MAPPER.createObjectNode();
         runBody.put("assistant_id", target.assistantId());
+        RunOptions.apply(rawConfig, runBody);
         post(target, auth, "/threads/" + threadId + "/runs", runBody);
     }
 

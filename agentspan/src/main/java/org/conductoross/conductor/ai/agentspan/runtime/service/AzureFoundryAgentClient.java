@@ -173,7 +173,12 @@ public class AzureFoundryAgentClient implements ConductorAgentClient {
         String threadId =
                 withTokenEviction(
                         azure,
-                        auth -> api.createThreadAndRun(azure.target(), auth, request.getPrompt()));
+                        auth ->
+                                api.createThreadAndRun(
+                                        azure.target(),
+                                        auth,
+                                        request.getPrompt(),
+                                        request.getRawConfig()));
         return ConductorAgentStartResponse.builder()
                 .executionId(threadId)
                 .agentName(azure.target().assistantId())
@@ -662,7 +667,11 @@ public class AzureFoundryAgentClient implements ConductorAgentClient {
                         // Multi-turn: a new run on the same thread. The caller's executionId stays
                         // valid, because the next poll resolves whichever run is newest.
                         api.addMessageAndStartRun(
-                                azure.target(), auth, threadId, AgentBodies.toMessage(request));
+                                azure.target(),
+                                auth,
+                                threadId,
+                                AgentBodies.toMessage(request),
+                                request.getRawConfig());
                     }
                     return null;
                 });

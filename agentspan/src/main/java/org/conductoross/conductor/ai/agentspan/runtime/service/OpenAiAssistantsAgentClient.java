@@ -84,7 +84,11 @@ public class OpenAiAssistantsAgentClient implements ConductorAgentClient {
     public ConductorAgentStartResponse startAgent(ConductorAgentStartRequest request) {
         AssistantsRunApi.Target target = target(request.getRawConfig());
         String threadId =
-                api.createThreadAndRun(target, auth(request.getCredentials()), request.getPrompt());
+                api.createThreadAndRun(
+                        target,
+                        auth(request.getCredentials()),
+                        request.getPrompt(),
+                        request.getRawConfig());
         return ConductorAgentStartResponse.builder()
                 .executionId(threadId)
                 .agentName(target.assistantId())
@@ -114,7 +118,8 @@ public class OpenAiAssistantsAgentClient implements ConductorAgentClient {
                     run,
                     AgentBodies.toolResults(request, outstandingToolCallIds(run)));
         } else {
-            api.addMessageAndStartRun(target, auth, threadId, AgentBodies.toMessage(request));
+            api.addMessageAndStartRun(
+                    target, auth, threadId, AgentBodies.toMessage(request), request.getRawConfig());
         }
     }
 
