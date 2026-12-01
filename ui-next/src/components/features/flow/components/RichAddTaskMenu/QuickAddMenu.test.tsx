@@ -2,19 +2,60 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { vi } from "vitest";
 import { createMachine, interpret } from "xstate";
 import { pluginRegistry } from "plugins/registry";
-import { useFetch } from "utils/query";
+import {
+  AddTaskMenuTabContentProps,
+  AddTaskMenuTabItem,
+  AddTaskMenuTabRegistration,
+} from "plugins/registry/types";
 import { WorkflowEditContext } from "pages/definition/state";
 import { WorkflowDefinitionEvents } from "pages/definition/state/types";
 import { TaskType } from "types";
 import AddTaskSidebar from "./AddTaskSidebar";
 import QuickAddMenu from "./QuickAddMenu";
-import { RichAddMenuTabs } from "./state/types";
+import { RichAddMenuTabs, RichAddTaskMenuEventTypes } from "./state/types";
 import { richAddTaskMenuMachine } from "./state/machine";
 
-vi.mock("utils/query", async (original) => ({
-  ...(await original<typeof import("utils/query")>()),
-  useFetch: vi.fn(),
-}));
+function registerTab(entries: { name: string; term?: string }[]) {
+  const items: AddTaskMenuTabItem[] = entries.map(({ name, term }) => ({
+    key: name,
+    name,
+    searchTerms: term ? [term] : undefined,
+    icon: <span />,
+    selection: { entry: name },
+  }));
+  const Content = ({
+    selection,
+    setSelection,
+    addTask,
+    searchQuery,
+  }: AddTaskMenuTabContentProps) => (
+    <div>
+      <p>Showing {JSON.stringify(selection ?? null)}</p>
+      <p>Filter {searchQuery}</p>
+      <button onClick={() => setSelection({ entry: "picked" })}>Pick</button>
+      <button
+        onClick={() =>
+          addTask({
+            name: "s3_get_object_v2",
+            taskReferenceName: "s3_get_object_v2_ref",
+            type: TaskType.SIMPLE,
+          })
+        }
+      >
+        Add plugin task
+      </button>
+    </div>
+  );
+  const tab: AddTaskMenuTabRegistration = {
+    id: "Apps",
+    label: "Apps",
+    icon: () => null,
+    quickAddTitle: "Plugin apps",
+    useItems: () => items,
+    content: Content,
+  };
+  vi.spyOn(pluginRegistry, "getAddTaskMenuTabs").mockReturnValue([tab]);
+}
 
 function renderMenu(menu: typeof richAddTaskMenuMachine) {
   const parent = interpret(
@@ -51,77 +92,58 @@ function renderMenu(menu: typeof richAddTaskMenuMachine) {
   };
 }
 
-it("finds a provider by name or type and adds operations from its connection", async () => {
-  vi.spyOn(pluginRegistry, "getNewIntegrationModal").mockReturnValue(
-    () => null,
-  );
-  const provider = {
-    name: "Cloud Storage",
-    type: "object-store",
-    enabled: true,
-    category: "MCP",
-  };
-  vi.mocked(useFetch).mockReturnValue({
-    data: [
-      provider,
-      { ...provider, name: "Cloud Catalog", type: "cloud-catalog" },
-      { ...provider, name: "Inactive provider", enabled: false },
-      { ...provider, name: "Broker", category: "MESSAGE_BROKER" },
-    ],
-  } as ReturnType<typeof useFetch>);
-  const connection = { name: "My.S3-Connection", type: provider.type };
+it("shows no plugin tab without a plugin", () => {
+  const { actor, rerender, cleanup } = renderMenu(richAddTaskMenuMachine);
+  try {
+    expect(screen.queryByText("Connected Apps")).toBeNull();
+    actor.send({
+      type: RichAddTaskMenuEventTypes.SET_MENU_TYPE,
+      menuType: "advanced",
+    });
+    rerender(<AddTaskSidebar open richAddTaskMenuActor={actor} />);
+    expect(screen.getByText("Worker Tasks")).toBeVisible();
+    expect(screen.queryByText("Connected Apps")).toBeNull();
+  } finally {
+    cleanup();
+  }
+});
+
+it("finds a plugin entry by name or search term and adds tasks from its tab", async () => {
+  registerTab([
+    { name: "Cloud Storage", term: "object-store" },
+    { name: "Cloud Catalog" },
+  ]);
   const workerName = "S3.Sync-Worker";
-  const operations = [
-    ["List Functions", "list_functions", "list_functions_ref"],
-    ["S3.Get/Object-v2", "s3_get_object_v2", "s3_get_object_v2_ref_1"],
-    ["s3Upload", "s3_upload", "s3_upload_ref"],
-    ["http_v2", "http_v2", "http_v2_ref"],
-    ["!!!", "integration", "integration_ref"],
-  ];
-  const menu = richAddTaskMenuMachine.withConfig(
-    {
-      services: {
-        fetchForMCPIntegrations: async () => ({
-          supportedIntegrations: [provider],
-          availableIntegrations: [connection],
-        }),
-        fetchForIntegrationTools: async () =>
-          operations.map(([api]) => ({ api })),
-      },
+  const menu = richAddTaskMenuMachine.withContext({
+    ...richAddTaskMenuMachine.context,
+    workerMenuItems: [
+      workerName,
+      "Search Catalog",
+      "Catalog",
+      "Archive Catalog",
+      "List Catalog",
+    ].map((name) => ({
+      name,
+      description: "",
+      type: TaskType.SIMPLE,
+      category: RichAddMenuTabs.WORKERS_TAB,
+    })),
+    operationContext: {
+      id: "end",
+      node: { id: "end", data: { task: { type: TaskType.TERMINAL } } },
+      port: { id: "end-port", side: "NORTH", width: 1, height: 1 },
     },
-    {
-      ...richAddTaskMenuMachine.context,
-      workerMenuItems: [
-        workerName,
-        "Search Catalog",
-        "Catalog",
-        "Archive Catalog",
-        "List Catalog",
-      ].map((name) => ({
-        name,
-        description: "",
-        type: TaskType.SIMPLE,
-        category: RichAddMenuTabs.WORKERS_TAB,
-      })),
-      operationContext: {
-        id: "end",
-        node: { id: "end", data: { task: { type: TaskType.TERMINAL } } },
-        port: { id: "end-port", side: "NORTH", width: 1, height: 1 },
+    nodes: [
+      {
+        id: "existing",
+        data: { task: { taskReferenceName: "s3_get_object_v2_ref" } },
       },
-      nodes: [
-        {
-          id: "existing",
-          data: { task: { taskReferenceName: "s3_get_object_v2_ref" } },
-        },
-      ],
-    },
-  );
+    ],
+  });
   const { actor, send, rerender, cleanup } = renderMenu(menu);
   try {
-    expect(screen.getByText("Connected Apps")).toBeInTheDocument();
-    expect(screen.getAllByText(provider.name)).toHaveLength(1);
-    expect(screen.queryByText("Inactive provider")).toBeNull();
-    expect(screen.queryByText("Broker")).toBeNull();
+    expect(screen.getByText("Plugin apps")).toBeInTheDocument();
+    expect(screen.getAllByText("Cloud Storage")).toHaveLength(1);
     const search = screen.getByPlaceholderText("Search tasks...");
     fireEvent.change(search, { target: { value: "CATALOG" } });
     expect(
@@ -146,63 +168,53 @@ it("finds a provider by name or type and adds operations from its connection", a
       }),
     );
     fireEvent.change(search, { target: { value: "List Objects" } });
-    expect(screen.queryByText(provider.name)).toBeNull();
+    expect(screen.queryByText("Cloud Storage")).toBeNull();
     for (const value of ["cloud storage", "object-store"]) {
       fireEvent.change(search, { target: { value } });
-      expect(screen.getAllByText(provider.name)).toHaveLength(1);
+      expect(screen.getAllByText("Cloud Storage")).toHaveLength(1);
     }
-    fireEvent.click(screen.getByText(provider.name));
+    fireEvent.click(screen.getByText("Cloud Storage"));
     expect(actor.getSnapshot().context).toMatchObject({
       menuType: "advanced",
-      integrationDrillDownMenu: {
-        isOpen: true,
-        level: "integrations",
-        selectedRootIntegration: {
-          name: provider.name,
-          integrationType: provider.type,
-        },
-      },
+      selectedTab: "Apps",
+      searchQuery: "",
+      tabSelection: { entry: "Cloud Storage" },
     });
     rerender(<AddTaskSidebar open richAddTaskMenuActor={actor} />);
-    fireEvent.click(await screen.findByText(connection.name));
-    for (const [method, name, taskReferenceName] of operations) {
-      fireEvent.click(await screen.findByText(method));
-      expect(send).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          operation: {
-            payload: {
-              name,
-              taskReferenceName,
-              type: TaskType.INTEGRATION,
-              description: undefined,
-              inputParameters: {
-                method,
-                integrationName: connection.name,
-                integrationType: provider.type,
-              },
-            },
+    expect(screen.getByText('Showing {"entry":"Cloud Storage"}')).toBeVisible();
+    fireEvent.change(screen.getByPlaceholderText("Search tasks..."), {
+      target: { value: "get" },
+    });
+    expect(screen.getByText("Filter get")).toBeVisible();
+    fireEvent.click(screen.getByText("Pick"));
+    expect(screen.getByText('Showing {"entry":"picked"}')).toBeVisible();
+    fireEvent.click(screen.getByText("Add plugin task"));
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        operation: {
+          payload: {
+            name: "s3_get_object_v2",
+            taskReferenceName: "s3_get_object_v2_ref_1",
+            type: TaskType.SIMPLE,
           },
-        }),
-      );
-    }
+        },
+      }),
+    );
+    fireEvent.click(screen.getByText("All"));
+    expect(actor.getSnapshot().context.tabSelection).toBeUndefined();
+    fireEvent.click(screen.getByText("Apps"));
+    expect(screen.getByText("Showing null")).toBeVisible();
   } finally {
     cleanup();
   }
 });
 
-it("shows every provider and previews the first eight search matches in list order", async () => {
-  vi.spyOn(pluginRegistry, "getNewIntegrationModal").mockReturnValue(
-    () => null,
-  );
-  const providers = Array.from({ length: 14 }, (_, i) => ({
+it("shows every plugin entry and previews the first eight search matches in list order", async () => {
+  const entries = Array.from({ length: 14 }, (_, i) => ({
     name: `App ${String(i + 1).padStart(2, "0")}`,
-    type: `integration-${i}`,
-    category: "MCP",
-    enabled: true,
+    term: `integration-${i}`,
   }));
-  vi.mocked(useFetch).mockReturnValue({ data: providers } as ReturnType<
-    typeof useFetch
-  >);
+  registerTab(entries);
   const workers = [
     "App",
     "App 00",
@@ -214,10 +226,6 @@ it("shows every provider and previews the first eight search matches in list ord
     {
       services: {
         fetchForTaskDefinitions: async () => workers.map((name) => ({ name })),
-        fetchForMCPIntegrations: async () => ({
-          supportedIntegrations: providers,
-          availableIntegrations: [],
-        }),
       },
     },
     {
@@ -232,12 +240,9 @@ it("shows every provider and previews the first eight search matches in list ord
   );
   const { actor, rerender, cleanup } = renderMenu(menu);
   try {
-    for (const provider of providers) {
-      expect(screen.getByText(provider.name)).toBeVisible();
+    for (const entry of entries) {
+      expect(screen.getByText(entry.name)).toBeVisible();
     }
-    expect(
-      screen.queryByRole("button", { name: /show all connected apps/i }),
-    ).not.toBeInTheDocument();
     const search = screen.getByPlaceholderText("Search tasks...");
     fireEvent.change(search, { target: { value: "simple" } });
     expect(screen.getByText("Worker Task (Simple)")).toBeVisible();
@@ -269,9 +274,9 @@ it("shows every provider and previews the first eight search matches in list ord
     rerender(<AddTaskSidebar open richAddTaskMenuActor={actor} />);
     expect(screen.getByPlaceholderText("Search tasks...")).toHaveValue("App");
     expect(
-      await screen.findByText("App 14", {}, { timeout: 2500 }),
+      await screen.findByText("Aardvark App", {}, { timeout: 2500 }),
     ).toBeVisible();
-    expect(screen.getByText("Aardvark App")).toBeVisible();
+    expect(screen.getByText("App 14")).toBeVisible();
     const advancedSearch = screen.getByPlaceholderText("Search tasks...");
     fireEvent.change(advancedSearch, { target: { value: "integration-13" } });
     expect(screen.getByText("App 14")).toBeVisible();

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { mockCommonApis, mockSwitchWorkflowDef } from "./helpers/mockApi";
 
-test("keeps the original three-task preview and opens the remaining results when Connected Apps is absent", async ({
+test("keeps the three-task preview and opens the remaining results", async ({
   page,
 }) => {
   await mockCommonApis(page);
