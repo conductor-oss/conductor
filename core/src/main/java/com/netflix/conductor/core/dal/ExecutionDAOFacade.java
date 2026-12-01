@@ -23,6 +23,7 @@ import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.common.metadata.events.EventExecution;
@@ -75,6 +76,7 @@ public class ExecutionDAOFacade {
     private final ObjectMapper objectMapper;
     private final ConductorProperties properties;
     private final ExternalPayloadStorageUtils externalPayloadStorageUtils;
+    private WorkflowMessageQueueDAO workflowMessageQueueDAO;
 
     private final ScheduledThreadPoolExecutor scheduledThreadPoolExecutor;
 
@@ -347,6 +349,12 @@ public class ExecutionDAOFacade {
         executionDAO.removeFromPendingWorkflow(workflowType, workflowId);
     }
 
+    /** Set when the workflow message queue is enabled. */
+    @Autowired(required = false)
+    public void setWorkflowMessageQueueDAO(WorkflowMessageQueueDAO workflowMessageQueueDAO) {
+        this.workflowMessageQueueDAO = workflowMessageQueueDAO;
+    }
+
     /**
      * Removes the workflow from the data store.
      *
@@ -395,6 +403,11 @@ public class ExecutionDAOFacade {
                                         e);
                             }
                         });
+
+        // A removed workflow never ends, so its message queue is deleted here.
+        if (workflowMessageQueueDAO != null) {
+            workflowMessageQueueDAO.delete(workflowId);
+        }
 
         // Only remove from the source of truth after index operations succeed.
         executionDAO.removeWorkflow(workflowId);
@@ -549,16 +562,28 @@ public class ExecutionDAOFacade {
      *     payload fails.
      */
     public void updateTask(TaskModel taskModel) {
-        updateTaskIfStatus(taskModel, null);
+        prepareTaskForWrite(taskModel);
+        executionDAO.updateTask(taskModel);
+        indexTask(taskModel);
     }
 
     /**
-     * Updates the task only if its stored status is still {@code expected}; {@code null} updates it
-     * whatever it is.
+     * Updates the task unless the stored task has already finished, as one atomic write in the
+     * store: two updates of the same task need no lock, and the one that reads a task before
+     * another finished it cannot put it back. For updates from workers and clients.
      *
-     * @return whether the task was updated
+     * @return false, having written nothing, when the stored task had already finished
      */
-    public boolean updateTaskIfStatus(TaskModel taskModel, TaskModel.Status expected) {
+    public boolean updateTaskIfNotTerminal(TaskModel taskModel) {
+        prepareTaskForWrite(taskModel);
+        if (!executionDAO.updateTaskIfNotTerminal(taskModel)) {
+            return false;
+        }
+        indexTask(taskModel);
+        return true;
+    }
+
+    private void prepareTaskForWrite(TaskModel taskModel) {
         if (taskModel.getStatus() != null) {
             if (!taskModel.getStatus().isTerminal()
                     || (taskModel.getStatus().isTerminal() && taskModel.getUpdateTime() == 0)) {
@@ -569,11 +594,9 @@ public class ExecutionDAOFacade {
             }
         }
         externalizeTaskData(taskModel);
-        if (expected == null) {
-            executionDAO.updateTask(taskModel);
-        } else if (!executionDAO.updateTaskIfStatus(taskModel, expected)) {
-            return false;
-        }
+    }
+
+    private void indexTask(TaskModel taskModel) {
         try {
             /*
              * Indexing a task for every update adds a lot of volume. That is ok but if async indexing
@@ -595,7 +618,6 @@ public class ExecutionDAOFacade {
             LOGGER.error(errorMsg, e);
             throw new TransientException(errorMsg, e);
         }
-        return true;
     }
 
     public void updateTasks(List<TaskModel> tasks) {
@@ -643,9 +665,14 @@ public class ExecutionDAOFacade {
         }
     }
 
+    /**
+     * Extends a running task's lease: its update time is now. The task is written back only if it
+     * has not finished meanwhile, so a lease extension racing the task's completion cannot put the
+     * task back.
+     */
     public void extendLease(TaskModel taskModel) {
         taskModel.setUpdateTime(System.currentTimeMillis());
-        executionDAO.updateTask(taskModel);
+        executionDAO.updateTaskIfNotTerminal(taskModel);
     }
 
     public List<PollData> getTaskPollData(String taskName) {

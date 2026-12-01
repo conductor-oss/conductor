@@ -435,7 +435,7 @@ public class RedisExecutionDAOTest extends ExecutionDAOTest {
     // the shared test is in the common-persistence ExecutionDAOTest; this module loads the core
     // copy of that class first
     @Test
-    public void testUpdateTaskIfStatusNeverOverwritesAChangedStatus() {
+    public void testAPollNeverOverwritesACancellation() {
         TaskModel task = new TaskModel();
         task.setScheduledTime(1L);
         task.setSeq(1);
@@ -453,14 +453,8 @@ public class RedisExecutionDAOTest extends ExecutionDAOTest {
 
         TaskModel polled = getExecutionDAO().getTask(task.getTaskId());
         polled.setStatus(TaskModel.Status.IN_PROGRESS);
-        assertFalse(getExecutionDAO().updateTaskIfStatus(polled, TaskModel.Status.SCHEDULED));
+        assertFalse(getExecutionDAO().updateTaskIfNotTerminal(polled));
         assertEquals(
                 TaskModel.Status.CANCELED, getExecutionDAO().getTask(task.getTaskId()).getStatus());
-
-        // a task still as it was read is updated
-        assertTrue(getExecutionDAO().updateTaskIfStatus(polled, TaskModel.Status.CANCELED));
-        assertEquals(
-                TaskModel.Status.IN_PROGRESS,
-                getExecutionDAO().getTask(task.getTaskId()).getStatus());
     }
 }
