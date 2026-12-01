@@ -13,9 +13,6 @@ import {
 } from "@mui/material";
 import { DotsThree, MagnifyingGlass, X } from "@phosphor-icons/react";
 import { useSelector } from "@xstate/react";
-import { IntegrationIcon } from "components/IntegrationIcon";
-import { FEATURES } from "utils/flags";
-import { useFetch } from "utils/query";
 import { WorkflowEditContext } from "pages/definition/state";
 import { buildDataForOperation } from "pages/definition/state/taskModifier/taskModifier";
 import { usePerformOperationOnDefinition } from "pages/definition/state/usePerformOperationOnDefintion";
@@ -31,7 +28,7 @@ import {
 import { NodeData } from "reaflow";
 import {
   CommonTaskDef,
-  IntegrationDef,
+  FormTaskType,
   SubWorkflowTaskDef,
   TaskType,
 } from "types";
@@ -41,6 +38,7 @@ import { getInitials } from "utils/utils";
 import { ActorRef } from "xstate";
 import { itemFilterMatcher } from "./helpers";
 import { iconForTaskTypeMap } from "./iconsForTaskTypes";
+import { usePluginTabSections } from "./pluginTabs";
 import { useRichAddTaskMenu } from "./state/hook";
 import {
   BaseTaskMenuItem,
@@ -102,21 +100,20 @@ interface QuickAddMenuProps {
   richAddTaskMenuActor: ActorRef<any>;
 }
 
-type TaskMenuItem = BaseTaskMenuItem & {
+type TaskMenuItem = Omit<BaseTaskMenuItem, "type"> & {
+  /** Unset for plugin tab entries, which open their tab instead of adding a task. */
+  type?: FormTaskType;
   onClick?: () => void;
   icon?: ReactElement<any>;
-  integrationType?: string;
+  pluginKey?: string;
+  searchTerms?: string[];
 };
 
 const optionKey = (item: TaskMenuItem) =>
-  encodeURIComponent(
-    item.integrationType
-      ? `provider-${item.integrationType}`
-      : uniqueTaskIdGenerator(item),
-  );
+  encodeURIComponent(item.pluginKey ?? uniqueTaskIdGenerator(item));
 
 const TASK_PREVIEW_LIMIT = 3;
-const CONNECTED_APPS_PREVIEW_LIMIT = 8;
+const PLUGIN_TAB_PREVIEW_LIMIT = 8;
 
 function QuickAddGridItem({ item }: { item: TaskMenuItem }) {
   return (
@@ -404,48 +401,16 @@ const QuickAddMenu = ({
     [subWorkflowMenuItems, handleAddTaskBelow, getSequentialTask],
   );
 
-  const hasConnectedApps = pluginRegistry.getNewIntegrationModal() != null;
-  const { data: definitions } = useFetch<IntegrationDef[]>(
-    "/integrations/def",
-    {
-      enterpriseApiFeature: FEATURES.INTEGRATIONS,
-      when: hasConnectedApps,
-      keepPreviousData: false,
-    },
-  );
-  const providerOptions: TaskMenuItem[] = useMemo(
-    () =>
-      (hasConnectedApps ? (definitions ?? []) : [])
-        .filter((provider) => provider.category === "MCP" && provider.enabled)
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map((provider) => ({
-          name: provider.name,
-          description: provider.description,
-          type: TaskType.INTEGRATION,
-          category: RichAddMenuTabs.INTEGRATIONS_TAB,
-          integrationType: provider.type,
-          icon: (
-            <IntegrationIcon
-              integrationName={provider.iconName || provider.type}
-            />
-          ),
-          onClick: () =>
-            richAddTaskMenuActor.send({
-              type: RichAddTaskMenuEventTypes.SWITCH_TO_INTEGRATIONS,
-              provider: { name: provider.name, integrationType: provider.type },
-            }),
-        })),
-    [definitions, hasConnectedApps, richAddTaskMenuActor],
+  const pluginSections = usePluginTabSections(richAddTaskMenuActor);
+  const pluginOptions: TaskMenuItem[] = useMemo(
+    () => pluginSections.flatMap((section) => section.items),
+    [pluginSections],
   );
 
   const { coreQuickAddTasks, agenticQuickAddTasks } = useMemo(() => {
     const pluginQuickAddTypes = pluginRegistry
       .getTaskMenuItems()
-      .filter(
-        (item) =>
-          item.quickAdd &&
-          !(hasConnectedApps && item.type === TaskType.INTEGRATION),
-      )
+      .filter((item) => item.quickAdd)
       .map((item) => item.type as TaskType);
     const coreTasks = [...OSS_QUICK_ADD_TYPES, ...pluginQuickAddTypes]
       .filter((type) => !AI_QUICK_ADD_TYPES.includes(type))
@@ -460,7 +425,7 @@ const QuickAddMenu = ({
       coreQuickAddTasks: coreTasks.slice(0, 18),
       agenticQuickAddTasks: aiTasks,
     };
-  }, [taskOptions, hasConnectedApps]);
+  }, [taskOptions]);
 
   const { searchResults, remainingResults } = useMemo(() => {
     const matchesQuery = itemFilterMatcher(
@@ -468,45 +433,40 @@ const QuickAddMenu = ({
       RichAddMenuTabs.ALL_TAB,
     );
     const taskMatches = [
-      ...taskOptions.filter(
-        (item) => !(hasConnectedApps && item.type === TaskType.INTEGRATION),
-      ),
+      ...taskOptions,
       ...workerOptions,
       ...workflowDefinitionsOptions,
     ].filter(matchesQuery);
-    const providerMatches = searchQuery
-      ? providerOptions.filter(matchesQuery)
-      : [];
+    const pluginMatches = searchQuery ? pluginOptions.filter(matchesQuery) : [];
     const searchResults = [
       ...taskMatches.slice(0, TASK_PREVIEW_LIMIT),
-      ...providerMatches,
-    ].slice(0, CONNECTED_APPS_PREVIEW_LIMIT);
+      ...pluginMatches,
+    ].slice(0, PLUGIN_TAB_PREVIEW_LIMIT);
     return {
       searchResults,
       remainingResults:
-        taskMatches.length + providerMatches.length - searchResults.length,
+        taskMatches.length + pluginMatches.length - searchResults.length,
     };
   }, [
     searchQuery,
     taskOptions,
     workerOptions,
     workflowDefinitionsOptions,
-    hasConnectedApps,
-    providerOptions,
+    pluginOptions,
   ]);
-  const hasProviderMatch = searchResults.some((item) => item.integrationType);
+  const hasPluginMatch = searchResults.some((item) => item.pluginKey);
   const highlightedKey =
-    hasProviderMatch && navigationKey
+    hasPluginMatch && navigationKey
       ? encodeURIComponent(navigationKey)
       : navigationKey;
-  const resultId = hasProviderMatch ? optionKey : uniqueTaskIdGenerator;
+  const resultId = hasPluginMatch ? optionKey : uniqueTaskIdGenerator;
   const hoveredItem =
-    hasProviderMatch &&
+    hasPluginMatch &&
     !searchResults.some((item) => resultId(item) === highlightedKey)
       ? resultId(searchResults[0])
       : highlightedKey;
-  const providerSearch =
-    hasProviderMatch || (!searchQuery && providerOptions.length > 0);
+  const pluginSearch =
+    hasPluginMatch || (!searchQuery && pluginOptions.length > 0);
 
   const isFetching = useSelector(
     richAddTaskMenuActor,
@@ -531,7 +491,7 @@ const QuickAddMenu = ({
     setHoveredItem: (data) =>
       richAddTaskMenuActor.send({
         type: RichAddTaskMenuEventTypes.SET_HOVERED_ITEM,
-        data: hasProviderMatch ? decodeURIComponent(data) : data,
+        data: hasPluginMatch ? decodeURIComponent(data) : data,
       }),
   });
 
@@ -600,7 +560,7 @@ const QuickAddMenu = ({
               <InputBase
                 placeholder="Search tasks..."
                 inputProps={
-                  providerSearch
+                  pluginSearch
                     ? {
                         ...inputProps,
                         role: "combobox",
@@ -631,7 +591,7 @@ const QuickAddMenu = ({
                   searchQuery ? (
                     <IconButton
                       size="small"
-                      aria-label={providerSearch ? "Clear search" : undefined}
+                      aria-label={pluginSearch ? "Clear search" : undefined}
                       onClick={() => handleSearchChange("")}
                       sx={{
                         color: "#94A3B8",
@@ -656,7 +616,7 @@ const QuickAddMenu = ({
               sx={{
                 p: 2.5,
                 background: "#FFFFFF",
-                ...(providerOptions.length > 0 && {
+                ...(pluginOptions.length > 0 && {
                   maxHeight: "65vh",
                   overflowY: "auto",
                 }),
@@ -703,7 +663,7 @@ const QuickAddMenu = ({
               <Grid container spacing={1.5} sx={{ width: "100%" }}>
                 {coreQuickAddTasks.map((item) => (
                   <QuickAddGridItem
-                    key={item.integrationType ?? String(item.type)}
+                    key={item.pluginKey ?? String(item.type)}
                     item={item}
                   />
                 ))}
@@ -711,7 +671,10 @@ const QuickAddMenu = ({
 
               {[
                 { title: "Agentic Orchestration", items: agenticQuickAddTasks },
-                { title: "Connected Apps", items: providerOptions },
+                ...pluginSections.map(({ tab, items }) => ({
+                  title: tab.quickAddTitle,
+                  items: items as TaskMenuItem[],
+                })),
               ].map(
                 ({ title, items }) =>
                   items.length > 0 && (
@@ -749,7 +712,7 @@ const QuickAddMenu = ({
                       <Grid container spacing={1.5} sx={{ width: "100%" }}>
                         {items.map((item) => (
                           <QuickAddGridItem
-                            key={item.integrationType ?? item.type}
+                            key={item.pluginKey ?? item.type}
                             item={item}
                           />
                         ))}
@@ -763,7 +726,7 @@ const QuickAddMenu = ({
             <Box
               sx={{
                 p: 2.5,
-                ...(hasProviderMatch && {
+                ...(hasPluginMatch && {
                   maxHeight: "65vh",
                   overflowY: "auto",
                 }),
@@ -790,7 +753,7 @@ const QuickAddMenu = ({
                 >
                   SEARCH RESULTS
                 </Typography>
-                {!hasProviderMatch && remainingResults > 0 && (
+                {!hasPluginMatch && remainingResults > 0 && (
                   <Box
                     onClick={() => handleChangeMenuType("advanced")}
                     sx={{
@@ -826,8 +789,8 @@ const QuickAddMenu = ({
               </Box>
               <Box
                 id={resultsId}
-                role={hasProviderMatch ? "listbox" : undefined}
-                aria-label={hasProviderMatch ? "Search results" : undefined}
+                role={hasPluginMatch ? "listbox" : undefined}
+                aria-label={hasPluginMatch ? "Search results" : undefined}
                 sx={{ display: "flex", flexDirection: "column", gap: 1 }}
               >
                 {isFetching && searchResults.length === 0 ? (
@@ -865,10 +828,10 @@ const QuickAddMenu = ({
                       return (
                         <Box
                           key={key}
-                          role={hasProviderMatch ? "option" : undefined}
-                          aria-label={hasProviderMatch ? item.name : undefined}
+                          role={hasPluginMatch ? "option" : undefined}
+                          aria-label={hasPluginMatch ? item.name : undefined}
                           aria-selected={
-                            hasProviderMatch ? isHighlighted : undefined
+                            hasPluginMatch ? isHighlighted : undefined
                           }
                           {...optionPropsForItem(item)}
                           onClick={item.onClick}
@@ -977,7 +940,7 @@ const QuickAddMenu = ({
                   </>
                 )}
               </Box>
-              {hasProviderMatch && remainingResults > 0 && (
+              {hasPluginMatch && remainingResults > 0 && (
                 <Button
                   size="small"
                   onClick={() => handleChangeMenuType("advanced", true)}
