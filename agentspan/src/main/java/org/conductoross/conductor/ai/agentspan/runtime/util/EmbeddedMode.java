@@ -27,7 +27,7 @@ public class EmbeddedMode {
 
     private static volatile boolean embedded = false;
 
-    @Value("${conductor.integrations.ai.enabled:false}")
+    @Value("${conductor.integrations.ai.enabled:true}")
     public void setAiIntegrationEnabled(boolean value) {
         embedded = value;
     }
