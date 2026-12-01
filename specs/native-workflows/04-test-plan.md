@@ -7,7 +7,7 @@ protocol end to end with no SDK code involved.
 
 ## Conformance suite
 
-`native-examples/src/main/java/conformance/Conformance.java` checks that code is translated and run
+`native-examples/src/test/java/conformance/Conformance.java` checks that code is translated and run
 correctly against a live server: 160 scenarios combining the SDK's constructs in nested positions
 (a switch in a fork, a fan-out in a case, a loop in a lane, failures caught at each level, value
 types, `${` in every kind of value). Each has a hand-written expected result and graph; every run
@@ -59,9 +59,9 @@ Scenario 2 is the acceptance test for the design: it is the kitchensink's `forkx
 
 Covered end to end by the SDK repository rather than by the harness: handlers (claimed messages,
 `replies`, `releases`, completion deferral), failover to another worker, `WAIT` and `HUMAN` timeouts,
-restart, rerun and retry (`native-examples`: kitchensink, `operator.OperatorChecks`, `chaos.sh`
+restart, rerun and retry (`native-examples`: kitchensink, `operator.OperatorServerTest`, `chaos.sh`
 and the durability bench, see [06-implementation.md](06-implementation.md)), every construct with
-its alternatives (`native-examples`' `primitives.Main`: one workflow per construct, each run against a
+its alternatives (`native-examples`' `primitives.PrimitivesServerTest`: one workflow per construct, each run against a
 server with its result, the execution's shape and a replay of the execution against the code
 checked), and `switchOn`
 (`conductor-client`'s `SwitchOnTest`: the first continuation emits the switch with every case and
@@ -88,7 +88,7 @@ server-only test: that `initialize` clears a discovered task list from the execu
 (verified live, see 06). Not covered by any
 server-only test: a lease expiring and the queue redelivering the same offer at the same `retryCount`; the handler lane through
 the harness; rerun from a task inside a fork branch through the harness (covered against a live
-server by `operator.OperatorChecks`).
+server by `operator.OperatorServerTest`).
 
 ## Failure injection
 
