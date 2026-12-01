@@ -48,6 +48,7 @@ import {
 } from "utils/workflow";
 import DeleteVersionedDialog from "components/ui/dialogs/DeleteVersionedDialog";
 import CloneWorkflowDialog from "./dialog/CloneWorkflowDialog";
+import { generatedFrom } from "pages/definition/generatedFrom";
 
 const INTRO_CONTENT = `A **workflow definition** is a blueprint that defines the sequence of tasks, their dependencies, and how data flows between them.
 
@@ -58,8 +59,6 @@ Read more:
 * [Core Concepts: Workflows](https://orkes.io/content/core-concepts#workflow-definition)
 * [Developer Guides: Workflows](https://orkes.io/content/developer-guides/workflows)
 * [Workflow API Reference](https://orkes.io/content/reference-docs/api/workflow)
-
-Browse our templates to get started with easy examples!
 `;
 
 export default function WorkflowDefinitions() {
@@ -312,23 +311,26 @@ export default function WorkflowDefinitions() {
                 </IconButton>
               </Tooltip>
 
-              <Tooltip title={"Clone Workflow"}>
-                <IconButton
-                  onClick={() =>
-                    setSelectedWorkflowWithAction({
-                      selectedWorkflow: workflowRowData,
-                      action: "clone",
-                    })
-                  }
-                  disabled={isTrialExpired}
-                  size="small"
-                  sx={{
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  <CopyIcon size={20} />
-                </IconButton>
-              </Tooltip>
+              {/* a native workflow's definition comes from its code: a copy would not run */}
+              {generatedFrom(workflowRowData) == null && (
+                <Tooltip title={"Clone Workflow"}>
+                  <IconButton
+                    onClick={() =>
+                      setSelectedWorkflowWithAction({
+                        selectedWorkflow: workflowRowData,
+                        action: "clone",
+                      })
+                    }
+                    disabled={isTrialExpired}
+                    size="small"
+                    sx={{
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    <CopyIcon size={20} />
+                  </IconButton>
+                </Tooltip>
+              )}
               {tagsEnabled && (
                 <Tooltip title={"Add/Edit tags"}>
                   <IconButton
