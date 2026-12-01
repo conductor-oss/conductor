@@ -90,7 +90,7 @@ public class TestAnnotatedWorkflowSystemTask {
         WorkerTask annotation = createAnnotation("test_task");
 
         AnnotatedWorkflowSystemTask systemTask =
-                new AnnotatedWorkflowSystemTask("test_task", method, bean, annotation);
+                new AnnotatedWorkflowSystemTask("test_task", method, bean, annotation, null);
 
         TaskModel task = createTask(Map.of("input", "hello"));
 
@@ -108,7 +108,7 @@ public class TestAnnotatedWorkflowSystemTask {
         WorkerTask annotation = createAnnotation("failing_task");
 
         AnnotatedWorkflowSystemTask systemTask =
-                new AnnotatedWorkflowSystemTask("failing_task", method, bean, annotation);
+                new AnnotatedWorkflowSystemTask("failing_task", method, bean, annotation, null);
 
         TaskModel task = createTask(Map.of("input", "test"));
 
@@ -126,7 +126,7 @@ public class TestAnnotatedWorkflowSystemTask {
         WorkerTask annotation = createAnnotation("terminal_task");
 
         AnnotatedWorkflowSystemTask systemTask =
-                new AnnotatedWorkflowSystemTask("terminal_task", method, bean, annotation);
+                new AnnotatedWorkflowSystemTask("terminal_task", method, bean, annotation, null);
 
         TaskModel task = createTask(Map.of("input", "test"));
 
@@ -144,7 +144,7 @@ public class TestAnnotatedWorkflowSystemTask {
         WorkerTask annotation = createAnnotation("null_task");
 
         AnnotatedWorkflowSystemTask systemTask =
-                new AnnotatedWorkflowSystemTask("null_task", method, bean, annotation);
+                new AnnotatedWorkflowSystemTask("null_task", method, bean, annotation, null);
 
         TaskModel task = createTask(Map.of("input", "test"));
 
@@ -163,7 +163,7 @@ public class TestAnnotatedWorkflowSystemTask {
         WorkerTask annotation = createAnnotation("context_task");
 
         AnnotatedWorkflowSystemTask systemTask =
-                new AnnotatedWorkflowSystemTask("context_task", method, bean, annotation);
+                new AnnotatedWorkflowSystemTask("context_task", method, bean, annotation, null);
 
         TaskModel task = createTask(Map.of("input", "context_test"));
         task.setTaskId("ctx-task-id");
@@ -183,7 +183,7 @@ public class TestAnnotatedWorkflowSystemTask {
         WorkerTask annotation = createAnnotation("async_task");
 
         AnnotatedWorkflowSystemTask systemTask =
-                new AnnotatedWorkflowSystemTask("async_task", method, bean, annotation);
+                new AnnotatedWorkflowSystemTask("async_task", method, bean, annotation, null);
 
         assertTrue(systemTask.isAsync());
     }
@@ -195,7 +195,7 @@ public class TestAnnotatedWorkflowSystemTask {
         WorkerTask annotation = createAnnotation("cancel_task");
 
         AnnotatedWorkflowSystemTask systemTask =
-                new AnnotatedWorkflowSystemTask("cancel_task", method, bean, annotation);
+                new AnnotatedWorkflowSystemTask("cancel_task", method, bean, annotation, null);
 
         TaskModel task = createTask(Map.of("input", "test"));
 
@@ -210,7 +210,7 @@ public class TestAnnotatedWorkflowSystemTask {
         Method method = TestWorkerBean.class.getMethod("successTask", String.class);
         WorkerTask annotation = createAnnotation("cancel_task");
         AnnotatedWorkflowSystemTask systemTask =
-                new AnnotatedWorkflowSystemTask("cancel_task", method, bean, annotation);
+                new AnnotatedWorkflowSystemTask("cancel_task", method, bean, annotation, null);
         TaskModel task = createTask(Map.of("input", "test"));
         task.setReasonForIncompletion("parent terminated");
         task.setTaskType("cancel_task");
@@ -229,7 +229,7 @@ public class TestAnnotatedWorkflowSystemTask {
         WorkerTask annotation = createAnnotation("my_task");
 
         AnnotatedWorkflowSystemTask systemTask =
-                new AnnotatedWorkflowSystemTask("my_task", method, bean, annotation);
+                new AnnotatedWorkflowSystemTask("my_task", method, bean, annotation, null);
 
         assertEquals("my_task", systemTask.getTaskType());
     }
@@ -241,7 +241,7 @@ public class TestAnnotatedWorkflowSystemTask {
         WorkerTask annotation = createAnnotation("test");
 
         AnnotatedWorkflowSystemTask systemTask =
-                new AnnotatedWorkflowSystemTask("test", method, bean, annotation);
+                new AnnotatedWorkflowSystemTask("test", method, bean, annotation, null);
 
         assertSame(annotation, systemTask.getAnnotation());
     }
@@ -253,7 +253,7 @@ public class TestAnnotatedWorkflowSystemTask {
         WorkerTask annotation = createAnnotation("test");
 
         AnnotatedWorkflowSystemTask systemTask =
-                new AnnotatedWorkflowSystemTask("test", method, bean, annotation);
+                new AnnotatedWorkflowSystemTask("test", method, bean, annotation, null);
 
         assertSame(method, systemTask.getMethod());
     }
@@ -265,7 +265,7 @@ public class TestAnnotatedWorkflowSystemTask {
         WorkerTask annotation = createAnnotation("test");
 
         AnnotatedWorkflowSystemTask systemTask =
-                new AnnotatedWorkflowSystemTask("test", method, bean, annotation);
+                new AnnotatedWorkflowSystemTask("test", method, bean, annotation, null);
 
         assertSame(bean, systemTask.getBean());
     }
