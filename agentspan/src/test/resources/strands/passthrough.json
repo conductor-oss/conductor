@@ -1,0 +1,11 @@
+{
+  "schema": "strands/v1",
+  "mode": "passthrough",
+  "language": "python",
+  "strands_version": "1.68.0",
+  "name": "research_assistant",
+  "credentials": ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
+  "agent": null,
+  "worker": "research_assistant",
+  "fallback_reasons": ["hooks: 1 hook provider"]
+}
