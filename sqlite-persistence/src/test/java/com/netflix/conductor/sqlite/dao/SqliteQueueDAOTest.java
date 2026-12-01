@@ -169,6 +169,50 @@ public class SqliteQueueDAOTest {
      * offered on the queue of the worker that holds the execution and, as a fallback, on the shared
      * queue, under the same id. A pop takes it from the queue polled and from no other.
      */
+    /**
+     * A poll waiting on an empty queue returns as soon as a message is pushed in this process, not
+     * at its next recheck: the push rings the queue's doorbell. A push that is not due yet does not
+     * wake it early.
+     */
+    @Test
+    public void aWaitingPollReturnsAsSoonAsAMessageIsPushed() throws Exception {
+        String queueName = "pushWakesPoll";
+        queueDAO.flush(queueName);
+        for (int i = 0; i < 5; i++) {
+            String id = "m" + i;
+            Thread pusher =
+                    new Thread(
+                            () -> {
+                                sleepMillis(30);
+                                queueDAO.push(queueName, id, 0);
+                            });
+            long start = System.nanoTime();
+            pusher.start();
+            List<String> popped = queueDAO.pop(queueName, 1, 2000);
+            long tookMillis = (System.nanoTime() - start) / 1_000_000;
+            pusher.join();
+            assertEquals(List.of(id), popped);
+            // pushed at about 30 ms; a recheck every 100 ms would find it at about 100 ms
+            assertTrue("popped after " + tookMillis + " ms", tookMillis < 80);
+        }
+
+        // a delayed message is found when it is due, by the recheck
+        queueDAO.push(queueName, "later", 1);
+        long start = System.nanoTime();
+        List<String> popped = queueDAO.pop(queueName, 1, 3000);
+        long tookMillis = (System.nanoTime() - start) / 1_000_000;
+        assertEquals(List.of("later"), popped);
+        assertTrue("popped after " + tookMillis + " ms", tookMillis >= 500);
+    }
+
+    private static void sleepMillis(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     @Test
     public void popTakesAMessageFromTheQueuePolledOnly() {
         queueDAO.push("pin-a:code", "msg-1", 0);
@@ -416,6 +460,23 @@ public class SqliteQueueDAOTest {
         } catch (Exception ex) {
             fail(ex.getMessage());
         }
+    }
+
+    /**
+     * An unack timeout of N on a popped message makes it due again after N seconds, as on the Redis
+     * queue, not when processAllUnacks next finds it more than 60 s past due.
+     */
+    @Test
+    public void aPoppedMessageIsDueAgainWhenItsUnackTimeoutRunsOut() {
+        queueDAO.push("unack_timeout", "msg-1", 0);
+        assertEquals(List.of("msg-1"), queueDAO.pop("unack_timeout", 1, 100));
+
+        // two seconds: a deliver_on stored to the whole second (MySQL) is at least one ahead
+        assertTrue(queueDAO.setUnackTimeout("unack_timeout", "msg-1", 2_000));
+        assertEquals(List.of(), queueDAO.pop("unack_timeout", 1, 100));
+
+        await().atMost(6, TimeUnit.SECONDS)
+                .until(() -> queueDAO.pop("unack_timeout", 1, 100).equals(List.of("msg-1")));
     }
 
     @Test
