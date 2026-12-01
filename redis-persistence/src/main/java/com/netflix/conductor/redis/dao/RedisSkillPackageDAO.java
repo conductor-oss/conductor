@@ -32,7 +32,10 @@ import tools.jackson.databind.ObjectMapper;
  */
 @Component
 @Conditional(AnyRedisCondition.class)
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class RedisSkillPackageDAO extends BaseDynoDAO implements SkillPackageDAO {
 
     private static final String SKILL_PKG = "SKILL_PKG";
