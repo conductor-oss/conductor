@@ -41,8 +41,8 @@ import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Spring AI {@link ChatModel} implementation backed by the Anthropic Messages API via OkHttp.
@@ -54,6 +54,7 @@ import lombok.extern.slf4j.Slf4j;
 public class AnthropicChatModel implements ChatModel {
 
     private static final int DEFAULT_MAX_TOKENS = 8192;
+    private static final int MIN_ANSWER_TOKENS = 8192;
 
     private final AnthropicMessagesApi messagesApi;
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -106,8 +107,10 @@ public class AnthropicChatModel implements ChatModel {
 
         if (opts != null) {
             Integer maxTokens = opts.getMaxTokens();
+            int effectiveMaxTokens =
+                    maxTokens != null && maxTokens > 0 ? maxTokens : DEFAULT_MAX_TOKENS;
             builder.model(opts.getModel())
-                    .maxTokens(maxTokens != null && maxTokens > 0 ? maxTokens : DEFAULT_MAX_TOKENS)
+                    .maxTokens(effectiveMaxTokens)
                     .temperature(opts.getTemperature())
                     .topP(opts.getTopP())
                     .topK(opts.getTopK())
@@ -133,6 +136,17 @@ public class AnthropicChatModel implements ChatModel {
                 }
             } else if (wantsThinking) {
                 builder.thinking(Thinking.enabled(budget));
+                // Legacy thinking and the visible answer share max_tokens. Reserve answer room
+                // even when the request already satisfies budget_tokens < max_tokens.
+                if (effectiveMaxTokens - budget < MIN_ANSWER_TOKENS) {
+                    int adjustedMaxTokens = Math.addExact(budget, MIN_ANSWER_TOKENS);
+                    log.warn(
+                            "Raising Anthropic max_tokens from {} to {} for thinking budget {}",
+                            effectiveMaxTokens,
+                            adjustedMaxTokens,
+                            budget);
+                    builder.maxTokens(adjustedMaxTokens);
+                }
             }
 
             if (effort != null && !effort.isBlank()) {
