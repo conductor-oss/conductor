@@ -173,7 +173,8 @@ public final class NativeWorkflows {
      * task is terminal and, if the code paused on it, that continuation was applied and ended the
      * lane. A marker still waiting, runnable or leased means the lane has more to append; an
      * applied marker that did not end the lane means the branch's real last entry is not this one
-     * yet in the copy of the definition being read.
+     * yet in the copy of the definition being read. A task the code paused on with no marker in
+     * this copy has not settled either: see {@link #continuationPending}.
      */
     public static boolean lanesSettled(WorkflowModel workflow, List<String> tails) {
         for (String ref : tails) {
@@ -182,11 +183,24 @@ public final class NativeWorkflows {
                 return false;
             }
             TaskContinuation marker = markerOf(workflow, task);
-            if (marker != null && !(marker.isApplied() && marker.isDone())) {
+            if (marker == null
+                    ? continuationPending(task)
+                    : !(marker.isApplied() && marker.isDone())) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * Whether a task with no marker in this copy of the workflow still has its continuation to run:
+     * the code paused on it. Its marker is added by the decide that scheduled it and saved with the
+     * workflow row after the task is queued, so a worker can end the task first, and a reader
+     * without the workflow lock (a JOIN's own evaluation) can see it ended with no marker. Its
+     * continuation has not run: it ran only once its marker is applied.
+     */
+    private static boolean continuationPending(TaskModel task) {
+        return isAwaited(task);
     }
 
     /** The main lane's last continuation, and the task it is on (null for the bootstrap). */
@@ -211,11 +225,14 @@ public final class NativeWorkflows {
                 : new LastMain(state.getBootstrap(), null);
     }
 
-    /** Whether any task's lane has code still to run: a continuation not yet applied. */
+    /**
+     * Whether any task's lane has code still to run: a continuation not yet applied, or a task the
+     * code paused on whose marker is not in this copy yet (see {@link #continuationPending}).
+     */
     public static boolean hasUnappliedLane(WorkflowModel workflow) {
         for (TaskModel task : latestAttempts(workflow)) {
             TaskContinuation marker = markerOf(workflow, task);
-            if (marker != null && !marker.isApplied()) {
+            if (marker == null ? continuationPending(task) : !marker.isApplied()) {
                 return true;
             }
         }
