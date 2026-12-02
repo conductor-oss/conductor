@@ -79,7 +79,15 @@ public class ChatCompletion extends LLMWorkerInput {
 
     @Documented(
             usage =
-                    "Reasoning effort level: low, medium, or high (OpenAI); low, medium, high, xhigh or max (Anthropic output_config.effort). 'none' turns thinking off on Anthropic models that allow it.")
+                    "Reasoning effort level. Anthropic: low, medium, high, xhigh or max (output_config.effort). "
+                            + "OpenAI / Azure OpenAI: low, medium or high. Gemini: low, medium or high (thinkingLevel on Gemini 3). "
+                            + "Ollama and Bedrock (Claude): only 'none' is applied. "
+                            + "'none' (case-insensitive) answers without thinking, or with as little as the model allows: "
+                            + "Anthropic turns thinking off where the model allows it (else lowest effort); "
+                            + "Gemini 2.5 Flash sets thinkingBudget 0, 2.5 Pro the minimum budget, Gemini 3 the lowest thinkingLevel; "
+                            + "OpenAI / Azure OpenAI send 'none' for gpt-5.1+, 'minimal' for gpt-5, 'low' for o-series, nothing for other models; "
+                            + "Bedrock Claude models behave like Anthropic; Ollama sets think to false. "
+                            + "'none' overrides thinkingTokenLimit. Other providers ignore this field.")
     private String reasoningEffort;
 
     @Documented(

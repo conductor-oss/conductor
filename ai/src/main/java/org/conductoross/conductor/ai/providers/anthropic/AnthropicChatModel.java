@@ -379,10 +379,10 @@ public class AnthropicChatModel implements ChatModel {
     }
 
     /** The reasoningEffort value that asks for no thinking. */
-    static final String EFFORT_NONE = "none";
+    public static final String EFFORT_NONE = "none";
 
     /** What a request without thinking sends: the thinking field (null: none) and the effort. */
-    record ThinkingOff(Thinking thinking, String effort) {}
+    public record ThinkingOff(Thinking thinking, String effort) {}
 
     private static final Pattern SONNET_5_5 = Pattern.compile("sonnet-5-5");
     private static final Pattern DISABLE_LINES =
@@ -401,7 +401,7 @@ public class AnthropicChatModel implements ChatModel {
      *   <li>Earlier models (the 4.x and 3.x lines) do not think unless asked: nothing is sent.
      * </ul>
      */
-    static ThinkingOff thinkingOff(String model) {
+    public static ThinkingOff thinkingOff(String model) {
         String m = model == null ? "" : model.toLowerCase();
         if (SONNET_5_5.matcher(m).find()) {
             return new ThinkingOff(Thinking.betweenTools(), null);
