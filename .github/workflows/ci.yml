@@ -195,6 +195,7 @@ jobs:
           fi
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
+        id: junit
         if: always()
         with:
           annotate_only: true
@@ -207,6 +208,9 @@ jobs:
           detailed_summary: true
           include_passed: false
           flaky_summary: true
+      - name: Show test counts on the job page
+        if: always()
+        run: echo "::notice title=Test results::${{ steps.junit.outputs.total }} tests run, ${{ steps.junit.outputs.passed }} passed, ${{ steps.junit.outputs.skipped }} skipped, ${{ steps.junit.outputs.failed }} failed"
       - name: Upload unit-test reports
         uses: actions/upload-artifact@v7
         if: always()
@@ -269,6 +273,7 @@ jobs:
           docker save -o /tmp/docker-images-test-harness.tar "${images[@]}"
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
+        id: junit
         if: always()
         with:
           annotate_only: true
@@ -281,6 +286,9 @@ jobs:
           detailed_summary: true
           include_passed: false
           flaky_summary: true
+      - name: Show test counts on the job page
+        if: always()
+        run: echo "::notice title=Test results::${{ steps.junit.outputs.total }} tests run, ${{ steps.junit.outputs.passed }} passed, ${{ steps.junit.outputs.skipped }} skipped, ${{ steps.junit.outputs.failed }} failed"
       - name: Upload test-harness reports
         uses: actions/upload-artifact@v7
         if: always()
@@ -333,6 +341,7 @@ jobs:
         run: ./gradlew :conductor-agentspan:agentspanEndToEndCoverage
       - name: Publish AgentSpan E2E test report
         uses: mikepenz/action-junit-report@v6
+        id: junit
         if: always()
         with:
           annotate_only: true
@@ -342,6 +351,9 @@ jobs:
             test-harness/build/test-results/agentspanDeterministicE2E/TEST-*.xml
             test-harness/build/test-results/agentspanRealE2E/TEST-*.xml
           check_name: AgentSpan E2E Test Report
+      - name: Show test counts on the job page
+        if: always()
+        run: echo "::notice title=Test results::${{ steps.junit.outputs.total }} tests run, ${{ steps.junit.outputs.passed }} passed, ${{ steps.junit.outputs.skipped }} skipped, ${{ steps.junit.outputs.failed }} failed"
       - name: Upload AgentSpan E2E reports
         uses: actions/upload-artifact@v7
         if: always()
@@ -455,6 +467,7 @@ jobs:
           RUN_MCP_CONFORMANCE: ${{ matrix.name == 'redis-es8' && '1' || '0' }}
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
+        id: junit
         if: always()
         with:
           annotate_only: true
@@ -467,6 +480,9 @@ jobs:
           detailed_summary: true
           include_passed: false
           flaky_summary: true
+      - name: Show test counts on the job page
+        if: always()
+        run: echo "::notice title=Test results::${{ steps.junit.outputs.total }} tests run, ${{ steps.junit.outputs.passed }} passed, ${{ steps.junit.outputs.skipped }} skipped, ${{ steps.junit.outputs.failed }} failed"
       - name: Generate test summary table
         if: always()
         shell: python3 {0}
