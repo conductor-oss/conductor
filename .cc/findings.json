@@ -1,0 +1,22 @@
+[
+ {
+  "key": "68d5669b06672c64",
+  "requirement": "then `PROOF: OK` when every `none_*` row is FAILED/PASSED and every `baseline_*` row is PASSED/PASSED, else `PROOF: NOT OK`, exit 0/1.",
+  "ruling": "fix",
+  "reason": "This is a weak-check finding. The seams require `PROOF: NOT OK`/exit 1 whenever a none_* row passes at base, and the current docs-thinking-off check only runs `bash -n`. The stronger verify-proof-verdict.py already passes on this tree, so it is adopted and needs no further work.",
+  "run": "04ebe970-2b54-46b5-8204-6a5a61326e95",
+  "focuses": [
+   "checks"
+  ]
+ },
+ {
+  "key": "e421a46ec04efc4a",
+  "requirement": "add examples and end to end test that proves this",
+  "ruling": "fix",
+  "reason": "Request item 3 asks for an end-to-end test that proves thinking is off. The harness showed that a model that still thinks gets past the e2e assertions, because no reasoningSummary is sent, so `reasoning` and `reasoningTokens` stay null. The Gemini and OpenAI cases only check that the task completed.",
+  "run": "04ebe970-2b54-46b5-8204-6a5a61326e95",
+  "focuses": [
+   "fidelity"
+  ]
+ }
+]
