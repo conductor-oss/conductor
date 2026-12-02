@@ -38,9 +38,9 @@ import tools.jackson.databind.ObjectMapper;
 
 public class PostgresQueueDAO extends PostgresBaseDAO implements QueueDAO {
 
-    private static final Long UNACK_SCHEDULE_MS = 60_000L;
-
     private final ScheduledExecutorService scheduledExecutorService;
+
+    private final long unackScheduleMs;
 
     private PostgresQueueListener queueListener;
 
@@ -51,13 +51,14 @@ public class PostgresQueueDAO extends PostgresBaseDAO implements QueueDAO {
             PostgresProperties properties) {
         super(retryTemplate, objectMapper, dataSource);
 
+        this.unackScheduleMs = properties.getUnackScheduleInterval().toMillis();
         this.scheduledExecutorService =
                 Executors.newSingleThreadScheduledExecutor(
                         ExecutorsUtil.newNamedThreadFactory("postgres-queue-"));
         this.scheduledExecutorService.scheduleAtFixedRate(
                 this::runScheduledProcessAllUnacks,
-                UNACK_SCHEDULE_MS,
-                UNACK_SCHEDULE_MS,
+                unackScheduleMs,
+                unackScheduleMs,
                 TimeUnit.MILLISECONDS);
         logger.debug("{} is ready to serve", PostgresQueueDAO.class.getName());
 
@@ -341,7 +342,7 @@ public class PostgresQueueDAO extends PostgresBaseDAO implements QueueDAO {
         } catch (Exception e) {
             logger.error(
                     "processAllUnacks failed; popped messages are re-checked in {} ms",
-                    UNACK_SCHEDULE_MS,
+                    unackScheduleMs,
                     e);
         }
     }
