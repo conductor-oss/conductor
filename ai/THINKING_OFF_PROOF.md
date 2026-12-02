@@ -78,5 +78,8 @@ Other base failures worth noting: with `thinkingTokenLimit` set on `claude-sonne
 ## Live end to end
 
 `e2e/src/test/java/io/conductor/e2e/task/LLMThinkingOffTests.java` runs a workflow with
-`"reasoningEffort": "none"` against real providers (gated on each provider's API key). Examples:
+`"reasoningEffort": "none"` against real providers (gated on each provider's API key). Each task also
+sends `"reasoningSummary": "auto"`, so any thinking the model did would appear in the task output's
+`reasoning` field; the tests require `reasoning` to be blank, and `reasoningTokens` to be null or 0 on
+models that can turn thinking off completely (Anthropic, `gpt-5.1` and later, `gemini-2.5-flash`). Examples:
 `ai/examples/39-thinking-off.json` and `ai/examples/40-thinking-on-vs-off.json`.
