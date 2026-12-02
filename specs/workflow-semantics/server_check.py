@@ -20,7 +20,7 @@ import enumerate as gen
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 JAVA = os.environ.get('JAVA', 'java')
-TOOLS = os.environ.get('TLA2TOOLS', 'tla2tools.jar')
+TOOLS = None   # set by main(): the absolute path of tla2tools.jar
 KINDS = ['task', 'retried', 'optional', 'sub', 'terminate', 'end']   # no timeouts: the test cannot time them
 RETRIES = {'task': 0, 'retried': 1, 'optional': 1, 'sub': 0}
 OPTIONAL = {'optional'}
@@ -490,7 +490,8 @@ def main():
     ap.add_argument('--trace-dir', default=None,
                     help="the server's conductor.trace.dir: each run is then checked step by step, not by its end alone")
     a = ap.parse_args()
-    global SETTLE, TRACE_DIR
+    global SETTLE, TRACE_DIR, TOOLS
+    TOOLS = gen.require_tools()   # before any test runs on the server
     SETTLE = a.settle
     TRACE_DIR = a.trace_dir
     rng = random.Random(a.seed)

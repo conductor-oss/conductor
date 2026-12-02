@@ -11,10 +11,12 @@ properties are not true only because nothing happens.
 import argparse, os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
+import enumerate as gen
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPEC = 'Workflow.tla'   # the module mutants change; check.py of another spec sets this
 JAVA = os.environ.get('JAVA', 'java')
-TOOLS = os.environ['TLA2TOOLS']
+TOOLS = None   # set by main(): the absolute path of tla2tools.jar
 MODELS = ['MC_Compose', 'MC_Loop', 'MC_LoopFork', 'MC_Sub', 'MC_Timeout', 'MC_Term', 'MC_ForkEnd', 'MC_Skip', 'MC_Dyn', 'MC_Budget', 'MC_Unjoined', 'MC_Ops', 'MC_LoopOps',
           'MC_TermReady', 'MC_ForkLast', 'MC_DynLast', 'MC_SkipHead']
 
@@ -384,6 +386,8 @@ def main():
     ap.add_argument('--jobs', type=int, default=os.cpu_count())
     ap.add_argument('--times', action='store_true', help='print the slowest runs')
     a = ap.parse_args()
+    global TOOLS
+    TOOLS = gen.require_tools()
     failed = 0
     with ThreadPoolExecutor(a.jobs) as pool:
         futures = [pool.submit(check_model, m) for m in MODELS] + \

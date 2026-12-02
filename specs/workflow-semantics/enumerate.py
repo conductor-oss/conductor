@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 JAVA = os.environ.get('JAVA', 'java')
-TOOLS = os.environ.get('TLA2TOOLS', 'tla2tools.jar')
+TOOLS = None   # set by main(): the absolute path of tla2tools.jar
 
 LEAVES = {  # name: TLA+ node
     'task': 'Task(0, FALSE)',
@@ -126,6 +126,18 @@ def cfg(ops):
     return re.sub(r'MaxOps = \d+', f'MaxOps = {ops}', base)
 
 
+def require_tools():
+    """The absolute path of tla2tools.jar, from TLA2TOOLS; exits with a message when it is not a file.
+
+    Absolute, because TLC runs with a temporary directory as its current directory."""
+    path = os.environ.get('TLA2TOOLS')
+    if not path:
+        sys.exit('set TLA2TOOLS to the path of tla2tools.jar')
+    if not os.path.isfile(path):
+        sys.exit(f'TLA2TOOLS={path}: no such file')
+    return os.path.abspath(path)
+
+
 def run(job):
     name, text, ops, timeout = job
     d = tempfile.mkdtemp(prefix=name + '-')
@@ -162,6 +174,8 @@ def main():
     ap.add_argument('--timeout', type=int, default=300)
     ap.add_argument('--seed', type=int, default=1)
     a = ap.parse_args()
+    global TOOLS
+    TOOLS = require_tools()
     programs = []
     for n in range(1, a.size + 1):
         for shape in shapes(n, False):
