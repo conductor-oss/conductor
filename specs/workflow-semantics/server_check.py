@@ -238,7 +238,7 @@ def drive(srv, prog, wid, epoch, deadline, child_parent):
     return None
 
 
-def run_test(srv, prog, op, deadline_s):
+def run_test(srv, prog, op, deadline_s, started):
     defs = prog.definitions()
     # retries come from each workflow task's retryCount; the definitions only allow them
     taskdefs = [{'name': d, 'retryCount': 1, 'retryLogic': 'FIXED', 'retryDelaySeconds': 0, 'timeoutSeconds': 0,
@@ -247,6 +247,7 @@ def run_test(srv, prog, op, deadline_s):
     srv.call('POST', '/metadata/taskdefs', taskdefs, text=True)
     srv.call('PUT', '/metadata/workflow', defs, text=True)
     wid = srv.call('POST', '/workflow', {'name': prog.prefix + 'main', 'version': 1, 'input': prog.input()}, text=True)
+    started['wid'] = wid   # for the caller, when a later call fails
     parents = {}
 
     def child_parent(cid):
@@ -509,16 +510,24 @@ def main():
         tests.append((f's{a.seed}x{i}', f'{run_id}x{i}', shape, kinds, rng.random() < 0.5, op))
     if a.only:
         tests = [t for t in tests if re.search(a.only, t[0])]
+    if not tests:
+        sys.exit('no test to run' + (f': --only {a.only} matches no test id' if a.only else ''))
     srv = Server(a.server)
     results, lock = [], threading.Lock()
 
     def one(t):
+        started = {}
+        try:
+            return check(t, started)
+        except Exception as e:  # noqa
+            # a failed call to the server or a failure in this script: the execution id, when
+            # the workflow was started, says where to look
+            return t[0], 'driver error', f"{started.get('wid', 'no execution started')}: {e!r}", None
+
+    def check(t, started):
         tid, name, shape, kinds, fw, op = t
         prog = Program(tid, shape, kinds, fw, random.Random(tid), name)
-        try:
-            wid, res, err = run_test(srv, prog, op, a.deadline)
-        except Exception as e:  # noqa
-            return tid, 'driver error', repr(e), None
+        wid, res, err = run_test(srv, prog, op, a.deadline, started)
         if err:
             label = 'operator call failed' if err.startswith('operator call') else 'server did not settle'
             return tid, label, f'{wid}: {err}', None
@@ -564,7 +573,8 @@ def main():
         for tid, verdict, detail, d in pool.map(one, tests):
             with lock:
                 results.append((tid, verdict, detail))
-                print(f'{tid}: {verdict}  {detail if verdict != "reached" else ""}', flush=True)
+                model = f'  model: {d}' if verdict != 'reached' and d and os.path.isdir(d) else ''
+                print(f'{tid}: {verdict}  {detail if verdict != "reached" else ""}{model}', flush=True)
     counts = {}
     for _, v, _ in results:
         counts[v] = counts.get(v, 0) + 1
