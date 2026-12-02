@@ -40,4 +40,8 @@ test {
     // local-time/UTC mismatch is invisible. TZ reaches both the forked JVM's default zone and
     // the native SQLite library's localtime, so they agree.
     environment 'TZ', 'America/Los_Angeles'
+    // a new shared test database for each run: several test classes do not clean their rows
+    doFirst {
+        delete fileTree(projectDir) { include 'conductorosstest.db*' }
+    }
 }
