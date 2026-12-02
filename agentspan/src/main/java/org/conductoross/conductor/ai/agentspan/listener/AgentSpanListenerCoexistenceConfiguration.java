@@ -51,7 +51,10 @@ import com.netflix.conductor.core.listener.WorkflowStatusListener;
  * receives every event.
  */
 @Configuration(proxyBeanMethods = false)
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class AgentSpanListenerCoexistenceConfiguration {
 
     private static final Logger LOGGER =

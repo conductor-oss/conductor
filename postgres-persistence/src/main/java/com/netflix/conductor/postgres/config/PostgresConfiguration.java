@@ -169,7 +169,10 @@ public class PostgresConfiguration {
 
     @Bean
     @DependsOn({"flywayForPrimaryDb"})
-    @ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+    @ConditionalOnProperty(
+            name = "conductor.integrations.ai.enabled",
+            havingValue = "true",
+            matchIfMissing = true)
     public PostgresSkillMetadataDAO postgresSkillMetadataDAO(
             @Qualifier("postgresRetryTemplate") RetryTemplate retryTemplate,
             ObjectMapper objectMapper) {
@@ -178,7 +181,10 @@ public class PostgresConfiguration {
 
     @Bean
     @DependsOn({"flywayForPrimaryDb"})
-    @ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+    @ConditionalOnProperty(
+            name = "conductor.integrations.ai.enabled",
+            havingValue = "true",
+            matchIfMissing = true)
     public PostgresSkillPackageDAO postgresSkillPackageDAO(
             @Qualifier("postgresRetryTemplate") RetryTemplate retryTemplate,
             ObjectMapper objectMapper) {

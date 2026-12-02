@@ -230,7 +230,10 @@ public class SqliteConfiguration {
 
     @Bean
     @DependsOn({"flywayForPrimaryDb"})
-    @ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+    @ConditionalOnProperty(
+            name = "conductor.integrations.ai.enabled",
+            havingValue = "true",
+            matchIfMissing = true)
     public SqliteSkillMetadataDAO sqliteSkillMetadataDAO(
             @Qualifier("sqliteRetryTemplate") RetryTemplate retryTemplate,
             ObjectMapper objectMapper) {
@@ -239,7 +242,10 @@ public class SqliteConfiguration {
 
     @Bean
     @DependsOn({"flywayForPrimaryDb"})
-    @ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+    @ConditionalOnProperty(
+            name = "conductor.integrations.ai.enabled",
+            havingValue = "true",
+            matchIfMissing = true)
     public SqliteSkillPackageDAO sqliteSkillPackageDAO(
             @Qualifier("sqliteRetryTemplate") RetryTemplate retryTemplate,
             ObjectMapper objectMapper) {

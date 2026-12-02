@@ -251,6 +251,66 @@ public abstract class ExecutionDAOTest {
         assertTrue(found.isEmpty());
     }
 
+    /**
+     * A conditional update writes a task until it has finished, and never after: the first terminal
+     * write wins. An unconditional update still writes, as the engine's retries do.
+     */
+    @Test
+    public void testUpdateTaskIfNotTerminal() {
+        String workflowId = UUID.randomUUID().toString();
+        TaskModel task = new TaskModel();
+        task.setScheduledTime(1L);
+        task.setSeq(1);
+        task.setTaskId(workflowId + "_t0");
+        task.setReferenceTaskName("testUpdateTaskIfNotTerminal");
+        task.setRetryCount(0);
+        task.setWorkflowInstanceId(workflowId);
+        task.setTaskDefName("testUpdateTaskIfNotTerminal");
+        task.setStatus(TaskModel.Status.IN_PROGRESS);
+        getExecutionDAO().createTasks(Collections.singletonList(task));
+
+        TaskModel scheduled = getExecutionDAO().getTask(task.getTaskId());
+        scheduled.setStatus(TaskModel.Status.SCHEDULED);
+        assertTrue(getExecutionDAO().updateTaskIfNotTerminal(scheduled));
+        assertEquals(
+                TaskModel.Status.SCHEDULED,
+                getExecutionDAO().getTask(task.getTaskId()).getStatus());
+
+        TaskModel completed = getExecutionDAO().getTask(task.getTaskId());
+        completed.setStatus(TaskModel.Status.COMPLETED);
+        completed.getOutputData().put("result", "done");
+        assertTrue(getExecutionDAO().updateTaskIfNotTerminal(completed));
+
+        // a stale update, read before the completion, must not put the task back
+        TaskModel stale = scheduled.copy();
+        stale.setStatus(TaskModel.Status.IN_PROGRESS);
+        assertFalse(getExecutionDAO().updateTaskIfNotTerminal(stale));
+        TaskModel stored = getExecutionDAO().getTask(task.getTaskId());
+        assertEquals(TaskModel.Status.COMPLETED, stored.getStatus());
+        assertEquals("done", stored.getOutputData().get("result"));
+        // nor a second terminal write
+        TaskModel failed = stored.copy();
+        failed.setStatus(TaskModel.Status.FAILED);
+        assertFalse(getExecutionDAO().updateTaskIfNotTerminal(failed));
+        assertEquals(
+                TaskModel.Status.COMPLETED,
+                getExecutionDAO().getTask(task.getTaskId()).getStatus());
+
+        // the engine rewrites finished tasks on purpose (a retry, a rerun)
+        TaskModel rerun = getExecutionDAO().getTask(task.getTaskId());
+        rerun.setStatus(TaskModel.Status.SCHEDULED);
+        getExecutionDAO().updateTask(rerun);
+        assertEquals(
+                TaskModel.Status.SCHEDULED,
+                getExecutionDAO().getTask(task.getTaskId()).getStatus());
+
+        // a task that is gone is not written
+        TaskModel missing = stale.copy();
+        missing.setTaskId(workflowId + "_missing");
+        assertFalse(getExecutionDAO().updateTaskIfNotTerminal(missing));
+        assertNull(getExecutionDAO().getTask(missing.getTaskId()));
+    }
+
     @Test
     public void testPending() {
         WorkflowDef def = new WorkflowDef();
