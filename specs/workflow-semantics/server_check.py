@@ -288,7 +288,7 @@ def run_test(srv, prog, op, deadline_s, started):
                     srv.call('POST', f'/workflow/{wid}/rerun', {'reRunFromWorkflowId': wid, 'reRunFromTaskId': t['taskId']}, text=True)
                     kind = ('rerun', spec_key(t))
                     # the server keeps the tasks after a SUB_WORKFLOW it reruns from; the spec forgets
-                    # them (DECIDER_BUGS.md, bug 4, open)
+                    # them (bug 4, open)
                     started['known'] = 'bug 4' if t['taskType'] == 'SUB_WORKFLOW' else None
         except urllib.error.HTTPError as e:
             if e.code == 409:

@@ -242,7 +242,6 @@ takes the same case in every iteration.
 
 The spec states the intended meaning; these are places where the server did something else.
 All are fixed, except the second half of item 4; each item is marked *(fixed)* or *(partly fixed)*.
-Details, evidence, fixes and examples are in [DECIDER_BUGS.md](DECIDER_BUGS.md).
 
 **Observed on a running server** by `server_check.py`:
 
@@ -258,7 +257,7 @@ Details, evidence, fixes and examples are in [DECIDER_BUGS.md](DECIDER_BUGS.md).
    settles.
 4. *(partly fixed)* **A rerun from a `SUB_WORKFLOW` task does not run the child again.** Child ids are deterministic,
    so the old child's result is reused; this is fixed. That path also keeps the tasks after it, and resets failed
-   ones, so they run at the same time; this is open, see `DECIDER_BUGS.md`.
+   ones, so they run at the same time; this is open.
 5. *(fixed)* **A rerun from a task inside a loop can hang.** The workflow stays `RUNNING` with nothing running.
 6. *(fixed)* **A retry after a `TERMINATE` that failed the workflow ends it `TERMINATED`,** not `FAILED`: the
    cancelled `JOIN` ends the workflow before the `TERMINATE` is looked at.
@@ -301,7 +300,7 @@ Details, evidence, fixes and examples are in [DECIDER_BUGS.md](DECIDER_BUGS.md).
 
 Each of these is a choice about what a workflow means, reviewed and confirmed by the maintainer. The
 spec follows the server on all of them; the fresh time budget is what the server does since bug 12
-was fixed (see `DECIDER_BUGS.md`).
+was fixed.
 
 - A loop iteration waits for everything it started, including fork branches no JOIN waits for.
 - A `TERMINATE` that ran ends the workflow again when it is retried; only a rerun from before it
