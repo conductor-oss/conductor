@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 import enumerate as gen
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SPEC = 'Workflow.tla'   # the module mutants change; check.py of another spec sets this
+SPEC = 'Workflow.tla'   # the module mutants change
 JAVA = os.environ.get('JAVA', 'java')
 TOOLS = None   # set by main(): the absolute path of tla2tools.jar
 MODELS = ['MC_Compose', 'MC_Loop', 'MC_LoopFork', 'MC_Sub', 'MC_Timeout', 'MC_Term', 'MC_ForkEnd', 'MC_Skip', 'MC_Dyn', 'MC_Budget', 'MC_Unjoined', 'MC_Ops', 'MC_LoopOps',

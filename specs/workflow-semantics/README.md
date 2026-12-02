@@ -194,9 +194,12 @@ the run.
 **Reviews.** Three independent reviews, each given only the code and the spec, found rules that
 disagreed with the server and properties that could not fail; this version addresses them.
 
+No CI job runs these checks. Run them by hand after a change to `Workflow.tla`, to the scripts, or
+to the decider.
+
 To run the checks, download `tla2tools.jar` from the
 [TLA+ releases](https://github.com/tlaplus/tlaplus/releases) (version 1.8.0 was used) and run, with
-Java 11 or later:
+Java 11 or later and Python 3.8 or later (standard library only):
 
 ```
 TLA2TOOLS=/path/to/tla2tools.jar python3 check.py
@@ -209,7 +212,21 @@ mutant and witness, and 100 generated programs at 20 seconds each. Give it a ser
 tests against that server. It fails when any of them fails, and `enumerate.py` fails when no program
 was checked (a program that times out is unchecked, not passed). The commands above are the full runs, for a final sign-off.
 
+`verify.sh` prints the seed of its generated programs and tests; `SEED=<n> ./verify.sh` runs the
+same sample again.
+
 `./run.sh MC_Compose` checks one model.
+
+To start a server for `server_check.py`, from the repository root:
+
+```
+./gradlew :conductor-server:bootJar -x test
+java -Dconductor.trace.dir=<trace-dir> -jar server/build/libs/conductor-server-<version>-boot.jar --server.port=8099
+```
+
+`-Dconductor.trace.dir` is needed only for the step-by-step check; give the same directory to
+`server_check.py --trace-dir`. The server uses SQLite and makes its database file in the current
+directory.
 
 **What these checks do not show.** TLC checks small programs, within bounds of two loop iterations,
 two dynamic copies and two operator actions. Nothing here is a proof for programs of any size.
