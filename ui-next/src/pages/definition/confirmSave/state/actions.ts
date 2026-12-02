@@ -125,7 +125,7 @@ export const checkForErrorsInWorkflow = sendTo<
 
 export const grabLastVersionAndPersistAsNew = assign<
   SaveWorkflowMachineContext,
-  DoneInvokeEvent<Array<WorkflowDef>>
+  DoneInvokeEvent<Array<Pick<WorkflowDef, "version">>>
 >({
   currentVersion: (context, { data }) => {
     if (data && data.length > 0) {
