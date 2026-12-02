@@ -107,8 +107,8 @@ public class ConductorProperties {
     private boolean asyncIndexingEnabled = false;
 
     /**
-     * Start SUB_WORKFLOW children inside the parent's decide, and decide each new child right after
-     * it is created, instead of going through the SUB_WORKFLOW and decider queues.
+     * Start SUB_WORKFLOW children inside the parent's decide instead of going through the
+     * SUB_WORKFLOW queue.
      */
     private boolean subWorkflowSync = false;
 
