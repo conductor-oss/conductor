@@ -64,6 +64,19 @@ jobs:
           AWS_REGION: ${{ secrets.AWS_REGION }}
           # Not configured at org level today; the Cohere test self-skips until it is.
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+          # Model ids sourced from org variables so a model retirement is a var flip, not a
+          # code change. Each test falls back to a pinned default when its var is unset or blank.
+          ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL }}
+          ANTHROPIC_THINKING_MODEL: ${{ vars.ANTHROPIC_THINKING_MODEL }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+          BEDROCK_MODEL: ${{ vars.BEDROCK_MODEL }}
+          COHERE_MODEL: ${{ vars.COHERE_MODEL }}
+          COHERE_VISION_MODEL: ${{ vars.COHERE_VISION_MODEL }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          AZURE_OPENAI_MODEL: ${{ vars.AZURE_OPENAI_MODEL }}
+          GROK_MODEL: ${{ vars.GROK_MODEL }}
+          GROK_VISION_MODEL: ${{ vars.GROK_VISION_MODEL }}
+          PERPLEXITY_MODEL: ${{ vars.PERPLEXITY_MODEL }}
         run: >
           ./gradlew :conductor-ai:test
           --tests "*testChatCompletionWithImageMedia*"
