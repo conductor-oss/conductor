@@ -68,7 +68,7 @@ public class StrandsNormalizer implements AgentConfigNormalizer {
             return translate(name, getMap(raw, "agent"));
         }
         if ("passthrough".equals(mode)) {
-            return passthrough(name, getString(raw, "worker", null));
+            return passthrough(name, getString(raw, "_worker_name", name));
         }
         throw new IllegalArgumentException(
                 "Strands payload mode must be 'translate' or 'passthrough', got: " + mode);
@@ -98,9 +98,6 @@ public class StrandsNormalizer implements AgentConfigNormalizer {
         if (model.get("max_tokens") instanceof Number n) {
             config.setMaxTokens(n.intValue());
         }
-        if (agent.get("max_turns") instanceof Number n) {
-            config.setMaxTurns(n.intValue());
-        }
 
         List<ToolConfig> tools = new ArrayList<>();
         if (agent.get("tools") instanceof List<?> rawTools) {
@@ -124,9 +121,6 @@ public class StrandsNormalizer implements AgentConfigNormalizer {
     }
 
     private AgentConfig passthrough(String name, String worker) {
-        if (worker == null) {
-            throw new IllegalArgumentException("Strands passthrough payload has no 'worker'");
-        }
         AgentConfig config = new AgentConfig();
         config.setName(name);
 

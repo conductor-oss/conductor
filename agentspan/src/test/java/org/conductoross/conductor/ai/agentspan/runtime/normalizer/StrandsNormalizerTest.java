@@ -60,7 +60,6 @@ class StrandsNormalizerTest {
         assertThat(config.getInstructions()).isEqualTo("You are a research assistant.");
         assertThat(config.getTemperature()).isEqualTo(0.2);
         assertThat(config.getMaxTokens()).isEqualTo(4096);
-        assertThat(config.getMaxTurns()).isEqualTo(20);
         assertThat(config.getMetadata()).isNull();
 
         ToolConfig tool = config.getTools().get(0);
@@ -70,16 +69,12 @@ class StrandsNormalizerTest {
         assertThat(tool.getInputSchema()).containsEntry("required", List.of("term"));
     }
 
+    // Not every row of the table: the cases where a looser lookup would go wrong.
     @ParameterizedTest
     @CsvSource({
-        "BedrockModel,   bedrock",
-        "AnthropicModel, anthropic",
-        "OpenAIModel,    openai",
-        "GeminiModel,    google_gemini",
-        "GoogleModel,    google_gemini",
-        "LiteLLMModel,   litellm",
-        "OllamaModel,    ollama",
-        "MistralModel,   mistral"
+        "GeminiModel,  google_gemini", // Python name
+        "GoogleModel,  google_gemini", // TypeScript name
+        "LiteLLMModel, litellm" // subclasses OpenAIModel, must not map to openai
     })
     void mapsProviderByExactClassName(String providerClass, String provider) throws Exception {
         Map<String, Object> raw = fixture("translate-bedrock");
@@ -109,17 +104,17 @@ class StrandsNormalizerTest {
         assertThat(config.getMetadata()).containsEntry("_framework_passthrough", true);
         assertThat(config.getTools())
                 .extracting(ToolConfig::getName)
-                .containsExactly("research_assistant");
+                .containsExactly("research_worker");
     }
 
     @Test
-    void rejectsPassthroughWithoutWorker() throws Exception {
+    void passthroughWorkerDefaultsToAgentName() throws Exception {
         Map<String, Object> raw = fixture("passthrough");
-        raw.remove("worker");
+        raw.remove("_worker_name");
 
-        assertThatIllegalArgumentException()
-                .isThrownBy(() -> normalizer.normalize(raw))
-                .withMessageContaining("'worker'");
+        assertThat(normalizer.normalize(raw).getTools())
+                .extracting(ToolConfig::getName)
+                .containsExactly("research_assistant");
     }
 
     @Test

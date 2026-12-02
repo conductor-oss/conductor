@@ -10,15 +10,20 @@
       "temperature": 0.2,
       "max_tokens": 4096
     },
-    "max_turns": 20,
     "tools": [
       {
         "name": "lookup",
         "description": "Look up a term.",
         "input_schema": {
           "type": "object",
-          "properties": {"term": {"type": "string"}},
-          "required": ["term"]
+          "properties": {
+            "term": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "term"
+          ]
         },
         "_worker_ref": "lookup"
       }
