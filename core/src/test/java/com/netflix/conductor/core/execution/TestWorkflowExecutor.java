@@ -4628,6 +4628,41 @@ public class TestWorkflowExecutor {
     }
 
     @Test
+    public void testRerunQueuesAReopenedJoinOnlyAfterSavingTheRerunTaskAndTheJoin() {
+        // the async executor can run a JOIN as soon as it is queued, on the stored workflow: the
+        // rerun task's reset and the reopened JOIN must be stored by then (DECIDER_BUGS item 14)
+        WorkflowModel workflow = forkOfTwoBranchesOfTwo("fork-rerun-order");
+        WorkflowTask fork = workflow.getWorkflowDefinition().getTasks().get(0);
+        WorkflowTask joinEntry = workflow.getWorkflowDefinition().getTasks().get(1);
+        workflow.getTasks().add(ran(fork, "fork", 1, TaskModel.Status.COMPLETED));
+        workflow.getTasks()
+                .add(ran(fork.getForkTasks().get(0).get(0), "b1a", 2, TaskModel.Status.COMPLETED));
+        workflow.getTasks()
+                .add(ran(fork.getForkTasks().get(1).get(0), "b2a", 3, TaskModel.Status.COMPLETED));
+        TaskModel join = ran(joinEntry, "join", 4, TaskModel.Status.COMPLETED);
+        join.setTaskType(TaskType.TASK_TYPE_JOIN);
+        join.getInputData().put("joinOn", List.of("b1b", "b2b"));
+        workflow.getTasks().add(join);
+        workflow.getTasks()
+                .add(ran(fork.getForkTasks().get(1).get(1), "b2b", 5, TaskModel.Status.COMPLETED));
+        TaskModel b1b =
+                ran(fork.getForkTasks().get(0).get(1), "b1b", 6, TaskModel.Status.COMPLETED);
+        workflow.getTasks().add(b1b);
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId(b1b.getTaskId());
+        workflowExecutor.rerun(request);
+
+        assertEquals(TaskModel.Status.IN_PROGRESS, join.getStatus());
+        InOrder order = inOrder(executionDAOFacade, queueDAO);
+        order.verify(executionDAOFacade).updateTask(b1b);
+        order.verify(executionDAOFacade).updateTask(join);
+        order.verify(queueDAO).push(anyString(), eq(join.getTaskId()), anyInt(), anyLong());
+    }
+
+    @Test
     public void testRerunFromAnAttemptARetryReplacedRerunsFromTheLatestAttempt() {
         WorkflowModel workflow = forkOfTwoBranchesOfTwo("old-attempt-rerun");
         WorkflowTask fork = workflow.getWorkflowDefinition().getTasks().get(0);
