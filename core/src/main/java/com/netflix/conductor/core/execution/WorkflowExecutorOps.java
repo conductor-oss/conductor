@@ -1459,7 +1459,20 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                             && TaskType.FORK_JOIN_DYNAMIC
                                     .name()
                                     .equals(task.getWorkflowTask().getType());
-            List<TaskModel> started = startedBy(workflow, task);
+            List<TaskModel> started;
+            try {
+                started = startedBy(workflow, task);
+            } catch (TerminateWorkflowException e) {
+                // The tasks after the rerun task are removed already, so the rerun must go on.
+                // What this task started cannot be worked out again, e.g. a dynamic fork whose
+                // input no longer resolves: it is left as the rerun found it.
+                LOGGER.warn(
+                        "Rerun of workflow {}: cannot work out what task {} started: {}",
+                        workflow.getWorkflowId(),
+                        task.getReferenceTaskName(),
+                        e.getMessage());
+                continue;
+            }
             // only the fork itself restores its JOIN: when the rerun starts from the fork, the
             // fork is not walked here, and finalizeRerun maps it again with its copies and its JOIN
             Set<String> emptyJoins =

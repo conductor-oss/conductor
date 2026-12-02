@@ -4349,6 +4349,46 @@ public class TestWorkflowExecutor {
         assertNull(workflow.getTaskByRefName("after"));
     }
 
+    @Test
+    public void testRerunGoesOnWhenWhatAKeptTaskStartedCannotBeWorkedOut() {
+        WorkflowTask prepEntry = simpleEntry("prep");
+        WorkflowTask dyn = new WorkflowTask();
+        dyn.setName("dyn");
+        dyn.setTaskReferenceName("dyn");
+        dyn.setType(TaskType.FORK_JOIN_DYNAMIC.name());
+        dyn.setDynamicForkTasksParam("dynamicTasks");
+        dyn.setDynamicForkTasksInputParamName("dynamicTasksInput");
+        dyn.getInputParameters().put("dynamicTasks", "${prep.output.dynamicTasks}");
+        dyn.getInputParameters().put("dynamicTasksInput", "${prep.output.dynamicTasksInput}");
+        WorkflowTask j1Entry = joinEntry("j1");
+        WorkflowTask afterEntry = simpleEntry("after");
+        WorkflowModel workflow = completed("unmappable-rerun", prepEntry, dyn, j1Entry, afterEntry);
+
+        // prep's output no longer holds the fork's input: the fork cannot be mapped again
+        workflow.getTasks().add(ran(prepEntry, "prep", 1, TaskModel.Status.COMPLETED));
+        TaskModel forkTask = ran(dyn, "dyn", 2, TaskModel.Status.COMPLETED);
+        forkTask.setTaskType(TaskType.TASK_TYPE_FORK);
+        workflow.getTasks().add(forkTask);
+        workflow.getTasks().add(ran(simpleEntry("d1"), "d1", 3, TaskModel.Status.COMPLETED));
+        TaskModel j1 = ran(j1Entry, "j1", 4, TaskModel.Status.COMPLETED);
+        j1.getInputData().put("joinOn", List.of("d1"));
+        workflow.getTasks().add(j1);
+        TaskModel after = ran(afterEntry, "after", 5, TaskModel.Status.COMPLETED);
+        workflow.getTasks().add(after);
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId(after.getTaskId());
+        workflowExecutor.rerun(request);
+
+        // the rerun did not stop half way: the task runs again and the kept tasks stay
+        assertEquals(TaskModel.Status.SCHEDULED, after.getStatus());
+        assertEquals(WorkflowModel.Status.RUNNING, workflow.getStatus());
+        assertEquals(List.of("prep", "dyn", "d1", "j1", "after"), refs(workflow));
+        assertEquals(TaskModel.Status.COMPLETED, j1.getStatus());
+    }
+
     @SafeVarargs
     private static WorkflowTask forkEntry(String ref, List<WorkflowTask>... branches) {
         WorkflowTask fork = new WorkflowTask();
