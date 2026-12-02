@@ -1170,7 +1170,10 @@ public class NativeContinuationServiceTest {
         WorkflowModel workflow = freshWorkflow(false);
         TaskModel a = awaitedTask(workflow, "a1", "fork_1.0", 2, 1);
         TaskModel b = awaitedTask(workflow, "b1", "fork_1.1", 2, 1);
-        setMarker(workflow, b, null); // the lane ended with this task without pausing
+        // the lane ended with this task without pausing: the code did not wait on it, so its entry
+        // names no continuation and it has no marker
+        b.getWorkflowTask().getMetadata().remove("continuation");
+        setMarker(workflow, b, null);
 
         marker(workflow, a).setLeased(false);
         assertFalse(NativeWorkflows.lanesSettled(workflow, List.of("a1", "b1")));
