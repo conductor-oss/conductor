@@ -34,5 +34,19 @@
   "command": "python3 .cc/checks/docs-thinking-off.py",
   "covers": [],
   "level": "unit"
+ },
+ {
+  "id": "verify-v1-then-proof-ok-when-every-none-67e85d",
+  "file": ".cc/checks/verify-proof-verdict.py",
+  "command": "python3 .cc/checks/verify-proof-verdict.py",
+  "covers": [],
+  "scenario": "then `PROOF: OK` when every `none_*` row is FAILED/PASSED and every `baseline_*` row is PASSED/PASSED, else `PROOF: NOT OK`, exit 0/1. (found by verification: expected If a none_* test passes at base, which means the old code already turned thinking off, the proof script must print `PROOF: NOT OK` and exit 1. This is the script that delivers request item 1 ('prove that existing implementation does not allow turning off thinking mode').; observed With the mutation, the script stops checking the base column at all. Given a none_* row that is PASSED at base, it prints `PROOF: OK` and exits 0, and docs-thinking-off still passes because it only runs `bash -n`. The new check runs the script's own verdict heredoc on fabricated XML: it passes on this tree, and on the mutated tree it fails with 'case none_passes_at_base: expected PROOF: NOT OK and exit 1, got rc=0, verdict line PROOF: OK'.)"
+ },
+ {
+  "id": "verify-v2-add-examples-and-end-to-end-te-20304a",
+  "file": ".cc/checks/verify-e2e-thinking-visible.py",
+  "command": "python3 .cc/checks/verify-e2e-thinking-visible.py",
+  "covers": [],
+  "scenario": "add examples and end to end test that proves this (found by verification: expected The live end-to-end test should fail when the model still thinks under reasoningEffort \"none\". Its Anthropic case says it checks this: it asserts that the task output's `reasoning` is blank and `reasoningTokens` is null or 0.; observed The e2e test sends no `reasoningSummary`. Without one, AnthropicChatModel never copies thinking blocks into `reasoning`, and Anthropic never fills `reasoningTokens`. So when the fake model replies with a thinking block, the task output has reasoning=null and reasoningTokens=null, and the e2e assertions still pass. The Gemini and OpenAI cases only assert that the workflow completed, so they cannot detect thinking either.)"
  }
 ]
