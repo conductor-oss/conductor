@@ -12,49 +12,31 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.normalizer;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.TreeSet;
+import java.util.*;
 
 import org.conductoross.conductor.common.metadata.agent.AgentConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * Normalizes a Strands Agents ({@code strands-agents} / {@code @strands-agents/sdk}) payload into
- * the canonical {@link AgentConfig}.
- *
- * <p>Unlike the other normalizers, which infer the mode from whichever keys are present, the SDK
- * sends one versioned shape ({@code schema: "strands/v1"}) that states the mode explicitly. This
- * normalizer never re-decides the mode and never fills in a default model: a payload it cannot
- * honour is rejected with an {@link IllegalArgumentException}, which the agent API returns as HTTP
- * 400.
+ * Normalizes a Strands Agents payload ({@code schema: "strands/v1"}) into the canonical {@link
+ * AgentConfig}. The SDK states the mode, so this normalizer never infers it:
  *
  * <ul>
- *   <li><b>translate</b> — the agent becomes a native Conductor agent: the LLM loop runs on the
- *       server, and each Strands {@code @tool} becomes a worker task polled by the SDK.
+ *   <li><b>translate</b> — the LLM loop runs on the server and each Strands tool is a worker task.
  *   <li><b>passthrough</b> — the whole Strands agent runs inside a single worker task.
  * </ul>
- *
- * <p>Stored payloads are re-normalized on every run by name, so changes to {@code strands/v1} must
- * be additive.
  */
 @Component
 public class StrandsNormalizer implements AgentConfigNormalizer {
 
-    static final String SCHEMA = "strands/v1";
-
     private static final Logger log = LoggerFactory.getLogger(StrandsNormalizer.class);
 
     /**
-     * Strands model class name to Conductor provider id. Matched on the exact class name, never on
-     * a superclass: {@code LiteLLMModel} and {@code SageMakerAIModel} both subclass {@code
-     * OpenAIModel} but must not be routed to {@code openai}.
+     * Strands model class to Conductor provider. Matched on the exact class name: {@code
+     * LiteLLMModel} and {@code SageMakerAIModel} subclass {@code OpenAIModel} but are not OpenAI.
      */
     private static final Map<String, String> PROVIDERS =
             Map.of(
@@ -67,13 +49,6 @@ public class StrandsNormalizer implements AgentConfigNormalizer {
                     "OllamaModel", "ollama",
                     "MistralModel", "mistral");
 
-    private final String bedrockRegion;
-
-    public StrandsNormalizer(
-            @Value("${conductor.ai.bedrock.region:us-east-1}") String bedrockRegion) {
-        this.bedrockRegion = bedrockRegion;
-    }
-
     @Override
     public String frameworkId() {
         return "strands";
@@ -81,96 +56,66 @@ public class StrandsNormalizer implements AgentConfigNormalizer {
 
     @Override
     public AgentConfig normalize(Map<String, Object> raw) {
-        Object schema = raw.get("schema");
-        if (!SCHEMA.equals(schema)) {
+        if (!"strands/v1".equals(raw.get("schema"))) {
             throw new IllegalArgumentException(
-                    "Unsupported Strands payload schema '"
-                            + schema
-                            + "'; expected '"
-                            + SCHEMA
-                            + "'");
+                    "Unsupported Strands payload schema: " + raw.get("schema"));
         }
-        String name = requireString(raw, "name");
-        String mode = requireString(raw, "mode");
+        String name = getString(raw, "name", "strands_agent");
+        Object mode = raw.get("mode");
         log.info("Normalizing Strands agent '{}' (mode={})", name, mode);
 
-        AgentConfig config =
-                switch (mode) {
-                    case "translate" -> translate(name, requireMap(raw, "agent"));
-                    case "passthrough" -> passthrough(name, requireString(raw, "worker"));
-                    default ->
-                            throw new IllegalArgumentException(
-                                    "Unknown Strands mode '"
-                                            + mode
-                                            + "'; expected 'translate' or 'passthrough'");
-                };
-
-        // Credential names must live on the AgentConfig: the server rewrites every worker's
-        // TaskDef on each start from AgentConfig.credentials.
-        List<String> credentials = stringList(raw, "credentials");
-        if (!credentials.isEmpty()) {
-            config.setCredentials(credentials);
+        if ("translate".equals(mode)) {
+            return translate(name, getMap(raw, "agent"));
         }
-        return config;
+        if ("passthrough".equals(mode)) {
+            return passthrough(name, getString(raw, "worker", null));
+        }
+        throw new IllegalArgumentException(
+                "Strands payload mode must be 'translate' or 'passthrough', got: " + mode);
     }
 
+    @SuppressWarnings("unchecked")
     private AgentConfig translate(String name, Map<String, Object> agent) {
-        Map<String, Object> model = requireMap(agent, "model");
-        String providerClass = requireString(model, "provider");
+        Map<String, Object> model = getMap(agent, "model");
+        String providerClass = getString(model, "provider", null);
         String provider = PROVIDERS.get(providerClass);
-        if (provider == null) {
+        String modelId = getString(model, "model_id", null);
+        if (provider == null || modelId == null) {
             throw new IllegalArgumentException(
-                    "Strands model provider '"
+                    "Strands model cannot be translated: provider="
                             + providerClass
-                            + "' cannot be translated. Supported: "
-                            + new TreeSet<>(PROVIDERS.keySet()));
-        }
-        String modelId = requireString(model, "model_id");
-
-        // The server has one Bedrock region. Reject a mismatch at deploy time instead of failing
-        // on the first model call.
-        if ("bedrock".equals(provider)) {
-            Object region = model.get("region");
-            if (region != null && !bedrockRegion.equals(region)) {
-                throw new IllegalArgumentException(
-                        "Strands BedrockModel region '"
-                                + region
-                                + "' does not match the server's Bedrock region '"
-                                + bedrockRegion
-                                + "'");
-            }
+                            + ", model_id="
+                            + modelId);
         }
 
         AgentConfig config = new AgentConfig();
         config.setName(name);
         config.setModel(provider + "/" + modelId);
-        config.setInstructions(optionalString(agent, "system_prompt"));
-
-        Number temperature = optionalNumber(model, "temperature");
-        if (temperature != null) {
-            config.setTemperature(temperature.doubleValue());
+        config.setInstructions(agent.get("system_prompt"));
+        if (model.get("temperature") instanceof Number t) {
+            config.setTemperature(t.doubleValue());
         }
-        Number maxTokens = optionalNumber(model, "max_tokens");
-        if (maxTokens != null) {
-            config.setMaxTokens(maxTokens.intValue());
+        if (model.get("max_tokens") instanceof Number n) {
+            config.setMaxTokens(n.intValue());
         }
-        Number maxTurns = optionalNumber(agent, "max_turns");
-        if (maxTurns != null) {
-            if (maxTurns.intValue() < 1) {
-                throw new IllegalArgumentException("Strands max_turns must be at least 1");
-            }
-            config.setMaxTurns(maxTurns.intValue());
+        if (agent.get("max_turns") instanceof Number n) {
+            config.setMaxTurns(n.intValue());
         }
 
         List<ToolConfig> tools = new ArrayList<>();
-        for (Map<String, Object> tool : mapList(agent, "tools")) {
-            tools.add(
-                    ToolConfig.builder()
-                            .name(requireString(tool, "_worker_ref"))
-                            .description(optionalString(tool, "description"))
-                            .inputSchema(requireMap(tool, "input_schema"))
-                            .toolType("worker")
-                            .build());
+        if (agent.get("tools") instanceof List<?> rawTools) {
+            for (Object o : rawTools) {
+                if (o instanceof Map<?, ?> t && t.get("_worker_ref") instanceof String ref) {
+                    tools.add(
+                            ToolConfig.builder()
+                                    .name(ref)
+                                    .description(
+                                            getString((Map<String, Object>) t, "description", ""))
+                                    .inputSchema((Map<String, Object>) t.get("input_schema"))
+                                    .toolType("worker")
+                                    .build());
+                }
+            }
         }
         if (!tools.isEmpty()) {
             config.setTools(tools);
@@ -179,6 +124,9 @@ public class StrandsNormalizer implements AgentConfigNormalizer {
     }
 
     private AgentConfig passthrough(String name, String worker) {
+        if (worker == null) {
+            throw new IllegalArgumentException("Strands passthrough payload has no 'worker'");
+        }
         AgentConfig config = new AgentConfig();
         config.setName(name);
 
@@ -196,73 +144,14 @@ public class StrandsNormalizer implements AgentConfigNormalizer {
         return config;
     }
 
-    // ── Typed field access: every malformed field is a 400 that names the field ──
-
-    private static String requireString(Map<String, Object> map, String key) {
+    private String getString(Map<String, Object> map, String key, String defaultValue) {
         Object v = map.get(key);
-        if (!(v instanceof String s) || s.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Strands payload field '" + key + "' must be a non-empty string");
-        }
-        return s;
-    }
-
-    private static String optionalString(Map<String, Object> map, String key) {
-        Object v = map.get(key);
-        if (v == null) {
-            return null;
-        }
-        if (!(v instanceof String s)) {
-            throw new IllegalArgumentException(
-                    "Strands payload field '" + key + "' must be a string");
-        }
-        return s;
-    }
-
-    private static Number optionalNumber(Map<String, Object> map, String key) {
-        Object v = map.get(key);
-        if (v == null) {
-            return null;
-        }
-        if (!(v instanceof Number n)) {
-            throw new IllegalArgumentException(
-                    "Strands payload field '" + key + "' must be a number");
-        }
-        return n;
+        return v instanceof String s && !s.isBlank() ? s : defaultValue;
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> requireMap(Map<String, Object> map, String key) {
+    private Map<String, Object> getMap(Map<String, Object> map, String key) {
         Object v = map.get(key);
-        if (!(v instanceof Map)) {
-            throw new IllegalArgumentException(
-                    "Strands payload field '" + key + "' must be an object");
-        }
-        return (Map<String, Object>) v;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> mapList(Map<String, Object> map, String key) {
-        Object v = map.get(key);
-        if (v == null) {
-            return List.of();
-        }
-        if (!(v instanceof List<?> list) || !list.stream().allMatch(e -> e instanceof Map)) {
-            throw new IllegalArgumentException(
-                    "Strands payload field '" + key + "' must be a list of objects");
-        }
-        return (List<Map<String, Object>>) list;
-    }
-
-    private static List<String> stringList(Map<String, Object> map, String key) {
-        Object v = map.get(key);
-        if (v == null) {
-            return List.of();
-        }
-        if (!(v instanceof List<?> list) || !list.stream().allMatch(e -> e instanceof String)) {
-            throw new IllegalArgumentException(
-                    "Strands payload field '" + key + "' must be a list of strings");
-        }
-        return list.stream().map(String.class::cast).toList();
+        return v instanceof Map ? (Map<String, Object>) v : Map.of();
     }
 }

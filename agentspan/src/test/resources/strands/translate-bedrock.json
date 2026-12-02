@@ -1,16 +1,12 @@
 {
   "schema": "strands/v1",
   "mode": "translate",
-  "language": "python",
-  "strands_version": "1.68.0",
   "name": "research_assistant",
-  "credentials": ["SEARCH_API_KEY"],
   "agent": {
     "system_prompt": "You are a research assistant.",
     "model": {
       "provider": "BedrockModel",
       "model_id": "global.anthropic.claude-sonnet-4-6",
-      "region": "us-east-1",
       "temperature": 0.2,
       "max_tokens": 4096
     },
@@ -27,7 +23,5 @@
         "_worker_ref": "lookup"
       }
     ]
-  },
-  "worker": null,
-  "fallback_reasons": []
+  }
 }

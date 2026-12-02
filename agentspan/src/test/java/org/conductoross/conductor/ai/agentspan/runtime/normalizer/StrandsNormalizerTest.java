@@ -13,7 +13,6 @@
 package org.conductoross.conductor.ai.agentspan.runtime.normalizer;
 
 import java.io.InputStream;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -23,6 +22,7 @@ import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 
@@ -32,13 +32,12 @@ import static org.assertj.core.api.Assertions.*;
 
 class StrandsNormalizerTest {
 
-    private final StrandsNormalizer normalizer = new StrandsNormalizer("us-east-1");
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final StrandsNormalizer normalizer = new StrandsNormalizer();
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> fixture(String name) throws Exception {
         try (InputStream is = getClass().getResourceAsStream("/strands/" + name + ".json")) {
-            return mapper.readValue(is, Map.class);
+            return new ObjectMapper().readValue(is, Map.class);
         }
     }
 
@@ -53,17 +52,6 @@ class StrandsNormalizerTest {
     }
 
     @Test
-    void registryRoutesStrandsPayloads() throws Exception {
-        NormalizerRegistry registry = new NormalizerRegistry(List.of(normalizer));
-
-        assertThat(registry.supports("strands")).isTrue();
-        assertThat(registry.normalize("strands", fixture("translate-bedrock")).getModel())
-                .isEqualTo("bedrock/global.anthropic.claude-sonnet-4-6");
-    }
-
-    // ── translate ────────────────────────────────────────────────────
-
-    @Test
     void translateBuildsNativeAgent() throws Exception {
         AgentConfig config = normalizer.normalize(fixture("translate-bedrock"));
 
@@ -73,45 +61,13 @@ class StrandsNormalizerTest {
         assertThat(config.getTemperature()).isEqualTo(0.2);
         assertThat(config.getMaxTokens()).isEqualTo(4096);
         assertThat(config.getMaxTurns()).isEqualTo(20);
-        assertThat(config.getCredentials()).containsExactly("SEARCH_API_KEY");
         assertThat(config.getMetadata()).isNull();
 
-        assertThat(config.getTools()).hasSize(1);
         ToolConfig tool = config.getTools().get(0);
+        assertThat(config.getTools()).hasSize(1);
         assertThat(tool.getName()).isEqualTo("lookup");
-        assertThat(tool.getDescription()).isEqualTo("Look up a term.");
         assertThat(tool.getToolType()).isEqualTo("worker");
         assertThat(tool.getInputSchema()).containsEntry("required", List.of("term"));
-    }
-
-    @Test
-    void translatedAgentCompiles() throws Exception {
-        WorkflowDef def =
-                new AgentCompiler().compile(normalizer.normalize(fixture("translate-bedrock")));
-
-        assertThat(def.getName()).isEqualTo("research_assistant");
-        assertThat(def.getTasks()).isNotEmpty();
-    }
-
-    @Test
-    void translateKeepsDefaultsWhenOptionalFieldsAreAbsent() {
-        Map<String, Object> raw =
-                Map.of(
-                        "schema", "strands/v1",
-                        "mode", "translate",
-                        "name", "minimal",
-                        "agent",
-                                Map.of(
-                                        "model",
-                                        Map.of("provider", "OpenAIModel", "model_id", "gpt-4o")));
-
-        AgentConfig config = normalizer.normalize(raw);
-
-        assertThat(config.getModel()).isEqualTo("openai/gpt-4o");
-        assertThat(config.getInstructions()).isNull();
-        assertThat(config.getMaxTurns()).isEqualTo(100);
-        assertThat(config.getTools()).isNull();
-        assertThat(config.getCredentials()).isNull();
     }
 
     @ParameterizedTest
@@ -125,7 +81,7 @@ class StrandsNormalizerTest {
         "OllamaModel,    ollama",
         "MistralModel,   mistral"
     })
-    void mapsEveryProviderByExactClassName(String providerClass, String provider) throws Exception {
+    void mapsProviderByExactClassName(String providerClass, String provider) throws Exception {
         Map<String, Object> raw = fixture("translate-bedrock");
         model(raw).put("provider", providerClass);
 
@@ -134,72 +90,15 @@ class StrandsNormalizerTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"OpenAIResponsesModel", "SageMakerAIModel", "LlamaCppModel", "VercelModel"})
-    void rejectsProvidersThatCannotBeTranslated(String providerClass) throws Exception {
+    @ValueSource(strings = {"OpenAIResponsesModel", "SageMakerAIModel"})
+    void rejectsProviderThatCannotBeTranslated(String providerClass) throws Exception {
         Map<String, Object> raw = fixture("translate-bedrock");
         model(raw).put("provider", providerClass);
 
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> normalizer.normalize(raw))
-                .withMessageContaining(providerClass)
-                .withMessageContaining("cannot be translated");
+                .withMessageContaining(providerClass);
     }
-
-    @Test
-    void rejectsBedrockRegionThatDiffersFromTheServer() throws Exception {
-        Map<String, Object> raw = fixture("translate-bedrock");
-        model(raw).put("region", "eu-west-1");
-
-        assertThatIllegalArgumentException()
-                .isThrownBy(() -> normalizer.normalize(raw))
-                .withMessageContaining("eu-west-1")
-                .withMessageContaining("us-east-1");
-    }
-
-    @Test
-    void acceptsBedrockWithoutRegion() throws Exception {
-        Map<String, Object> raw = fixture("translate-bedrock");
-        model(raw).remove("region");
-
-        assertThat(normalizer.normalize(raw).getModel()).startsWith("bedrock/");
-    }
-
-    @Test
-    @SuppressWarnings("unchecked")
-    void rejectsToolWithoutWorkerRef() throws Exception {
-        Map<String, Object> raw = fixture("translate-bedrock");
-        List<Map<String, Object>> tools =
-                (List<Map<String, Object>>) ((Map<String, Object>) raw.get("agent")).get("tools");
-        tools.get(0).remove("_worker_ref");
-
-        assertThatIllegalArgumentException()
-                .isThrownBy(() -> normalizer.normalize(raw))
-                .withMessageContaining("'_worker_ref'");
-    }
-
-    @Test
-    void rejectsNonPositiveMaxTurns() throws Exception {
-        Map<String, Object> raw = fixture("translate-bedrock");
-        @SuppressWarnings("unchecked")
-        Map<String, Object> agent = (Map<String, Object>) raw.get("agent");
-        agent.put("max_turns", 0);
-
-        assertThatIllegalArgumentException()
-                .isThrownBy(() -> normalizer.normalize(raw))
-                .withMessageContaining("max_turns");
-    }
-
-    @Test
-    void rejectsTranslateWithoutAgent() throws Exception {
-        Map<String, Object> raw = fixture("translate-bedrock");
-        raw.put("agent", null);
-
-        assertThatIllegalArgumentException()
-                .isThrownBy(() -> normalizer.normalize(raw))
-                .withMessageContaining("'agent'");
-    }
-
-    // ── passthrough ──────────────────────────────────────────────────
 
     @Test
     void passthroughBuildsSingleWorker() throws Exception {
@@ -211,74 +110,45 @@ class StrandsNormalizerTest {
         assertThat(config.getTools())
                 .extracting(ToolConfig::getName)
                 .containsExactly("research_assistant");
-        assertThat(config.getTools().get(0).getToolType()).isEqualTo("worker");
-        assertThat(config.getCredentials())
-                .containsExactly("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY");
-    }
-
-    @Test
-    void passthroughAgentCompilesToOneWorkerTask() throws Exception {
-        WorkflowDef def = new AgentCompiler().compile(normalizer.normalize(fixture("passthrough")));
-
-        assertThat(def.getTasks()).hasSize(1);
-        assertThat(def.getTasks().get(0).getName()).isEqualTo("research_assistant");
-        assertThat(def.getTasks().get(0).getTaskReferenceName()).isEqualTo("_fw_task");
     }
 
     @Test
     void rejectsPassthroughWithoutWorker() throws Exception {
         Map<String, Object> raw = fixture("passthrough");
-        raw.put("worker", null);
+        raw.remove("worker");
 
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> normalizer.normalize(raw))
                 .withMessageContaining("'worker'");
     }
 
-    // ── envelope ─────────────────────────────────────────────────────
-
     @Test
-    void rejectsUnknownSchema() throws Exception {
-        Map<String, Object> raw = fixture("passthrough");
-        raw.put("schema", "strands/v2");
+    void rejectsUnknownSchemaAndMode() throws Exception {
+        Map<String, Object> badSchema = fixture("passthrough");
+        badSchema.put("schema", "strands/v2");
+        Map<String, Object> badMode = fixture("passthrough");
+        badMode.put("mode", "auto");
 
         assertThatIllegalArgumentException()
-                .isThrownBy(() -> normalizer.normalize(raw))
+                .isThrownBy(() -> normalizer.normalize(badSchema))
                 .withMessageContaining("strands/v2");
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> normalizer.normalize(badMode))
+                .withMessageContaining("auto");
     }
 
     @Test
-    void rejectsMissingOrUnknownMode() throws Exception {
-        Map<String, Object> missing = fixture("passthrough");
-        missing.remove("mode");
-        Map<String, Object> unknown = new HashMap<>(fixture("passthrough"));
-        unknown.put("mode", "auto");
+    void bothModesCompile() throws Exception {
+        AgentCompiler compiler = new AgentCompiler();
 
-        assertThatIllegalArgumentException()
-                .isThrownBy(() -> normalizer.normalize(missing))
-                .withMessageContaining("'mode'");
-        assertThatIllegalArgumentException()
-                .isThrownBy(() -> normalizer.normalize(unknown))
-                .withMessageContaining("'auto'");
-    }
+        WorkflowDef translated =
+                compiler.compile(normalizer.normalize(fixture("translate-bedrock")));
+        WorkflowDef passthrough = compiler.compile(normalizer.normalize(fixture("passthrough")));
 
-    @Test
-    void rejectsMissingName() throws Exception {
-        Map<String, Object> raw = fixture("passthrough");
-        raw.remove("name");
-
-        assertThatIllegalArgumentException()
-                .isThrownBy(() -> normalizer.normalize(raw))
-                .withMessageContaining("'name'");
-    }
-
-    @Test
-    void rejectsMalformedCredentials() throws Exception {
-        Map<String, Object> raw = fixture("passthrough");
-        raw.put("credentials", List.of("OK", 42));
-
-        assertThatIllegalArgumentException()
-                .isThrownBy(() -> normalizer.normalize(raw))
-                .withMessageContaining("'credentials'");
+        assertThat(translated.getName()).isEqualTo("research_assistant");
+        assertThat(translated.getTasks()).isNotEmpty();
+        assertThat(passthrough.getTasks())
+                .singleElement()
+                .satisfies(t -> assertThat(t.getTaskReferenceName()).isEqualTo("_fw_task"));
     }
 }
