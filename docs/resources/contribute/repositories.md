@@ -48,7 +48,7 @@ A change to how a worker polls, retries, or serialises payloads belongs in the S
 | A REST or gRPC endpoint | `conductor` |
 | A persistence or queue backend | `conductor` |
 | A documentation page | `conductor`, under `docs/` |
-| The UI | `conductor`, under `ui/` |
+| The UI | `conductor`, under `ui-next/` |
 | Worker polling, retries, client-side transfer | the SDK repo for that language |
 | A CLI command or flag | `conductor-cli` |
 | The wire contract between client and server | `conductor` first, then each SDK |
