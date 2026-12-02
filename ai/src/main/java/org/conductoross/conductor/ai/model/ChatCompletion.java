@@ -77,7 +77,9 @@ public class ChatCompletion extends LLMWorkerInput {
                     "Token budget for extended thinking/reasoning before the model generates its final response. Supported by Anthropic and Google Gemini.")
     private int thinkingTokenLimit;
 
-    @Documented(usage = "Reasoning effort level: low, medium, or high. Supported by OpenAI models.")
+    @Documented(
+            usage =
+                    "Reasoning effort level: low, medium, or high (OpenAI); low, medium, high, xhigh or max (Anthropic output_config.effort). 'none' turns thinking off on Anthropic models that allow it.")
     private String reasoningEffort;
 
     @Documented(
