@@ -13,6 +13,7 @@
 package com.netflix.conductor.sqlite.dao;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -163,6 +164,67 @@ public class SqliteQueueDAOTest {
      * as at least one message is available rather than blocking for the full timeout waiting to
      * fill the whole batch.
      */
+    /**
+     * A message id is unique within a queue, not across queues: a native workflow's continuation is
+     * offered on the queue of the worker that holds the execution and, as a fallback, on the shared
+     * queue, under the same id. A pop takes it from the queue polled and from no other.
+     */
+    /**
+     * A poll waiting on an empty queue returns as soon as a message is pushed in this process, not
+     * at its next recheck: the push rings the queue's doorbell. A push that is not due yet does not
+     * wake it early.
+     */
+    @Test
+    public void aWaitingPollReturnsAsSoonAsAMessageIsPushed() throws Exception {
+        String queueName = "pushWakesPoll";
+        queueDAO.flush(queueName);
+        for (int i = 0; i < 5; i++) {
+            String id = "m" + i;
+            Thread pusher =
+                    new Thread(
+                            () -> {
+                                sleepMillis(30);
+                                queueDAO.push(queueName, id, 0);
+                            });
+            long start = System.nanoTime();
+            pusher.start();
+            List<String> popped = queueDAO.pop(queueName, 1, 2000);
+            long tookMillis = (System.nanoTime() - start) / 1_000_000;
+            pusher.join();
+            assertEquals(List.of(id), popped);
+            // pushed at about 30 ms; a recheck every 100 ms would find it at about 100 ms
+            assertTrue("popped after " + tookMillis + " ms", tookMillis < 80);
+        }
+
+        // a delayed message is found when it is due, by the recheck
+        queueDAO.push(queueName, "later", 1);
+        long start = System.nanoTime();
+        List<String> popped = queueDAO.pop(queueName, 1, 3000);
+        long tookMillis = (System.nanoTime() - start) / 1_000_000;
+        assertEquals(List.of("later"), popped);
+        assertTrue("popped after " + tookMillis + " ms", tookMillis >= 500);
+    }
+
+    private static void sleepMillis(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Test
+    public void popTakesAMessageFromTheQueuePolledOnly() {
+        queueDAO.push("pin-a:code", "msg-1", 0);
+        queueDAO.push("code", "msg-1", 0);
+
+        assertEquals(List.of("msg-1"), queueDAO.pop("pin-a:code", 10, 100));
+
+        // still on the other queue, to be taken once
+        assertEquals(List.of("msg-1"), queueDAO.pop("code", 10, 100));
+        assertEquals(List.of(), queueDAO.pop("code", 10, 100));
+    }
+
     @Test
     public void pollMessagesReturnsPromptlyWhenFewerThanCountAvailable() {
         final String queueName = "issue142_testQueue";
@@ -400,6 +462,23 @@ public class SqliteQueueDAOTest {
         }
     }
 
+    /**
+     * An unack timeout of N on a popped message makes it due again after N seconds, as on the Redis
+     * queue, not when processAllUnacks next finds it more than 60 s past due.
+     */
+    @Test
+    public void aPoppedMessageIsDueAgainWhenItsUnackTimeoutRunsOut() {
+        queueDAO.push("unack_timeout", "msg-1", 0);
+        assertEquals(List.of("msg-1"), queueDAO.pop("unack_timeout", 1, 100));
+
+        // two seconds: a deliver_on stored to the whole second (MySQL) is at least one ahead
+        assertTrue(queueDAO.setUnackTimeout("unack_timeout", "msg-1", 2_000));
+        assertEquals(List.of(), queueDAO.pop("unack_timeout", 1, 100));
+
+        await().atMost(6, TimeUnit.SECONDS)
+                .until(() -> queueDAO.pop("unack_timeout", 1, 100).equals(List.of("msg-1")));
+    }
+
     @Test
     public void setUnackTimeoutIfShorterShortensDueTime() {
         String queueName = "setUnackIfShorter_shorten";
@@ -477,6 +556,56 @@ public class SqliteQueueDAOTest {
         List<String> popped = queueDAO.pop(queueName, 1, 100);
         assertEquals(1, popped.size());
         assertEquals(messageId, popped.get(0));
+    }
+
+    @Test
+    public void popOfAnAlreadyDueMessageIsNotReleasedByTheUnackSweep() throws Exception {
+        String queueName = "pop_resets_ready_time";
+        String messageId = "already-due";
+
+        queueDAO.push(queueName, messageId, 0);
+        setDeliverOnMinutesAgo(queueName, messageId);
+
+        List<String> taken = queueDAO.pop(queueName, 1, 0);
+        assertEquals(1, taken.size());
+        assertEquals(messageId, taken.get(0));
+
+        queueDAO.processAllUnacks();
+
+        List<String> again = queueDAO.pop(queueName, 1, 0);
+        assertTrue(
+                "a take of a message that had already been waiting must not be handed out again",
+                again.isEmpty());
+    }
+
+    @Test
+    public void unackSweepReleasesATakeOlderThanSixtySeconds() throws Exception {
+        String queueName = "stale_take_is_released";
+        String messageId = "stale-take";
+
+        queueDAO.push(queueName, messageId, 0);
+        List<String> taken = queueDAO.pop(queueName, 1, 0);
+        assertEquals(1, taken.size());
+
+        setDeliverOnMinutesAgo(queueName, messageId);
+        queueDAO.processAllUnacks();
+
+        List<String> again = queueDAO.pop(queueName, 1, 0);
+        assertEquals(1, again.size());
+        assertEquals(messageId, again.get(0));
+    }
+
+    private void setDeliverOnMinutesAgo(String queueName, String messageId) throws Exception {
+        try (Connection conn = dataSource.getConnection()) {
+            conn.setAutoCommit(true);
+            try (PreparedStatement statement =
+                    conn.prepareStatement(
+                            "UPDATE queue_message SET deliver_on = strftime('%Y-%m-%d %H:%M:%f', 'now', '-2 minutes') WHERE queue_name = ? AND message_id = ?")) {
+                statement.setString(1, queueName);
+                statement.setString(2, messageId);
+                assertEquals(1, statement.executeUpdate());
+            }
+        }
     }
 
     // @Test
