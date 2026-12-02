@@ -185,6 +185,12 @@ that never settled. With items 1 to 4 and 8 also fixed, all 400 matched. That ru
 `SUB_WORKFLOW` target, which this tree does not have (item 4); the `SUB_WORKFLOW` rerun mismatches
 can show again.
 
+<!-- TODO: verify against live server -->
+These counts are not from this version. On this version, a rerun from a `SUB_WORKFLOW` task can end
+in a state the spec does not reach, or not settle (item 4, open). `server_check.py` reports such a
+test as `known: bug 4` and does not count it as a failure; every other verdict but `reached` fails
+the run.
+
 **Reviews.** Three independent reviews, each given only the code and the spec, found rules that
 disagreed with the server and properties that could not fail; this version addresses them.
 
