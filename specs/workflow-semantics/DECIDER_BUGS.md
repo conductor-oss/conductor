@@ -157,14 +157,17 @@ from a local development server (SQLite, port 8099) and will not exist elsewhere
   then refused because the workflow has ended.
 - **Example:** `7e2183af-e74b-46f9-9ea1-809098030aa3`. A second run,
   `38bb98de-01c3-4467-ac89-07c134e62068`, fits this too but could not be confirmed.
-- **Fix:** the poll and a worker's task update save the task only if its stored status is still
-  the one they read (`ExecutionDAO.updateTaskIfStatus`), so neither can overwrite a cancellation
-  or a timeout saved meanwhile. A refused poll does not hand the task out. Postgres, MySQL and
-  SQLite check and write in one `UPDATE`; Redis in a Lua script. Cassandra and the in-memory Redis
-  use the interface's default, which reads, then writes, and is not atomic. Checked by
+- **Fix:** the poll saves the task with `ExecutionDAO.updateTaskIfNotTerminal`
+  (`ExecutionService.poll`), which writes only if the stored task is not terminal. A poll can then
+  not overwrite a cancellation or a timeout saved meanwhile. A refused poll does not hand the task
+  out. The method was already there, and a worker's task update already used it
+  (`WorkflowExecutorOps.updateTask`); this fix adds the poll. The check is "not terminal", so a
+  change to another non-terminal status can still be overwritten. Postgres, MySQL and SQLite check
+  and write in one `UPDATE`; Redis in a script. Cassandra and the in-memory Redis use the
+  interface's default, which reads, then writes, and is not atomic. Checked by
   `ExecutionServiceTest.testPollDoesNotHandOutATaskThatChangedSinceItWasRead` (fails without the
-  fix) and by `testUpdateTaskIfStatusNeverOverwritesAChangedStatus` against SQLite, Postgres,
-  MySQL and Redis.
+  fix) and by `ExecutionDAOTest.testAPollNeverOverwritesACancellation` in `common-persistence`,
+  which the SQLite, Postgres and MySQL DAO tests inherit, with a copy in `RedisExecutionDAOTest`.
 
 ### 8. A rerun from an older attempt leaves a JOIN waiting forever
 
