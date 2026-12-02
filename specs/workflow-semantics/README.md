@@ -144,6 +144,12 @@ nothing; any other error (a missing endpoint or task, no permission, throttling,
 fails the test. A test's answers and choices come from `--seed` alone, so a seed reproduces its
 tests; only the names registered on the server differ from run to run. Each test also checks an observation the spec cannot reach, which must not match.
 
+Use a server that can be thrown away, with indexing on: the count of failure workflows comes from
+`GET /api/workflow/search`. Each test registers three workflow definitions and its task definitions
+under a name that is unique for the run. After a test, the script removes its definitions, and its
+executions too when the test matched. The executions of a test that did not match stay on the
+server. `--keep-server-data` leaves everything.
+
 **Step by step.** With `--trace-dir`, each test is checked at every step of its run, not by its end
 alone. A server started with `-Dconductor.trace.dir=<dir>` (the class `DecideTrace`; off by
 default, it changes nothing the server does) appends, after every decide, the workflow's status and

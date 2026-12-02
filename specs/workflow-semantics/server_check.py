@@ -303,6 +303,30 @@ def run_test(srv, prog, op, deadline_s, started):
     return wid, (wf, done_op), None
 
 
+def clean_up(srv, prog, wid, matched):
+    """Removes what a test left on the server, as far as it can: its definitions, and its executions
+    when the test matched. The executions of a test that did not match stay, to be looked at."""
+    def quiet(method, path):
+        try:
+            return srv.call(method, path)
+        except Exception:  # noqa
+            return None
+
+    names = [prog.prefix + n for n in ('main', 'child', 'onfail')]
+    if matched:
+        ids = {wid} if wid else set()
+        for name in names:   # children and failure workflows, through the index
+            q = urllib.parse.quote(f"workflowType='{name}'")
+            found = quiet('GET', f'/workflow/search?query={q}&size=100')
+            ids |= {r['workflowId'] for r in (found or {}).get('results', [])}
+        for i in sorted(ids):
+            quiet('DELETE', f'/workflow/{i}/remove?archiveWorkflow=false')
+    for name in names:
+        quiet('DELETE', f'/metadata/workflow/{name}/1')
+    for d in sorted(prog.leaf_defs):
+        quiet('DELETE', f'/metadata/taskdefs/{d}')
+
+
 def failure_started(srv, prog):
     """How many failure workflows the test's workflow started."""
     q = urllib.parse.quote(f"workflowType='{prog.prefix}onfail'")
@@ -488,6 +512,9 @@ def main():
     ap.add_argument('--ops', type=float, default=0.4, help='share of tests that retry or rerun at the end')
     ap.add_argument('--keep', default=None, help='directory for the models of tests that did not match')
     ap.add_argument('--only', default=None, help='run only the tests whose id (s<seed>x<n>) matches this regex')
+    ap.add_argument('--keep-server-data', action='store_true',
+                    help='leave every definition and execution on the server; by default the definitions of '
+                         'each test are removed, and its executions too when it matched')
     ap.add_argument('--trace-dir', default=None,
                     help="the server's conductor.trace.dir: each run is then checked step by step, not by its end alone")
     a = ap.parse_args()
@@ -501,7 +528,8 @@ def main():
         for s in gen.shapes(n, False):
             if not has_loop_dynfork(s):
                 shapes.append(s)
-    run_id = time.strftime('%H%M%S')
+    # unique for each run: two runs must not share definition names, or one counts the other's executions
+    run_id = time.strftime('%y%m%d%H%M%S') + os.urandom(2).hex()
     tests = []
     for i in range(a.tests):
         shape = rng.choice(shapes)
@@ -516,17 +544,21 @@ def main():
     results, lock = [], threading.Lock()
 
     def one(t):
+        tid, name, shape, kinds, fw, op = t
+        prog = Program(tid, shape, kinds, fw, random.Random(tid), name)
         started = {}
         try:
-            return check(t, started)
+            result = check(t, prog, started)
         except Exception as e:  # noqa
             # a failed call to the server or a failure in this script: the execution id, when
             # the workflow was started, says where to look
-            return t[0], 'driver error', f"{started.get('wid', 'no execution started')}: {e!r}", None
+            result = tid, 'driver error', f"{started.get('wid', 'no execution started')}: {e!r}", None
+        if not a.keep_server_data:
+            clean_up(srv, prog, started.get('wid'), result[1] == 'reached')
+        return result
 
-    def check(t, started):
+    def check(t, prog, started):
         tid, name, shape, kinds, fw, op = t
-        prog = Program(tid, shape, kinds, fw, random.Random(tid), name)
         wid, res, err = run_test(srv, prog, op, a.deadline, started)
         if err:
             label = 'operator call failed' if err.startswith('operator call') else 'server did not settle'
