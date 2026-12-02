@@ -7,8 +7,7 @@ Bugs 1 to 8 were observed on a running server by `server_check.py`, except bug 1
 run by hand. Bugs 9 to 13 were found by reading the code; each fix note says how it was checked. Bugs 14 and 15
 were observed by the step-by-step check.
 
-Line numbers are from a development tree on 2026-11-10 and can differ from this tree. Execution ids are
-from a local development server (SQLite, port 8099) and will not exist elsewhere.
+Execution ids are from a local development server (SQLite, port 8099) and will not exist elsewhere.
 
 | # | Bug | Evidence | Priority | Status |
 |---|---|---|---|---|
@@ -37,7 +36,7 @@ from a local development server (SQLite, port 8099) and will not exist elsewhere
   `executed: false`, and the workflow ends `COMPLETED`. The same task earlier in the workflow is
   saved correctly.
 - **Cause:** `DeciderService.decide` sets the status and adds the task to `tasksToBeUpdated`.
-  When the outcome is also complete, `WorkflowExecutorOps.decide` (line 1652) calls `endExecution`
+  When the outcome is also complete, `WorkflowExecutorOps.decide` calls `endExecution`
   and returns before `executionDAOFacade.updateTasks`.
 - **Reproduce:** a workflow of two optional tasks with `retryCount: 0`, where the worker fails both.
 - **Example:** `f172d71b-7646-48ff-ab0f-27e021dd7750`.
@@ -64,7 +63,7 @@ from a local development server (SQLite, port 8099) and will not exist elsewhere
 ### 3. A rerun from a task in a fork loses what other branches scheduled after it
 
 - **Expected:** what is forgotten is started again when the flow reaches it.
-- **Actual:** `rerunWF` (line 2664) removes every task with a later `seq`, and nothing creates them
+- **Actual:** `rerunWF` removes every task with a later `seq`, and nothing creates them
   again. In a static fork the JOIN waits forever and the workflow stays `RUNNING`. In a dynamic fork
   the workflow completes without the later copies, or never settles.
 - **Reproduce:** rerun from the first branch's task in a fork of two branches, or from the first copy
@@ -87,7 +86,7 @@ from a local development server (SQLite, port 8099) and will not exist elsewhere
 - **Expected:** the rerun starts a new child, and what came after the task is forgotten.
 - **Actual:** the task completes almost at once with the old child's result, and later tasks are
   kept.
-- **Cause:** `SubWorkflow.start` (line 173) derives the child id from the parent, the task and the
+- **Cause:** `SubWorkflow.start` derives the child id from the parent, the task and the
   retry count, and `startWorkflowIdempotent` returns the child that already has that id. A rerun
   keeps the task id and the retry count. The path through `rerunWF` for a direct `SUB_WORKFLOW`
   target also skips the removal of later tasks and resets the failed ones through `finalizeRerun`.
@@ -115,7 +114,7 @@ from a local development server (SQLite, port 8099) and will not exist elsewhere
 
 - **Expected:** the loop continues and what follows it runs.
 - **Actual:** the workflow stays `RUNNING` with nothing running. The completed `DO_WHILE` is kept, so
-  `getNextTask` (`DeciderService`, line 572) finds the existing loop and returns nothing, and the
+  `getNextTask` (`DeciderService`) finds the existing loop and returns nothing, and the
   tasks after the loop have been removed.
 - **Examples:** `4c039094-f031-4c92-96c4-316ea555e858`, `18014913-338d-473d-a09d-8878c95844db`.
 - **When the loop is the last task:** with nothing after the loop to lose, the workflow instead
@@ -152,8 +151,8 @@ from a local development server (SQLite, port 8099) and will not exist elsewhere
 - **Expected:** ending a workflow cancels every running task.
 - **Actual:** a workflow ended `FAILED` with a task `IN_PROGRESS` for good. The task's update time is
   after the workflow's end.
-- **Cause (inferred):** `ExecutionService.poll` checks the task (line 165) and later writes
-  `IN_PROGRESS` (line 206). A cancellation between the two is overwritten, and the worker's update is
+- **Cause (inferred):** `ExecutionService.poll` checks the task and later writes
+  `IN_PROGRESS`. A cancellation between the two is overwritten, and the worker's update is
   then refused because the workflow has ended.
 - **Example:** `7e2183af-e74b-46f9-9ea1-809098030aa3`. A second run,
   `38bb98de-01c3-4467-ac89-07c134e62068`, fits this too but could not be confirmed.
@@ -200,7 +199,7 @@ until the case completes.
 
 ### 10. An operator can terminate a workflow that already ended
 
-`terminateWorkflow(workflowId, reason)` (line 814) refuses only `COMPLETED` and `TERMINATED`, so a
+`terminateWorkflow(workflowId, reason)` refuses only `COMPLETED` and `TERMINATED`, so a
 `FAILED` or `TIMED_OUT` workflow becomes `TERMINATED`. Likewise, `SubWorkflow.terminateSubWorkflow` sets
 a child to `TERMINATED` without checking whether it has already ended.
 
@@ -220,7 +219,7 @@ reproduced live.
 
 ### 11. A `COMPLETED` workflow can be retried
 
-`retry` (line 308) requires only a terminal status. A workflow a `TERMINATE` completed, with cancelled
+`retry` requires only a terminal status. A workflow a `TERMINATE` completed, with cancelled
 tasks left, goes back to `RUNNING` and schedules them again before its `TERMINATE` ends it once more.
 
 **Fix:** `retry` refuses a `COMPLETED` workflow with 409 Conflict, naming rerun and restart as the
@@ -231,7 +230,7 @@ and nothing is scheduled.
 
 ### 12. The total time budget survives a retry or rerun
 
-`firstScheduledTime` is copied by `taskToBeRescheduled` (line 602) and kept by a rerun, so a task whose
+`firstScheduledTime` is copied by `taskToBeRescheduled` and kept by a rerun, so a task whose
 budget was spent times out again at once. The spec gives a reopened task a fresh budget.
 
 **Fix:** the task a rerun starts from, the failed tasks a rerun reopens, and each attempt an
@@ -243,7 +242,7 @@ spent its 2 s budget and failed, both a retry and a rerun let it complete.
 
 ### 13. Skipping can leave a workflow waiting
 
-Only the sequential path through `getNextTask` passes over a skipped task (`isTaskSkipped`, line 1107).
+Only the sequential path through `getNextTask` passes over a skipped task (`isTaskSkipped`).
 Skipping the first task of a switch case or fork branch stops that case or branch. Skipping a
 `FORK_JOIN` schedules its `JOIN` alone, waiting for tasks that never run.
 

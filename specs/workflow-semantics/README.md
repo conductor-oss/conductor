@@ -224,7 +224,7 @@ takes the same case in every iteration.
 ## Where the server differs
 
 The spec states the intended meaning; these are places where the server did something else.
-All are fixed; each is marked *(fixed)*.
+All are fixed, except the second half of item 4; each item is marked *(fixed)* or *(partly fixed)*.
 Details, evidence, fixes and examples are in [DECIDER_BUGS.md](DECIDER_BUGS.md).
 
 **Observed on a running server** by `server_check.py`:
