@@ -1,11 +1,11 @@
 # Decider bugs
 
-Server bugs found while checking `Workflow.tla` against the server. All are in standard workflows.
-All are fixed, except the second half of bug 4. The expected behaviour is what the spec states; see `README.md`.
+Server bugs in the decider. All are in standard workflows.
+All are fixed, except the second half of bug 4.
 
-Bugs 1 to 8 were observed on a running server by `server_check.py`, except bug 1's example, which was
-run by hand. Bugs 9 to 13 were found by reading the code; each fix note says how it was checked. Bugs 14 and 15
-were observed by the step-by-step check.
+Bugs 1 to 8 were observed on a running server. Bugs 9 to 13 were found by reading the code; each fix
+note says how it was checked. Bugs 14 and 15 were observed on a running server, in a record of the
+workflow after each decide.
 
 Execution ids are from a local development server (SQLite, port 8099) and will not exist elsewhere.
 
@@ -76,7 +76,7 @@ Execution ids are from a local development server (SQLite, port 8099) and will n
   in its list, a static fork's branches, a dynamic fork's copies and JOIN (mapped against the tasks
   scheduled before the fork), a switch's recorded case. A finished JOIN waiting for a task that is
   gone or running again goes back to `IN_PROGRESS`. What is removed is unchanged: everything
-  scheduled after the task, as the spec says. Checked
+  scheduled after the task. Checked
   by `TestWorkflowExecutor.testRerunFromABranchSchedulesAgainWhatTheOtherBranchScheduledAfterIt`
   (fails without the fix) and live: reruns from every task of a static fork of two branches of two
   tasks, and from every copy of a dynamic fork of three, all complete.
@@ -172,7 +172,7 @@ Execution ids are from a local development server (SQLite, port 8099) and will n
 
 - **Actual:** a rerun from a superseded attempt of a retried task, inside a fork, leaves the `JOIN`
   `IN_PROGRESS` with every task finished, and the workflow `RUNNING`.
-- **Note:** the spec has no older attempts, so the expected behaviour is undecided: either refuse
+- **Note:** the expected behaviour is undecided: either refuse
   such a rerun, or treat it as a rerun from the latest attempt.
 - **Example:** `a9f775e5-d69f-4841-82b2-ab291a585ae8`.
 - **Fix:** a rerun from an attempt a retry replaced reruns from the task's latest attempt; the
@@ -231,7 +231,7 @@ and nothing is scheduled.
 ### 12. The total time budget survives a retry or rerun
 
 `firstScheduledTime` is copied by `taskToBeRescheduled` and kept by a rerun, so a task whose
-budget was spent times out again at once. The spec gives a reopened task a fresh budget.
+budget was spent times out again at once. A reopened task must get a fresh budget.
 
 **Fix:** the task a rerun starts from, the failed tasks a rerun reopens, and each attempt an
 operator's retry creates get a fresh `firstScheduledTime`. Automatic retries keep the budget across
@@ -247,7 +247,7 @@ Skipping the first task of a switch case or fork branch stops that case or branc
 `FORK_JOIN` schedules its `JOIN` alone, waiting for tasks that never run.
 
 **Fix:** `DeciderService.getTasksToBeScheduled`, which every path that schedules a task goes
-through, passes over a skipped task to the one after it, as the spec says: a skipped task counts as
+through, passes over a skipped task to the one after it: a skipped task counts as
 finished when reached. Skipping a `FORK_JOIN` or `FORK_JOIN_DYNAMIC` also skips its `JOIN`, so the
 flow goes on after the `JOIN`. Checked by three tests in `TestWorkflowExecutor` (a branch's first
 task, a case's first task, a fork), each failing without the fix, and live: a workflow with a
@@ -267,7 +267,7 @@ run.
   saved them. The async executor ran the `JOIN` on the stored workflow, where the failed attempt was
   settled and not yet retried. On a rerun, `resetUnsuccessfulJoinTasks` and `scheduleForgotten` also
   queued a `JOIN` before saving it, or before the rerun task's reset was saved.
-- **Example:** `f17be104-d6b4-45d1-a260-25b664f80344` (its decide trace shows the `JOIN` failing
+- **Example:** `f17be104-d6b4-45d1-a260-25b664f80344` (its record of decides shows the `JOIN` failing
   after the retry).
 - **Fix:** `retry` queues the `JOIN`s and loops it reopens after it saved the retry;
   `resetUnsuccessfulJoinTasks` saves before it queues; `scheduleForgotten` returns the `JOIN`s it
@@ -283,19 +283,8 @@ run.
 - **Cause:** `finalizeRerun` saved every task of the workflow, the rerun task's in-memory
   `SCHEDULED` copy included, after the rerun task was queued. A fast worker's completion in
   between was overwritten; the poll had removed the message, so only the sweeper re-queued it.
-- **Example:** `f16d038b-1dbe-48c7-ae13-62c4b481bb51` (its decide trace shows the task
+- **Example:** `f16d038b-1dbe-48c7-ae13-62c4b481bb51` (its record of decides shows the task
   `COMPLETED`, then `SCHEDULED` 2 ms later, then nothing for 30 s).
 - **Fix:** `finalizeRerun` leaves the rerun task out of that write: it was saved just before it was
   queued. Checked by `TestWorkflowExecutor.aRerunTaskIsNotWrittenAgainAfterItIsQueued`, which fails
   without the fix.
-
-## How to check a fix
-
-```
-TLA2TOOLS=/path/to/tla2tools.jar python3 server_check.py --server http://localhost:8099/api --tests 200 --size 3
-TLA2TOOLS=/path/to/tla2tools.jar python3 server_check.py --server http://localhost:8099/api --tests 200 --size 4
-```
-
-Each test that does not match prints its execution id and final state. With `--trace-dir` (a
-server started with `-Dconductor.trace.dir`) it checks every step of each run, not only its end. It
-uses no timeouts, pause, skip or operator terminate, so bugs 9 to 13 need their own tests.
