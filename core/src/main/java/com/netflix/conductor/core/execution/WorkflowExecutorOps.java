@@ -1449,7 +1449,16 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                             && TaskType.FORK_JOIN_DYNAMIC
                                     .name()
                                     .equals(task.getWorkflowTask().getType());
-            for (TaskModel next : startedBy(workflow, task)) {
+            List<TaskModel> started = startedBy(workflow, task);
+            // only the fork itself restores its JOIN: when the rerun starts from the fork, the
+            // fork is not walked here, and finalizeRerun maps it again with its copies and its JOIN
+            Set<String> emptyJoins =
+                    dynamicFork ? Set.of() : joinsOfDynamicForksAlreadyThere(workflow, started);
+            for (TaskModel next : started) {
+                if (next.getWorkflowTask() != null
+                        && emptyJoins.contains(next.getWorkflowTask().getTaskReferenceName())) {
+                    continue;
+                }
                 if (!byRef.containsKey(next.getReferenceTaskName())) {
                     if (dynamicFork) {
                         missing.put(next.getReferenceTaskName(), next);
@@ -1467,6 +1476,31 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         workflow.getTasks().addAll(tasks);
         scheduleTask(workflow, tasks);
         return reopened;
+    }
+
+    /**
+     * The JOINs, by their reference in the definition, of the dynamic forks that the given mapping
+     * found already in the workflow. The mapper makes such a fork's copies only once, so here it
+     * returns the fork again with a JOIN that waits for nothing.
+     */
+    private static Set<String> joinsOfDynamicForksAlreadyThere(
+            WorkflowModel workflow, List<TaskModel> mapped) {
+        Set<String> joins = new HashSet<>();
+        for (TaskModel fork : mapped) {
+            WorkflowTask wft = fork.getWorkflowTask();
+            if (wft == null
+                    || !TaskType.TASK_TYPE_FORK.equals(fork.getTaskType())
+                    || !TaskType.FORK_JOIN_DYNAMIC.name().equals(wft.getType())
+                    || workflow.getTaskByRefName(fork.getReferenceTaskName()) == null) {
+                continue;
+            }
+            WorkflowTask join =
+                    workflow.getWorkflowDefinition().getNextTask(wft.getTaskReferenceName());
+            if (join != null) {
+                joins.add(join.getTaskReferenceName());
+            }
+        }
+        return joins;
     }
 
     /** The references a JOIN waits for, with the iteration when it runs in a loop. */

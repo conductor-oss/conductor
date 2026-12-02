@@ -4185,6 +4185,76 @@ public class TestWorkflowExecutor {
         assertEquals(1, events.stream().filter("queued"::equals).count());
     }
 
+    @Test
+    public void testRerunFromADynamicForkLeavesItsJoinToTheForksOwnMapping() {
+        WorkflowTask prepEntry = simpleEntry("prep");
+        WorkflowTask dyn = new WorkflowTask();
+        dyn.setName("dyn");
+        dyn.setTaskReferenceName("dyn");
+        dyn.setType(TaskType.FORK_JOIN_DYNAMIC.name());
+        dyn.setDynamicForkTasksParam("dynamicTasks");
+        dyn.setDynamicForkTasksInputParamName("dynamicTasksInput");
+        dyn.getInputParameters().put("dynamicTasks", "${prep.output.dynamicTasks}");
+        dyn.getInputParameters().put("dynamicTasksInput", "${prep.output.dynamicTasksInput}");
+        WorkflowTask joinEntry = new WorkflowTask();
+        joinEntry.setName("j1");
+        joinEntry.setTaskReferenceName("j1");
+        joinEntry.setType(TaskType.JOIN.name());
+        WorkflowTask afterEntry = simpleEntry("after");
+
+        WorkflowDef def = new WorkflowDef();
+        def.setName("dyn_rerun");
+        def.setVersion(1);
+        def.setTasks(new ArrayList<>(List.of(prepEntry, dyn, joinEntry, afterEntry)));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("dyn-rerun");
+        workflow.setWorkflowDefinition(def);
+        workflow.setStatus(WorkflowModel.Status.COMPLETED);
+
+        TaskModel prep = ran(prepEntry, "prep", 1, TaskModel.Status.COMPLETED);
+        Map<String, Object> d1 = new HashMap<>();
+        d1.put("name", "d1");
+        d1.put("taskReferenceName", "d1");
+        d1.put("type", "SIMPLE");
+        d1.put("taskDefinition", Map.of("name", "d1"));
+        Map<String, Object> d2 = new HashMap<>(d1);
+        d2.put("name", "d2");
+        d2.put("taskReferenceName", "d2");
+        d2.put("taskDefinition", Map.of("name", "d2"));
+        prep.getOutputData().put("dynamicTasks", List.of(d1, d2));
+        prep.getOutputData()
+                .put("dynamicTasksInput", Map.of("d1", Map.of("k", 1), "d2", Map.of("k", 2)));
+        workflow.getTasks().add(prep);
+        TaskModel forkTask = ran(dyn, "dyn", 2, TaskModel.Status.COMPLETED);
+        forkTask.setTaskType(TaskType.TASK_TYPE_FORK);
+        workflow.getTasks().add(forkTask);
+        workflow.getTasks().add(ran(simpleEntry("d1"), "d1", 3, TaskModel.Status.COMPLETED));
+        workflow.getTasks().add(ran(simpleEntry("d2"), "d2", 4, TaskModel.Status.COMPLETED));
+        TaskModel join = ran(joinEntry, "j1", 5, TaskModel.Status.COMPLETED);
+        join.setTaskType(TaskType.TASK_TYPE_JOIN);
+        join.getInputData().put("joinOn", List.of("d1", "d2"));
+        workflow.getTasks().add(join);
+        workflow.getTasks().add(ran(afterEntry, "after", 6, TaskModel.Status.COMPLETED));
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId(forkTask.getTaskId());
+        workflowExecutor.rerun(request);
+
+        // the JOIN waits for the copies the fork makes again, and nothing passed it
+        List<TaskModel> joins =
+                workflow.getTasks().stream()
+                        .filter(t -> "j1".equals(t.getReferenceTaskName()))
+                        .toList();
+        assertEquals(1, joins.size());
+        assertEquals(List.of("d1", "d2"), joins.get(0).getInputData().get("joinOn"));
+        assertEquals(TaskModel.Status.IN_PROGRESS, joins.get(0).getStatus());
+        assertEquals(List.of("prep", "dyn", "d1", "d2", "j1"), refs(workflow));
+        assertEquals(TaskModel.Status.SCHEDULED, workflow.getTaskByRefName("d1").getStatus());
+        assertEquals(TaskModel.Status.SCHEDULED, workflow.getTaskByRefName("d2").getStatus());
+    }
+
     private static WorkflowTask simpleEntry(String ref) {
         WorkflowTask entry = new WorkflowTask();
         entry.setName(ref);

@@ -6862,4 +6862,108 @@ public class WorkflowRerunTests {
             terminateAll(parentName, childName);
         }
     }
+
+    /**
+     * Rerun from the FORK_JOIN_DYNAMIC task of {@code prep -> dyn -> j1 -> after}. The JOIN must
+     * wait for the forked tasks that the rerun makes again. A JOIN that waits for nothing completes
+     * at once, and then {@code after} runs before the forked tasks.
+     */
+    @Test
+    @DisplayName(
+            "Rerun from the FORK_JOIN_DYNAMIC task: the JOIN waits for the new forked tasks before the next task runs")
+    public void testRerunFromDynamicForkTaskJoinWaitsForTheNewForkedTasks() {
+        String workflowName = "rerun_from_dynamic_fork_" + System.currentTimeMillis();
+        try {
+            WorkflowTask dynFork = new WorkflowTask();
+            dynFork.setName("dyn");
+            dynFork.setTaskReferenceName("dyn");
+            dynFork.setWorkflowTaskType(TaskType.FORK_JOIN_DYNAMIC);
+            dynFork.setInputParameters(
+                    Map.of(
+                            "dynamicTasks", "${workflow.input.dynamicTasks}",
+                            "dynamicTasksInput", "${workflow.input.dynamicTasksInput}"));
+            dynFork.setDynamicForkTasksParam("dynamicTasks");
+            dynFork.setDynamicForkTasksInputParamName("dynamicTasksInput");
+            registerWorkflow(
+                    workflowName,
+                    List.of(
+                            simpleTask("prep"),
+                            dynFork,
+                            join("j1", List.of()),
+                            simpleTask("after")));
+
+            StartWorkflowRequest request = new StartWorkflowRequest();
+            request.setName(workflowName);
+            request.setVersion(1);
+            request.setInput(
+                    Map.of(
+                            "dynamicTasks",
+                            List.of(simpleTask("d1"), simpleTask("d2")),
+                            "dynamicTasksInput",
+                            Map.of("d1", Map.of(), "d2", Map.of())));
+            String workflowId = workflowClient.startWorkflow(request);
+
+            for (String ref : List.of("prep", "d1", "d2", "after")) {
+                completeTask(
+                        awaitActiveTask(workflowId, ref, ref + " must be active"),
+                        TaskResult.Status.COMPLETED);
+            }
+            awaitWorkflowStatus(
+                    workflowId,
+                    Workflow.WorkflowStatus.COMPLETED,
+                    30,
+                    "workflow must COMPLETE before the rerun");
+
+            Workflow completed = workflowClient.getWorkflow(workflowId, true);
+            String firstD1 = taskOf(completed, "d1").getTaskId();
+            RerunWorkflowRequest rerun = new RerunWorkflowRequest();
+            rerun.setReRunFromWorkflowId(workflowId);
+            rerun.setReRunFromTaskId(taskOf(completed, "dyn").getTaskId());
+            workflowClient.rerunWorkflow(workflowId, rerun);
+
+            // the fork makes d1 and d2 again
+            Task d1 = awaitActiveTask(workflowId, "d1", "d1 must be active after the rerun");
+            awaitActiveTask(workflowId, "d2", "d2 must be active after the rerun");
+            assertNotEquals(firstD1, d1.getTaskId(), "d1 must be a new task after the rerun");
+
+            // the JOIN waits for them, and nothing after the JOIN is scheduled
+            assertJoinWaitsForForkedTasks(workflowClient.getWorkflow(workflowId, true));
+
+            // with one forked task complete, the JOIN still waits for the other
+            assertJoinWaitsForForkedTasks(completeTask(d1, TaskResult.Status.COMPLETED));
+
+            completeTask(
+                    awaitActiveTask(workflowId, "d2", "d2 must be active"),
+                    TaskResult.Status.COMPLETED);
+            Task after = awaitActiveTask(workflowId, "after", "after must run after the JOIN");
+            assertEquals(
+                    Task.Status.COMPLETED,
+                    statusOf(workflowClient.getWorkflow(workflowId, true), "j1"));
+            completeTask(after, TaskResult.Status.COMPLETED);
+            awaitWorkflowStatus(
+                    workflowId,
+                    Workflow.WorkflowStatus.COMPLETED,
+                    30,
+                    "workflow must COMPLETE after the rerun");
+        } finally {
+            terminateAll(workflowName);
+        }
+    }
+
+    /** One {@code j1}, not terminal, that waits for d1 and d2; and no {@code after} task yet. */
+    private static void assertJoinWaitsForForkedTasks(Workflow wf) {
+        List<Task> joins =
+                wf.getTasks().stream().filter(t -> "j1".equals(t.getReferenceTaskName())).toList();
+        assertEquals(1, joins.size(), "there must be one j1 JOIN");
+        assertEquals(
+                List.of("d1", "d2"),
+                joins.get(0).getInputData().get("joinOn"),
+                "j1 must wait for the forked tasks");
+        assertFalse(
+                joins.get(0).getStatus().isTerminal(),
+                "j1 must not complete before the forked tasks");
+        assertTrue(
+                wf.getTasks().stream().noneMatch(t -> "after".equals(t.getReferenceTaskName())),
+                "after must not be scheduled before the JOIN completes");
+    }
 }
