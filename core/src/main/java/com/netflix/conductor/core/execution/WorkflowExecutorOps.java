@@ -43,6 +43,7 @@ import com.netflix.conductor.core.WorkflowContext;
 import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
 import com.netflix.conductor.core.exception.*;
+import com.netflix.conductor.core.execution.tasks.Join;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
 import com.netflix.conductor.core.execution.tasks.Terminate;
 import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
@@ -1413,23 +1414,32 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         List<TaskModel> reopened = new ArrayList<>();
         Map<String, TaskModel> byRef = new HashMap<>();
         workflow.getTasks().forEach(t -> byRef.put(t.getReferenceTaskName(), t));
-        for (TaskModel join : workflow.getTasks()) {
-            if (join != rerunFromTask
-                    && TaskType.TASK_TYPE_JOIN.equals(join.getTaskType())
-                    && join.getStatus().isTerminal()
-                    && joinTargets(join).stream()
-                            .map(byRef::get)
-                            .anyMatch(
-                                    t ->
-                                            t == null
-                                                    || t == rerunFromTask
-                                                    || !t.getStatus().isTerminal())) {
-                join.setStatus(IN_PROGRESS);
-                join.setExecuted(false);
-                join.setEndTime(0);
-                join.setReasonForIncompletion(null);
-                join.clearOutput();
-                reopened.add(join);
+        // A JOIN can wait for another JOIN, so one that goes back to waiting can send the JOIN
+        // that waits for it back too: repeat until none changes. Each pass opens a finished JOIN
+        // or stops.
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (TaskModel join : workflow.getTasks()) {
+                if (join != rerunFromTask
+                        && TaskType.TASK_TYPE_JOIN.equals(join.getTaskType())
+                        && join.getStatus().isTerminal()
+                        && joinTargets(join).stream()
+                                // what the JOIN waits for: past a switch, the last task of its case
+                                .map(ref -> Join.awaited(workflow, ref))
+                                .anyMatch(
+                                        t ->
+                                                t == null
+                                                        || t == rerunFromTask
+                                                        || !t.getStatus().isTerminal())) {
+                    join.setStatus(IN_PROGRESS);
+                    join.setExecuted(false);
+                    join.setEndTime(0);
+                    join.setReasonForIncompletion(null);
+                    join.clearOutput();
+                    reopened.add(join);
+                    changed = true;
+                }
             }
         }
         Map<String, TaskModel> missing = new LinkedHashMap<>();

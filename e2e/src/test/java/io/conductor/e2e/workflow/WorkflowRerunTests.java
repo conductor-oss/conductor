@@ -6966,4 +6966,121 @@ public class WorkflowRerunTests {
                 wf.getTasks().stream().noneMatch(t -> "after".equals(t.getReferenceTaskName())),
                 "after must not be scheduled before the JOIN completes");
     }
+
+    /**
+     * Outer fork of {@code [x, inner fork of [a1, a2] and [c], j2]} and {@code [b1]}, then {@code
+     * j1} on {@code j2} and {@code b1}. Both JOINs are scheduled before {@code a2}. A rerun from
+     * {@code a2} sends {@code j2} back to waiting, so {@code j1} must wait again too.
+     */
+    @Test
+    @DisplayName(
+            "Rerun from a task in an inner fork: the outer JOIN waits again with the inner JOIN")
+    public void testRerunFromInnerForkTaskOuterJoinWaitsAgain() {
+        WorkflowTask inner =
+                forkJoin(
+                        "inner",
+                        List.of(
+                                List.of(simpleTask("a1"), simpleTask("a2")),
+                                List.of(simpleTask("c"))));
+        WorkflowTask outer =
+                forkJoin(
+                        "outer",
+                        List.of(
+                                List.of(simpleTask("x"), inner, join("j2", List.of("a2", "c"))),
+                                List.of(simpleTask("b1"))));
+        assertRerunHoldsTheJoins(
+                "rerun_nested_join_" + System.currentTimeMillis(),
+                List.of(outer, join("j1", List.of("j2", "b1")), simpleTask("after")),
+                List.of("x", "b1", "a1", "c", "a2", "after"),
+                "a2",
+                List.of("j1", "j2"));
+    }
+
+    /**
+     * Fork of {@code [x, sw with case [s1, s2]]} and {@code [b1]}, then {@code j1} on {@code sw}
+     * and {@code b1}. A JOIN that names a SWITCH waits for the last task of the case. A rerun from
+     * that task, {@code s2}, must send {@code j1} back to waiting.
+     */
+    @Test
+    @DisplayName(
+            "Rerun from the last task of a SWITCH case: the JOIN that names the SWITCH waits again")
+    public void testRerunFromLastCaseTaskJoinOnSwitchWaitsAgain() {
+        WorkflowTask sw = new WorkflowTask();
+        sw.setName("sw");
+        sw.setTaskReferenceName("sw");
+        sw.setWorkflowTaskType(TaskType.SWITCH);
+        sw.setEvaluatorType("value-param");
+        sw.setExpression("which");
+        sw.setInputParameters(Map.of("which", "x"));
+        sw.setDecisionCases(Map.of("x", List.of(simpleTask("s1"), simpleTask("s2"))));
+        WorkflowTask fork =
+                forkJoin("fork", List.of(List.of(simpleTask("x"), sw), List.of(simpleTask("b1"))));
+        assertRerunHoldsTheJoins(
+                "rerun_join_on_switch_" + System.currentTimeMillis(),
+                List.of(fork, join("j1", List.of("sw", "b1")), simpleTask("after")),
+                List.of("x", "b1", "s1", "s2", "after"),
+                "s2",
+                List.of("j1"));
+    }
+
+    /**
+     * Runs the workflow to COMPLETED by completing {@code order}, reruns it from {@code rerunRef},
+     * and asserts that {@code joins} wait again and that {@code after} runs only when {@code
+     * rerunRef} completes.
+     */
+    private void assertRerunHoldsTheJoins(
+            String workflowName,
+            List<WorkflowTask> tasks,
+            List<String> order,
+            String rerunRef,
+            List<String> joins) {
+        try {
+            registerWorkflow(workflowName, tasks);
+            String workflowId = start(workflowName);
+            for (String ref : order) {
+                completeTask(
+                        awaitActiveTask(workflowId, ref, ref + " must be active"),
+                        TaskResult.Status.COMPLETED);
+            }
+            awaitWorkflowStatus(
+                    workflowId,
+                    Workflow.WorkflowStatus.COMPLETED,
+                    30,
+                    "workflow must COMPLETE before the rerun");
+
+            RerunWorkflowRequest rerun = new RerunWorkflowRequest();
+            rerun.setReRunFromWorkflowId(workflowId);
+            rerun.setReRunFromTaskId(
+                    taskOf(workflowClient.getWorkflow(workflowId, true), rerunRef).getTaskId());
+            workflowClient.rerunWorkflow(workflowId, rerun);
+
+            Task rerunTask =
+                    awaitActiveTask(workflowId, rerunRef, rerunRef + " must be active again");
+            Workflow rerunning = workflowClient.getWorkflow(workflowId, true);
+            for (String joinRef : joins) {
+                assertFalse(
+                        statusOf(rerunning, joinRef).isTerminal(),
+                        joinRef + " must wait again for " + rerunRef);
+            }
+            assertTrue(
+                    rerunning.getTasks().stream()
+                            .noneMatch(t -> "after".equals(t.getReferenceTaskName())),
+                    "after must not be scheduled before " + rerunRef + " completes");
+
+            completeTask(rerunTask, TaskResult.Status.COMPLETED);
+            Task after = awaitActiveTask(workflowId, "after", "after must run after the JOIN");
+            Workflow joined = workflowClient.getWorkflow(workflowId, true);
+            for (String joinRef : joins) {
+                assertEquals(Task.Status.COMPLETED, statusOf(joined, joinRef));
+            }
+            completeTask(after, TaskResult.Status.COMPLETED);
+            awaitWorkflowStatus(
+                    workflowId,
+                    Workflow.WorkflowStatus.COMPLETED,
+                    30,
+                    "workflow must COMPLETE after the rerun");
+        } finally {
+            terminateAll(workflowName);
+        }
+    }
 }

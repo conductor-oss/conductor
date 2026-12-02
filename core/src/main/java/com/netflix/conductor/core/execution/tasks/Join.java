@@ -182,7 +182,7 @@ public class Join extends WorkflowSystemTask {
      * that ends that case too. An empty case leaves the switch itself; a case task not scheduled
      * yet is {@code null}, which the JOIN waits for.
      */
-    private static TaskModel awaited(WorkflowModel workflow, String ref) {
+    public static TaskModel awaited(WorkflowModel workflow, String ref) {
         TaskModel task = workflow.getTaskByRefName(ref);
         while (task != null
                 && (TaskType.TASK_TYPE_SWITCH.equals(task.getTaskType())
