@@ -365,6 +365,63 @@ public class NativeStaleTaskWriteTest {
     }
 
     /**
+     * As above, but the continuation after the JOIN ends the execution: the main lane returns right
+     * after the join. The stale run then saves the JOIN IN_PROGRESS on a COMPLETED execution, and
+     * "evaluated again" does not complete it: the next evaluation finds the execution over and
+     * cancels the JOIN. The JOIN completed, its continuation ran on its output and the execution
+     * completed after it, yet the JOIN ends CANCELED ("Workflow is in COMPLETED state"), and until
+     * its message comes back, a completed execution shows it running.
+     */
+    @Test
+    public void aJoinSavedStaleAfterTheExecutionCompletedIsNotLeftRunningOrCancelled()
+            throws Exception {
+        // lane fork_1.1's task finished, but its continuation has not run yet: not settled
+        WorkflowModel workflow = readWorkflow();
+        workflow.getNativeState().getMarkers().put("id-b", new TaskContinuation());
+        saveWorkflow(workflow);
+
+        // run A loads the execution now and is slow to finish
+        SlowJoin slow = new SlowJoin();
+        Thread runA = new Thread(() -> executor.execute(slow, JOIN_ID));
+        runA.start();
+        assertTrue(slow.read.await(10, TimeUnit.SECONDS));
+
+        // fork_1.1#1 applies and ends its lane
+        workflow = readWorkflow();
+        TaskContinuation settled = workflow.getNativeState().getMarkers().get("id-b");
+        settled.setEndTime(10);
+        settled.setDone(true);
+        saveWorkflow(workflow);
+
+        // run B completes the JOIN; main#2 applies, and the main lane returns: the execution ends
+        executor.execute(new Join(new ConductorProperties()), JOIN_ID);
+        assertEquals(TaskModel.Status.COMPLETED, read(JOIN_ID).getStatus());
+        applyContinuation(JOIN_ID);
+        workflow = readWorkflow();
+        workflow.setStatus(WorkflowModel.Status.COMPLETED);
+        saveWorkflow(workflow);
+
+        // run A finishes with what it loaded
+        slow.go.countDown();
+        runA.join(10_000);
+        TaskModel.Status afterRunA = read(JOIN_ID).getStatus();
+
+        // the JOIN's message comes back, on an execution that is over
+        executor.execute(new Join(new ConductorProperties()), JOIN_ID);
+        TaskModel join = read(JOIN_ID);
+        assertEquals(
+                "the JOIN completed and the execution completed after it; run A's stale save left it "
+                        + afterRunA
+                        + ", then "
+                        + join.getStatus()
+                        + " ("
+                        + join.getReasonForIncompletion()
+                        + ")",
+                TaskModel.Status.COMPLETED,
+                join.getStatus());
+    }
+
+    /**
      * The same, through a worker's result: the SDK resends an update whose response did not come
      * back within its read timeout (10 s by default, under SQLite's 15 s busy timeout), so two
      * deliveries of one result can be on the server at once.
