@@ -18,10 +18,10 @@ grep -Eq '"reasoningEffort"[^;]*"none"|reasoningEffort[^;]*none' "$F" || fail "r
 OUT=.cc-cache/e2e-thinking-off
 mkdir -p "$OUT"
 G="./gradlew --offline --no-daemon --no-configuration-cache"
-if $G :e2e:tasks --all 2>/dev/null | grep -q 'spotlessCheck'; then
-  TASKS=":e2e:spotlessCheck :e2e:compileTestJava"
+if $G :conductor-e2e:tasks --all 2>/dev/null | grep -q 'spotlessCheck'; then
+  TASKS=":conductor-e2e:spotlessCheck :conductor-e2e:compileTestJava"
 else
-  TASKS=":e2e:compileTestJava"
+  TASKS=":conductor-e2e:compileTestJava"
 fi
 $G $TASKS >"$OUT/gradle.log" 2>&1 || { tail -15 "$OUT/gradle.log"; fail "gradle $TASKS failed"; }
 echo OK

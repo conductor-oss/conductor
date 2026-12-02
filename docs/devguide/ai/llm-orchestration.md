@@ -119,7 +119,7 @@ Many current models think by default. Set `"reasoningEffort": "none"` on a step 
 | Google Gemini | 2.5 Flash / Flash-Lite: `thinkingBudget: 0`; 2.5 Pro: minimum budget 128; Gemini 3 Flash: `thinkingLevel: minimal`; other Gemini 3: `low`; older models: nothing |
 | OpenAI | gpt-5.1 and later: effort `none`; gpt-5, gpt-5-mini, gpt-5-nano: `minimal`; o1/o3/o4: `low`; other models (gpt-4o, gpt-4.1, ...): no effort field |
 | Azure OpenAI | Same as OpenAI, by deployment/model name |
-| AWS Bedrock (Claude) | Same as Anthropic, by model id; other Bedrock models: nothing |
+| AWS Bedrock | Claude models: same as Anthropic, by model id; other Bedrock models: nothing |
 | Ollama | `think: false` |
 | Others (Mistral, Cohere, HuggingFace, Grok, Perplexity, ...) | Ignored |
 

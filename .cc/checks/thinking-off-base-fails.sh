@@ -12,16 +12,16 @@ fail() { echo "FAIL: $1"; exit 1; }
 ls "$TESTDIR"/*.java >/dev/null 2>&1 || fail "no test classes in $TESTDIR"
 git rev-parse --verify -q "$BASE^{commit}" >/dev/null || fail "base commit $BASE not found"
 
-# Gradle 8 launcher cannot run on JDK 25; prefer JDK 21 when present.
+# The build needs a JDK 25 toolchain: keep the caller's JAVA_HOME, fall back to JDK 21 only when unset.
 J21=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
-if [ -d "$J21" ]; then export JAVA_HOME="$J21"; fi
+if [ -z "${JAVA_HOME:-}" ] && [ -d "$J21" ]; then export JAVA_HOME="$J21"; fi
 if [ -d "$ROOT/.cc-cache/gradle" ] && [ -z "$GRADLE_USER_HOME" ]; then
   export GRADLE_USER_HOME="$ROOT/.cc-cache/gradle"
 fi
 
 rm -rf "$WORK"
 mkdir -p "$WORK/base" || fail "cannot create $WORK/base"
-git archive "$BASE" | tar -x -C "$WORK/base" || fail "git archive of $BASE failed"
+git archive "$BASE" | tar --exclude=.claude -x -C "$WORK/base" || fail "git archive of $BASE failed"
 mkdir -p "$WORK/base/$TESTDIR"
 cp "$ROOT/$TESTDIR"/*.java "$WORK/base/$TESTDIR/" || fail "cannot copy wire tests into base"
 
