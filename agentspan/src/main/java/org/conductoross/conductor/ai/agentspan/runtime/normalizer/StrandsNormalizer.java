@@ -78,7 +78,8 @@ public class StrandsNormalizer implements AgentConfigNormalizer {
     private AgentConfig translate(String name, Map<String, Object> agent) {
         Map<String, Object> model = getMap(agent, "model");
         String providerClass = getString(model, "provider", null);
-        String provider = PROVIDERS.get(providerClass);
+        // Map.of rejects a null key, so guard it: a missing provider must be a 400, not an NPE.
+        String provider = providerClass == null ? null : PROVIDERS.get(providerClass);
         String modelId = getString(model, "model_id", null);
         if (provider == null || modelId == null) {
             throw new IllegalArgumentException(
@@ -99,19 +100,24 @@ public class StrandsNormalizer implements AgentConfigNormalizer {
             config.setMaxTokens(n.intValue());
         }
 
+        // strands/v1 translates function tools only. Anything else (an agent used as a tool, an MCP
+        // tool) is rejected rather than skipped: a skipped tool silently disappears from the model.
         List<ToolConfig> tools = new ArrayList<>();
         if (agent.get("tools") instanceof List<?> rawTools) {
             for (Object o : rawTools) {
-                if (o instanceof Map<?, ?> t && t.get("_worker_ref") instanceof String ref) {
-                    tools.add(
-                            ToolConfig.builder()
-                                    .name(ref)
-                                    .description(
-                                            getString((Map<String, Object>) t, "description", ""))
-                                    .inputSchema((Map<String, Object>) t.get("input_schema"))
-                                    .toolType("worker")
-                                    .build());
+                if (!(o instanceof Map<?, ?> t && t.get("_worker_ref") instanceof String ref)) {
+                    throw new IllegalArgumentException(
+                            "Strands tool cannot be translated (only function tools with a"
+                                    + " _worker_ref are supported): "
+                                    + (o instanceof Map<?, ?> m ? m.get("name") : o));
                 }
+                tools.add(
+                        ToolConfig.builder()
+                                .name(ref)
+                                .description(getString((Map<String, Object>) t, "description", ""))
+                                .inputSchema((Map<String, Object>) t.get("input_schema"))
+                                .toolType("worker")
+                                .build());
             }
         }
         if (!tools.isEmpty()) {
