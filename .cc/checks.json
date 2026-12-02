@@ -1,0 +1,38 @@
+[
+ {
+  "id": "thinking-off-wire",
+  "command": "bash .cc/checks/thinking-off-wire.sh",
+  "covers": [],
+  "level": "integration"
+ },
+ {
+  "id": "thinking-off-base-fails",
+  "command": "bash .cc/checks/thinking-off-base-fails.sh",
+  "covers": [],
+  "level": "integration"
+ },
+ {
+  "id": "ai-build",
+  "command": "bash .cc/checks/ai-build.sh",
+  "covers": [],
+  "level": "unit"
+ },
+ {
+  "id": "e2e-thinking-off",
+  "command": "bash .cc/checks/e2e-thinking-off.sh",
+  "covers": [],
+  "level": "unit"
+ },
+ {
+  "id": "examples-thinking-off",
+  "command": "python3 .cc/checks/examples-thinking-off.py",
+  "covers": [],
+  "level": "unit"
+ },
+ {
+  "id": "docs-thinking-off",
+  "command": "python3 .cc/checks/docs-thinking-off.py",
+  "covers": [],
+  "level": "unit"
+ }
+]

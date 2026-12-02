@@ -1,0 +1,9 @@
+{
+ "stacks": [
+  "jvm",
+  "web",
+  "node",
+  "python",
+  "docker"
+ ]
+}
