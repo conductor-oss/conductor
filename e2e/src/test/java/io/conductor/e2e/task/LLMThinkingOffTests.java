@@ -47,6 +47,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * sent). The per-provider wire mapping is proved offline by the {@code thinkingoff} wire tests; see
  * {@code ai/THINKING_OFF_PROOF.md}.
  *
+ * <p>Every workflow also sends {@code "reasoningSummary": "auto"}: without it no provider copies
+ * thinking into the task output, so the assertions on {@code reasoning} and {@code reasoningTokens}
+ * could not tell a thinking model from a non-thinking one.
+ *
  * <p>Each test is gated on the provider key, which the e2e compose files forward to the server
  * ({@code ANTHROPIC_API_KEY}, {@code OPENAI_API_KEY}, {@code GEMINI_API_KEY}). Models default to
  * pinned values and can be overridden with {@code E2E_ANTHROPIC_MODEL}, {@code E2E_OPENAI_MODEL}
@@ -71,27 +75,46 @@ public class LLMThinkingOffTests {
     @EnabledIfEnvironmentVariable(named = "ANTHROPIC_API_KEY", matches = ".+")
     public void anthropic_reasoningEffortNone_completesWithoutThinking() {
         Task chat = runNone("ai_e2e_thinking_off_anthropic", "anthropic", ANTHROPIC_MODEL);
-        // LLMResponse.reasoning carries thinking content; with thinking off it must be empty.
-        Object reasoning = chat.getOutputData().get("reasoning");
-        assertTrue(
-                reasoning == null || reasoning.toString().isBlank(),
-                "thinking must be off but task output carried reasoning: " + reasoning);
-        Object tokens = chat.getOutputData().get("reasoningTokens");
-        assertTrue(
-                tokens == null || ((Number) tokens).intValue() == 0,
-                "thinking must be off but reasoningTokens was: " + tokens);
+        // Anthropic never reports a reasoning token count, so the thinking block text is the
+        // signal: with reasoningSummary set it lands in `reasoning`; thinking off leaves it blank.
+        assertNoThinking(chat, true);
     }
 
     @Test
     @EnabledIfEnvironmentVariable(named = "OPENAI_API_KEY", matches = ".+")
     public void openai_reasoningEffortNone_completes() {
-        runNone("ai_e2e_thinking_off_openai", "openai", OPENAI_MODEL);
+        Task chat = runNone("ai_e2e_thinking_off_openai", "openai", OPENAI_MODEL);
+        // gpt-5 family maps "none" to effort "minimal", the lowest level it accepts, which is not
+        // strictly zero reasoning. The summary text must still be blank; the token count is
+        // checked only when the model really accepts "none" (gpt-5.1 and later).
+        assertNoThinking(chat, OPENAI_MODEL.matches("gpt-5\\.\\d.*"));
     }
 
     @Test
     @EnabledIfEnvironmentVariable(named = "GEMINI_API_KEY", matches = ".+")
     public void gemini_reasoningEffortNone_completes() {
-        runNone("ai_e2e_thinking_off_gemini", "gemini", GEMINI_MODEL);
+        Task chat = runNone("ai_e2e_thinking_off_gemini", "gemini", GEMINI_MODEL);
+        // thoughtsTokenCount is surfaced as reasoningTokens; a zero budget (2.5 Flash) means 0.
+        // Models that cannot turn thinking off (2.5 Pro, Gemini 3) send the lowest setting, so
+        // only the summary text is asserted for them.
+        assertNoThinking(chat, GEMINI_MODEL.startsWith("gemini-2.5-flash"));
+    }
+
+    /**
+     * Asserts the task output carries no thinking: {@code reasoning} blank and, when {@code
+     * tokensMustBeZero}, {@code reasoningTokens} null or 0.
+     */
+    private static void assertNoThinking(Task chat, boolean tokensMustBeZero) {
+        Object reasoning = chat.getOutputData().get("reasoning");
+        assertTrue(
+                reasoning == null || reasoning.toString().isBlank(),
+                "thinking must be off but task output carried reasoning: " + reasoning);
+        if (tokensMustBeZero) {
+            Object tokens = chat.getOutputData().get("reasoningTokens");
+            assertTrue(
+                    tokens == null || ((Number) tokens).intValue() == 0,
+                    "thinking must be off but reasoningTokens was: " + tokens);
+        }
     }
 
     /** Registers and runs a one-task workflow with reasoningEffort none; returns the chat task. */
@@ -117,6 +140,11 @@ public class LLMThinkingOffTests {
         in.put("instructions", "You are a helpful math assistant. Be concise.");
         in.put("userInput", "What is 5 + 6? Reply with just the number.");
         in.put("reasoningEffort", "none");
+        // Without a reasoningSummary no provider copies thinking into the task output, so a model
+        // that kept thinking would look identical to one that did not. Any non-blank value opts
+        // Anthropic and Gemini in; "auto" is a value OpenAI accepts. The assertions below then
+        // fail whenever thinking text or a reasoning token count reaches the output.
+        in.put("reasoningSummary", "auto");
         chat.setInputParameters(in);
 
         WorkflowDef def = new WorkflowDef();
