@@ -1752,6 +1752,14 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
      *     No locking is required or lock is acquired externally
      */
     private WorkflowModel decide(WorkflowModel workflow) {
+        WorkflowModel decided = decideOnce(workflow);
+        if (DecideTrace.enabled()) {
+            DecideTrace.record(decided != null ? decided : workflow);
+        }
+        return decided;
+    }
+
+    private WorkflowModel decideOnce(WorkflowModel workflow) {
         if (workflow.getStatus().isTerminal()) {
             if (!workflow.getStatus().isSuccessful()) {
                 cancelNonTerminalTasks(workflow);
