@@ -673,6 +673,11 @@ jobs:
           name: e2e-reports-${{ matrix.name }}
           path: "e2e/build/reports"
 
+  # Plays back the Go, Ruby and Rust SDK agent examples against the server jar from server-jar.
+  sdk-agents-playback:
+    needs: server-jar
+    uses: ./.github/workflows/sdk-agents-playback.yml
+
   build-ui:
     # ui-next is the default UI: it is what docker/server/Dockerfile bundles
     # into the conductor:server image, so it is what CI builds and tests.
