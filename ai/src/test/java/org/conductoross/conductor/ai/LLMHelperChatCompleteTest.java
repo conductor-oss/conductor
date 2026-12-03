@@ -414,7 +414,7 @@ public class LLMHelperChatCompleteTest {
     }
 
     @Test
-    void chatComplete_unauthorizedToolCall_throwsIllegalArgumentException() {
+    void chatComplete_unauthorizedToolCall_throwsNonRetryableException() {
         AssistantMessage.ToolCall call =
                 new AssistantMessage.ToolCall("call_unauth", "function", "unauthorized_tool", "{}");
         AssistantMessage assistant =
@@ -446,7 +446,7 @@ public class LLMHelperChatCompleteTest {
     }
 
     @Test
-    void chatComplete_toolCallWithInvalidSchemaArgs_throwsIllegalArgumentException() {
+    void chatComplete_toolCallWithInvalidSchemaArgs_throwsNonRetryableException() {
         SchemaService schemaService = mock(SchemaService.class);
         LLMHelper helperWithSchema = new LLMHelper(schemaService, new ArrayList<>());
 
