@@ -25,6 +25,7 @@ import org.conductoross.conductor.ai.model.LLMResponse;
 import org.conductoross.conductor.ai.model.ToolCall;
 import org.conductoross.conductor.ai.model.ToolSpec;
 import org.conductoross.conductor.common.JsonSchemaValidator;
+import org.conductoross.conductor.core.exception.SchemaValidationException;
 import org.conductoross.conductor.service.SchemaCacheProperties;
 import org.conductoross.conductor.service.SchemaService;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,6 +43,7 @@ import org.springframework.ai.image.ImageModel;
 
 import com.netflix.conductor.common.config.ObjectMapperProvider;
 import com.netflix.conductor.common.metadata.tasks.Task;
+import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -49,6 +51,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 
 /**
  * End-to-end coverage of {@link LLMHelper#chatComplete(Task, AIModel, ChatCompletion, String,
@@ -425,9 +431,9 @@ public class LLMHelperChatCompleteTest {
         spec.setType("HTTP");
         in.setTools(List.of(spec));
 
-        IllegalArgumentException ex =
+        NonRetryableException ex =
                 assertThrows(
-                        IllegalArgumentException.class,
+                        NonRetryableException.class,
                         () ->
                                 helper.chatComplete(
                                         task("t_unauth"),
@@ -435,18 +441,13 @@ public class LLMHelperChatCompleteTest {
                                         in,
                                         null,
                                         x -> {}));
-        assertTrue(
-                ex.getMessage()
-                        .contains("Tool 'unauthorized_tool' is not in the list of allowed tools"));
+        assertEquals("Tool is not declared", ex.getMessage());
+        assertNull(ex.getCause());
     }
 
     @Test
     void chatComplete_toolCallWithInvalidSchemaArgs_throwsIllegalArgumentException() {
-        SchemaService schemaService =
-                new SchemaService(
-                        null,
-                        new SchemaCacheProperties(),
-                        new JsonSchemaValidator(new ObjectMapperProvider().getObjectMapper()));
+        SchemaService schemaService = mock(SchemaService.class);
         LLMHelper helperWithSchema = new LLMHelper(schemaService, new ArrayList<>());
 
         AssistantMessage.ToolCall call =
@@ -469,6 +470,14 @@ public class LLMHelperChatCompleteTest {
                         List.of("city"),
                         "properties",
                         Map.of("city", Map.of("type", "string"))));
+        doThrow(new SchemaValidationException("The city field is required"))
+                .when(schemaService)
+                .validate(
+                        argThat(
+                                schema ->
+                                        schema != null
+                                                && spec.getInputSchema().equals(schema.getData())),
+                        eq(Map.of()));
 
         ChatCompletion in = new ChatCompletion();
         in.setLlmProvider("fake");
@@ -476,9 +485,9 @@ public class LLMHelperChatCompleteTest {
         in.getMessages().add(new ChatMessage(ChatMessage.Role.user, "weather?"));
         in.setTools(List.of(spec));
 
-        IllegalArgumentException ex =
+        NonRetryableException ex =
                 assertThrows(
-                        IllegalArgumentException.class,
+                        NonRetryableException.class,
                         () ->
                                 helperWithSchema.chatComplete(
                                         task("t_schema"),
@@ -486,9 +495,8 @@ public class LLMHelperChatCompleteTest {
                                         in,
                                         null,
                                         x -> {}));
-        assertTrue(
-                ex.getMessage()
-                        .contains("Tool 'get_weather' input parameters do not conform to schema"));
+        assertEquals("Tool arguments do not conform to the declared schema", ex.getMessage());
+        assertNull(ex.getCause());
     }
 
     @Test
