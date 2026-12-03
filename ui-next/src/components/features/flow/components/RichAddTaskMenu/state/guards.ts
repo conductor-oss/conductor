@@ -23,12 +23,3 @@ export const isTaskDefNotFetched = ({
 export const isSubWfNotFetched = ({
   isSubWfFetched,
 }: RichAddTaskMenuMachineContext) => !isSubWfFetched;
-
-export const isIntegrationsNotFetched = ({
-  isIntegrationsFetched,
-}: RichAddTaskMenuMachineContext) => !isIntegrationsFetched;
-
-export const isTabIsIntegrations = (
-  _context: RichAddTaskMenuMachineContext,
-  { tab }: SetSelectedTabEvent,
-) => tab === RichAddMenuTabs.INTEGRATIONS_TAB;

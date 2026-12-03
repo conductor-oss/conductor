@@ -43,7 +43,10 @@ import io.micrometer.core.instrument.MeterRegistry;
  */
 @Component
 @Primary
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class AgentEventListener implements TaskStatusListener, WorkflowStatusListener {
 
     private static final Logger logger = LoggerFactory.getLogger(AgentEventListener.class);
