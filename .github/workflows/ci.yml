@@ -68,7 +68,6 @@ jobs:
               - 'scheduler/sqlite-persistence/**'
               - 'sqlite-persistence/**'
             ui:
-              - 'ui/**'
               - 'ui-next/**'
 
   build:
