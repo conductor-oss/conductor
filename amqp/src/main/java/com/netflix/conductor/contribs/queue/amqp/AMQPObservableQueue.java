@@ -289,6 +289,7 @@ public class AMQPObservableQueue implements ObservableQueue {
                                 "Cannot NACK message with delivery tag {}",
                                 message.getReceipt(),
                                 e);
+                        break;
                     }
                     try {
                         retry.continueOrPropogate(e, retryIndex);

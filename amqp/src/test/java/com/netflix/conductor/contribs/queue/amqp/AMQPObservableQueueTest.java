@@ -1043,4 +1043,39 @@ public class AMQPObservableQueueTest {
         // Channel should be invoked with delivery tag 12345
         verify(channel, times(1)).basicAck(12345L, false);
     }
+
+    @Test
+    public void testNackWithoutRetryPatternDoesNotThrowOnChannelError() throws Exception {
+        Channel channel = mockBaseChannel();
+        Connection connection = mockGoodConnection(channel);
+
+        final String queueName = RandomStringUtils.randomAlphabetic(30);
+        AMQPSettings settings = new AMQPSettings(properties).fromURI("amqp_queue:" + queueName);
+        List<GetResponse> queue = buildQueue(new Random(), batchSize);
+        channel = mockChannelForQueue(channel, true, true, queueName, queue);
+        doThrow(new RuntimeException("broker unavailable"))
+                .when(channel)
+                .basicNack(anyLong(), anyBoolean(), anyBoolean());
+
+        AMQPObservableQueue observableQueue =
+                new AMQPObservableQueue(
+                        mockConnectionFactory(connection),
+                        addresses,
+                        false,
+                        settings,
+                        null, // no retry pattern -> must give up, not NPE or loop forever
+                        batchSize,
+                        pollTimeMs);
+
+        Message message = new Message();
+        message.setId("msg-1");
+        message.setReceipt("12345");
+
+        // Previously the retrySettings==null branch fell through to
+        // retry.continueOrPropogate(...) and threw a NullPointerException.
+        observableQueue.nack(Collections.singletonList(message));
+
+        // Attempted once, then gave up without retrying.
+        verify(channel, times(1)).basicNack(12345L, false, false);
+    }
 }
