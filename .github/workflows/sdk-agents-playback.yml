@@ -12,54 +12,19 @@ name: SDK agents playback
 #   go:   go-sdk/.github/workflows/agents-playback.yml   -> scripts/run-agents-playback.sh
 #   ruby: ruby-sdk/.github/workflows/agents-playback.yml -> scripts/run-agents-playback.sh
 #   rust: rust-sdk/.github/workflows/ci.yml (agents-playback job, inline loop)
+#
+# Called from ci.yml after its build job, which uploads the server boot jar as
+# the playback-server-jar artifact, so the server is not built twice.
 
 on:
-  pull_request:
-  push:
-    branches:
-      - main
-  workflow_dispatch:
-
-concurrency:
-  group: sdk-agents-playback-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  build-server:
-    name: Build playback server
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    outputs:
-      java-version: ${{ steps.java.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-      # Build and run on this checkout's toolchain, so a toolchain bump needs no edit here.
-      - name: Resolve Java version
-        id: java
-        run: |
-          version=$(grep -oE 'JavaLanguageVersion\.of\([0-9]+\)' build.gradle | head -1 | grep -oE '[0-9]+')
-          [ -n "$version" ] || { echo "::error::No Java toolchain version found in build.gradle"; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: ${{ steps.java.outputs.version }}
-      - uses: gradle/actions/setup-gradle@v6
-      - name: Build server jar
-        run: ./gradlew :conductor-server:bootJar -x test
-      - uses: actions/upload-artifact@v7
-        with:
-          name: playback-server-jar
-          path: server/build/libs/*-boot.jar
-          if-no-files-found: error
-          retention-days: 3
-
   playback:
     name: Playback (${{ matrix.sdk }}-sdk)
-    needs: build-server
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -74,8 +39,11 @@ jobs:
       CONDUCTOR_PLAYBACK_WORK_DIR: ${{ github.workspace }}/tmp/agent-playback
       GITHUB_REPOS_URL: http://localhost:3002/users/Conductor/repos?per_page=5&sort=updated
     steps:
-      # This checkout supplies the playback actions, llm-recordings/ and (below) the server jar.
+      # This checkout supplies the playback actions and llm-recordings/. Same ref as
+      # ci.yml's build job, so they match the jar it built.
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
       - name: Checkout ${{ matrix.sdk }}-sdk main
         uses: actions/checkout@v7
         with:
@@ -87,10 +55,17 @@ jobs:
         with:
           name: playback-server-jar
           path: server/build/libs
+      # Run the jar on this checkout's toolchain, so a toolchain bump needs no edit here.
+      - name: Resolve Java version
+        id: java
+        run: |
+          version=$(grep -oE 'JavaLanguageVersion\.of\([0-9]+\)' build.gradle | head -1 | grep -oE '[0-9]+')
+          [ -n "$version" ] || { echo "::error::No Java toolchain version found in build.gradle"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: ${{ needs.build-server.outputs.java-version }}
+          java-version: ${{ steps.java.outputs.version }}
 
       - if: matrix.sdk == 'go'
         uses: actions/setup-go@v7
