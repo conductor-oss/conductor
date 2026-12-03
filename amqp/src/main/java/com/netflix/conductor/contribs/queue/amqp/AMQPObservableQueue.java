@@ -20,6 +20,7 @@ import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -205,16 +206,30 @@ public class AMQPObservableQueue implements ObservableQueue {
         return failedMessages;
     }
 
-    public void ackMsg(Message message) throws Exception {
-        final long deliveryTag;
+    /**
+     * Parses the AMQP delivery tag from the message receipt. {@code Event.cancel()} replaces the
+     * receipt with a trace UUID, which is not a numeric delivery tag; in that case we skip the
+     * broker call rather than fail, since there is nothing on the broker left to ack/nack.
+     */
+    private static OptionalLong parseDeliveryTag(String operation, Message message) {
         try {
-            deliveryTag = Long.parseLong(message.getReceipt());
+            return OptionalLong.of(Long.parseLong(message.getReceipt()));
         } catch (NumberFormatException e) {
             LOGGER.warn(
-                    "Cannot ACK message; receipt is not a valid AMQP delivery tag (e.g., UUID from Event.cancel): {}",
+                    "Cannot {} message; receipt is not a valid AMQP delivery tag "
+                            + "(e.g., UUID from Event.cancel): {}",
+                    operation,
                     message.getReceipt());
+            return OptionalLong.empty();
+        }
+    }
+
+    public void ackMsg(Message message) throws Exception {
+        OptionalLong parsedTag = parseDeliveryTag("ACK", message);
+        if (parsedTag.isEmpty()) {
             return;
         }
+        final long deliveryTag = parsedTag.getAsLong();
 
         int retryIndex = 1;
         while (true) {
@@ -250,15 +265,11 @@ public class AMQPObservableQueue implements ObservableQueue {
     @Override
     public void nack(List<Message> messages) {
         for (final Message message : messages) {
-            final long deliveryTag;
-            try {
-                deliveryTag = Long.parseLong(message.getReceipt());
-            } catch (NumberFormatException e) {
-                LOGGER.warn(
-                        "Cannot NACK message; receipt is not a valid AMQP delivery tag: {}",
-                        message.getReceipt());
+            OptionalLong parsedTag = parseDeliveryTag("NACK", message);
+            if (parsedTag.isEmpty()) {
                 continue;
             }
+            final long deliveryTag = parsedTag.getAsLong();
 
             int retryIndex = 1;
             while (true) {

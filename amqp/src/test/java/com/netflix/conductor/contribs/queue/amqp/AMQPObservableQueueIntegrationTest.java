@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.testcontainers.containers.RabbitMQContainer;
@@ -38,6 +39,7 @@ import rx.observers.TestSubscriber;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+@Tag("amqp-integration")
 @Testcontainers
 public class AMQPObservableQueueIntegrationTest {
 
@@ -152,7 +154,7 @@ public class AMQPObservableQueueIntegrationTest {
     }
 
     @Test
-    public void testCancelThrowsNumberFormatException() throws Exception {
+    public void testCancelWithUuidReceiptIsHandledGracefully() throws Exception {
         AMQPSettings settings = createSettings("test-cancel-queue", "direct");
         AMQPObservableQueue queue =
                 new AMQPObservableQueue(factory, addresses, false, settings, retryPattern, 1, 100);
