@@ -35,6 +35,9 @@ export interface ConductorFlatMapFormProps {
   compact?: boolean;
   emptyListMessage?: ReactNode;
   otherOptions?: string[];
+  keyOptions?: string[];
+  /** See ConductorAutocompleteVariables. */
+  includeWorkflowOptions?: boolean;
 }
 
 const ConductorFlatMapFormBase: FunctionComponent<
@@ -63,6 +66,8 @@ const ConductorFlatMapFormBase: FunctionComponent<
   compact,
   emptyListMessage,
   otherOptions = [],
+  keyOptions,
+  includeWorkflowOptions = true,
 }: ConductorFlatMapFormProps) => {
   const [valueEntries, entryKeys] = useMemo(() => {
     const entries = Object.entries(value);
@@ -159,6 +164,9 @@ const ConductorFlatMapFormBase: FunctionComponent<
                                   value={val}
                                   fullWidth
                                   otherOptions={otherOptions}
+                                  includeWorkflowOptions={
+                                    includeWorkflowOptions
+                                  }
                                   onChange={(newValue) => {
                                     replaceItem([key, newValue], index);
                                   }}
@@ -168,6 +176,7 @@ const ConductorFlatMapFormBase: FunctionComponent<
                               )
                             }
                             focusOnField={focusOnField}
+                            keyOptions={keyOptions}
                           />
                         </Grid>,
                       )

@@ -25,6 +25,7 @@ import {
   CSSProperties,
   FunctionComponent,
   HTMLAttributes,
+  Key,
   KeyboardEvent,
   ReactNode,
   useContext,
@@ -88,11 +89,24 @@ export type ConductorAutocompleteVariablesProps = {
    */
   clearEmptyNumberAsNull?: boolean;
   renderOption?: (
-    props: HTMLAttributes<HTMLLIElement>,
+    // Same as MUI's Autocomplete: props includes the option's key, which must
+    // be passed to the element directly rather than spread.
+    props: HTMLAttributes<HTMLLIElement> & { key: Key },
     option: string | number,
     state: AutocompleteRenderOptionState,
   ) => ReactNode;
   getOptionLabel?: (option: string | number) => string;
+  /**
+   * Suggest `${workflow.*}` references alongside `otherOptions`. Off for
+   * values that are not resolved against a workflow, e.g. event handler
+   * actions, which resolve against the event payload.
+   */
+  includeWorkflowOptions?: boolean;
+  /**
+   * Grow into a textarea while focused. Off keeps the field's height fixed,
+   * so blurring it doesn't shift whatever the user is clicking on next.
+   */
+  expandOnFocus?: boolean;
 } & TypeCohersion;
 
 const assertOnChangeNumber = (
@@ -145,6 +159,8 @@ const ConductorAutocompleteVariablesNoContext = ({
   clearEmptyNumberAsNull = false,
   renderOption,
   getOptionLabel: customGetOptionLabel,
+  includeWorkflowOptions = true,
+  expandOnFocus = true,
 }: ConductorAutocompleteVariablesProps) => {
   const inputRef = useRef<HTMLTextAreaElement | HTMLInputElement>(null);
   const [expandField, setExpandField] = useState(false);
@@ -158,6 +174,8 @@ const ConductorAutocompleteVariablesNoContext = ({
   }, [expandField]);
 
   const options = useMemo(() => {
+    if (!includeWorkflowOptions) return otherOptions as string[];
+
     const taskOptions = _initial<TaskDef>(taskBranches!).reduce(
       (result, task: TaskDef) => {
         if (task) {
@@ -232,6 +250,7 @@ const ConductorAutocompleteVariablesNoContext = ({
     otherOptions,
     envs,
     variables,
+    includeWorkflowOptions,
   ]);
 
   const isErrorValue = useMemo<boolean>(
@@ -278,7 +297,12 @@ const ConductorAutocompleteVariablesNoContext = ({
         onFocus?.();
         // Numeric fields never hold multi-line content — expanding them into a
         // textarea on focus only produces unwanted empty vertical space.
-        if (!multiline && coerceTo !== "integer" && coerceTo !== "double") {
+        if (
+          expandOnFocus &&
+          !multiline &&
+          coerceTo !== "integer" &&
+          coerceTo !== "double"
+        ) {
           setExpandField(true);
         }
       }}
@@ -362,12 +386,12 @@ const ConductorAutocompleteVariablesNoContext = ({
       renderOption={
         renderOption
           ? renderOption
-          : (props, option, { inputValue }) => {
+          : ({ key, ...props }, option, { inputValue }) => {
               const matches = match(option as string, inputValue);
               const parts = parse(option as string, matches);
 
               return (
-                <li {...props}>
+                <li key={key} {...props}>
                   <div>
                     {parts.map((part, index) => (
                       <span

@@ -33,8 +33,8 @@ import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Spring AI {@link ChatModel} implementation backed by the OkHttp-based {@link GeminiApi} client.
@@ -371,6 +371,11 @@ public class GeminiChatModel implements ChatModel {
             outputTok =
                     usageMeta.candidatesTokenCount() != null ? usageMeta.candidatesTokenCount() : 0;
             thoughtsTok = usageMeta.thoughtsTokenCount();
+            // candidatesTokenCount excludes thinking tokens, which Gemini bills as output
+            // (totalTokenCount = prompt + candidates + thoughts), so count them as completion.
+            if (thoughtsTok != null) {
+                outputTok += thoughtsTok;
+            }
         }
         DefaultUsage springUsage = new DefaultUsage(inputTok, outputTok, inputTok + outputTok);
 

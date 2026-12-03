@@ -22,7 +22,7 @@ import java.util.concurrent.*;
 
 import javax.sql.DataSource;
 
-import org.springframework.retry.support.RetryTemplate;
+import org.springframework.core.retry.RetryTemplate;
 
 import com.netflix.conductor.common.metadata.events.EventExecution;
 import com.netflix.conductor.common.metadata.tasks.TaskExecLog;
@@ -35,7 +35,7 @@ import com.netflix.conductor.metrics.Monitors;
 import com.netflix.conductor.sqlite.config.SqliteProperties;
 import com.netflix.conductor.sqlite.util.SqliteIndexQueryBuilder;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 
 public class SqliteIndexDAO extends SqliteBaseDAO implements IndexDAO {
 
@@ -370,12 +370,18 @@ public class SqliteIndexDAO extends SqliteBaseDAO implements IndexDAO {
     public void removeTask(String workflowId, String taskId) {
         String REMOVE_TASK_SQL = "DELETE FROM task_index WHERE task_id = ?";
         String REMOVE_TASK_EXECUTION_SQL = "DELETE FROM task_execution_logs WHERE task_id =?";
+        // both on the transaction's own connection: it holds the write lock, a second
+        // connection would wait for it
         withTransaction(
                 connection -> {
-                    queryWithTransaction(
-                            REMOVE_TASK_SQL, q -> q.addParameter(taskId).executeUpdate());
-                    queryWithTransaction(
-                            REMOVE_TASK_EXECUTION_SQL, q -> q.addParameter(taskId).executeUpdate());
+                    execute(
+                            connection,
+                            REMOVE_TASK_SQL,
+                            q -> q.addParameter(taskId).executeUpdate());
+                    execute(
+                            connection,
+                            REMOVE_TASK_EXECUTION_SQL,
+                            q -> q.addParameter(taskId).executeUpdate());
                 });
     }
 
