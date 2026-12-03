@@ -647,7 +647,6 @@ export type FormTaskType =
   | TaskType.LLM_CHAT_COMPLETE
   | TaskType.GET_SIGNED_JWT
   | TaskType.GRPC
-  | TaskType.INTEGRATION
   | TaskType.CHUNK_TEXT
   | TaskType.LIST_FILES
   | TaskType.PARSE_DOCUMENT
