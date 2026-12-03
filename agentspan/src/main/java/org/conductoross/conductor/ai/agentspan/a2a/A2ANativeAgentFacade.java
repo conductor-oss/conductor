@@ -38,9 +38,11 @@ import org.conductoross.conductor.ai.agentspan.runtime.service.AgentService;
 import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
 import org.conductoross.conductor.common.metadata.agent.AgentStartResponse;
 import org.conductoross.conductor.common.metadata.agent.AgentSummary;
+import org.conductoross.conductor.config.A2AServerEnabledCondition;
+import org.conductoross.conductor.config.AIIntegrationEnabledCondition;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -52,21 +54,19 @@ import com.netflix.conductor.common.run.Workflow;
 import com.netflix.conductor.service.TaskService;
 import com.netflix.conductor.service.WorkflowService;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Exposes native Conductor agents (agentspan) as A2A agents (server side). One agent = one A2A
  * agent card served at /api/a2a/agent/{name}. Mirrors A2AWorkflowAgent but drives agents via
  * AgentService instead of WorkflowService.startWorkflow(). Since agents compile down to workflows,
  * execution tracking (getTask, cancelTask, stream) reuses the same workflow-state mapping. Gated on
- * conductor.a2a.server.enabled=true and agentspan.embedded=true.
+ * conductor.a2a.server.enabled=true and conductor.integrations.ai.enabled=true.
  */
 @Component
-@ConditionalOnProperty(
-        name = {"conductor.a2a.server.enabled", "agentspan.embedded"},
-        havingValue = "true")
+@Conditional({A2AServerEnabledCondition.class, AIIntegrationEnabledCondition.class})
 public class A2ANativeAgentFacade {
 
     private static final Logger log = LoggerFactory.getLogger(A2ANativeAgentFacade.class);
@@ -100,11 +100,12 @@ public class A2ANativeAgentFacade {
     // ---- exposure ----------------------------------------------------------------------------
 
     public boolean isExposed(String agentName) {
-        return agentService.listAgents().stream().anyMatch(s -> s.getName().equals(agentName));
+        return agentService.listAgentsWithoutChecksum().stream()
+                .anyMatch(s -> s.getName().equals(agentName));
     }
 
     public List<AgentSummary> exposedAgents() {
-        return agentService.listAgents();
+        return agentService.listAgentsWithoutChecksum();
     }
 
     // ---- agent card --------------------------------------------------------------------------
@@ -115,10 +116,13 @@ public class A2ANativeAgentFacade {
     }
 
     private AgentCard buildCard(AgentSummary summary, String requestBaseUrl) {
-        String description =
-                summary.getDescription() != null
-                        ? summary.getDescription()
-                        : "Conductor agent '" + summary.getName() + "' exposed as an A2A agent";
+        String description = summary.getIntroduction();
+        if (description == null) {
+            description = summary.getDescription();
+        }
+        if (description == null) {
+            description = "Conductor agent '" + summary.getName() + "' exposed as an A2A agent";
+        }
 
         AgentCard card = new AgentCard();
         card.setName(summary.getName());
@@ -390,7 +394,7 @@ public class A2ANativeAgentFacade {
     // ---- private helpers ---------------------------------------------------------------------
 
     private AgentSummary requireExposed(String agentName) {
-        return agentService.listAgents().stream()
+        return agentService.listAgentsWithoutChecksum().stream()
                 .filter(s -> s.getName().equals(agentName))
                 .findFirst()
                 .orElseThrow(

@@ -2,6 +2,7 @@ import type { ExecutionTask } from "types/Execution";
 
 export enum EventType {
   THINKING = "THINKING",
+  DECISION = "decision",
   TOOL_CALL = "TOOL_CALL",
   TOOL_RESULT = "TOOL_RESULT",
   GUARDRAIL_PASS = "GUARDRAIL_PASS",

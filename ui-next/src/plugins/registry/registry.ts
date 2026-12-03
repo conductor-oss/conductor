@@ -8,11 +8,11 @@
 import { ComponentType, ReactNode } from "react";
 import { RouteObject } from "react-router-dom";
 import {
+  AddTaskMenuTabRegistration,
   AuthProviderProps,
   ConductorPlugin,
   DependencySectionRegistration,
   GeneratedKeyDialogProps,
-  NewIntegrationModalProps,
   PluginRegistry,
   PluginTaskFormProps,
   SchemaEditDialogProps,
@@ -250,16 +250,10 @@ function createPluginRegistry(): PluginRegistry {
     },
 
     /**
-     * Get the "Create New Integration" modal component.
-     * Returns the first registered one, or null if none (OSS build).
+     * Get the plugin tabs for the Add Task side panel, in registration order.
      */
-    getNewIntegrationModal(): ComponentType<NewIntegrationModalProps> | null {
-      for (const plugin of plugins) {
-        if (plugin.newIntegrationModal) {
-          return plugin.newIntegrationModal;
-        }
-      }
-      return null;
+    getAddTaskMenuTabs(): AddTaskMenuTabRegistration[] {
+      return plugins.flatMap((plugin) => plugin.addTaskMenuTabs ?? []);
     },
 
     /**

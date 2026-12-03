@@ -54,11 +54,15 @@ import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 @Component
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class SkillRegistryService {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -107,11 +111,11 @@ public class SkillRegistryService {
 
     @Autowired
     public SkillRegistryService(
-            @Value("${agentspan.skills.max-package-bytes:52428800}") long maxPackageBytes,
-            @Value("${agentspan.skills.max-preview-bytes:1048576}") long maxPreviewBytes,
-            @Value("${agentspan.skills.max-uncompressed-bytes:209715200}")
+            @Value("${conductor.ai.skills.max-package-bytes:52428800}") long maxPackageBytes,
+            @Value("${conductor.ai.skills.max-preview-bytes:1048576}") long maxPreviewBytes,
+            @Value("${conductor.ai.skills.max-uncompressed-bytes:209715200}")
                     long maxUncompressedBytes,
-            @Value("${agentspan.skills.max-file-count:2000}") int maxFileCount,
+            @Value("${conductor.ai.skills.max-file-count:2000}") int maxFileCount,
             ObjectProvider<SkillPackageStore> packageStore,
             ObjectProvider<SkillMetadataDAO> metadataDao) {
         this.maxPackageBytes = maxPackageBytes;
@@ -403,7 +407,7 @@ public class SkillRegistryService {
         }
         try {
             return MAPPER.readValue(manifestJson, MAP_TYPE);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException("Invalid skill manifest JSON: " + e.getMessage(), e);
         }
     }
