@@ -1,0 +1,183 @@
+name: SDK agents playback
+
+# Runs the agent examples of the Go, Ruby and Rust SDKs (each SDK's main
+# branch) against a Conductor server built from this checkout, with this
+# checkout's llm-recordings/ and playback actions. The SDK repos run the same
+# examples in their own CI, but against an older or unpinned Conductor, so a
+# change here that breaks playback (a prompt or compiler change that no longer
+# matches a recording, an MCP or fixture change, a server that no longer starts)
+# only shows up there later. This workflow fails the PR that makes the change.
+#
+# Each SDK runs the same way as its own playback job:
+#   go:   go-sdk/.github/workflows/agents-playback.yml   -> scripts/run-agents-playback.sh
+#   ruby: ruby-sdk/.github/workflows/agents-playback.yml -> scripts/run-agents-playback.sh
+#   rust: rust-sdk/.github/workflows/ci.yml (agents-playback job, inline loop)
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      # Lets the branch that adds this workflow run it before its PR is open.
+      - ci/sdk-agents-playback
+  workflow_dispatch:
+
+concurrency:
+  group: sdk-agents-playback-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-server:
+    name: Build playback server
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      java-version: ${{ steps.java.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      # Build and run on this checkout's toolchain, so a toolchain bump needs no edit here.
+      - name: Resolve Java version
+        id: java
+        run: |
+          version=$(grep -oE 'JavaLanguageVersion\.of\([0-9]+\)' build.gradle | head -1 | grep -oE '[0-9]+')
+          [ -n "$version" ] || { echo "::error::No Java toolchain version found in build.gradle"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ steps.java.outputs.version }}
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build server jar
+        run: ./gradlew :conductor-server:bootJar -x test
+      - uses: actions/upload-artifact@v7
+        with:
+          name: playback-server-jar
+          path: server/build/libs/*-boot.jar
+          if-no-files-found: error
+          retention-days: 3
+
+  playback:
+    name: Playback (${{ matrix.sdk }}-sdk)
+    needs: build-server
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [go, ruby, rust]
+    env:
+      CONDUCTOR_SERVER_URL: http://localhost:18080/api
+      CONDUCTOR_AGENT_LLM_MODEL: mock/mockLLM
+      CONDUCTOR_AGENTS_PLAYBACK: 'true'
+      CONDUCTOR_PLAYBACK_SERVICES_STARTED: 'true'
+      CONDUCTOR_PLAYBACK_WORK_DIR: ${{ github.workspace }}/tmp/agent-playback
+      GITHUB_REPOS_URL: http://localhost:3002/users/Conductor/repos?per_page=5&sort=updated
+    steps:
+      # This checkout supplies the playback actions, llm-recordings/ and (below) the server jar.
+      - uses: actions/checkout@v7
+      - name: Checkout ${{ matrix.sdk }}-sdk main
+        uses: actions/checkout@v7
+        with:
+          repository: conductor-oss/${{ matrix.sdk }}-sdk
+          ref: main
+          path: tmp/sdk
+      # start-playback runs server/build/libs/*-boot.jar from this checkout.
+      - uses: actions/download-artifact@v8
+        with:
+          name: playback-server-jar
+          path: server/build/libs
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ needs.build-server.outputs.java-version }}
+
+      - if: matrix.sdk == 'go'
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: tmp/sdk/go.mod
+          cache-dependency-path: tmp/sdk/**/go.sum
+      - if: matrix.sdk == 'ruby'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+          working-directory: tmp/sdk
+      - if: matrix.sdk == 'rust'
+        uses: dtolnay/rust-toolchain@stable
+      - if: matrix.sdk == 'rust'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tmp/sdk
+      - name: Build Rust agent examples
+        if: matrix.sdk == 'rust'
+        working-directory: tmp/sdk
+        run: |
+          for file in examples/agent_quickstart.rs examples/agent_demo_*.rs; do
+            cargo build --all-features --example "$(basename "$file" .rs)"
+          done
+
+      - name: Start HTTP and MCP services
+        uses: ./.github/actions/start-playback-services
+        with:
+          work-directory: ${{ env.CONDUCTOR_PLAYBACK_WORK_DIR }}
+      - name: Start fresh playback server
+        id: server
+        uses: ./.github/actions/start-playback
+        with:
+          work-directory: ${{ env.CONDUCTOR_PLAYBACK_WORK_DIR }}
+
+      - name: Run all agent examples
+        if: matrix.sdk != 'rust'
+        run: bash tmp/sdk/scripts/run-agents-playback.sh "$GITHUB_WORKSPACE"
+      # Same loop as rust-sdk's agents-playback job. A non-zero exit fails this
+      # step; check-playback judges the workflow outcomes.
+      - name: Run all agent examples
+        if: matrix.sdk == 'rust'
+        working-directory: tmp/sdk
+        env:
+          CONDUCTOR_EXAMPLE_HTTP_REVERSE_URL: http://localhost:3001/api/string/reverse
+          CONDUCTOR_EXAMPLE_MCP_URL: http://localhost:3001/mcp
+          CONDUCTOR_EXAMPLE_HTTP_CREDENTIAL: HTTP_TEST_API_KEY
+          CONDUCTOR_EXAMPLE_MCP_CREDENTIAL: MCP_TEST_API_KEY
+        run: |
+          set -o pipefail
+          status=0
+          for file in examples/agent_quickstart.rs examples/agent_demo_*.rs; do
+            example=$(basename "$file" .rs)
+            echo "::group::$example"
+            extra=()
+            case "$example" in
+              agent_demo_09_human_in_the_loop|agent_demo_09c_approval_workflow) extra+=(--approve) ;;
+            esac
+            if ! cargo run --all-features --example "$example" -- mock/mockLLM "${extra[@]}" 2>&1 \
+                | tee "$CONDUCTOR_PLAYBACK_WORK_DIR/$example.log"; then
+              echo "::error::$example exited with a failure"
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit $status
+
+      - name: Check playback outcomes
+        if: always() && steps.server.outcome == 'success'
+        uses: ./.github/actions/check-playback
+        with:
+          server-url: ${{ env.CONDUCTOR_SERVER_URL }}
+      - name: Upload playback diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agents-playback-logs-${{ matrix.sdk }}-sdk
+          path: |
+            tmp/agent-playback/*.log
+            tmp/agent-playback/results.json
+          if-no-files-found: ignore
+      - name: Stop test services
+        if: always()
+        run: |
+          for file in tmp/agent-playback/*.pid; do
+            [ -f "$file" ] && kill "$(cat "$file")" 2>/dev/null || true
+          done
