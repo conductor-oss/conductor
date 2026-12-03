@@ -33,7 +33,10 @@ import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_HUM
  * Conductor's default {@code Human} task remains in effect.
  */
 @Configuration
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class AgentHumanTaskConfig {
 
     @Bean(TASK_TYPE_HUMAN)

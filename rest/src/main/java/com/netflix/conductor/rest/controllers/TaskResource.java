@@ -38,6 +38,7 @@ import com.netflix.conductor.common.run.SearchResult;
 import com.netflix.conductor.common.run.TaskSummary;
 import com.netflix.conductor.common.run.Workflow;
 import com.netflix.conductor.core.exception.NotFoundException;
+import com.netflix.conductor.core.execution.NativeContinuationService;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.service.TaskService;
 import com.netflix.conductor.service.WorkflowService;
@@ -109,6 +110,20 @@ public class TaskResource {
         }
         String taskType = updatedTask.getTaskType();
         String domain = updatedTask.getDomain();
+        if (taskResult.getOutputData() != null
+                && taskResult
+                        .getOutputData()
+                        .containsKey(NativeContinuationService.OUTPUT_PROTOCOL)) {
+            // A native continuation's completion: hand back the worker's next continuation if one
+            // is waiting, without waiting for one. The reply is how the worker learns that the
+            // completion applied (and, for the last one, that the execution ended), so a long
+            // poll here would delay that by its timeout; the worker's own poll is outstanding.
+            List<Task> next =
+                    taskService.batchPoll(taskType, taskResult.getWorkerId(), domain, 1, 0);
+            return next == null || next.isEmpty()
+                    ? ResponseEntity.noContent().build()
+                    : ResponseEntity.ok(next.get(0));
+        }
         return poll(taskType, taskResult.getWorkerId(), domain);
     }
 
