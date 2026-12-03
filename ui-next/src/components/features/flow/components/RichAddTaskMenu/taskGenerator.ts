@@ -50,7 +50,6 @@ import {
   LLMChatComplete,
   GrpcTaskDef,
   YieldTaskDef,
-  MCPTaskDef,
   ChunkTextTaskDef,
   ListFilesTaskDef,
   ParseDocumentTaskDef,
@@ -155,15 +154,6 @@ export const generateGRPCTask: GenerateTaskFn<GrpcTaskDef> = ({
 } = DEFAULT_ARGS): GrpcTaskDef => ({
   ...nameGenerator("grpc"),
   type: TaskType.GRPC,
-  ...overrides,
-});
-
-export const generateMCPTask: GenerateTaskFn<MCPTaskDef> = ({
-  overrides = {},
-  nameGenerator = generateNameAndTaskReference,
-} = DEFAULT_ARGS): MCPTaskDef => ({
-  ...nameGenerator("integration"),
-  type: TaskType.INTEGRATION,
   ...overrides,
 });
 
@@ -834,7 +824,6 @@ export const taskGeneratorMap = {
   [TaskType.GET_WORKFLOW]: generateGetWorkflowTask,
   [TaskType.LLM_CHAT_COMPLETE]: generateAITask(TaskType.LLM_CHAT_COMPLETE),
   [TaskType.GRPC]: generateGRPCTask,
-  [TaskType.INTEGRATION]: generateMCPTask,
   [TaskType.CHUNK_TEXT]: generateChunkTextTask,
   [TaskType.LIST_FILES]: generateListFilesTask,
   [TaskType.PARSE_DOCUMENT]: generateParseDocumentTask,
@@ -852,6 +841,8 @@ export const taskGeneratorMap = {
   [TaskType.GENERATE_PDF]: generateGenericAITask(TaskType.GENERATE_PDF),
 } satisfies Record<FormTaskType, GenerateTaskFn<any>>;
 
-export const uniqueTaskIdGenerator = (sr: BaseTaskMenuItem) => {
+export const uniqueTaskIdGenerator = (
+  sr: Pick<BaseTaskMenuItem, "category" | "name" | "version">,
+) => {
   return `${sr.category}-${sr.name}${sr.version ? sr.version : ""}`;
 };
