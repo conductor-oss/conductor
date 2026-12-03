@@ -12,6 +12,7 @@
  */
 package com.netflix.conductor.redis.dao;
 
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -196,6 +197,113 @@ public class RedisExecutionDAO extends BaseDynoDAO
 
     @Override
     public void updateTask(TaskModel task) {
+        updateConcurrencyBookkeeping(task);
+        String payload = toJson(task);
+        recordTaskPayload(task, payload);
+        jedisProxy.set(nsKey(TASK, task.getTaskId()), payload);
+        LOGGER.debug(
+                "Workflow task payload saved to TASK with taskKey: {}, workflowId: {}, taskId: {}, taskType: {} during updateTask",
+                nsKey(TASK, task.getTaskId()),
+                task.getWorkflowInstanceId(),
+                task.getTaskId(),
+                task.getTaskType());
+        updateTaskMembership(task);
+    }
+
+    /**
+     * Writes a task's payload only if the stored task has not finished, in one step:
+     * KEYS=[taskKey], ARGV=[payload, the terminal statuses...]. Returns 1 when it wrote, 0 when the
+     * stored task is gone or has a terminal status.
+     */
+    private static final String SET_TASK_IF_NOT_TERMINAL =
+            "local stored = redis.call('GET', KEYS[1])\n"
+                    + "if not stored then return 0 end\n"
+                    + "local ok, task = pcall(cjson.decode, stored)\n"
+                    + "if ok and type(task) == 'table' then\n"
+                    + "  for i = 2, #ARGV do\n"
+                    + "    if task['status'] == ARGV[i] then return 0 end\n"
+                    + "  end\n"
+                    + "end\n"
+                    + "redis.call('SET', KEYS[1], ARGV[1])\n"
+                    + "return 1";
+
+    private static final List<String> TERMINAL_TASK_STATUSES =
+            Arrays.stream(TaskModel.Status.values())
+                    .filter(TaskModel.Status::isTerminal)
+                    .map(Enum::name)
+                    .toList();
+
+    /** The SHA of SET_TASK_IF_NOT_TERMINAL once loaded (the same on every node). */
+    private volatile String setTaskIfNotTerminalSha;
+
+    /**
+     * The payload is written by a script that checks the stored task's status first, so two updates
+     * of the same task need no lock: the first terminal write wins. A store that runs no scripts
+     * (the in-memory one) reads, checks and writes instead.
+     */
+    @Override
+    public boolean updateTaskIfNotTerminal(TaskModel task) {
+        String payload = toJson(task);
+        Object written = setTaskIfNotTerminal(task.getTaskId(), payload);
+        if (written == null) {
+            return ExecutionDAO.super.updateTaskIfNotTerminal(task);
+        }
+        if (((Number) written).longValue() != 1L) {
+            return false;
+        }
+        recordTaskPayload(task, payload);
+        updateConcurrencyBookkeeping(task);
+        updateTaskMembership(task);
+        return true;
+    }
+
+    /** Runs SET_TASK_IF_NOT_TERMINAL: 1 or 0, or null when the store runs no scripts. */
+    private Object setTaskIfNotTerminal(String taskId, String payload) {
+        String key = nsKey(TASK, taskId);
+        List<String> keys = List.of(key);
+        List<String> args = new ArrayList<>(TERMINAL_TASK_STATUSES.size() + 1);
+        args.add(payload);
+        args.addAll(TERMINAL_TASK_STATUSES);
+        String sha = setTaskIfNotTerminalSha;
+        if (sha == null && (sha = loadSetTaskIfNotTerminal(key)) == null) {
+            return null;
+        }
+        try {
+            return jedisProxy.evalsha(sha, keys, args);
+        } catch (RuntimeException e) {
+            if (e.getMessage() == null || !e.getMessage().contains("NOSCRIPT")) {
+                throw e;
+            }
+            // the node lost its scripts (a restart, a failover) or never had it (another shard)
+            sha = loadSetTaskIfNotTerminal(key);
+            return sha == null ? null : jedisProxy.evalsha(sha, keys, args);
+        }
+    }
+
+    private String loadSetTaskIfNotTerminal(String sampleKey) {
+        byte[] sha =
+                jedisProxy.scriptLoad(
+                        SET_TASK_IF_NOT_TERMINAL.getBytes(StandardCharsets.UTF_8),
+                        sampleKey.getBytes(StandardCharsets.UTF_8));
+        if (sha == null || sha.length == 0) {
+            return null;
+        }
+        String loaded = new String(sha, StandardCharsets.UTF_8);
+        setTaskIfNotTerminalSha = loaded;
+        return loaded;
+    }
+
+    private void recordTaskPayload(TaskModel task, String payload) {
+        recordRedisDaoPayloadSize(
+                "updateTask",
+                payload.length(),
+                task.getTaskDefinition().map(TaskDef::getName).orElse("n/a"),
+                task.getWorkflowType());
+        recordRedisDaoRequests("updateTask", task.getTaskType(), task.getWorkflowType());
+    }
+
+    /** The concurrency-limit sets of a task's definition, as its new status has them. */
+    private void updateConcurrencyBookkeeping(TaskModel task) {
         Optional<TaskDef> taskDefinition = task.getTaskDefinition();
 
         if (taskDefinition.isPresent() && taskDefinition.get().concurrencyLimit() > 0) {
@@ -242,22 +350,10 @@ public class RedisExecutionDAO extends BaseDynoDAO
                 }
             }
         }
+    }
 
-        String payload = toJson(task);
-        recordRedisDaoPayloadSize(
-                "updateTask",
-                payload.length(),
-                taskDefinition.map(TaskDef::getName).orElse("n/a"),
-                task.getWorkflowType());
-
-        recordRedisDaoRequests("updateTask", task.getTaskType(), task.getWorkflowType());
-        jedisProxy.set(nsKey(TASK, task.getTaskId()), payload);
-        LOGGER.debug(
-                "Workflow task payload saved to TASK with taskKey: {}, workflowId: {}, taskId: {}, taskType: {} during updateTask",
-                nsKey(TASK, task.getTaskId()),
-                task.getWorkflowInstanceId(),
-                task.getTaskId(),
-                task.getTaskType());
+    /** The in-progress set and the workflow's task set, once the task is written. */
+    private void updateTaskMembership(TaskModel task) {
         if (task.getStatus() != null && task.getStatus().isTerminal()) {
             jedisProxy.srem(nsKey(IN_PROGRESS_TASKS, task.getTaskDefName()), task.getTaskId());
             LOGGER.debug(

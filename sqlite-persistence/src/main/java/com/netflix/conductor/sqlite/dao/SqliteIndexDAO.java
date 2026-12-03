@@ -370,12 +370,18 @@ public class SqliteIndexDAO extends SqliteBaseDAO implements IndexDAO {
     public void removeTask(String workflowId, String taskId) {
         String REMOVE_TASK_SQL = "DELETE FROM task_index WHERE task_id = ?";
         String REMOVE_TASK_EXECUTION_SQL = "DELETE FROM task_execution_logs WHERE task_id =?";
+        // both on the transaction's own connection: it holds the write lock, a second
+        // connection would wait for it
         withTransaction(
                 connection -> {
-                    queryWithTransaction(
-                            REMOVE_TASK_SQL, q -> q.addParameter(taskId).executeUpdate());
-                    queryWithTransaction(
-                            REMOVE_TASK_EXECUTION_SQL, q -> q.addParameter(taskId).executeUpdate());
+                    execute(
+                            connection,
+                            REMOVE_TASK_SQL,
+                            q -> q.addParameter(taskId).executeUpdate());
+                    execute(
+                            connection,
+                            REMOVE_TASK_EXECUTION_SQL,
+                            q -> q.addParameter(taskId).executeUpdate());
                 });
     }
 
