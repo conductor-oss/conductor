@@ -20,6 +20,7 @@ import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -205,15 +206,39 @@ public class AMQPObservableQueue implements ObservableQueue {
         return failedMessages;
     }
 
+    /**
+     * Parses the AMQP delivery tag from the message receipt. {@code Event.cancel()} replaces the
+     * receipt with a trace UUID, which is not a numeric delivery tag; in that case we skip the
+     * broker call rather than fail, since there is nothing on the broker left to ack/nack.
+     */
+    private static OptionalLong parseDeliveryTag(String operation, Message message) {
+        try {
+            return OptionalLong.of(Long.parseLong(message.getReceipt()));
+        } catch (NumberFormatException e) {
+            LOGGER.warn(
+                    "Cannot {} message; receipt is not a valid AMQP delivery tag "
+                            + "(e.g., UUID from Event.cancel): {}",
+                    operation,
+                    message.getReceipt());
+            return OptionalLong.empty();
+        }
+    }
+
     public void ackMsg(Message message) throws Exception {
+        OptionalLong parsedTag = parseDeliveryTag("ACK", message);
+        if (parsedTag.isEmpty()) {
+            return;
+        }
+        final long deliveryTag = parsedTag.getAsLong();
+
         int retryIndex = 1;
         while (true) {
             try {
-                LOGGER.info("ACK message with delivery tag {}", message.getReceipt());
+                LOGGER.info("ACK message with delivery tag {}", deliveryTag);
                 Channel chn =
                         amqpConnection.getOrCreateChannel(
                                 ConnectionType.SUBSCRIBER, getSettings().getQueueOrExchangeName());
-                chn.basicAck(Long.parseLong(message.getReceipt()), false);
+                chn.basicAck(deliveryTag, false);
                 LOGGER.info("Ack'ed the message with delivery tag {}", message.getReceipt());
                 break;
             } catch (final Exception e) {
@@ -240,15 +265,21 @@ public class AMQPObservableQueue implements ObservableQueue {
     @Override
     public void nack(List<Message> messages) {
         for (final Message message : messages) {
+            OptionalLong parsedTag = parseDeliveryTag("NACK", message);
+            if (parsedTag.isEmpty()) {
+                continue;
+            }
+            final long deliveryTag = parsedTag.getAsLong();
+
             int retryIndex = 1;
             while (true) {
                 try {
-                    LOGGER.info("NACK message with delivery tag {}", message.getReceipt());
+                    LOGGER.info("NACK message with delivery tag {}", deliveryTag);
                     Channel chn =
                             amqpConnection.getOrCreateChannel(
                                     ConnectionType.SUBSCRIBER,
                                     getSettings().getQueueOrExchangeName());
-                    chn.basicNack(Long.parseLong(message.getReceipt()), false, false);
+                    chn.basicNack(deliveryTag, false, false);
                     LOGGER.info("Nack'ed the message with delivery tag {}", message.getReceipt());
                     break;
                 } catch (final Exception e) {
@@ -258,6 +289,7 @@ public class AMQPObservableQueue implements ObservableQueue {
                                 "Cannot NACK message with delivery tag {}",
                                 message.getReceipt(),
                                 e);
+                        break;
                     }
                     try {
                         retry.continueOrPropogate(e, retryIndex);
