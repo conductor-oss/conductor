@@ -14,7 +14,7 @@ import {
   IdempotencyStrategyEnum,
   IdempotencyValuesProp,
 } from "pages/definition/RunWorkflow/state";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Helmet } from "react-helmet";
 import { useLocation, useNavigate } from "react-router";
 import { useQueryState } from "react-router-use-location-state";
@@ -182,7 +182,14 @@ const INITIAL_STATE = {
   idempotencyStrategy: IdempotencyStrategyEnum.RETURN_EXISTING,
 };
 
-export function RunWorkflow() {
+interface RunWorkflowProps {
+  startOptions?: {
+    control: ReactNode;
+    requestFields?: Record<string, unknown>;
+  };
+}
+
+export function RunWorkflow({ startOptions }: RunWorkflowProps = {}) {
   const [workflowHistory, setWorkflowHistory] = useLocalStorage(
     "workflowHistory",
     [],
@@ -375,6 +382,7 @@ export function RunWorkflow() {
           JSON.parse(runWorkflowState.taskToDomain)) ||
         undefined;
       const postObject = {
+        ...startOptions?.requestFields,
         name: runWorkflowState.workflowType,
         version: runWorkflowState.workflowVersion,
         correlationId: runWorkflowState.workflowCorrelationId,
@@ -505,6 +513,7 @@ export function RunWorkflow() {
       (taskToDomain && tryToJson(taskToDomain)) || undefined;
 
     const queryObject = {
+      requestFields: startOptions?.requestFields,
       input,
       taskToDomain: taskToDomainVal,
       name: workflowType || "",
@@ -684,6 +693,7 @@ export function RunWorkflow() {
                         autoformat
                       />
                     </Grid>
+                    {startOptions?.control}
                     <IdempotencyForm
                       idempotencyValues={{
                         idempotencyKey: runWorkflowState.idempotencyKey,

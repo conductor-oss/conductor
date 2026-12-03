@@ -5,6 +5,7 @@ import { SupportedDisplayTypes } from "shared/CodeModal/types";
 import { IdempotencyStrategyEnum } from "./types";
 
 export type BuildQueryOutput = {
+  requestFields?: Record<string, unknown>;
   input?: Record<string, unknown>;
   taskToDomain?: object;
   name: string;
@@ -39,6 +40,7 @@ const buildCurlCode = (
   };
 
   const dataRawJSON = {
+    ...buildQueryOutput.requestFields,
     name: name,
     version: version,
     input,
@@ -81,6 +83,11 @@ async function runWorkflow() {
   const executor = new WorkflowExecutor(client);
 
   const data = ${`{
+    ${Object.entries(buildQueryOutput.requestFields ?? {})
+      .map(
+        ([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)},`,
+      )
+      .join("\n    ")}
     name: "${name}",
     version: "${version}",
     input: ${JSON.stringify(input)},
