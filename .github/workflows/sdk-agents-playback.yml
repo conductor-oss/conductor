@@ -18,8 +18,6 @@ on:
   push:
     branches:
       - main
-      # Lets the branch that adds this workflow run it before its PR is open.
-      - ci/sdk-agents-playback
   workflow_dispatch:
 
 concurrency:
