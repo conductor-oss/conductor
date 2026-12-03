@@ -454,7 +454,7 @@ conductor.integrations.ai.enabled=true
 conductor.ai.payload-store-location=/tmp/conductor-ai
 ```
 
-> **Note**: AI workers are disabled by default. You must set `conductor.integrations.ai.enabled=true` to enable them.
+> **Note**: AI workers are enabled by default. Set `conductor.integrations.ai.enabled=false` to disable them.
 
 ### Vector Database Configuration
 
@@ -1668,7 +1668,7 @@ conductor.integrations.ai.enabled=true
 To disable:
 
 ```properties
-# Disable all AI workers (or simply omit the property)
+# Disable all AI workers
 conductor.integrations.ai.enabled=false
 ```
 

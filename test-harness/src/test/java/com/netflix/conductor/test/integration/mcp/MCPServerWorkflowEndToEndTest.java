@@ -237,16 +237,17 @@ class MCPServerWorkflowEndToEndTest {
 
     // tool input schemas, from real metadata and schema stores
 
+    private JsonNode listedTools() throws Exception {
+        return rpc("tools/list", mapper.createObjectNode(), null, false).get("result").get("tools");
+    }
+
     private JsonNode listedSchema(String tool) throws Exception {
-        for (JsonNode listed :
-                rpc("tools/list", mapper.createObjectNode(), null, false)
-                        .get("result")
-                        .get("tools")) {
-            if (tool.equals(listed.get("name").asString())) {
-                return listed.get("inputSchema");
-            }
-        }
-        throw new AssertionError("tool not listed: " + tool);
+        return listedTools()
+                .valueStream()
+                .filter(listed -> tool.equals(listed.get("name").asString()))
+                .findFirst()
+                .map(listed -> listed.get("inputSchema"))
+                .orElseThrow(() -> new AssertionError("tool not listed: " + tool));
     }
 
     private String registerSchemaTool(
@@ -517,9 +518,8 @@ class MCPServerWorkflowEndToEndTest {
     }
 
     /**
-     * This server runs without embedded AgentSpan, so there is no agent source. An agent definition
-     * in the store (from a standalone AgentSpan, say) is not a workflow tool even when opted in:
-     * its compiler-written description would name the kind, and it is started with a prompt.
+     * An agent definition is not a workflow tool even when opted in: it is listed once, by the
+     * agent source, and started with a prompt.
      */
     @Test
     void agentDefinitionIsNotAWorkflowTool_evenWhenOptedIn() throws Exception {
@@ -529,14 +529,22 @@ class MCPServerWorkflowEndToEndTest {
         def.setMetadata(Map.of("mcp.enabled", true, "agent_sdk", "conductor"));
         metadataService.updateWorkflowDef(List.of(def));
 
-        String tools = rpc("tools/list", mapper.createObjectNode(), null, false).toString();
-        assertFalse(tools.contains(agent), tools);
+        // Listed once, as an agent tool: the prompt schema, not the workflow's input.
+        JsonNode tools = listedTools();
+        List<JsonNode> listed =
+                tools.valueStream()
+                        .filter(tool -> agent.equals(tool.get("name").asString()))
+                        .toList();
+        assertEquals(1, listed.size(), String.valueOf(tools));
+        JsonNode properties = listed.get(0).get("inputSchema").get("properties");
+        assertTrue(properties.has("prompt"), String.valueOf(properties));
+        assertFalse(properties.has("name"), String.valueOf(properties));
 
         ObjectNode params = mapper.createObjectNode();
         params.put("name", agent);
         params.putObject("arguments").put("name", "World");
-        JsonNode error = rpc("tools/call", params, agent, true).get("error");
-        assertEquals(-32602, error.get("code").asInt(), String.valueOf(error));
+        JsonNode result = rpc("tools/call", params, agent, true).get("result");
+        assertTrue(result.get("isError").asBoolean(), String.valueOf(result));
         assertTrue(executionService.getRunningWorkflows(agent, 1).isEmpty());
     }
 

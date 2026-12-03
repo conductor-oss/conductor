@@ -59,7 +59,13 @@ import static org.junit.Assert.fail;
             FlywayAutoConfiguration.class
         })
 @RunWith(SpringRunner.class)
-@SpringBootTest(properties = "spring.flyway.clean-disabled=false")
+// Its own database file: SqliteIndexDAOTest deletes the shared one, and a pool that is already open
+// then has connections to two different files.
+@SpringBootTest(
+        properties = {
+            "spring.datasource.url=jdbc:sqlite:build/write-transaction-test.db",
+            "spring.flyway.clean-disabled=false"
+        })
 public class SqliteWriteTransactionTest {
 
     @Qualifier("dataSource")
