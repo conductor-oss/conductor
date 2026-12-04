@@ -53,6 +53,28 @@ public interface ExecutionDAO {
     void updateTask(TaskModel task);
 
     /**
+     * Updates the task unless the stored task has already finished: the first terminal write wins.
+     * For updates that come from workers and clients, which read a task and write it back whole and
+     * must never put a finished task back. Engine paths that rewrite finished tasks on purpose
+     * (retry, rerun) use {@link #updateTask(TaskModel)}.
+     *
+     * <p>A store checks the stored status and writes in one atomic step, so two updates of the same
+     * task need no lock. This default reads, checks and writes, which is not atomic; a store that
+     * can do better overrides it.
+     *
+     * @param task the task as the update leaves it
+     * @return false, having written nothing, when the stored task is already terminal or gone
+     */
+    default boolean updateTaskIfNotTerminal(TaskModel task) {
+        TaskModel stored = getTask(task.getTaskId());
+        if (stored == null || (stored.getStatus() != null && stored.getStatus().isTerminal())) {
+            return false;
+        }
+        updateTask(task);
+        return true;
+    }
+
+    /**
      * Checks if the number of tasks in progress for the given taskDef will exceed the limit if the
      * task is scheduled to be in progress (given to the worker or for system tasks start() method
      * called)

@@ -18,10 +18,12 @@ import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.common.metadata.workflow.IdempotencyStrategy;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
+import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.exception.NonTransientException;
 import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.core.exception.TransientException;
@@ -44,11 +46,23 @@ public class SubWorkflow extends WorkflowSystemTask {
 
     private final ObjectMapper objectMapper;
     private final IDGenerator idGenerator;
+    private final boolean sync;
 
     public SubWorkflow(ObjectMapper objectMapper, IDGenerator idGenerator) {
+        this(objectMapper, idGenerator, false);
+    }
+
+    @Autowired
+    public SubWorkflow(
+            ObjectMapper objectMapper, IDGenerator idGenerator, ConductorProperties properties) {
+        this(objectMapper, idGenerator, properties.isSubWorkflowSync());
+    }
+
+    SubWorkflow(ObjectMapper objectMapper, IDGenerator idGenerator, boolean sync) {
         super(TASK_TYPE_SUB_WORKFLOW);
         this.objectMapper = objectMapper;
         this.idGenerator = idGenerator;
+        this.sync = sync;
     }
 
     @SuppressWarnings("unchecked")
@@ -196,9 +210,14 @@ public class SubWorkflow extends WorkflowSystemTask {
             // initial decide continues asynchronously through the decider queue.
             WorkflowModel subWorkflow =
                     workflowExecutor.startWorkflowIdempotent(startWorkflowInput);
-            if (subWorkflow.getStatus().isTerminal() && !subWorkflow.getStatus().isSuccessful()) {
-                // The deterministic ID collides with a previously-terminated child (e.g. after a
-                // rerun). Start a fresh child with a new random ID instead of reusing the dead one.
+            if (subWorkflow.getStatus().isTerminal()
+                    && (!subWorkflow.getStatus().isSuccessful()
+                            || (subWorkflow.getCreateTime() != null
+                                    && subWorkflow.getCreateTime() < task.getScheduledTime()))) {
+                // The deterministic ID collides with a previously-terminated child, or with one
+                // created before this task was last scheduled: a rerun schedules the task again
+                // with the same id and retry count, and must run a new child, not reuse the old
+                // one's result. Start a fresh child with a new random ID.
                 startWorkflowInput.setWorkflowId(idGenerator.generate());
                 subWorkflow = workflowExecutor.startWorkflowIdempotent(startWorkflowInput);
             }
@@ -302,6 +321,11 @@ public class SubWorkflow extends WorkflowSystemTask {
                     workflowId);
             return;
         }
+        if (subWorkflow.getStatus().isTerminal()) {
+            // it ended on its own while the parent was ending; its result stands, and reaches
+            // the parent's task as usual
+            return;
+        }
         subWorkflow.setStatus(WorkflowModel.Status.TERMINATED);
         String reason =
                 StringUtils.isEmpty(workflow.getReasonForIncompletion())
@@ -326,7 +350,8 @@ public class SubWorkflow extends WorkflowSystemTask {
 
     @Override
     public boolean isAsync() {
-        return true;
+        // conductor.app.subWorkflowSync: start the child inside the parent's decide.
+        return !sync;
     }
 
     private void updateTaskStatus(WorkflowModel subworkflow, TaskModel task) {
