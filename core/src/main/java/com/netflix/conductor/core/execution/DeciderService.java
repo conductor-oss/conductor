@@ -561,14 +561,12 @@ public class DeciderService {
             throw new TerminateWorkflowException(errMsg, status, task);
         }
 
-        // Guard: stop retrying if the total time budget across all attempts is exhausted, as the
-        // timeout policy says. This is checked here (not only in checkTotalTimeout) so that a task
-        // that failed or timed out does not get re-queued once the total budget is gone. Under
-        // ALERT_ONLY the budget changes nothing. Under RETRY no attempt follows, so the task ends
+        // Guard: stop retrying if the total time budget across all attempts is exhausted. This is
+        // checked here (not only in checkTotalTimeout) so that a task that failed or timed out
+        // does not get re-queued once the total budget is gone. The budget is a hard limit under
+        // every timeout policy. Under RETRY and ALERT_ONLY no attempt follows, so the task ends
         // like one with no retries left. Under TIME_OUT_WF the workflow times out.
-        if (taskDefinition.getTotalTimeoutSeconds() > 0
-                && task.getFirstScheduledTime() > 0
-                && taskDefinition.getTimeoutPolicy() != TaskDef.TimeoutPolicy.ALERT_ONLY) {
+        if (taskDefinition.getTotalTimeoutSeconds() > 0 && task.getFirstScheduledTime() > 0) {
             long totalElapsedSeconds =
                     (System.currentTimeMillis() - task.getFirstScheduledTime()) / 1000;
             if (totalElapsedSeconds >= taskDefinition.getTotalTimeoutSeconds()) {

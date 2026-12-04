@@ -1354,16 +1354,19 @@ public class TestDeciderService {
                 responseTimeoutOf(TaskDef.TimeoutPolicy.TIME_OUT_WF), silentAttempt());
     }
 
-    /** ALERT_ONLY changes nothing: a spent total budget does not stop retries. */
+    /** The total budget is a hard limit: ALERT_ONLY does not allow a retry after it. */
     @Test
-    public void testRetry_totalTimeoutExceeded_alertOnlyPolicy_stillRetries() {
-        Optional<TaskModel> retried =
-                deciderService.retry(
-                        budgetOf60Seconds(TaskDef.TimeoutPolicy.ALERT_ONLY),
-                        new WorkflowTask(),
-                        failedOverBudget(),
-                        createDefaultWorkflow());
-        assertTrue(retried.isPresent());
+    public void testRetry_totalTimeoutExceeded_alertOnlyPolicy_stillTerminates() {
+        try {
+            deciderService.retry(
+                    budgetOf60Seconds(TaskDef.TimeoutPolicy.ALERT_ONLY),
+                    new WorkflowTask(),
+                    failedOverBudget(),
+                    createDefaultWorkflow());
+            fail("expected the workflow to end");
+        } catch (TerminateWorkflowException e) {
+            assertEquals(WorkflowModel.Status.FAILED, e.getWorkflowStatus());
+        }
     }
 
     /** Under RETRY a spent budget allows no attempt, so an optional task completes with errors. */
