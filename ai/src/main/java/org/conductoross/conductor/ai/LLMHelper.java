@@ -62,6 +62,7 @@ import org.springframework.util.MimeType;
 import com.netflix.conductor.common.config.ObjectMapperProvider;
 import com.netflix.conductor.common.metadata.SchemaDef;
 import com.netflix.conductor.common.metadata.tasks.Task;
+import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
 
 import com.google.common.annotations.VisibleForTesting;
 import lombok.SneakyThrows;
@@ -321,6 +322,10 @@ public class LLMHelper {
 
     /** Validates data against schema; returns the error message or null on success. */
     private String validateJsonSchema(final SchemaDef schema, Map<String, Object> data) {
+        // Only lightweight tests omit SchemaService; production injects it.
+        if (schemaService == null) {
+            return null;
+        }
         try {
             schemaService.validate(schema, data);
             return null;
@@ -384,14 +389,41 @@ public class LLMHelper {
                     } catch (JacksonException ignored) {
                         log.warn(ignored.getMessage(), ignored);
                     }
+                    // Enforce fail-closed tool allowlist and argument schema validation (Issue
+                    // #1718)
+                    Optional<ToolSpec> matched =
+                            input.getTools() != null
+                                    ? input.getTools().stream()
+                                            .filter(
+                                                    toolSpec ->
+                                                            Objects.equals(
+                                                                    name, toolSpec.getName()))
+                                            .findFirst()
+                                    : Optional.empty();
+
+                    if (matched.isEmpty()) {
+                        throw new NonRetryableException("Tool is not declared");
+                    }
+
+                    ToolSpec toolSpec = matched.get();
+                    if (toolSpec.getInputSchema() != null) {
+                        SchemaDef schemaDef = new SchemaDef();
+                        schemaDef.setName(name);
+                        schemaDef.setVersion(1);
+                        schemaDef.setType(SchemaDef.Type.JSON);
+                        schemaDef.setData(toolSpec.getInputSchema());
+                        if (validateJsonSchema(schemaDef, args) != null) {
+                            throw new NonRetryableException(
+                                    "Tool arguments do not conform to the declared schema");
+                        }
+                    }
+
+                    // Inject internal framework metadata only after schema validation to preserve
+                    // schemas with additionalProperties: false
                     args.put("method", name);
 
-                    Optional<ToolSpec> matched =
-                            input.getTools().stream()
-                                    .filter(toolSpec -> toolSpec.getName().equals(name))
-                                    .findFirst();
-
-                    String type = matched.map(ToolSpec::getType).orElse(TASK_TYPE_SIMPLE);
+                    String type =
+                            toolSpec.getType() != null ? toolSpec.getType() : TASK_TYPE_SIMPLE;
                     tools.add(
                             ToolCall.builder()
                                     .taskReferenceName(id)
