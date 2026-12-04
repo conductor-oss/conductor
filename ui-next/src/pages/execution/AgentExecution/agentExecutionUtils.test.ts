@@ -662,3 +662,313 @@ describe("replaceAgentRunNode", () => {
     expect(updated.turns[0].subAgents[1]).toBe(untouchedSibling);
   });
 });
+
+// A task guardrail's detector COMPLETES even when it blocks the call: the task status says the
+// detector ran, the `verdicts[]` in its output say what it found. Reading only the status showed
+// a guardrail that blocked the agent as "passed" — the one direction that must never be wrong.
+describe("task-guardrail verdicts drive the pass/fail event", () => {
+  const detector = (
+    outputData: Record<string, unknown>,
+    status = "COMPLETED",
+  ) =>
+    task({
+      referenceTaskName: "_guardrail_grb_115fd84fcd77dff55af1a45c_0",
+      taskType: "examples_guardrail_worker",
+      status,
+      seq: "2",
+      startTime: 10,
+      endTime: 12,
+      inputData: { guardrailContext: { stampId: "grs_1" } },
+      outputData,
+    });
+
+  const guardrailEvent = (detectorTask: any) => {
+    const run = transformWorkflowExecutionToAgentRun(
+      execution([
+        task({
+          referenceTaskName: "agent_llm",
+          taskType: "LLM_CHAT_COMPLETE",
+          seq: "1",
+          startTime: 0,
+          endTime: 5,
+          inputData: { model: "gpt", messages: [] },
+          outputData: { finishReason: "STOP", result: "answer" },
+        }),
+        detectorTask,
+      ]),
+    );
+    return run.turns
+      .flatMap((turn) => turn.events)
+      .find((event) => event.id.endsWith("-guardrail"));
+  };
+
+  it("reports a failing verdict as GUARDRAIL_FAIL even though the task completed", () => {
+    const event = guardrailEvent(
+      detector({
+        verdicts: [
+          {
+            itemId: "item-0",
+            passed: false,
+            reason: "contains a banned word",
+            detections: [{ type: "FORBIDDEN", start: 8, end: 17 }],
+          },
+        ],
+        detectorVersion: "examples-worker-v1",
+      }),
+    );
+
+    expect(event?.type).toBe(EventType.GUARDRAIL_FAIL);
+    expect(event?.success).toBe(false);
+    expect(event?.summary).toContain("contains a banned word");
+  });
+
+  it("reports a passing verdict as GUARDRAIL_PASS", () => {
+    const event = guardrailEvent(
+      detector({ verdicts: [{ itemId: "item-0", passed: true }] }),
+    );
+
+    expect(event?.type).toBe(EventType.GUARDRAIL_PASS);
+    expect(event?.success).toBe(true);
+  });
+
+  it("still fails when the detector task itself failed", () => {
+    const event = guardrailEvent(detector({}, "FAILED"));
+
+    expect(event?.type).toBe(EventType.GUARDRAIL_FAIL);
+  });
+});
+
+// A guardrail with a builtin detector runs inside the LLM worker and schedules no task, so there
+// is nothing in the DAG to recognise. Its only trace is the evidence on the task it guarded.
+describe("in-process guardrails surface from task evidence", () => {
+  const guarded = (evaluations: unknown[]) =>
+    task({
+      referenceTaskName: "sdk_demo_agent_llm",
+      taskType: "LLM_CHAT_COMPLETE",
+      status: "FAILED_WITH_TERMINAL_ERROR",
+      seq: "1",
+      startTime: 0,
+      endTime: 5,
+      inputData: { model: "gpt-4o", messages: [] },
+      outputData: {},
+      executionMetadata: { additionalContext: { guardrails: { evaluations } } },
+    });
+
+  const events = (detectorTask: any) =>
+    transformWorkflowExecutionToAgentRun(execution([detectorTask]))
+      .turns.flatMap((turn) => turn.events)
+      .filter((event) => event.id.includes("guardrail-evidence"));
+
+  it("renders a blocked in-process guardrail with no detector task present", () => {
+    const [event] = events(
+      guarded([
+        {
+          guardrail: "prompt-injection",
+          point: "USER_MESSAGE",
+          outcome: "BLOCKED",
+          latencyMillis: 1200,
+        },
+      ]),
+    );
+
+    expect(event?.type).toBe(EventType.GUARDRAIL_FAIL);
+    expect(event?.success).toBe(false);
+    expect(event?.summary).toContain("prompt-injection");
+    expect(event?.summary).toContain("USER_MESSAGE");
+  });
+
+  it("renders a passing evaluation as a pass", () => {
+    const [event] = events(
+      guarded([{ guardrail: "pii", point: "MODEL_OUTPUT", outcome: "PASSED" }]),
+    );
+
+    expect(event?.type).toBe(EventType.GUARDRAIL_PASS);
+    expect(event?.success).toBe(true);
+  });
+
+  it("does not call a redaction a pass — the guardrail did act", () => {
+    const [event] = events(
+      guarded([{ guardrail: "pii", point: "PROMPT", outcome: "REDACTED" }]),
+    );
+
+    expect(event?.type).toBe(EventType.GUARDRAIL_FAIL);
+    expect(event?.summary).toContain("redacted");
+  });
+
+  it("emits one event per evaluation", () => {
+    expect(
+      events(
+        guarded([
+          { guardrail: "pii", point: "PROMPT", outcome: "PASSED" },
+          { guardrail: "pii", point: "MODEL_OUTPUT", outcome: "REDACTED" },
+        ]),
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("adds nothing when a task carries no guardrail evidence", () => {
+    expect(
+      events(
+        task({
+          referenceTaskName: "plain_llm",
+          taskType: "LLM_CHAT_COMPLETE",
+          seq: "1",
+          inputData: { model: "gpt-4o", messages: [] },
+          outputData: {},
+        }),
+      ),
+    ).toHaveLength(0);
+  });
+});
+
+describe("decision tasks", () => {
+  it.each([false, true])(
+    "keeps Decision inference out of tools (loop: %s)",
+    (loopOverTask) => {
+      const output = {
+        model: "jev-1.13",
+        answers: { action: { type: "choice", choice: "a", confidence: 0.9 } },
+        usage: { inputTokens: 12, outputTokens: 2, cost: 0.001 },
+        latencyMs: 25,
+        requestId: "request",
+      };
+      const run = transformWorkflowExecutionToAgentRun(
+        execution(
+          [
+            task({
+              taskId: "decision",
+              referenceTaskName: loopOverTask ? "decide__1" : "decide",
+              loopOverTask,
+              taskType: "SWITCH",
+              inputData: {
+                _conductorDeferredEvaluator: true,
+                provider: "decision",
+                model: "jev-1.13",
+                state: "state",
+                questions: { action: {} },
+              },
+              outputData: output,
+            }),
+          ],
+          {
+            workflowDefinition: {
+              metadata: {
+                classifier: "agent",
+                agentDef: { model: "jev-1.13" },
+              },
+            },
+          },
+        ),
+      );
+      const event = run.turns
+        .flatMap((t) => t.events)
+        .find((e) => e.type === EventType.DECISION);
+      expect(run.agentType).toBeUndefined();
+      expect(event?.tokens?.totalTokens).toBe(14);
+      expect(
+        run.turns.reduce((sum, turn) => sum + turn.tokens.totalTokens, 0),
+      ).toBe(14);
+      expect(event?.detail).toMatchObject({ output });
+      expect(event?.success).toBe(true);
+      expect(
+        run.turns
+          .flatMap((turn) => turn.events)
+          .filter((event) => event.type === EventType.TOOL_CALL),
+      ).toHaveLength(0);
+    },
+  );
+});
+
+it.each([
+  { decision: false, childName: "billing" },
+  { decision: true, childName: "billing" },
+  { decision: false, childName: "router" },
+])(
+  "renders router inference before child '$childName' (Decision=$decision)",
+  ({ decision, childName }) => {
+    const selectorResult = decision
+      ? {
+          model: "jev-1.13",
+          answers: { agent: { type: "choice", choice: childName } },
+          usage: { inputTokens: 10, outputTokens: 2 },
+        }
+      : childName;
+    const selector = task({
+      taskId: "selector",
+      taskType: decision ? "SWITCH" : "SUB_WORKFLOW",
+      referenceTaskName: decision ? "triage_router" : "triage_router__1",
+      loopOverTask: !decision,
+      startTime: 10,
+      endTime: 20,
+      inputData: decision
+        ? {
+            _conductorDeferredEvaluator: true,
+            model: "jev-1.13",
+            state: "route this",
+            questions: { agent: {} },
+          }
+        : {
+            subWorkflowName: "triage_selector",
+            subWorkflowDefinition: {
+              metadata: {
+                agentDef: {
+                  name: "triage_selector",
+                  kind: "chat",
+                  model: "openai/gpt-6-luna",
+                },
+              },
+            },
+          },
+      outputData: decision
+        ? selectorResult
+        : { subWorkflowId: "selector-run", result: selectorResult },
+    });
+    const selected = task({
+      taskId: childName,
+      taskType: "SUB_WORKFLOW",
+      referenceTaskName: decision
+        ? "triage_selected_0"
+        : `triage_handoff_0_${childName}__1`,
+      loopOverTask: !decision,
+      startTime: 20,
+      endTime: 40,
+      inputData: {
+        subWorkflowName: childName,
+        subWorkflowDefinition: {
+          metadata: {
+            agentDef: {
+              name: childName,
+              kind: "chat",
+              model: "openai/gpt-6-luna",
+            },
+          },
+        },
+      },
+      outputData: { subWorkflowId: "billing-run", result: "handled" },
+    });
+    const run = transformWorkflowExecutionToAgentRun(
+      execution([selector, selected], {
+        workflowName: "triage",
+        workflowDefinition: {
+          metadata: {
+            agentDef: {
+              name: "triage",
+              strategy: "router",
+              agents: [{ name: childName, kind: "chat" }],
+            },
+          },
+        },
+      }),
+    );
+    expect(run.turns).toHaveLength(2);
+    expect(run.turns[0].subAgents).toEqual([]);
+    expect(run.turns[0].events[0]).toMatchObject({
+      type: decision ? EventType.DECISION : EventType.THINKING,
+      targetAgent: childName,
+    });
+    expect(run.turns[1].subAgents.map((sub) => sub.agentName)).toEqual([
+      childName,
+    ]);
+    expect(run.turns[1].strategy).toBe(AgentStrategy.SEQUENTIAL);
+  },
+);
