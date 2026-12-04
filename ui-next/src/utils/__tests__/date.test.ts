@@ -270,10 +270,19 @@ describe("durationRenderer", () => {
       expect(durationRenderer(ms)).toBe(expected);
     });
 
-    it("never renders 'undefined' or 'NaN' for any duration up to a few days", () => {
-      // Walk a spread of values across every unit boundary.
+    it("renders a correct d/h/m/s breakdown for durations up to a few years", () => {
+      // Walk a spread of values across every unit boundary: finely up to 3
+      // days, then coarsely out to ~3 years so month- and year-length spans
+      // are covered.
       const samples: number[] = [];
       for (let ms = 5001; ms < 3 * DAY; ms += 997 * SEC + 13) {
+        samples.push(ms);
+      }
+      for (
+        let ms = 3 * DAY;
+        ms < 1100 * DAY;
+        ms += 3 * DAY + 7 * HOUR + 13 * MIN + 17 * SEC + 19
+      ) {
         samples.push(ms);
       }
       samples.push(
@@ -287,13 +296,44 @@ describe("durationRenderer", () => {
         DAY - 1,
         DAY,
         DAY + 1,
+        // Month and year lengths, where a calendar-based implementation
+        // would switch to a month or year unit.
+        28 * DAY,
+        29 * DAY,
+        30 * DAY,
+        31 * DAY,
+        31 * DAY - 1,
+        31 * DAY + 1,
+        365 * DAY,
+        366 * DAY,
+        2 * 365 * DAY + DAY - 1,
       );
+      const shape = /^(?:(\d+)d )?(?:(\d+)h )?(\d+)m (\d+)s$/;
       for (const ms of samples) {
         const out = durationRenderer(ms);
-        expect(out, `durationRenderer(${ms})`).not.toMatch(/undefined|NaN/);
-        expect(out, `durationRenderer(${ms})`).toMatch(
-          /^(\d+d )?(\d+h )?\d+m \d+s$/,
-        );
+        const [, d = "0", h = "0", m = "NaN", sec = "NaN"] =
+          out.match(shape) ?? [];
+        // Including ms and out in the compared object makes a failure name the
+        // exact input and output.
+        expect({
+          ms,
+          out,
+          matchesShape: shape.test(out),
+          hoursInRange: Number(h) < 24,
+          minutesInRange: Number(m) < 60,
+          secondsInRange: Number(sec) < 60,
+          // The units must add back up to the input's whole seconds.
+          totalSeconds:
+            ((Number(d) * 24 + Number(h)) * 60 + Number(m)) * 60 + Number(sec),
+        }).toEqual({
+          ms,
+          out,
+          matchesShape: true,
+          hoursInRange: true,
+          minutesInRange: true,
+          secondsInRange: true,
+          totalSeconds: Math.floor(ms / 1000),
+        });
       }
     });
   });
