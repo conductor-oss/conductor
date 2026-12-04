@@ -352,13 +352,13 @@ public class TestWorkflowExecutor {
 
         when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
         AtomicInteger startedTaskCount = new AtomicInteger(0);
-        doAnswer(
+        // a started task is saved unless an update finished it meanwhile
+        when(executionDAOFacade.updateTaskIfNotTerminal(any(TaskModel.class)))
+                .thenAnswer(
                         invocation -> {
                             startedTaskCount.incrementAndGet();
-                            return null;
-                        })
-                .when(executionDAOFacade)
-                .updateTask(any());
+                            return true;
+                        });
 
         AtomicInteger queuedTaskCount = new AtomicInteger(0);
         final Answer answer =
@@ -377,6 +377,79 @@ public class TestWorkflowExecutor {
         assertTrue(stateChanged);
         assertFalse(httpTask.isStarted());
         assertTrue(http2Task.isStarted());
+        // the started task is saved one time, with the conditional save
+        verify(executionDAOFacade, never()).updateTask(any(TaskModel.class));
+    }
+
+    /** A synchronous system task (HTTP2 here) to schedule, with the workflow it is in. */
+    private TaskModel syncSystemTask(WorkflowModel workflow, TaskModel.Status status) {
+        workflow.setWorkflowId("1");
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("1");
+        workflowDef.setVersion(1);
+        workflow.setWorkflowDefinition(workflowDef);
+        WorkflowTask entry = new WorkflowTask();
+        entry.setWorkflowTaskType(TaskType.USER_DEFINED);
+        entry.setType("HTTP2");
+        TaskModel task = new TaskModel();
+        task.setTaskType(entry.getType());
+        task.setWorkflowInstanceId(workflow.getWorkflowId());
+        task.setTaskId(new IDGenerator().generate());
+        task.setInputData(new HashMap<>());
+        task.setStatus(status);
+        task.setWorkflowTask(entry);
+        return task;
+    }
+
+    @Test
+    public void testScheduleTaskSavesATaskCreatedFinishedAsBefore() {
+        WorkflowModel workflow = new WorkflowModel();
+        TaskModel task = syncSystemTask(workflow, TaskModel.Status.COMPLETED);
+        List<TaskModel> tasks = new LinkedList<>(List.of(task));
+        when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
+
+        workflowExecutor.scheduleTask(workflow, tasks);
+
+        // no update can finish a task that was created finished: the save is not conditional
+        verify(executionDAOFacade).updateTask(task);
+        verify(executionDAOFacade, never()).updateTaskIfNotTerminal(any(TaskModel.class));
+    }
+
+    @Test
+    public void testScheduleTaskKeepsTheUpdateThatFinishedTheTaskMeanwhile() {
+        WorkflowModel workflow = new WorkflowModel();
+        TaskModel task = syncSystemTask(workflow, TaskModel.Status.SCHEDULED);
+        List<TaskModel> tasks = new LinkedList<>(List.of(task));
+        when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
+        // an update finished the task after createTasks: the store refuses the decide's save
+        TaskModel stored = task.copy();
+        stored.setStatus(TaskModel.Status.COMPLETED);
+        stored.addOutput("approved", true);
+        when(executionDAOFacade.updateTaskIfNotTerminal(task)).thenReturn(false);
+        when(executionDAOFacade.getTaskModel(task.getTaskId())).thenReturn(stored);
+
+        assertTrue(workflowExecutor.scheduleTask(workflow, tasks));
+
+        verify(executionDAOFacade, never()).updateTask(any(TaskModel.class));
+        // the decide goes on with the task as it is stored, output in external storage included
+        assertEquals(TaskModel.Status.COMPLETED, task.getStatus());
+        assertEquals(true, task.getOutputData().get("approved"));
+        verify(executionDAOFacade).populateTaskData(task);
+    }
+
+    @Test
+    public void testScheduleTaskSavesTheStartedTaskWhenItsStoredTaskIsGone() {
+        WorkflowModel workflow = new WorkflowModel();
+        TaskModel task = syncSystemTask(workflow, TaskModel.Status.SCHEDULED);
+        List<TaskModel> tasks = new LinkedList<>(List.of(task));
+        when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
+        // the store refuses the conditional save because it has no such task
+        when(executionDAOFacade.updateTaskIfNotTerminal(task)).thenReturn(false);
+        when(executionDAOFacade.getTaskModel(task.getTaskId())).thenReturn(null);
+
+        workflowExecutor.scheduleTask(workflow, tasks);
+
+        verify(executionDAOFacade).updateTask(task);
     }
 
     @Test(expected = TerminateWorkflowException.class)
