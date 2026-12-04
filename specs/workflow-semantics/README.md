@@ -134,8 +134,8 @@ before a decision scheduled what the server schedules with it: none broke a prop
 the 15-minute limit and remain unchecked, all of them with an operator action.
 
 **Against a real server.** `server_check.py` runs generated programs on a server as ordinary
-workflows. It fixes the world's choices in advance: each attempt's answer, each switch's case, each
-loop's iterations, each dynamic fork's width. It answers every task as planned, and some tests then
+workflows. It fixes the world's choices in advance: each attempt's answer, each switch's case (in a loop, one for
+each iteration), each loop's iterations, each dynamic fork's width. It answers every task as planned, and some tests then
 retry or rerun the ended workflow. TLC then confirms that the server's final state (each task's
 status and attempts, the workflow's status, whether the failure workflow started) is one the spec
 reaches under those choices. A rerun from a task is checked as a rerun from that task only. An
@@ -194,11 +194,16 @@ the run.
 **Reviews.** Three independent reviews, each given only the code and the spec, found rules that
 disagreed with the server and properties that could not fail; this version addresses them.
 
-No CI job runs these checks. Run them by hand after a change to `Workflow.tla`, to the scripts, or
-to the decider.
+**CI.** The workflow `.github/workflows/workflow-semantics-spec.yml` runs on a pull request that
+changes this directory, `core/src/main` or `common/src/main`. It runs `verify.sh`, builds the
+server from the commit, starts it, and runs 60 tests of up to 4 nodes with `server_check.py`. The
+seed is fixed, so each run has the same programs and tests. It compares final states only. When a
+test does not match, the job fails and keeps the server log and the models as an artifact. The full
+runs below and the step-by-step check are still run by hand.
 
 To run the checks, download `tla2tools.jar` from the
-[TLA+ releases](https://github.com/tlaplus/tlaplus/releases) (version 1.8.0 was used) and run, with
+[TLA+ releases](https://github.com/tlaplus/tlaplus/releases) (versions 1.7.4 and 1.8.0 were used; the
+CI job uses 1.7.4, whose files do not change) and run, with
 Java 11 or later and Python 3.8 or later (standard library only):
 
 ```
@@ -235,8 +240,7 @@ Some properties still mirror the rule they check (`RetryOnlyWhenAllowed`, `Timeo
 a reopen keeps of a `TERMINATE` on record); for those, the independent evidence is the server
 tests. The server tests check only that the server stays within the spec, so a spec that allows too much goes unnoticed.
 (Without `--trace-dir` they compare final states only.) They
-use no timeouts, pause, skip or operator terminate, no dynamic fork inside a loop, and each switch
-takes the same case in every iteration.
+use no timeouts, pause, skip or operator terminate, and no dynamic fork inside a loop.
 
 ## Where the server differs
 
