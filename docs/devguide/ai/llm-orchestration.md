@@ -36,7 +36,7 @@ Conductor supports provider-native tools that run on the provider's infrastructu
 | Code Execution | `codeInterpreter: true` | ✓ (code_interpreter) | ✓ (code_execution) | ✓ (code_execution) |
 | File Search | `fileSearchVectorStoreIds: [...]` | ✓ | — | — |
 | Extended Thinking | `thinkingTokenLimit: N` | — | ✓ | ✓ |
-| Reasoning Effort | `reasoningEffort: "high"` | ✓ | — | — |
+| Reasoning Effort | `reasoningEffort: "high"` | ✓ | ✓ | ✓ |
 | Google Search | `googleSearchRetrieval: true` | — | — | ✓ |
 | Custom Functions | `tools: [...]` | ✓ | ✓ | ✓ |
 
@@ -94,6 +94,35 @@ Give the LLM a token budget for step-by-step reasoning before it responds. Usefu
 ```
 
 Supported by Anthropic and Google Gemini.
+
+### Turning thinking off
+
+Many current models think by default. Set `"reasoningEffort": "none"` on a step that only reads its input and writes an answer, to skip that cost:
+
+```json
+{
+  "type": "LLM_CHAT_COMPLETE",
+  "inputParameters": {
+    "llmProvider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "messages": [{"role": "user", "message": "Summarize this ticket in one sentence."}],
+    "reasoningEffort": "none"
+  }
+}
+```
+
+`"none"` is case-insensitive, never causes an HTTP 400, and overrides `thinkingTokenLimit`. Each provider maps it to the closest control the model offers:
+
+| Provider | What `"none"` does |
+|---|---|
+| Anthropic | Sonnet 5.5: `thinking.type = between_tools`; Sonnet 5, Haiku 5.x, Opus 5: `thinking.type = disabled`; Opus 5.5, Fable, Mythos: `output_config.effort = low`; 4.x and earlier: nothing sent |
+| Google Gemini | 2.5 Flash / Flash-Lite: `thinkingBudget: 0`; 2.5 Pro: minimum budget 128; Gemini 3 Flash: `thinkingLevel: minimal`; other Gemini 3: `low`; older models: nothing |
+| OpenAI / Azure OpenAI | gpt-5.1 and later: `none`; gpt-5 line: `minimal`; o1/o3/o4: `low`; other models (gpt-4o, gpt-4.1, ...): nothing |
+| AWS Bedrock (Claude) | Same as Anthropic, by model id; other Bedrock models: nothing |
+| Ollama | `think: false` |
+| Others (Mistral, Cohere, HuggingFace, Grok, Perplexity, ...) | Ignored |
+
+Other values (`low`, `medium`, `high`, and for Anthropic `xhigh`, `max`) behave as before.
 
 
 ## Vector database workflows

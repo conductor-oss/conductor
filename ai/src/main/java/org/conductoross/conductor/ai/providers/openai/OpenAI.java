@@ -124,7 +124,9 @@ public class OpenAI implements AIModel {
                         .maxTokens(input.getMaxTokens())
                         .stopSequences(input.getStopWords())
                         .previousResponseId(input.getPreviousResponseId())
-                        .reasoningEffort(input.getReasoningEffort())
+                        .reasoningEffort(
+                                OpenAIReasoningEffort.resolve(
+                                        input.getModel(), input.getReasoningEffort()))
                         .reasoningSummary(input.getReasoningSummary())
                         .jsonOutput(input.isJsonOutput())
                         .responsesApiTools(tools.isEmpty() ? null : tools);
