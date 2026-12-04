@@ -96,17 +96,6 @@ export type ConductorAutocompleteVariablesProps = {
     state: AutocompleteRenderOptionState,
   ) => ReactNode;
   getOptionLabel?: (option: string | number) => string;
-  /**
-   * Suggest `${workflow.*}` references alongside `otherOptions`. Off for
-   * values that are not resolved against a workflow, e.g. event handler
-   * actions, which resolve against the event payload.
-   */
-  includeWorkflowOptions?: boolean;
-  /**
-   * Grow into a textarea while focused. Off keeps the field's height fixed,
-   * so blurring it doesn't shift whatever the user is clicking on next.
-   */
-  expandOnFocus?: boolean;
 } & TypeCohersion;
 
 const assertOnChangeNumber = (
@@ -159,8 +148,6 @@ const ConductorAutocompleteVariablesNoContext = ({
   clearEmptyNumberAsNull = false,
   renderOption,
   getOptionLabel: customGetOptionLabel,
-  includeWorkflowOptions = true,
-  expandOnFocus = true,
 }: ConductorAutocompleteVariablesProps) => {
   const inputRef = useRef<HTMLTextAreaElement | HTMLInputElement>(null);
   const [expandField, setExpandField] = useState(false);
@@ -174,8 +161,6 @@ const ConductorAutocompleteVariablesNoContext = ({
   }, [expandField]);
 
   const options = useMemo(() => {
-    if (!includeWorkflowOptions) return otherOptions as string[];
-
     const taskOptions = _initial<TaskDef>(taskBranches!).reduce(
       (result, task: TaskDef) => {
         if (task) {
@@ -250,7 +235,6 @@ const ConductorAutocompleteVariablesNoContext = ({
     otherOptions,
     envs,
     variables,
-    includeWorkflowOptions,
   ]);
 
   const isErrorValue = useMemo<boolean>(
@@ -297,12 +281,7 @@ const ConductorAutocompleteVariablesNoContext = ({
         onFocus?.();
         // Numeric fields never hold multi-line content — expanding them into a
         // textarea on focus only produces unwanted empty vertical space.
-        if (
-          expandOnFocus &&
-          !multiline &&
-          coerceTo !== "integer" &&
-          coerceTo !== "double"
-        ) {
+        if (!multiline && coerceTo !== "integer" && coerceTo !== "double") {
           setExpandField(true);
         }
       }}
