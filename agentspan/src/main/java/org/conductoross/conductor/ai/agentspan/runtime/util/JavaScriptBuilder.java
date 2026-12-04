@@ -26,6 +26,27 @@ public class JavaScriptBuilder {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /** State merge input: the swarm parent's {@code on_tool_result} rules for this agent. */
+    public static final String TOOL_RESULT_RULES_INPUT = "toolResultRules";
+
+    /**
+     * A tool result whose text is at most this many characters is copied into {@code
+     * _last_tool_results}; a longer one stays only in its tool task's output.
+     */
+    public static final int TOOL_RESULT_INLINE_LIMIT = 1024;
+
+    /** Key of a tool result rule: the tool whose result the rule reads. */
+    public static final String TOOL_RESULT_RULE_TOOL_NAME = "toolName";
+
+    /** Key of a tool result rule: the text the result must contain, ignoring case. */
+    public static final String TOOL_RESULT_RULE_RESULT_CONTAINS = "resultContains";
+
+    /** Key of a tool result entry: the tool that produced the result. */
+    public static final String TOOL_RESULT_NAME = "name";
+
+    /** Key of a tool result entry: the {@code resultContains} of each rule the result matched. */
+    public static final String TOOL_RESULT_MATCHED = "matched";
+
     /** Convert a Java object to a JSON string suitable for embedding in JavaScript. */
     public static String toJson(Object value) {
         try {
@@ -1803,34 +1824,80 @@ public class JavaScriptBuilder {
     }
 
     /**
+     * JavaScript that defines {@code text(v)}: the text a swarm {@code on_tool_result} rule matches
+     * on. A string stays as is. A Java Map or List proxy uses its Java {@code toString} (for
+     * example {@code {status=approved}}), because {@code JSON.stringify} turns a proxy into {@code
+     * {}}. Other values use JSON.
+     */
+    private static final String TOOL_RESULT_TEXT_FUNCTION =
+            "var text=function(v){if(v==null)return '';if(typeof v==='string')return v;"
+                    + "if(v.get||v.entrySet)return String(v);"
+                    + "try{return JSON.stringify(v);}catch(e){return String(v);}};";
+
+    /**
      * Build the state merge script that collects {@code _state_updates} from all forked tool task
-     * outputs, appends them to the durable ordered tool-result history, and merges state updates
-     * into a single state dict.
+     * outputs, normalizes this turn's tool results, and merges state updates into a single state
+     * dict.
      *
-     * <p>Reads {@code $.currentState} (the existing workflow variable), {@code
-     * $.previousToolResults} (the accumulated history), and {@code $.joinOutput} (the JOIN task
-     * output containing this turn's tool results). Each tool may include {@code _state_updates} in
-     * its output; these are shallow-merged onto the base state.
+     * <p>Reads {@code $.currentState} (the existing workflow variable), {@code $.joinOutput} (the
+     * JOIN task output containing this turn's tool results) and {@code $.toolResultRules} (a swarm
+     * parent's {@code on_tool_result} rules for this agent's tools, each with {@code toolName} and
+     * {@code resultContains}). Each tool may include {@code _state_updates} in its output; these
+     * are shallow-merged onto the base state.
+     *
+     * <p>The returned {@code toolResults} describe this turn only: {@code name}, {@code
+     * taskReferenceName} and {@code size} of each result: the length in characters of its {@link
+     * #TOOL_RESULT_TEXT_FUNCTION} text. The result itself stays in the tool task's output. It is
+     * copied into {@code output} only when {@code size} is at most {@link
+     * #TOOL_RESULT_INLINE_LIMIT}. {@code matched} lists the {@code resultContains} of each rule for
+     * this tool that the same text contains, ignoring case, so a swarm handoff sees every match
+     * whatever the result size. A turn thus adds about one {@link #TOOL_RESULT_INLINE_LIMIT} per
+     * tool to the variable, and Conductor caps all variables at 256 KB together with no offload.
+     * The LLM sees every result through the conversation history.
      */
     public static String stateMergeScript() {
         return iife(
                 "  var base = $.currentState || {};"
-                        + "  var previousToolResults = $.previousToolResults || [];"
                         + "  var joinOutput = $.joinOutput || {};"
                         + "  var toolResults = [];"
-                        // A workflow variable may arrive as either a native JS array or a Java
-                        // List proxy. Use indexed access in both forms so every prior observation
-                        // remains visible to later ReAct turns.
-                        + "  var previousCount = previousToolResults.size ? previousToolResults.size() : (previousToolResults.length || 0);"
-                        + "  for (var p = 0; p < previousCount; p++) {"
-                        + "    var prior = previousToolResults.get ? previousToolResults.get(p) : previousToolResults[p];"
-                        + "    if (prior != null) toolResults.push(prior);"
-                        + "  }"
+                        + "  "
+                        + TOOL_RESULT_TEXT_FUNCTION
+                        // Rules arrive as a Java List of Maps, or as an empty list outside a swarm.
+                        + "  var count = function(l) { if (l == null || l.entrySet) return 0; return l.size ? Number(l.size()) : (l.length || 0); };"
+                        + "  var field = function(o, k) { return o == null ? null : (o.get ? o.get(k) : o[k]); };"
+                        + "  var rules = $."
+                        + TOOL_RESULT_RULES_INPUT
+                        + ";"
+                        + "  var ruleCount = count(rules);"
                         + "  for (var key in joinOutput) {"
                         + "    var taskOut = joinOutput[key] || {};"
                         + "    var rawOutput = taskOut._agent_tool_output || taskOut;"
                         + "    var toolName = taskOut._agent_tool_name || rawOutput._agent_tool_name || key.replace(/_[0-9]+$/, '');"
-                        + "    toolResults.push({name: String(toolName), output: rawOutput});"
+                        + "    var shown = text(rawOutput);"
+                        + "    var entry = {"
+                        + TOOL_RESULT_NAME
+                        + ": String(toolName), taskReferenceName: String(key), size: shown.length};"
+                        // The limit counts text characters; the stored JSON can be somewhat
+                        // longer, because of its quotes and escapes.
+                        + "    if (shown.length <= "
+                        + TOOL_RESULT_INLINE_LIMIT
+                        + ") entry.output = rawOutput;"
+                        + "    var matched = []; var lower = null;"
+                        + "    for (var ri = 0; ri < ruleCount; ri++) {"
+                        + "      var rule = rules.get ? rules.get(ri) : rules[ri];"
+                        + "      if (String(field(rule, '"
+                        + TOOL_RESULT_RULE_TOOL_NAME
+                        + "')) !== String(toolName)) continue;"
+                        + "      var wanted = String(field(rule, '"
+                        + TOOL_RESULT_RULE_RESULT_CONTAINS
+                        + "'));"
+                        + "      if (lower === null) lower = shown.toLowerCase();"
+                        + "      if (lower.indexOf(wanted.toLowerCase()) >= 0 && matched.indexOf(wanted) < 0) matched.push(wanted);"
+                        + "    }"
+                        + "    if (matched.length > 0) entry."
+                        + TOOL_RESULT_MATCHED
+                        + " = matched;"
+                        + "    toolResults.push(entry);"
                         + "    var updates = rawOutput._state_updates || taskOut._state_updates;"
                         + "    if (updates) {"
                         + "      for (var k in updates) {"
@@ -1918,9 +1985,11 @@ public class JavaScriptBuilder {
      * <p>This split avoids storing the full prompt (which never changes) in every iteration's task
      * output, reducing workflow payload by ~N × prompt_size.
      *
+     * <p>Tool results are not part of the prefix: the chat completion mapper rebuilds every tool
+     * call and result of the conversation from the executed tasks.
+     *
      * <p>Input: {@code state} → the _agent_state dict, {@code signals} → signal injection string,
-     * {@code toolResults} → completed results from the immediately preceding tool turn, {@code
-     * maxSize} → max total context bytes, {@code maxValueSize} → max per-value bytes.
+     * {@code maxSize} → max total context bytes, {@code maxValueSize} → max per-value bytes.
      *
      * <p>Output: the context prefix string with trailing {@code "\n\n"} (or empty).
      */
@@ -1934,8 +2003,7 @@ public class JavaScriptBuilder {
                 // since bracket notation may not work for Java Maps.
                 "var rawState = $.state;"
                         + "var signals = $.signals || '';"
-                        + "var toolResults = $.toolResults;"
-                        + "if (!rawState && !signals && !toolResults) return '';"
+                        + "if (!rawState && !signals) return '';"
                         + "var maxSize = $.maxSize || 32768;"
                         + "var maxValueSize = $.maxValueSize || 4096;"
                         // Collect map entries via for-in (works on Java Maps in GraalJS)
@@ -1968,23 +2036,6 @@ public class JavaScriptBuilder {
                         // injecting a leading-whitespace artifact when empty.
                         + "var parts = [];"
                         + "if (signals) { parts.push('[SIGNALS]\\n' + signals + '\\n[/SIGNALS]'); }"
-                        // Materialize Java collection proxies before JSON serialization. GraalJS
-                        // serializes a Java List of Java Maps as [{}, ...], which hides the
-                        // completed observation from the next ReAct turn and can cause repeated
-                        // tool calls.
-                        + "var toPlain=function(v){"
-                        + " if(v==null||typeof v!=='object')return v;"
-                        + " if(Array.isArray(v)){var nativeArray=[];for(var ai=0;ai<v.length;ai++)nativeArray.push(toPlain(v[ai]));return nativeArray;}"
-                        + " if(v.entrySet){var obj={};var it=v.entrySet().iterator();while(it.hasNext()){var entry=it.next();obj[String(entry.getKey())]=toPlain(entry.getValue());}return obj;}"
-                        + " if(v.size&&v.get){var javaArray=[];var count=Number(v.size());for(var li=0;li<count;li++)javaArray.push(toPlain(v.get(li)));return javaArray;}"
-                        + " return v;"
-                        + "};"
-                        + "if (toolResults) {"
-                        + "  var renderedTools = '';"
-                        + "  try { renderedTools = JSON.stringify(toPlain(toolResults)); } catch (e) {}"
-                        + "  if (!renderedTools || renderedTools === '{}' || renderedTools === '[]') renderedTools = '' + toolResults;"
-                        + "  if (renderedTools && renderedTools !== '[]') parts.push('[TOOL RESULTS]\\n' + renderedTools + '\\n[/TOOL RESULTS]');"
-                        + "}"
                         + "if (Object.keys(truncated).length > 0) {"
                         + "  parts.push('Context:\\n```json\\n' + JSON.stringify(truncated, null, 2) + '\\n```');"
                         + "}"

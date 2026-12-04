@@ -20,36 +20,28 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Verifies that durable Java-backed tool observations remain visible to the next LLM turn. */
+/** The prefix carries state and signals; tool results reach the LLM through the history. */
 class ContextInjectionScriptTest {
 
     @Test
-    void preservesJavaListAndMapToolResultsAsJson() {
+    void rendersStateWithoutToolResults() {
         try (Context context = Context.newBuilder("js").allowAllAccess(true).build()) {
+            context.getBindings("js").putMember("javaState", Map.of("topic", "laptops"));
             context.getBindings("js")
                     .putMember(
                             "javaToolResults",
-                            List.of(
-                                    Map.of(
-                                            "name",
-                                            "searchCatalog",
-                                            "output",
-                                            Map.of(
-                                                    "results",
-                                                    List.of(Map.of("sku", "LAP-001")),
-                                                    "total_found",
-                                                    1))));
+                            List.of(Map.of("name", "searchCatalog", "output", "LAP-001")));
 
             String rendered =
                     context.eval(
                                     "js",
-                                    "var $={state:{},signals:'',toolResults:javaToolResults};"
+                                    "var $={state:javaState,signals:'',toolResults:javaToolResults};"
                                             + JavaScriptBuilder.contextInjectionScript())
                             .asString();
 
             assertThat(rendered)
-                    .contains("[TOOL RESULTS]", "searchCatalog", "LAP-001", "total_found")
-                    .doesNotContain("[{}]");
+                    .contains("Context:", "laptops")
+                    .doesNotContain("[TOOL RESULTS]", "LAP-001");
         }
     }
 }
