@@ -2,8 +2,6 @@ import { useSelector } from "@xstate/react";
 import { ActorRef } from "xstate";
 
 import {
-  IntegrationDrillDownMenuProp,
-  IntegrationMenuItem,
   MainStates,
   RichAddTaskMenuEvents,
   RichAddTaskMenuEventTypes,
@@ -18,29 +16,9 @@ export const useRichAddTaskMenu = (
     (state) => state.context.menuType,
   );
 
-  const supportedIntegrations = useSelector(
+  const tabSelection = useSelector(
     richAddTaskMenuActor,
-    (state) => state.context.supportedIntegrations,
-  );
-
-  const availableIntegrations = useSelector(
-    richAddTaskMenuActor,
-    (state) => state.context.availableIntegrations,
-  );
-
-  const integrationDefs = useSelector(
-    richAddTaskMenuActor,
-    (state) => state.context.integrationDefs,
-  );
-
-  const integrationTypes = useSelector(
-    richAddTaskMenuActor,
-    (state) => state.context.integrationTypes,
-  );
-
-  const integrationDrillDownMenu = useSelector(
-    richAddTaskMenuActor,
-    (state) => state.context?.integrationDrillDownMenu,
+    (state) => state.context.tabSelection,
   );
 
   // Add scroll position tracking
@@ -78,14 +56,7 @@ export const useRichAddTaskMenu = (
     richAddTaskMenuActor,
     (state) =>
       state.matches(`init.main.${MainStates.FETCH_FOR_TASK_DEFINITIONS}`) ||
-      state.matches(`init.main.${MainStates.FETCH_FOR_WORKFLOW_DEFINITIONS}`) ||
-      state.matches(`init.main.${MainStates.FETCH_FOR_INTEGRATIONS}`),
-  );
-
-  const isFetchingIntegrationTools = useSelector(
-    richAddTaskMenuActor,
-    (state) =>
-      state.matches(`init.main.${MainStates.FETCH_FOR_INTEGRATION_TOOLS}`),
+      state.matches(`init.main.${MainStates.FETCH_FOR_WORKFLOW_DEFINITIONS}`),
   );
 
   const searchQuery = useSelector(
@@ -93,32 +64,21 @@ export const useRichAddTaskMenu = (
     (state) => state.context.searchQuery,
   );
 
-  const handleChangeMenuType = (menuType: "quick" | "advanced") => {
+  const handleChangeMenuType = (
+    menuType: "quick" | "advanced",
+    expandSearch = false,
+  ) => {
     richAddTaskMenuActor.send({
       type: RichAddTaskMenuEventTypes.SET_MENU_TYPE,
       menuType,
+      expandSearch,
     });
   };
 
-  const handleFetchIntegrationTools = (integration: IntegrationMenuItem) => {
+  const handleSetTabSelection = (selection: unknown) => {
     richAddTaskMenuActor.send({
-      type: RichAddTaskMenuEventTypes.FETCH_INTEGRATION_TOOLS,
-      integration,
-    });
-  };
-
-  const refetchIntegrations = () => {
-    richAddTaskMenuActor.send({
-      type: RichAddTaskMenuEventTypes.REFETCH_INTEGRATIONS,
-    });
-  };
-
-  const handleUpdateIntegrationDrillDown = (
-    integration: IntegrationDrillDownMenuProp,
-  ) => {
-    richAddTaskMenuActor.send({
-      type: RichAddTaskMenuEventTypes.UPDATE_INTEGRATION_DRILL_DOWN,
-      data: integration,
+      type: RichAddTaskMenuEventTypes.SET_TAB_SELECTION,
+      selection,
     });
   };
 
@@ -132,11 +92,7 @@ export const useRichAddTaskMenu = (
   return [
     {
       menuType,
-      supportedIntegrations: supportedIntegrations ?? [],
-      availableIntegrations: availableIntegrations ?? [],
-      integrationDefs: integrationDefs ?? [],
-      integrationTypes: integrationTypes ?? [],
-      integrationDrillDownMenu: integrationDrillDownMenu ?? {},
+      tabSelection,
       scrollPosition,
       operationContext,
       nodes,
@@ -144,14 +100,11 @@ export const useRichAddTaskMenu = (
       subWorkflowMenuItems,
       selectedTab,
       isFetching,
-      isFetchingIntegrationTools,
       searchQuery,
     },
     {
       handleChangeMenuType,
-      handleFetchIntegrationTools,
-      refetchIntegrations,
-      handleUpdateIntegrationDrillDown,
+      handleSetTabSelection,
       handleTyping,
     },
   ] as const;

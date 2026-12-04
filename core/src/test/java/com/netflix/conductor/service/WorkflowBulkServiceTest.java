@@ -25,6 +25,8 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.test.context.junit4.SpringRunner;
 
+import com.netflix.conductor.common.model.BulkResponse;
+import com.netflix.conductor.core.exception.ConflictException;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 
 import jakarta.validation.ConstraintViolationException;
@@ -33,6 +35,7 @@ import static com.netflix.conductor.TestUtils.getConstraintViolationMessages;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -64,6 +67,8 @@ public class WorkflowBulkServiceTest {
     @Autowired private WorkflowExecutor workflowExecutor;
 
     @Autowired private WorkflowBulkService workflowBulkService;
+
+    @Autowired private WorkflowService workflowService;
 
     @Test(expected = ConstraintViolationException.class)
     public void testPauseWorkflowNull() {
@@ -173,5 +178,22 @@ public class WorkflowBulkServiceTest {
             assertTrue(messages.contains("WorkflowIds list cannot be null."));
             throw ex;
         }
+    }
+
+    @Test
+    public void testTerminateRemoveOfAnEndedWorkflowOnlyRemovesIt() {
+        // terminate refuses a workflow that already ended (409): it is still removed, and the
+        // response names it once, as removed
+        String workflowId = "ended-workflow";
+        doThrow(new ConflictException("Workflow is already FAILED"))
+                .when(workflowExecutor)
+                .terminateWorkflow(workflowId, "cleanup");
+
+        BulkResponse<String> response =
+                workflowBulkService.terminateRemove(List.of(workflowId), "cleanup", false);
+
+        verify(workflowService).deleteWorkflow(workflowId, false);
+        assertEquals(List.of(workflowId), response.getBulkSuccessfulResults());
+        assertTrue(response.getBulkErrorResults().isEmpty());
     }
 }
