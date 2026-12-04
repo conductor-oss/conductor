@@ -14,6 +14,7 @@ package org.conductoross.conductor.ai.providers.anthropic;
 
 import java.util.List;
 
+import org.conductoross.conductor.ai.providers.ProviderChatOptionsBuilder;
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi;
 import org.springframework.ai.chat.prompt.ChatOptions;
 
@@ -32,11 +33,22 @@ public class AnthropicChatOptions implements ChatOptions {
     private Double temperature;
     private Double topP;
     private Integer topK;
+
+    /**
+     * For legacy enabled thinking, this limit covers both thinking and the visible answer. The
+     * client raises it when necessary to leave room for the answer.
+     */
     private Integer maxTokens;
+
     private List<String> stopSequences;
 
     // Anthropic-specific
+    /**
+     * For legacy enabled thinking, this budget consumes part of {@code maxTokens}, which must also
+     * leave room for the visible answer.
+     */
     private Integer thinkingBudgetTokens;
+
     // One of "low", "medium", "high", "xhigh", "max". Serialized as
     // ``output_config.effort`` on the request. Required (alongside adaptive thinking) on
     // Opus 4.7, which rejects ``thinking.type.enabled``. Optional on older models.
@@ -59,18 +71,21 @@ public class AnthropicChatOptions implements ChatOptions {
     }
 
     @Override
-    public ChatOptions copy() {
-        return AnthropicChatOptions.builder()
-                .model(model)
-                .temperature(temperature)
-                .topP(topP)
-                .topK(topK)
-                .maxTokens(maxTokens)
-                .stopSequences(stopSequences)
-                .thinkingBudgetTokens(thinkingBudgetTokens)
-                .reasoningEffort(reasoningEffort)
-                .reasoningSummary(reasoningSummary)
-                .tools(tools)
-                .build();
+    public ChatOptions.Builder<?> mutate() {
+        return ProviderChatOptionsBuilder.from(
+                this,
+                fields ->
+                        AnthropicChatOptions.builder()
+                                .model(fields.model())
+                                .temperature(fields.temperature())
+                                .topP(fields.topP())
+                                .topK(fields.topK())
+                                .maxTokens(fields.maxTokens())
+                                .stopSequences(fields.stopSequences())
+                                .thinkingBudgetTokens(thinkingBudgetTokens)
+                                .reasoningEffort(reasoningEffort)
+                                .reasoningSummary(reasoningSummary)
+                                .tools(tools)
+                                .build());
     }
 }
