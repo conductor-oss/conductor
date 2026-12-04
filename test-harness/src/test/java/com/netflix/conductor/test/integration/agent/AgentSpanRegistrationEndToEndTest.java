@@ -124,7 +124,9 @@ class AgentSpanRegistrationEndToEndTest {
                     // gpt-4o-mini did not reliably follow the multi-tool "you must ask via
                     // ask_question" instruction in this agentic, multi-turn shape (it sometimes
                     // answered directly without calling any tool) -- gpt-4o complies reliably.
-                    : "openai/" + resolveModelName("OPENAI_MODEL", "gpt-4o");
+                    // Its own var (not OPENAI_MODEL) so the provider tests can pin OPENAI_MODEL
+                    // to a cheaper model without pulling this agentic test off gpt-4o.
+                    : "openai/" + resolveModelName("AGENT_E2E_OPENAI_MODEL", "gpt-4o");
 
     @SuppressWarnings("resource")
     private static final GenericContainer<?> REDIS =
