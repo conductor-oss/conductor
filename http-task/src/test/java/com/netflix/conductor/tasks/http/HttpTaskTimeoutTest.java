@@ -34,8 +34,9 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 
 /**
- * HTTP tasks with different read timeouts run at the same time through one provider, against a real
- * HTTP server that delays its response. Each task must time out at its own value.
+ * HTTP tasks run through one provider against a real HTTP server. Tasks with different read
+ * timeouts running at the same time must each time out at their own value, and a cookie one call
+ * receives must not be sent on another call.
  */
 public class HttpTaskTimeoutTest {
 
@@ -112,6 +113,29 @@ public class HttpTaskTimeoutTest {
         String body = String.valueOf(next.task.getOutputData().get("response"));
         assertTrue(body, body.contains("probe=next"));
         assertTrue("took " + next.elapsedMs + " ms", next.elapsedMs < 500);
+    }
+
+    @Test
+    public void aCookieOneCallReceivesIsNotSentOnTheNextCall() {
+        // The server sets the cookie and redirects to /cookies: within this call it is sent on the
+        // redirect, so the call sees its own cookie.
+        Result first = run("/cookies/set?session=workflowA", 2_000);
+        assertEquals(
+                first.task.getReasonForIncompletion(),
+                TaskModel.Status.COMPLETED,
+                first.task.getStatus());
+        String firstBody = String.valueOf(first.task.getOutputData().get("response"));
+        assertTrue(firstBody, firstBody.contains("workflowA"));
+
+        // Another call (another workflow) to the same host shares the client and its connections,
+        // but not the cookie.
+        Result next = run("/cookies", 2_000);
+        assertEquals(
+                next.task.getReasonForIncompletion(),
+                TaskModel.Status.COMPLETED,
+                next.task.getStatus());
+        String nextBody = String.valueOf(next.task.getOutputData().get("response"));
+        assertTrue(nextBody, !nextBody.contains("workflowA"));
     }
 
     private static Result run(String path, int readTimeoutMs) {

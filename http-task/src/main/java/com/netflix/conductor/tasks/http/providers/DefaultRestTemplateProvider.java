@@ -18,8 +18,10 @@ import java.util.Optional;
 
 import org.apache.hc.client5.http.classic.HttpClient;
 import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.cookie.BasicCookieStore;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.client5.http.protocol.HttpClientContext;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
 import org.springframework.beans.factory.annotation.Value;
@@ -74,8 +76,7 @@ public class DefaultRestTemplateProvider implements RestTemplateProvider {
                 Timeout.ofMilliseconds(
                         Optional.ofNullable(input.getConnectionTimeOut())
                                 .orElse(defaultConnectTimeout));
-        RestTemplate restTemplate = new RestTemplate(messageConverters);
-        restTemplate.setRequestFactory(
+        HttpComponentsClientHttpRequestFactory requestFactory =
                 new HttpComponentsClientHttpRequestFactory(httpClient) {
                     @Override
                     protected RequestConfig mergeRequestConfig(RequestConfig clientConfig) {
@@ -87,7 +88,18 @@ public class DefaultRestTemplateProvider implements RestTemplateProvider {
                                 .setResponseTimeout(readTimeout)
                                 .build();
                     }
+                };
+        // Each call owns its cookies, also across redirects within that call, so a cookie one
+        // workflow's call receives is never sent on another's. The client and its connection pool
+        // stay shared.
+        requestFactory.setHttpContextFactory(
+                (method, uri) -> {
+                    HttpClientContext context = HttpClientContext.create();
+                    context.setCookieStore(new BasicCookieStore());
+                    return context;
                 });
+        RestTemplate restTemplate = new RestTemplate(messageConverters);
+        restTemplate.setRequestFactory(requestFactory);
         return restTemplate;
     }
 }
