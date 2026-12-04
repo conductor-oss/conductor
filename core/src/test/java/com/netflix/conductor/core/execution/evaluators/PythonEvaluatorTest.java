@@ -12,17 +12,21 @@
  */
 package com.netflix.conductor.core.execution.evaluators;
 
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import org.junit.AfterClass;
 import org.junit.Test;
@@ -331,7 +335,7 @@ public class PythonEvaluatorTest {
     }
 
     @Test
-    public void testEvaluatorCanBeShutDownAndRejectsNewEvaluations() {
+    public void testEvaluatorCanBeShutDownAndRejectsNewEvaluations() throws Exception {
         PythonEvaluator evaluator = new PythonEvaluator();
         evaluator.shutdown();
 
@@ -341,10 +345,197 @@ public class PythonEvaluatorTest {
         } catch (TerminateWorkflowException expected) {
             assertEquals("Python evaluator is shutting down", expected.getMessage());
         }
+        assertEquals(0, activeContextCount(evaluator));
+        assertTrue(engineClosed(evaluator));
     }
 
     @Test
-    public void testRepeatedEvaluatorLifecycles() {
+    public void testEscapedStringsRoundTripUnchanged() {
+        String value = "quote\" back\\slash\nnewline\ttab nul\u0000 unit\u001f \u00e9\ud83d\ude00";
+
+        assertEquals(value, EVALUATOR.evaluate("return value", Map.of("value", value)));
+    }
+
+    @Test
+    public void testInjectionLikeValueRemainsData() {
+        String value = "'];import os;os.system('true');x=['";
+
+        assertEquals(value, EVALUATOR.evaluate("return value", Map.of("value", value)));
+    }
+
+    @Test
+    public void testEmptyStringValue() {
+        assertEquals("", EVALUATOR.evaluate("return value", Map.of("value", "")));
+    }
+
+    @Test
+    public void testMultilineLoopExpression() {
+        Object result =
+                EVALUATOR.evaluate(
+                        "total = 0\nfor item in values:\n    total += item\nreturn total",
+                        Map.of("values", List.of(1, 2, 3)));
+
+        assertEquals(6, ((Number) result).intValue());
+    }
+
+    @Test(expected = TerminateWorkflowException.class)
+    public void testRejectsCyclicInput() {
+        Map<String, Object> cyclic = new HashMap<>();
+        cyclic.put("self", cyclic);
+
+        EVALUATOR.evaluate("return 1", Map.of("value", cyclic));
+    }
+
+    @Test(expected = TerminateWorkflowException.class)
+    public void testRejectsExcessiveInputNesting() {
+        Object nested = "leaf";
+        for (int i = 0; i < 101; i++) {
+            nested = Map.of("nested", nested);
+        }
+
+        EVALUATOR.evaluate("return 1", Map.of("value", nested));
+    }
+
+    @Test(expected = TerminateWorkflowException.class)
+    public void testRejectsNonFiniteInputNumbers() {
+        EVALUATOR.evaluate("return 1", Map.of("value", Double.NaN));
+    }
+
+    @Test(expected = TerminateWorkflowException.class)
+    public void testRejectsOversizedInputCollection() {
+        List<Integer> values = new ArrayList<>(100_001);
+        for (int i = 0; i < 100_001; i++) {
+            values.add(i);
+        }
+
+        EVALUATOR.evaluate("return 1", Map.of("values", values));
+    }
+
+    @Test
+    public void testPythonDictWithNonStringKeys() {
+        Object result = EVALUATOR.evaluate("return {1: 'one', None: 'none'}", Map.of());
+
+        assertTrue(result instanceof Map);
+        assertEquals("one", ((Map<?, ?>) result).get(1));
+        assertEquals("none", ((Map<?, ?>) result).get(null));
+    }
+
+    @Test(expected = TerminateWorkflowException.class)
+    public void testRejectsUnsupportedPythonResult() {
+        EVALUATOR.evaluate("return lambda: 1", Map.of());
+    }
+
+    @Test(expected = TerminateWorkflowException.class)
+    public void testRejectsDeeplyNestedPythonResult() {
+        EVALUATOR.evaluate("x = 1\nfor i in range(101):\n    x = [x]\nreturn x", Map.of());
+    }
+
+    @Test(expected = TerminateWorkflowException.class)
+    public void testRejectsOversizedPythonResult() {
+        EVALUATOR.evaluate("return list(range(100001))", Map.of());
+    }
+
+    @Test(expected = TerminateWorkflowException.class)
+    public void testCannotUseNativeAccess() {
+        EVALUATOR.evaluate("import ctypes\nctypes.CDLL(None)\nreturn True", Map.of());
+    }
+
+    @Test(expected = TerminateWorkflowException.class)
+    public void testCannotStartSubprocess() {
+        EVALUATOR.evaluate("import subprocess\nsubprocess.run(['true'])\nreturn True", Map.of());
+    }
+
+    @Test(expected = TerminateWorkflowException.class)
+    public void testCannotLookUpJavaClassWithJavaType() {
+        EVALUATOR.evaluate("Java.type('java.lang.System')", Map.of());
+    }
+
+    @Test(expected = TerminateWorkflowException.class)
+    public void testEmptyExpressionIsRejected() {
+        EVALUATOR.evaluate("", Map.of());
+    }
+
+    @Test
+    public void testStatementLimitStopsRunawayEvaluationAndClosesContext() throws Exception {
+        int contextsBefore = activeContextCount(EVALUATOR);
+
+        try {
+            EVALUATOR.evaluate("while True:\n    pass", Map.of());
+            fail("A runaway expression should be stopped by the statement limit");
+        } catch (TerminateWorkflowException expected) {
+            assertTrue(
+                    "Statement limit should be reported explicitly: " + expected.getMessage(),
+                    expected.getMessage().contains("statement limit"));
+        }
+
+        assertEquals(
+                "Contexts must be closed after a resource-limit failure",
+                contextsBefore,
+                activeContextCount(EVALUATOR));
+    }
+
+    @Test(timeout = 20000)
+    public void testShutdownInterruptsActiveEvaluation() throws Exception {
+        PythonEvaluator evaluator = new PythonEvaluator();
+        ExecutorService caller = Executors.newSingleThreadExecutor();
+        Future<Object> pending =
+                caller.submit(
+                        () ->
+                                evaluator.evaluate(
+                                        "import time\ntime.sleep(10)\nreturn True", Map.of()));
+
+        try {
+            awaitCondition(() -> activeContextCount(evaluator) >= 1, 5_000);
+            evaluator.shutdown();
+
+            try {
+                pending.get(10, TimeUnit.SECONDS);
+                fail("An evaluation running during shutdown must not complete normally");
+            } catch (ExecutionException expected) {
+                assertTrue(expected.getCause() instanceof TerminateWorkflowException);
+            }
+            assertEquals(0, activeContextCount(evaluator));
+            assertTrue(engineClosed(evaluator));
+        } finally {
+            caller.shutdownNow();
+            evaluator.shutdown();
+        }
+    }
+
+    private static int activeContextCount(PythonEvaluator evaluator) {
+        try {
+            Field field = PythonEvaluator.class.getDeclaredField("activeContexts");
+            field.setAccessible(true);
+            return ((Set<?>) field.get(evaluator)).size();
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static boolean engineClosed(PythonEvaluator evaluator) {
+        try {
+            Field field = PythonEvaluator.class.getDeclaredField("engineClosed");
+            field.setAccessible(true);
+            return (Boolean) field.get(evaluator);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void awaitCondition(BooleanSupplier condition, long timeoutMillis) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() >= deadline) {
+                fail("Condition was not met within " + timeoutMillis + " ms");
+            }
+            Thread.yield();
+        }
+    }
+
+    @Test
+    public void testRepeatedEvaluatorLifecyclesDoNotLeakThreads() throws Exception {
+        long threadsBefore = countEvaluatorThreads();
+
         for (int i = 0; i < 2; i++) {
             PythonEvaluator evaluator = new PythonEvaluator();
             try {
@@ -355,6 +546,16 @@ public class PythonEvaluatorTest {
             } finally {
                 evaluator.shutdown();
             }
+            assertEquals(0, activeContextCount(evaluator));
+            assertTrue(engineClosed(evaluator));
         }
+
+        assertEquals(threadsBefore, countEvaluatorThreads());
+    }
+
+    private static long countEvaluatorThreads() {
+        return Thread.getAllStackTraces().keySet().stream()
+                .filter(thread -> thread.getName().startsWith("conductor-python-evaluator-"))
+                .count();
     }
 }
