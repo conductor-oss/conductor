@@ -1442,6 +1442,13 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 }
             }
         }
+        List<WorkflowTask> choosers =
+                workflow.getWorkflowDefinition().collectTasks().stream()
+                        .filter(
+                                t ->
+                                        TaskType.SWITCH.name().equals(t.getType())
+                                                || TaskType.DECISION.name().equals(t.getType()))
+                        .toList();
         Map<String, TaskModel> missing = new LinkedHashMap<>();
         for (TaskModel task : List.copyOf(workflow.getTasks())) {
             if (task == rerunFromTask
@@ -1480,6 +1487,10 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             for (TaskModel next : started) {
                 if (next.getWorkflowTask() != null
                         && emptyJoins.contains(next.getWorkflowTask().getTaskReferenceName())) {
+                    continue;
+                }
+                // only the switch itself restores its case, from the one on record
+                if (entersASwitchAlreadyThere(choosers, byRef, task, next)) {
                     continue;
                 }
                 if (!byRef.containsKey(next.getReferenceTaskName())) {
@@ -1524,6 +1535,42 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             }
         }
         return joins;
+    }
+
+    /**
+     * True when the mapped task is in a case of a switch that is in the workflow already, and the
+     * task it was mapped from is outside that switch. Mapping a switch that is already there
+     * chooses its case again from what the switch reads now, and that can be another case than the
+     * one it took: in a loop, a later iteration changed what it reads. The walk of the kept switch
+     * gives back the case on record.
+     */
+    private static boolean entersASwitchAlreadyThere(
+            List<WorkflowTask> choosers,
+            Map<String, TaskModel> byRef,
+            TaskModel from,
+            TaskModel mapped) {
+        if (mapped.getWorkflowTask() == null) {
+            return false;
+        }
+        String mappedRef = mapped.getWorkflowTask().getTaskReferenceName();
+        String fromRef =
+                from.isLoopOverTask()
+                        ? TaskUtils.removeIterationFromTaskRefName(from.getReferenceTaskName())
+                        : from.getReferenceTaskName();
+        for (WorkflowTask chooser : choosers) {
+            String chooserRef = chooser.getTaskReferenceName();
+            if (chooserRef.equals(mappedRef) || !chooser.has(mappedRef) || chooser.has(fromRef)) {
+                continue;
+            }
+            String there =
+                    mapped.isLoopOverTask()
+                            ? TaskUtils.appendIteration(chooserRef, mapped.getIteration())
+                            : chooserRef;
+            if (byRef.containsKey(there)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The references a JOIN waits for, with the iteration when it runs in a loop. */

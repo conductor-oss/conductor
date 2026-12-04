@@ -300,6 +300,12 @@ All are fixed, except the second half of item 4; each item is marked *(fixed)* o
     the workflow after it queued the rerun task, so a completion by a fast worker in between was
     overwritten with `SCHEDULED`. The rerun task is now left out of that write. Seen once.
 
+**Observed by `server_check.py` with a case for each iteration:**
+
+16. *(fixed)* **A rerun schedules a case that a switch did not take.** The rerun mapped a kept
+    switch again from what the switch reads now, and scheduled the tasks of that case. In a loop, a
+    later iteration changes what the switch reads. A kept switch now keeps the case on record.
+
 ## Decisions
 
 Each of these is a choice about what a workflow means, reviewed and confirmed by the maintainer. The
