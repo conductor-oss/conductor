@@ -61,7 +61,7 @@ public class TaskDef extends Auditable {
     private String description;
 
     @ProtoField(id = 3)
-    @Min(value = 0, message = "TaskDef retryCount: {value} must be >= 0")
+    @Min(value = 0, message = "TaskDef retryCount: ${validatedValue} must be >= {value}")
     private int retryCount = 3; // Default
 
     @ProtoField(id = 4)
@@ -122,26 +122,29 @@ public class TaskDef extends Auditable {
     private String ownerEmail;
 
     @ProtoField(id = 19)
-    @Min(value = 0, message = "TaskDef pollTimeoutSeconds: {value} must be >= 0")
+    @Min(value = 0, message = "TaskDef pollTimeoutSeconds: ${validatedValue} must be >= {value}")
     private Integer pollTimeoutSeconds;
 
     @ProtoField(id = 20)
-    @Min(value = 1, message = "Backoff scale factor. Applicable for LINEAR_BACKOFF")
+    @Min(
+            value = 1,
+            message =
+                    "TaskDef backoffScaleFactor: ${validatedValue} must be >= {value}. Applicable for LINEAR_BACKOFF")
     private Integer backoffScaleFactor = 1;
 
     @ProtoField(id = 24)
-    @Min(value = 0, message = "TaskDef maxRetryDelaySeconds: {value} must be >= 0")
+    @Min(value = 0, message = "TaskDef maxRetryDelaySeconds: ${validatedValue} must be >= {value}")
     private int maxRetryDelaySeconds = 0;
 
     @ProtoField(id = 25)
-    @Min(value = 0, message = "TaskDef backoffJitterMs: {value} must be >= 0")
+    @Min(value = 0, message = "TaskDef backoffJitterMs: ${validatedValue} must be >= {value}")
     private int backoffJitterMs = 0;
 
     @ProtoField(id = 21)
     private String baseType;
 
     @ProtoField(id = 22)
-    @Min(value = 0, message = "TaskDef totalTimeoutSeconds: {value} must be >= 0")
+    @Min(value = 0, message = "TaskDef totalTimeoutSeconds: ${validatedValue} must be >= {value}")
     private long totalTimeoutSeconds;
 
     @ProtoField(id = 23)

@@ -1,21 +1,36 @@
 import { Grid } from "@mui/material";
+import HelperText from "components/ui/inputs/HelperText";
+import IconButton from "components/ui/buttons/MuiIconButton";
+import MuiTypography from "components/ui/MuiTypography";
 import { ConductorUpdateTaskFormEvent } from "components/inputs/ConductorUpdateTaskFromEvent";
 import { ConductorFlatMapFormBase } from "components/FlatMapForm/ConductorFlatMapForm";
+import XCloseIcon from "components/icons/XCloseIcon";
 import { Props } from "./common";
-import { usePayloadMapProps } from "../payloadFields";
-import PayloadFieldInput, { WorkflowIdInput } from "../PayloadFieldInput";
 
-export const FailTask = ({ index, payload, handleChangeAction }: Props) => {
+export const FailTask = ({
+  onRemove,
+  index,
+  payload,
+  handleChangeAction,
+}: Props) => {
   const { fail_task } = payload;
-  const payloadMapProps = usePayloadMapProps();
 
   return (
-    <Grid container spacing={4} sx={{ width: "100%" }}>
+    <Grid
+      container
+      spacing={4}
+      my={2}
+      sx={{ width: "100%", position: "relative" }}
+    >
+      <Grid size={12}>
+        <MuiTypography fontWeight={800} fontSize={16}>
+          Fail Task
+        </MuiTypography>
+        <HelperText>Choose between one of these options</HelperText>
+      </Grid>
       <Grid size={12}>
         <ConductorUpdateTaskFormEvent
           value={fail_task}
-          inputComponent={PayloadFieldInput}
-          workflowIdInputComponent={WorkflowIdInput}
           onChange={(upCt) => {
             handleChangeAction(index, {
               ...payload,
@@ -41,10 +56,15 @@ export const FailTask = ({ index, payload, handleChangeAction }: Props) => {
           valueColumnLabel="Value"
           addItemLabel="Add parameter"
           showFieldTypes
-          {...payloadMapProps}
+          enableAutocomplete={false}
           autoFocusField={false}
         />
       </Grid>
+      <Grid size={12}></Grid>
+      <Grid size={12}></Grid>
+      <IconButton onClick={onRemove} sx={{ position: "absolute", right: 0 }}>
+        <XCloseIcon size={26} />
+      </IconButton>
     </Grid>
   );
 };
