@@ -3390,7 +3390,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         workflow.setUpdatedTime(null);
         workflow.setEvent(input.getEvent());
         workflow.setTaskToDomain(input.getTaskToDomain());
-        workflow.setVariables(workflowDefinition.getVariables());
+        Map<String, Object> defaults = workflowDefinition.getVariables();
+        workflow.setVariables(defaults == null ? new HashMap<>() : new HashMap<>(defaults));
         drivers.of(workflowDefinition).initialize(workflow);
 
         Map<String, Object> workflowInput = input.getWorkflowInput();
