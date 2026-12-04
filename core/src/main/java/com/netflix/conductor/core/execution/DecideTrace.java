@@ -32,12 +32,15 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * A trace of what each decide left a workflow in, for checking runs step by step against the
- * specification ({@code proposals/workflow-semantics}). Off unless the system property {@code
+ * specification ({@code specs/workflow-semantics}). Off unless the system property {@code
  * conductor.trace.dir} names a directory: then each decide appends one line to {@code
  * <dir>/<workflowId>.jsonl} with the workflow's status and each task's reference, type, seq, status
- * and retry count. Only for tests; it changes nothing the server does.
+ * and retry count.
+ *
+ * <p>Only for tests; it changes nothing the server does. Do not set the property on a production
+ * server: each decide then writes a file synchronously, and the files grow without limit.
  */
-public final class DecideTrace {
+final class DecideTrace {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(DecideTrace.class);
     private static final String DIR = System.getProperty("conductor.trace.dir");
@@ -45,13 +48,27 @@ public final class DecideTrace {
 
     private DecideTrace() {}
 
-    public static boolean enabled() {
+    static boolean enabled() {
         return DIR != null;
     }
 
-    /** Appends what the workflow is now; the caller holds the workflow's lock. */
-    public static void record(WorkflowModel workflow) {
-        if (DIR == null || workflow == null) {
+    /** Appends what the workflow is now. */
+    static void record(WorkflowModel workflow) {
+        record(DIR, workflow);
+    }
+
+    /**
+     * Appends one line to the workflow's file in {@code dir}. One line at a time: decides of one
+     * workflow can run without its lock. A workflow id that is not a plain file name is not traced,
+     * so the id cannot name a file outside {@code dir}.
+     */
+    static synchronized void record(String dir, WorkflowModel workflow) {
+        if (dir == null || workflow == null) {
+            return;
+        }
+        String id = workflow.getWorkflowId();
+        if (id == null || !id.matches("[A-Za-z0-9._-]+") || id.startsWith(".")) {
+            LOGGER.warn("Workflow id {} is not a plain file name; not traced", id);
             return;
         }
         try {
@@ -70,7 +87,7 @@ public final class DecideTrace {
             line.put("status", workflow.getStatus().name());
             line.put("tasks", tasks);
             Files.writeString(
-                    Path.of(DIR, workflow.getWorkflowId() + ".jsonl"),
+                    Path.of(dir, id + ".jsonl"),
                     MAPPER.writeValueAsString(line) + "\n",
                     StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE,

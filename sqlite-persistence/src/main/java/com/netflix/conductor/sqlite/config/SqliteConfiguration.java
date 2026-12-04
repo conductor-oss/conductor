@@ -40,7 +40,6 @@ import org.springframework.core.retry.RetryPolicy;
 import org.springframework.core.retry.RetryTemplate;
 
 import com.netflix.conductor.core.config.WorkflowMessageQueueProperties;
-import com.netflix.conductor.core.dao.JdbcWorkflowMessageQueueDAO;
 import com.netflix.conductor.core.sync.Lock;
 import com.netflix.conductor.core.sync.local.LocalOnlyLock;
 import com.netflix.conductor.dao.WorkflowMessageQueueDAO;
@@ -209,7 +208,7 @@ public class SqliteConfiguration {
 
     /**
      * Durable workflow message queue, replacing the in-memory fallback when the queue is enabled,
-     * so signals, updates and queries pushed to running workflows survive a server restart.
+     * so messages pushed to running workflows survive a server restart.
      */
     @Bean
     @Primary
@@ -217,7 +216,7 @@ public class SqliteConfiguration {
     @ConditionalOnProperty(name = "conductor.workflow-message-queue.enabled", havingValue = "true")
     public WorkflowMessageQueueDAO sqliteWorkflowMessageQueueDAO(
             ObjectMapper objectMapper, WorkflowMessageQueueProperties properties) {
-        return new JdbcWorkflowMessageQueueDAO(dataSource, objectMapper, properties, false);
+        return new SqliteWorkflowMessageQueueDAO(dataSource, objectMapper, properties);
     }
 
     @Bean
@@ -231,7 +230,10 @@ public class SqliteConfiguration {
 
     @Bean
     @DependsOn({"flywayForPrimaryDb"})
-    @ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+    @ConditionalOnProperty(
+            name = "conductor.integrations.ai.enabled",
+            havingValue = "true",
+            matchIfMissing = true)
     public SqliteSkillMetadataDAO sqliteSkillMetadataDAO(
             @Qualifier("sqliteRetryTemplate") RetryTemplate retryTemplate,
             ObjectMapper objectMapper) {
@@ -240,7 +242,10 @@ public class SqliteConfiguration {
 
     @Bean
     @DependsOn({"flywayForPrimaryDb"})
-    @ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+    @ConditionalOnProperty(
+            name = "conductor.integrations.ai.enabled",
+            havingValue = "true",
+            matchIfMissing = true)
     public SqliteSkillPackageDAO sqliteSkillPackageDAO(
             @Qualifier("sqliteRetryTemplate") RetryTemplate retryTemplate,
             ObjectMapper objectMapper) {

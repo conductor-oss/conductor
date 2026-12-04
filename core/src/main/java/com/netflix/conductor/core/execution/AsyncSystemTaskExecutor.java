@@ -18,7 +18,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-import com.netflix.conductor.common.metadata.tasks.Task;
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.core.config.ConductorProperties;
@@ -181,6 +180,15 @@ public class AsyncSystemTaskExecutor {
                             task.getTaskType(),
                             task.getTaskId());
                 } else {
+                    if (scheduled) {
+                        // Persist startTime before the reserve, so the reserve runs from after
+                        // updateTime: the message cannot come back before updateTime +
+                        // responseTimeout, and a redelivery of a run that overran is always seen
+                        // as one by hasExceededResponseTimeout (#1321). The pop's lease covers
+                        // this write. Status is left unchanged for start()'s SCHEDULED branch.
+                        task.setStartTime(System.currentTimeMillis());
+                        executionDAOFacade.updateTask(task);
+                    }
                     // Keep the message present but invisible for the run so repair can't re-queue
                     // this running task (#1321). If the reserve fails, the message stays leased at
                     // the queue's default unack timeout and would redeliver and run in parallel, so
@@ -190,6 +198,10 @@ public class AsyncSystemTaskExecutor {
                                 "Could not reserve in-flight message for {}/{}; skipping execution, will retry on redelivery",
                                 task.getTaskType(),
                                 task.getTaskId());
+                        if (scheduled) {
+                            // not started: the redelivery must not read it as an overrun
+                            task.setStartTime(0);
+                        }
                         return;
                     }
                     Map<String, Object> literalInput = task.getInputData();
@@ -204,10 +216,6 @@ public class AsyncSystemTaskExecutor {
                     task.setInputData(parametersUtils.substituteSecrets(literalInput));
                     try {
                         if (scheduled) {
-                            task.setStartTime(System.currentTimeMillis());
-                            // Persist startTime before invoking so a redelivery can detect an
-                            // overrun (status left unchanged for start()'s SCHEDULED branch).
-                            executionDAOFacade.updateTask(task);
                             Monitors.recordQueueWaitTime(
                                     task.getTaskType(), task.getQueueWaitTime());
                             systemTask.start(workflow, task, workflowExecutor);
@@ -252,18 +260,6 @@ public class AsyncSystemTaskExecutor {
             Monitors.error(AsyncSystemTaskExecutor.class.getSimpleName(), "executeSystemTask");
             LOGGER.error("Error executing system task - {}, with id: {}", systemTask, taskId, e);
         } finally {
-            if (completedElsewhere(task)) {
-                // Another run finished this task while this one ran, e.g. this server was paused
-                // mid-run and its reservation lapsed. Writing this copy would overwrite that
-                // run's result (found by the durability bench: a stale pull overwrote a completed
-                // pull's messages). Leave the stored task as it is.
-                LOGGER.warn(
-                        "Task {}/{} was completed by another run meanwhile; not saving this run's copy",
-                        task.getTaskType(),
-                        task.getTaskId());
-                queueDAO.remove(queueName, task.getTaskId());
-                return;
-            }
             executionDAOFacade.updateTask(task);
             if (shouldRemoveTaskFromQueue) {
                 queueDAO.remove(queueName, task.getTaskId());
@@ -273,17 +269,6 @@ public class AsyncSystemTaskExecutor {
             if (hasTaskExecutionCompleted) {
                 workflowExecutor.decide(workflowId);
             }
-        }
-    }
-
-    /** Whether the stored task is already terminal, finished by some other run of it. */
-    private boolean completedElsewhere(TaskModel task) {
-        try {
-            // the stored row only; no payloads needed to read the status
-            Task stored = executionDAOFacade.getTask(task.getTaskId());
-            return stored != null && stored.getStatus().isTerminal();
-        } catch (Exception e) {
-            return false; // cannot tell: save as before
         }
     }
 
@@ -297,8 +282,11 @@ public class AsyncSystemTaskExecutor {
     private boolean reserveInflightMessage(
             String queueName, TaskModel task, WorkflowSystemTask systemTask) {
         try {
+            // One second more than the run is allowed: a queue that stores its due time to the
+            // whole second (MySQL) can otherwise give the message back just before
+            // hasExceededResponseTimeout sees the run as overrun.
             queueDAO.setUnackTimeout(
-                    queueName, task.getTaskId(), reserveSeconds(task, systemTask) * 1000L);
+                    queueName, task.getTaskId(), (reserveSeconds(task, systemTask) + 1) * 1000L);
             return true;
         } catch (Exception e) {
             LOGGER.error(

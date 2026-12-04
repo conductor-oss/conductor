@@ -37,12 +37,12 @@ import org.springframework.core.retry.RetryPolicy;
 import org.springframework.core.retry.RetryTemplate;
 
 import com.netflix.conductor.core.config.WorkflowMessageQueueProperties;
-import com.netflix.conductor.core.dao.JdbcWorkflowMessageQueueDAO;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.dao.WorkflowMessageQueueDAO;
 import com.netflix.conductor.mysql.dao.MySQLExecutionDAO;
 import com.netflix.conductor.mysql.dao.MySQLMetadataDAO;
 import com.netflix.conductor.mysql.dao.MySQLQueueDAO;
+import com.netflix.conductor.mysql.dao.MySQLWorkflowMessageQueueDAO;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -95,7 +95,7 @@ public class MySQLConfiguration {
 
     /**
      * Durable workflow message queue, replacing the in-memory fallback when the queue is enabled,
-     * so signals, updates and queries pushed to running workflows survive a server restart.
+     * so messages pushed to running workflows survive a server restart.
      */
     @Bean
     @Primary
@@ -105,7 +105,7 @@ public class MySQLConfiguration {
             ObjectMapper objectMapper,
             DataSource dataSource,
             WorkflowMessageQueueProperties properties) {
-        return new JdbcWorkflowMessageQueueDAO(dataSource, objectMapper, properties, true);
+        return new MySQLWorkflowMessageQueueDAO(dataSource, objectMapper, properties);
     }
 
     @Bean
@@ -120,7 +120,10 @@ public class MySQLConfiguration {
 
     @Bean
     @DependsOn({"flyway", "flywayInitializer"})
-    @ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+    @ConditionalOnProperty(
+            name = "conductor.integrations.ai.enabled",
+            havingValue = "true",
+            matchIfMissing = true)
     public MySQLSkillMetadataDAO mySqlSkillMetadataDAO(
             @Qualifier("mysqlRetryTemplate") RetryTemplate retryTemplate,
             ObjectMapper objectMapper,
@@ -130,7 +133,10 @@ public class MySQLConfiguration {
 
     @Bean
     @DependsOn({"flyway", "flywayInitializer"})
-    @ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+    @ConditionalOnProperty(
+            name = "conductor.integrations.ai.enabled",
+            havingValue = "true",
+            matchIfMissing = true)
     public MySQLSkillPackageDAO mySqlSkillPackageDAO(
             @Qualifier("mysqlRetryTemplate") RetryTemplate retryTemplate,
             ObjectMapper objectMapper,

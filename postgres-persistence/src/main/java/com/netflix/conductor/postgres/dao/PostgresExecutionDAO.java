@@ -19,7 +19,6 @@ import java.util.*;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
@@ -185,35 +184,48 @@ public class PostgresExecutionDAO extends PostgresBaseDAO
         releaseConcurrencySlot(task);
     }
 
+    /** The stored task's status must not be one of these for a conditional update to write. */
+    private static final String TERMINAL_TASK_STATUSES =
+            Arrays.stream(TaskModel.Status.values())
+                    .filter(TaskModel.Status::isTerminal)
+                    .map(status -> "'" + status.name() + "'")
+                    .collect(Collectors.joining(", "));
+
+    /**
+     * The task is written in one statement that requires the stored task not to have finished, so
+     * two updates of the same task need no lock: the first terminal write wins.
+     */
     @Override
-    public boolean updateTaskIfStatus(TaskModel task, TaskModel.Status expected) {
-        // the status check and the write are one statement, and the row stays locked until the
-        // rest of the update commits
-        String UPDATE_TASK_IF_STATUS =
-                "UPDATE task SET json_data=?, modified_on=CURRENT_TIMESTAMP WHERE task_id=? AND json_data::jsonb->>'status' = ?";
-        AtomicBoolean updated = new AtomicBoolean();
-        withTransaction(
-                connection -> {
-                    int rows =
-                            query(
-                                    connection,
-                                    UPDATE_TASK_IF_STATUS,
-                                    q ->
-                                            q.addJsonParameter(task)
-                                                    .addParameter(task.getTaskId())
-                                                    .addParameter(expected.name())
-                                                    .executeUpdate());
-                    if (rows > 0) {
-                        updateTask(connection, task);
-                        updated.set(true);
-                    }
-                });
-        if (updated.get()) {
+    public boolean updateTaskIfNotTerminal(TaskModel task) {
+        String UPDATE_TASK_IF_NOT_TERMINAL =
+                "UPDATE task SET json_data=?, modified_on=CURRENT_TIMESTAMP WHERE task_id=? AND "
+                        + "COALESCE(json_data::jsonb->>'status', '') NOT IN ("
+                        + TERMINAL_TASK_STATUSES
+                        + ")";
+        boolean written =
+                getWithRetriedTransactions(
+                        connection -> {
+                            int rows =
+                                    query(
+                                            connection,
+                                            UPDATE_TASK_IF_NOT_TERMINAL,
+                                            q ->
+                                                    q.addJsonParameter(task)
+                                                            .addParameter(task.getTaskId())
+                                                            .executeUpdate());
+                            if (rows == 0) {
+                                return false; // already finished, or gone: nothing written
+                            }
+                            updateTaskBookkeeping(connection, task);
+                            return true;
+                        });
+        if (written) {
             releaseConcurrencySlot(task);
         }
-        return updated.get();
+        return written;
     }
 
+    /** A finished task frees its concurrency slot: the next postponed task becomes due. */
     private void releaseConcurrencySlot(TaskModel task) {
         Optional<TaskDef> taskDefinition = task.getTaskDefinition();
         if (taskDefinition.isPresent()
@@ -676,6 +688,21 @@ public class PostgresExecutionDAO extends PostgresBaseDAO
             removeTaskInProgress(connection, task);
         }
 
+        addWorkflowToTaskMapping(connection, task);
+    }
+
+    /** What a task's update records besides the task itself, once the task is written. */
+    private void updateTaskBookkeeping(Connection connection, TaskModel task) {
+        Optional<TaskDef> taskDefinition = task.getTaskDefinition();
+        if (taskDefinition.isPresent() && taskDefinition.get().concurrencyLimit() > 0) {
+            boolean inProgress =
+                    task.getStatus() != null
+                            && task.getStatus().equals(TaskModel.Status.IN_PROGRESS);
+            updateInProgressStatus(connection, task, inProgress);
+        }
+        if (task.getStatus() != null && task.getStatus().isTerminal()) {
+            removeTaskInProgress(connection, task);
+        }
         addWorkflowToTaskMapping(connection, task);
     }
 

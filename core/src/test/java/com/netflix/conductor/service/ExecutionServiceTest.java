@@ -87,7 +87,7 @@ public class ExecutionServiceTest {
         when(conductorProperties.getTaskExecutionPostponeDuration())
                 .thenReturn(Duration.ofSeconds(60));
         when(parametersUtils.substituteSecrets(any())).thenAnswer(inv -> inv.getArgument(0));
-        when(executionDAOFacade.updateTaskIfStatus(any(), any())).thenReturn(true);
+        when(executionDAOFacade.updateTaskIfNotTerminal(any())).thenReturn(true);
         executionService =
                 new ExecutionService(
                         workflowExecutor,
@@ -400,8 +400,7 @@ public class ExecutionServiceTest {
         taskModel.setStatus(TaskModel.Status.SCHEDULED);
         when(queueDAO.pop(anyString(), anyInt(), anyInt())).thenReturn(List.of(taskId));
         when(executionDAOFacade.getTaskModel(taskId)).thenReturn(taskModel);
-        when(executionDAOFacade.updateTaskIfStatus(taskModel, TaskModel.Status.SCHEDULED))
-                .thenReturn(false);
+        when(executionDAOFacade.updateTaskIfNotTerminal(taskModel)).thenReturn(false);
 
         List<Task> polled = executionService.poll("t", "worker", null, 1, 100);
 

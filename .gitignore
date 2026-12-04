@@ -25,8 +25,6 @@ buildscan.log
 
 # JS & UI Related
 node_modules
-/ui/build
-/ui/public/monaco-editor
 
 # publishing secrets
 secrets/signing-key
@@ -61,6 +59,6 @@ docs/superpowers
 /blogs
 /design
 
-# TLC output of the specs under proposals/
-proposals/**/states/
-proposals/**/*_TTrace_*
+# TLC output of the specs under specs/
+specs/**/states/
+specs/**/*_TTrace_*
