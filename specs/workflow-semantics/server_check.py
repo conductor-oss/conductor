@@ -2,8 +2,9 @@
 """Tests a Conductor server against Workflow.tla.
 
 Each test is a generated program (see enumerate.py) with the world's choices
-fixed in advance: the answer to every task attempt, the case each switch takes,
-how many iterations each loop runs, and the width of each dynamic fork. The
+fixed in advance: the answer to every task attempt, the case each switch takes
+(in a loop, one for each iteration), how many iterations each loop runs, and the
+width of each dynamic fork. The
 program runs on the server as an ordinary workflow, with this script answering
 every task as planned; some tests then retry or rerun the ended workflow. TLC
 then checks that the server's final state -- each task's status and number of
@@ -53,7 +54,9 @@ class Program:
             elif x[0] == 'switch':
                 case, default = seq(x[1], loop), seq(x[2], loop)
                 self.nodes[name] = ('switch', [case, default], loop)
-                self.cases[name] = rng.choice([1, 2])
+                # in a loop, a case for each iteration: the same switch can take another case
+                # the next time round
+                self.cases[name] = {i: rng.choice([1, 2]) for i in ([1, 2] if loop else [0])}
             elif x[0] == 'fork':
                 b1, b2 = seq(x[1], loop), seq(x[2], loop)
                 self.nodes[name] = ('fork', [b1, b2], loop, x[3])
@@ -108,9 +111,14 @@ class Program:
             if n[0] == 'leaf':
                 out.append(self.leaf_task(name, name, n[1]))
             elif n[0] == 'switch':
-                out.append({'name': 'switch', 'taskReferenceName': name, 'type': 'SWITCH',
-                            'evaluatorType': 'value-param', 'expression': 'switchCaseValue',
-                            'inputParameters': {'switchCaseValue': '${workflow.input.' + name + '}'},
+                # in a loop, the case comes from the loop's iteration, so it is evaluated again
+                # in each one
+                how = {'evaluatorType': 'graaljs', 'expression': '$.plan[String($.iteration)]',
+                       'inputParameters': {'plan': '${workflow.input.' + name + '}',
+                                           'iteration': '${' + n[2] + '.output.iteration}'}} if n[2] else \
+                      {'evaluatorType': 'value-param', 'expression': 'switchCaseValue',
+                       'inputParameters': {'switchCaseValue': '${workflow.input.' + name + '}'}}
+                out.append({'name': 'switch', 'taskReferenceName': name, 'type': 'SWITCH', **how,
                             'decisionCases': {'1': self.conductor(n[1][0])},
                             'defaultCase': self.conductor(n[1][1])})
             elif n[0] == 'fork':
@@ -133,8 +141,9 @@ class Program:
 
     def input(self):
         inp = {}
-        for name, c in self.cases.items():
-            inp[name] = '1' if c == 1 else 'other'
+        for name, by_iter in self.cases.items():
+            word = {i: '1' if c == 1 else 'other' for i, c in by_iter.items()}
+            inp[name] = {str(i): w for i, w in word.items()} if self.nodes[name][2] else word[0]
         for name, n in self.iters.items():
             inp[name] = n
         for name, w in self.widths.items():
@@ -422,11 +431,12 @@ def mc_module(name, prog, obs, status, failure, epoch, op, views=None):
          IN IF key \\in DOMAIN Plan THEN {Plan[key]} ELSE {"COMPLETED"}
     ELSE LET key == <<"main", k[1], k[2], k[3], inst[i].act[k].attempt, inst[i].epoch>>
          IN IF key \\in DOMAIN Plan THEN {Plan[key]} ELSE {"COMPLETED"}''')
-    cases = ' @@ '.join(f'("{n}" :> {c})' for n, c in prog.cases.items()) or '[x \\in {} |-> 0]'
+    cases = ' @@ '.join(f'(<<"{n}", {i}>> :> {c})' for n, by_iter in prog.cases.items() for i, c in by_iter.items()) \
+        or '[x \\in {} |-> 0]'
     iters = ' @@ '.join(f'("{n}" :> {c})' for n, c in prog.iters.items()) or '[x \\in {} |-> 0]'
     widths = ' @@ '.join(f'("{n}" :> {c})' for n, c in prog.widths.items()) or '[x \\in {} |-> 0]'
     lines.append(f'CaseOf == {cases}\nItersOf == {iters}\nWidthOf == {widths}')
-    lines.append('MCCases(i, k) == {CaseOf[k[1]]}\nMCWidths(i, k) == {WidthOf[k[1]]}')
+    lines.append('MCCases(i, k) == {CaseOf[<<k[1], k[2]>>]}\nMCWidths(i, k) == {WidthOf[k[1]]}')
     lines.append('MCGoesOn(i, k) == {inst[i].act[k].iter < ItersOf[k[1]]}')
     # a rerun from a task is from that task only, as the server was asked
     target = f'{{{key_tla(list(op[1]))}}}' if isinstance(op, tuple) and op[0] == 'rerun' else 'DOMAIN inst[i].act'
@@ -489,7 +499,8 @@ def tlc_reaches(name, text, ops, d):
     open(os.path.join(d, name + '.tla'), 'w').write(text)
     open(os.path.join(d, name + '.cfg'), 'w').write(mc_cfg(ops, traced))
     try:
-        out = subprocess.run([JAVA, '-XX:+UseParallelGC', '-cp', TOOLS, 'tlc2.TLC', '-workers', '2',
+        # its own temporary directory: see check.py
+        out = subprocess.run([JAVA, '-XX:+UseParallelGC', f'-Djava.io.tmpdir={d}', '-cp', TOOLS, 'tlc2.TLC', '-workers', '2',
                               '-metadir', os.path.join(d, 'states'), name],
                              cwd=d, capture_output=True, text=True, timeout=600).stdout
     except subprocess.TimeoutExpired:
