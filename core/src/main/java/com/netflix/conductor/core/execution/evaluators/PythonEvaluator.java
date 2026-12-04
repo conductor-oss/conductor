@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -28,6 +29,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
@@ -36,6 +38,7 @@ import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.EnvironmentAccess;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.PolyglotAccess;
+import org.graalvm.polyglot.ResourceLimits;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.io.IOAccess;
 import org.slf4j.Logger;
@@ -44,9 +47,8 @@ import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.core.exception.TerminateWorkflowException;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
+import tools.jackson.core.io.JsonStringEncoder;
 
 @Component(PythonEvaluator.NAME)
 public class PythonEvaluator implements Evaluator {
@@ -55,6 +57,14 @@ public class PythonEvaluator implements Evaluator {
     private static final int MAX_EXECUTION_SECONDS = 4;
     private static final int MAX_PENDING_EVALUATIONS = 10;
     private static final int MAX_VALUE_NESTING_DEPTH = 100;
+    private static final int MAX_COLLECTION_SIZE = 100_000;
+    /*
+     * Polyglot 25.0.5 exposes statement limits but no memory or creation-rate limits. GraalPython
+     * consumes the statement budget as it executes, so a runaway expression is stopped long before
+     * the wall-clock timeout. Note that GraalPython reports the termination as a guest error rather
+     * than PolyglotException.isResourceExhausted(); the onLimit callback below is authoritative.
+     */
+    private static final long MAX_STATEMENTS = 1_000_000;
     private static final Pattern PYTHON_IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
     private static final Set<String> PYTHON_KEYWORDS =
             Set.of(
@@ -95,7 +105,6 @@ public class PythonEvaluator implements Evaluator {
                     "yield",
                     "__debug__");
     private static final String INPUTS_BINDING = "__conductor_inputs__";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final int MAX_CONCURRENT_EVALUATIONS =
             Math.max(10, Math.min(16, Runtime.getRuntime().availableProcessors()));
     private static final AtomicInteger THREAD_NUMBER = new AtomicInteger();
@@ -109,7 +118,7 @@ public class PythonEvaluator implements Evaluator {
 
     public PythonEvaluator() {
         try {
-            try (Context context = createContext()) {
+            try (Context context = createContext(new AtomicBoolean())) {
                 context.eval("python", "pass");
             }
         } catch (RuntimeException e) {
@@ -126,13 +135,14 @@ public class PythonEvaluator implements Evaluator {
 
         Context context = null;
         Future<?> evaluation = null;
+        AtomicBoolean statementLimitExceeded = new AtomicBoolean();
         try {
             String wrappedExpression = wrapExpression(expression, (Map<?, ?>) input);
             synchronized (lifecycleMonitor) {
                 if (shuttingDown) {
                     throw new TerminateWorkflowException("Python evaluator is shutting down");
                 }
-                context = createContext();
+                context = createContext(statementLimitExceeded);
                 activeContexts.add(context);
                 Context evaluationContext = context;
                 try {
@@ -158,7 +168,13 @@ public class PythonEvaluator implements Evaluator {
             cancelEvaluation(evaluation, context);
             Thread.currentThread().interrupt();
             throw new TerminateWorkflowException("Python evaluation was interrupted");
+        } catch (CancellationException e) {
+            throw new TerminateWorkflowException("Python evaluation was cancelled during shutdown");
         } catch (ExecutionException e) {
+            if (statementLimitExceeded.get()) {
+                throw new TerminateWorkflowException(
+                        "Python evaluation exceeded the statement limit of " + MAX_STATEMENTS);
+            }
             Throwable cause = e.getCause();
             LOGGER.error(
                     "Error evaluating Python expression: {}",
@@ -169,6 +185,10 @@ public class PythonEvaluator implements Evaluator {
         } catch (TerminateWorkflowException e) {
             throw e;
         } catch (Exception e) {
+            if (statementLimitExceeded.get()) {
+                throw new TerminateWorkflowException(
+                        "Python evaluation exceeded the statement limit of " + MAX_STATEMENTS);
+            }
             LOGGER.error("Error evaluating Python expression: {}", e.getMessage(), e);
             throw new TerminateWorkflowException(e.getMessage());
         } finally {
@@ -200,8 +220,7 @@ public class PythonEvaluator implements Evaluator {
         return executor;
     }
 
-    private static String wrapExpression(String expression, Map<?, ?> inputMap)
-            throws JsonProcessingException {
+    private static String wrapExpression(String expression, Map<?, ?> inputMap) {
         Map<String, Object> safeInputs = sanitizeInputMap(inputMap);
 
         List<String> identifiers = new ArrayList<>();
@@ -243,7 +262,9 @@ public class PythonEvaluator implements Evaluator {
     }
 
     // JSON-escape all data strings so input keys and values remain Python literals, never code.
-    private static String toPythonLiteral(Object value) throws JsonProcessingException {
+    // JsonStringEncoder is the project's Jackson 3 escaping utility; the JSON escapes it emits are
+    // valid Python string escapes as well.
+    private static String toPythonLiteral(Object value) {
         if (value == null) {
             return "None";
         }
@@ -251,7 +272,7 @@ public class PythonEvaluator implements Evaluator {
             return booleanValue ? "True" : "False";
         }
         if (value instanceof String || value instanceof Character) {
-            return OBJECT_MAPPER.writeValueAsString(value.toString());
+            return quotePythonString(value.toString());
         }
         if (value instanceof Double doubleValue && !Double.isFinite(doubleValue)) {
             throw new IllegalArgumentException("Python inputs cannot contain non-finite numbers");
@@ -279,7 +300,7 @@ public class PythonEvaluator implements Evaluator {
                     throw new IllegalArgumentException(
                             "Python input map keys must be non-null strings");
                 }
-                literal.append(OBJECT_MAPPER.writeValueAsString(key))
+                literal.append(quotePythonString(key))
                         .append(": ")
                         .append(toPythonLiteral(entry.getValue()));
             }
@@ -299,6 +320,12 @@ public class PythonEvaluator implements Evaluator {
                 "Unsupported Python input value type: " + value.getClass().getName());
     }
 
+    private static String quotePythonString(String value) {
+        StringBuilder quoted = new StringBuilder(value.length() + 2).append('"');
+        JsonStringEncoder.getInstance().quoteAsString(value, quoted);
+        return quoted.append('"').toString();
+    }
+
     private static Object toJavaValue(Value value) {
         return toJavaValue(value, 0);
     }
@@ -314,18 +341,29 @@ public class PythonEvaluator implements Evaluator {
             throw new IllegalArgumentException("Python results cannot expose host objects");
         }
         if (value.hasArrayElements()) {
-            List<Object> result = new ArrayList<>((int) value.getArraySize());
-            for (long i = 0; i < value.getArraySize(); i++) {
+            long size = value.getArraySize();
+            if (size > MAX_COLLECTION_SIZE) {
+                throw new IllegalArgumentException("Python result collection is too large");
+            }
+            List<Object> result = new ArrayList<>((int) size);
+            for (long i = 0; i < size; i++) {
                 result.add(toJavaValue(value.getArrayElement(i), depth + 1));
             }
             return result;
         }
         if (value.hasHashEntries()) {
+            long size = value.getHashSize();
+            if (size > MAX_COLLECTION_SIZE) {
+                throw new IllegalArgumentException("Python result collection is too large");
+            }
             Map<Object, Object> result = new LinkedHashMap<>();
             Value keys = value.getHashKeysIterator();
             while (keys.hasIteratorNextElement()) {
-                Object key = toJavaValue(keys.getIteratorNextElement(), depth + 1);
-                result.put(key, toJavaValue(value.getHashValue(key), depth + 1));
+                // Look up with the guest key Value: converting a Python None to Java null first
+                // makes getHashValue return null instead of the associated value.
+                Value guestKey = keys.getIteratorNextElement();
+                Object key = toJavaValue(guestKey, depth + 1);
+                result.put(key, toJavaValue(value.getHashValue(guestKey), depth + 1));
             }
             return result;
         }
@@ -348,6 +386,7 @@ public class PythonEvaluator implements Evaluator {
     }
 
     private static Map<String, Object> sanitizeInputMap(Map<?, ?> inputMap) {
+        checkCollectionSize(inputMap.size());
         Map<String, Object> safeInputs = new LinkedHashMap<>();
         IdentityHashMap<Object, Boolean> ancestors = new IdentityHashMap<>();
         ancestors.put(inputMap, Boolean.TRUE);
@@ -380,6 +419,7 @@ public class PythonEvaluator implements Evaluator {
         ancestors.put(value, Boolean.TRUE);
         try {
             if (value instanceof Map<?, ?> map) {
+                checkCollectionSize(map.size());
                 Map<String, Object> sanitized = new LinkedHashMap<>();
                 for (Map.Entry<?, ?> entry : map.entrySet()) {
                     if (!(entry.getKey() instanceof String key)) {
@@ -391,6 +431,7 @@ public class PythonEvaluator implements Evaluator {
                 return sanitized;
             }
             if (value instanceof List<?> list) {
+                checkCollectionSize(list.size());
                 List<Object> sanitized = new ArrayList<>(list.size());
                 for (Object item : list) {
                     sanitized.add(sanitizeValue(item, ancestors, depth + 1));
@@ -399,6 +440,7 @@ public class PythonEvaluator implements Evaluator {
             }
             if (value.getClass().isArray()) {
                 int length = Array.getLength(value);
+                checkCollectionSize(length);
                 List<Object> sanitized = new ArrayList<>(length);
                 for (int i = 0; i < length; i++) {
                     sanitized.add(sanitizeValue(Array.get(value, i), ancestors, depth + 1));
@@ -412,7 +454,18 @@ public class PythonEvaluator implements Evaluator {
         }
     }
 
-    private Context createContext() {
+    private static void checkCollectionSize(int size) {
+        if (size > MAX_COLLECTION_SIZE) {
+            throw new IllegalArgumentException("Python input collection is too large");
+        }
+    }
+
+    private Context createContext(AtomicBoolean statementLimitExceeded) {
+        ResourceLimits limits =
+                ResourceLimits.newBuilder()
+                        .statementLimit(MAX_STATEMENTS, null)
+                        .onLimit(event -> statementLimitExceeded.set(true))
+                        .build();
         return Context.newBuilder("python")
                 .engine(engine)
                 .allowHostAccess(HostAccess.NONE)
@@ -424,6 +477,7 @@ public class PythonEvaluator implements Evaluator {
                 .allowIO(IOAccess.NONE)
                 .allowEnvironmentAccess(EnvironmentAccess.NONE)
                 .allowPolyglotAccess(PolyglotAccess.NONE)
+                .resourceLimits(limits)
                 .build();
     }
 
