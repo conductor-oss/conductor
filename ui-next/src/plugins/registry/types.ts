@@ -583,6 +583,12 @@ export interface ConductorPlugin {
    */
   generatedKeyDialog?: ComponentType<GeneratedKeyDialogProps>;
 
+  /** Optional action beside the Workflow Details heading in the definition editor. */
+  renderWorkflowDetailsAction?: (
+    metadata: Record<string, unknown>,
+    updateMetadata: (metadata: Record<string, unknown>) => void,
+  ) => ReactNode;
+
   /**
    * Login page component rendered when user is not authenticated.
    * Enterprise plugins register this; OSS builds show a simple fallback message.

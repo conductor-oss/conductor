@@ -79,13 +79,9 @@ export const useWorkflowMetadata = (
     state.hasTag("fastAppCreation"),
   );
 
-  const installScriptMetadata = useSelector(
+  const metadata = useSelector(
     metadataEditorActor,
-    (state) => state.context.metadataChanges?.metadata?.installScript,
-  );
-  const readmeMetadata = useSelector(
-    metadataEditorActor,
-    (state) => state.context.metadataChanges?.metadata?.readme,
+    (state) => state.context.metadataChanges?.metadata,
   );
 
   const inputSchema = useSelector(
@@ -101,13 +97,17 @@ export const useWorkflowMetadata = (
     (state) => state.context.metadataChanges?.enforceSchema,
   );
 
-  const removeMetadataAttribs = () => {
+  const updateMetadata = (metadata: Record<string, unknown>) => {
     metadataEditorActor.send({
       type: WorkflowMetadataMachineEventTypes.UPDATE_METADATA,
-      metadataChanges: {
-        metadata: {},
-      },
+      metadataChanges: { metadata },
     });
+  };
+  const dismissMetadataBanner = () => {
+    const remaining = { ...metadata };
+    delete remaining.installScript;
+    delete remaining.readme;
+    updateMetadata(remaining);
   };
   const updateSchemaForm = (
     inputSchema?: SchemaFormValue,
@@ -131,14 +131,14 @@ export const useWorkflowMetadata = (
       currentWorkflowName,
       workflowStatusListenerEnabled,
       fastAppCreation,
-      installScriptMetadata,
-      readmeMetadata,
+      metadata,
       inputSchema,
       outputSchema,
       enforceSchema,
     },
     {
-      removeMetadataAttribs,
+      updateMetadata,
+      dismissMetadataBanner,
       updateSchemaForm,
     },
   ] as const;

@@ -94,14 +94,19 @@ export const WorkflowPropertiesForm: FunctionComponent<
       wUpdateTime,
       workflowStatusListenerEnabled,
       fastAppCreation,
-      installScriptMetadata,
-      readmeMetadata,
+      metadata,
       inputSchema,
       outputSchema,
       enforceSchema,
     },
-    { removeMetadataAttribs, updateSchemaForm },
+    { updateMetadata, dismissMetadataBanner, updateSchemaForm },
   ] = useWorkflowMetadata(workflowMetadataActor);
+
+  const renderWorkflowDetailsAction = pluginRegistry
+    .getPlugins()
+    .find(
+      (plugin) => plugin.renderWorkflowDetailsAction,
+    )?.renderWorkflowDetailsAction;
 
   const updatedTime: string = printableUpdatedTime(wUpdateTime);
 
@@ -172,10 +177,10 @@ export const WorkflowPropertiesForm: FunctionComponent<
                       if (!GeneratedKeyDialog) return null;
                       return (
                         <MetadataBanner
-                          readme={readmeMetadata}
+                          readme={metadata?.readme}
                           createAndDisplayAppActor={createAndDisplayAppActor}
-                          onClose={() => removeMetadataAttribs()}
-                          installScript={installScriptMetadata}
+                          onClose={dismissMetadataBanner}
+                          installScript={metadata?.installScript}
                           KeysDisplayerComponent={({ onClose, accessKeys }) => (
                             <GeneratedKeyDialog
                               handleClose={onClose}
@@ -228,6 +233,10 @@ export const WorkflowPropertiesForm: FunctionComponent<
                 <PanelAccordion
                   id="workflow-details-panel-accordion"
                   title="Workflow Details"
+                  headerAction={renderWorkflowDetailsAction?.(
+                    metadata ?? {},
+                    updateMetadata,
+                  )}
                   defaultExpanded
                 >
                   <TaskFormSection title="Name and Description">
