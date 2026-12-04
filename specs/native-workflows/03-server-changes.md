@@ -450,7 +450,7 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
    "Retries so far" from its marker's `retryCount`. The step exists only
    in the UI and goes away when the hold ends.
 
-The deprecated `ui/` is not changed.
+The legacy `ui/` has been removed; only `ui-next` is affected.
 
 Size: 0.5 day.
 
