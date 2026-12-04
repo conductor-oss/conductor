@@ -143,7 +143,7 @@ public class CompletionWhileScheduledTest {
                             TaskModel task = i.getArgument(0);
                             synchronized (rows) {
                                 TaskModel stored = read(task.getTaskId());
-                                if (stored != null && stored.getStatus().isTerminal()) {
+                                if (stored == null || stored.getStatus().isTerminal()) {
                                     return false;
                                 }
                                 save(task);
@@ -218,5 +218,8 @@ public class CompletionWhileScheduledTest {
                 TaskModel.Status.COMPLETED,
                 stored.getStatus());
         assertEquals(true, stored.getOutputData().get("approved"));
+        // the decide goes on with the task as the completion left it
+        assertEquals(TaskModel.Status.COMPLETED, approval.getStatus());
+        assertEquals(true, approval.getOutputData().get("approved"));
     }
 }
