@@ -123,6 +123,15 @@ jobs:
         run: |
           echo "Running build for commit ${{ github.sha }}"
           ./gradlew build -x :conductor-test-harness:test -x test
+      # The build above already produces the server boot jar; sdk-agents-playback runs it.
+      - name: Upload server jar
+        uses: actions/upload-artifact@v7
+        with:
+          name: playback-server-jar
+          path: server/build/libs/*-boot.jar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
       - name: Generate aggregated coverage report
         if: always()
         run: ./gradlew jacocoAggregatedReport -x test || true
@@ -530,6 +539,11 @@ jobs:
         with:
           name: e2e-reports-${{ matrix.name }}
           path: "e2e/build/reports"
+
+  # Plays back the Go, Ruby and Rust SDK agent examples against the server jar from build.
+  sdk-agents-playback:
+    needs: build
+    uses: ./.github/workflows/sdk-agents-playback.yml
 
   build-ui:
     # ui-next is the default UI: it is what docker/server/Dockerfile bundles
