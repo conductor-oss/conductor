@@ -1336,7 +1336,22 @@ public class TestDeciderService {
     }
 
     @Test
+    public void testResponseTimeout_default_timesOutTheAttemptOnly() {
+        TaskModel task = silentAttempt();
+        deciderService.timeoutTask(responseTimeoutOf(TaskDef.TimeoutPolicy.TIME_OUT_WF), task);
+        assertEquals(TaskModel.Status.TIMED_OUT, task.getStatus());
+    }
+
+    @Test
+    public void testResponseTimeout_default_ignoresAlertOnly() {
+        TaskModel task = silentAttempt();
+        deciderService.timeoutTask(responseTimeoutOf(TaskDef.TimeoutPolicy.ALERT_ONLY), task);
+        assertEquals(TaskModel.Status.TIMED_OUT, task.getStatus());
+    }
+
+    @Test
     public void testResponseTimeout_alertOnly_leavesTheAttemptRunning() {
+        deciderService.setResponseTimeoutFollowsTimeoutPolicy(true);
         TaskModel task = silentAttempt();
         deciderService.timeoutTask(responseTimeoutOf(TaskDef.TimeoutPolicy.ALERT_ONLY), task);
         assertEquals(TaskModel.Status.IN_PROGRESS, task.getStatus());
@@ -1344,6 +1359,7 @@ public class TestDeciderService {
 
     @Test
     public void testResponseTimeout_retry_timesOutTheAttempt() {
+        deciderService.setResponseTimeoutFollowsTimeoutPolicy(true);
         TaskModel task = silentAttempt();
         deciderService.timeoutTask(responseTimeoutOf(TaskDef.TimeoutPolicy.RETRY), task);
         assertEquals(TaskModel.Status.TIMED_OUT, task.getStatus());
@@ -1351,17 +1367,20 @@ public class TestDeciderService {
 
     @Test(expected = TerminateWorkflowException.class)
     public void testResponseTimeout_timeOutWf_timesOutTheWorkflow() {
+        deciderService.setResponseTimeoutFollowsTimeoutPolicy(true);
         deciderService.timeoutTask(
                 responseTimeoutOf(TaskDef.TimeoutPolicy.TIME_OUT_WF), silentAttempt());
     }
 
     @Test(expected = TerminateWorkflowException.class)
     public void testResponseTimeout_nullPolicy_usesTheDefaultPolicy() {
+        deciderService.setResponseTimeoutFollowsTimeoutPolicy(true);
         deciderService.timeoutTask(responseTimeoutOf(null), silentAttempt());
     }
 
     @Test
     public void testResponseTimeout_doesNotCountAsTaskTimeout() {
+        deciderService.setResponseTimeoutFollowsTimeoutPolicy(true);
         TaskModel task = silentAttempt();
         task.setTaskDefName("response_timeout_metric_task");
         deciderService.timeoutTask(responseTimeoutOf(TaskDef.TimeoutPolicy.RETRY), task);

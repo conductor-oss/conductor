@@ -328,37 +328,38 @@ class SimpleWorkflowSpec extends AbstractSpecification {
         }
     }
 
-    def "A response timeout under the default timeout policy times the workflow out"() {
-        given: "A task whose response times out after a second, with the default timeout policy"
-        def taskDef = new TaskDef('task_rt_time_out_wf', 'task_rt_time_out_wf', 'test@harness.com', 0, 120, 1)
+    def "A response timeout under the default timeout policy retries the task"() {
+        given: "A task with one retry whose response times out after a second, with the default timeout policy"
+        def taskDef = new TaskDef('task_rt_default_policy', 'task_rt_default_policy', 'test@harness.com', 1, 120, 1)
+        taskDef.retryDelaySeconds = 0
         metadataService.registerTaskDef([taskDef])
         def task = new WorkflowTask()
-        task.name = 'task_rt_time_out_wf'
+        task.name = 'task_rt_default_policy'
         task.taskReferenceName = 't1'
         def workflowDef = new WorkflowDef()
-        workflowDef.name = 'RTO_TIME_OUT_WF'
+        workflowDef.name = 'RTO_DEFAULT_POLICY'
         workflowDef.version = 1
         workflowDef.ownerEmail = 'test@harness.com'
         workflowDef.tasks.add(task)
         metadataService.updateWorkflowDef(workflowDef)
 
         when: "The task is polled and its worker does not respond in time"
-        def workflowInstanceId = startWorkflow('RTO_TIME_OUT_WF', 1, 'rto_time_out_wf', [:], null)
-        def polled = workflowExecutionService.poll('task_rt_time_out_wf', 'task1.integration.worker.testTimeout')
+        def workflowInstanceId = startWorkflow('RTO_DEFAULT_POLICY', 1, 'rto_default_policy', [:], null)
+        def polled = workflowExecutionService.poll('task_rt_default_policy', 'task1.integration.worker.testTimeout')
         Thread.sleep(2000)
 
-        then: "The task and the workflow time out, and nothing is retried"
+        then: "The attempt times out, a retry is scheduled and the workflow runs"
         polled
         await().atMost(30, TimeUnit.SECONDS).until {
             workflowExecutor.decide(workflowInstanceId)
-            workflowExecutionService.getExecutionStatus(workflowInstanceId, false).status == Workflow.WorkflowStatus.TIMED_OUT
+            workflowExecutionService.getExecutionStatus(workflowInstanceId, true).tasks.size() == 2
         }
         with(workflowExecutionService.getExecutionStatus(workflowInstanceId, true)) {
-            tasks.size() == 1
+            status == Workflow.WorkflowStatus.RUNNING
             tasks[0].status == Task.Status.TIMED_OUT
             tasks[0].reasonForIncompletion.startsWith('responseTimeout')
+            tasks[1].status == Task.Status.SCHEDULED
         }
-        queueDAO.getSize('task_rt_time_out_wf') == 0
     }
 
     def "Test if the workflow definitions with and without schema version can be registered"() {

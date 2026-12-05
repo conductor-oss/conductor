@@ -359,7 +359,7 @@ Set the timeouts in the task definition for `call_external_api`:
 ```
 
 * **`timeoutSeconds`** — Maximum time for one attempt of the task, counted from when the attempt starts. Each retry starts a new attempt with a new timeout.
-* **`responseTimeoutSeconds`** — Maximum time to wait for a worker to update the task after it has picked the task up. If the worker does not update the task within this window, the timeout policy is applied (with `RETRY`, as here, the task is marked `TIMED_OUT` and retried).
+* **`responseTimeoutSeconds`** — Maximum time to wait for a worker to update the task after it has picked the task up. If the worker does not update the task within this window, Conductor marks it as timed out.
 * **`pollTimeoutSeconds`** — Maximum time the task can wait in the queue for a worker to poll it. If no worker polls the task within this time, the timeout policy is applied.
 
 ## Timeout policies

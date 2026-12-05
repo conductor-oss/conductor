@@ -57,8 +57,6 @@ Every task definition should have explicit timeouts. A task without timeouts can
 | Batch processing | 600 | 3600 | `TIME_OUT_WF` | 0 |
 | Quick data transform | 5 | 15 | `RETRY` | 3 |
 
-Both `timeoutSeconds` and `responseTimeoutSeconds` apply `timeoutPolicy`. A pattern that should retry when a worker goes silent needs `RETRY`; under `TIME_OUT_WF`, a response timeout times the workflow out.
-
 ### Timeout policies
 
 | Policy | Behavior | Use when |

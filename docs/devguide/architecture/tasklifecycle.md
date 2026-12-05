@@ -8,7 +8,7 @@ During a workflow execution, each task transitions through a series of states. U
 
 ## State diagram
 
-Every task starts in `SCHEDULED` when it enters its queue. A worker poll moves it to `IN_PROGRESS`, and a successful result moves it to `COMPLETED`. The other transitions cover failure: `FAILED` tasks return to `SCHEDULED` for retry until their retries are exhausted, `TIMED_OUT` tasks do so only when the task definition's `timeoutPolicy` is `RETRY` (see [Timeout scenarios](#timeout-scenarios)), and every other state is terminal. A retry schedules a new task execution with a new task ID; the failed or timed-out execution stays in its terminal state.
+Every task starts in `SCHEDULED` when it enters its queue. A worker poll moves it to `IN_PROGRESS`, and a successful result moves it to `COMPLETED`. The other transitions cover failure: `FAILED` tasks return to `SCHEDULED` for retry until their retries are exhausted, `TIMED_OUT` tasks do so after a response timeout or when the task definition's `timeoutPolicy` is `RETRY` (see [Timeout scenarios](#timeout-scenarios)), and every other state is terminal. A retry schedules a new task execution with a new task ID; the failed or timed-out execution stays in its terminal state.
 
 ```mermaid
 stateDiagram-v2
@@ -23,7 +23,7 @@ stateDiagram-v2
     IN_PROGRESS --> COMPLETED_WITH_ERRORS : Optional task fails
     [*] --> SKIPPED : Skip Task API called before the task is scheduled
     FAILED --> SCHEDULED : Retry (after delay)
-    TIMED_OUT --> SCHEDULED : Retry (timeoutPolicy RETRY, after delay)
+    TIMED_OUT --> SCHEDULED : Retry (response timeout or timeoutPolicy RETRY, after delay)
     COMPLETED --> [*]
     FAILED --> [*] : Retries exhausted or totalTimeoutSeconds exceeded
     FAILED_WITH_TERMINAL_ERROR --> [*]
@@ -42,7 +42,7 @@ stateDiagram-v2
 | `COMPLETED` | Task completed successfully. |
 | `FAILED` | Task failed due to an error. Conductor will retry based on the task definition's retry configuration. |
 | `FAILED_WITH_TERMINAL_ERROR` | Task failed with a non-retryable error. No retries will be attempted. |
-| `TIMED_OUT` | Task exceeded its configured timeout. With `timeoutPolicy: RETRY`, Conductor retries it based on the retry configuration. With `TIME_OUT_WF` (the default), the workflow times out. |
+| `TIMED_OUT` | Task exceeded its configured timeout. After a response timeout, or with `timeoutPolicy: RETRY`, Conductor retries it based on the retry configuration. With `TIME_OUT_WF` (the default), the other timeouts time the workflow out. |
 | `CANCELED` | Task was canceled because the workflow was terminated. |
 | `SKIPPED` | Task was skipped via the [Skip Task API](../../documentation/api/workflow.md#skip-task) before it was scheduled. When the flow reaches it, it counts as finished and the workflow continues to the next task, whether it is the first task, the next task in a list, a fork branch, or a switch case. Skipping a `FORK_JOIN` or `FORK_JOIN_DYNAMIC` also skips its `JOIN`. |
 | `COMPLETED_WITH_ERRORS` | Task failed but is marked as optional in the workflow definition. The workflow continues. |
@@ -86,7 +86,7 @@ Retry behavior is controlled by the task definition:
 
 ## Timeout scenarios
 
-Every timeout below (poll, response, task, and total) applies the task definition's `timeoutPolicy`:
+The poll, task and total timeouts below apply the task definition's `timeoutPolicy`. A response timeout applies it only with `conductor.app.responseTimeoutFollowsTimeoutPolicy=true`:
 
 - `RETRY`: the task is marked `TIMED_OUT` and retried like any failed attempt, while `retryCount` allows.
 - `TIME_OUT_WF` (default): the task is marked `TIMED_OUT` and the workflow is marked `TIMED_OUT`.
@@ -111,7 +111,7 @@ This typically indicates a backlogged task queue or insufficient workers.
 
 ### Response timeout
 
-If a worker polls a task but doesn't report back within `responseTimeoutSeconds`, the task's `timeoutPolicy` is applied, the same as for `timeoutSeconds`. Under `RETRY` and `TIME_OUT_WF` the task is marked as `TIMED_OUT`. This handles cases where a worker crashes mid-execution. To have Conductor retry the task on another worker, set `timeoutPolicy` to `RETRY`; under the default `TIME_OUT_WF`, a response timeout times the workflow out.
+If a worker polls a task but doesn't report back within `responseTimeoutSeconds`, the task is marked as `TIMED_OUT` and retried while `retryCount` allows, whatever the `timeoutPolicy`. This handles cases where a worker crashes mid-execution. With `conductor.app.responseTimeoutFollowsTimeoutPolicy=true`, the task's `timeoutPolicy` is applied instead, the same as for `timeoutSeconds`.
 
 ```mermaid
 sequenceDiagram
@@ -125,12 +125,8 @@ sequenceDiagram
     Note over W: Worker crashes
     Note over C: responseTimeoutSeconds (20s) elapsed
     C->>C: Mark T1 as TIMED_OUT
-    alt timeoutPolicy RETRY (retries remain)
-        Note over C: Wait retryDelaySeconds (5s)
-        C->>C: Schedule new T1 execution
-    else timeoutPolicy TIME_OUT_WF (default)
-        C->>C: Mark workflow as TIMED_OUT
-    end
+    Note over C: Wait retryDelaySeconds (5s)
+    C->>C: Schedule new T1 execution
 ```
 
 Workers can extend the response timeout by sending `IN_PROGRESS` status updates with a `callbackAfterSeconds` value.
@@ -188,7 +184,7 @@ This is useful when you need a hard SLA on how long a task can run across all it
 | Parameter | Description | Default |
 | :--- | :--- | :--- |
 | `pollTimeoutSeconds` | Max time for a worker to poll the task. | No timeout |
-| `responseTimeoutSeconds` | Max time for a worker to respond after polling. Exceeding it applies `timeoutPolicy`. | 3600s |
+| `responseTimeoutSeconds` | Max time for a worker to respond after polling. | 3600s |
 | `timeoutSeconds` | SLA per individual attempt (from first `IN_PROGRESS` to terminal). | No timeout |
 | `totalTimeoutSeconds` | Hard budget across all attempts combined. Overrides `retryCount`. | No timeout |
-| `timeoutPolicy` | Action on any of the timeouts above: `RETRY`, `TIME_OUT_WF` (time out the workflow), or `ALERT_ONLY`. | `TIME_OUT_WF` |
+| `timeoutPolicy` | Action on a poll, task or total timeout: `RETRY`, `TIME_OUT_WF` (time out the workflow), or `ALERT_ONLY`. | `TIME_OUT_WF` |

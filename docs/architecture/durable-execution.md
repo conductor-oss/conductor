@@ -41,19 +41,19 @@ Conductor provides **at-least-once delivery** for all tasks:
 - If the worker completes the task, it reports `COMPLETED` and Conductor advances the workflow.
 - If the worker fails or crashes, the task is **redelivered** based on the retry and timeout configuration.
 
-A task is never silently lost. If a worker polls a task but never responds, the response timeout (`responseTimeoutSeconds`) times the task out, and the task's `timeoutPolicy` decides what happens next: `RETRY` schedules a new attempt (while `retryCount` allows), `TIME_OUT_WF` (the default) times the workflow out, and `ALERT_ONLY` only logs and counts the timeout. To have Conductor redeliver work after an unresponsive worker, set `timeoutPolicy` to `RETRY`.
+A task is never silently lost. If a worker polls a task but never responds, the response timeout triggers redelivery.
 
 ```mermaid
 flowchart LR
     sched["Task SCHEDULED<br/>in persistent queue"] --> prog["Worker polls<br/>task IN_PROGRESS"]
     prog --> done["Worker reports COMPLETED<br/>workflow advances"]
     prog --> fail["Worker fails, crashes,<br/>or never responds"]
-    fail -- "retry / response timeout<br/>(timeoutPolicy RETRY)" --> sched
+    fail -- "retry / response timeout" --> sched
 ```
 
 ## Failure matrix
 
-Here is exactly what happens in each failure scenario. The response-timeout rows assume the task definition sets `timeoutPolicy: RETRY`. Under the default `TIME_OUT_WF`, a response timeout marks the task `TIMED_OUT` and times the workflow out instead of retrying.
+Here is exactly what happens in each failure scenario:
 
 | Scenario | What Conductor does | Outcome |
 |---|---|---|
@@ -80,7 +80,7 @@ SCHEDULED ──→ IN_PROGRESS ──→ COMPLETED
      │              │
      │              ├──→ FAILED_WITH_TERMINAL_ERROR
      │              │
-     │              └──→ TIMED_OUT ──→ SCHEDULED (retry, timeoutPolicy RETRY)
+     │              └──→ TIMED_OUT ──→ SCHEDULED (retry)
      │
      └──→ CANCELED (workflow terminated)
 ```
@@ -97,12 +97,12 @@ Durability is configurable per task via the [task definition](../documentation/c
 | Parameter | What it controls |
 |---|---|
 | `timeoutSeconds` | Maximum wall-clock time for the task to reach a terminal state. |
-| `responseTimeoutSeconds` | Maximum time to wait for a worker status update on an `IN_PROGRESS` task before timing it out. What happens next is set by `timeoutPolicy`. |
+| `responseTimeoutSeconds` | Maximum time to wait for a worker status update before requeuing. |
 | `pollTimeoutSeconds` | Maximum time a scheduled task waits to be polled before timeout. |
-| `retryCount` | Number of retry attempts on failure, or on timeout when `timeoutPolicy` is `RETRY`. |
+| `retryCount` | Number of retry attempts on failure or timeout. |
 | `retryLogic` | `FIXED`, `EXPONENTIAL_BACKOFF`, or `LINEAR_BACKOFF`. |
 | `retryDelaySeconds` | Base delay between retries. |
-| `timeoutPolicy` | What happens when `timeoutSeconds`, `responseTimeoutSeconds`, `pollTimeoutSeconds`, or `totalTimeoutSeconds` is exceeded: `RETRY`, `TIME_OUT_WF` (default), or `ALERT_ONLY`. |
+| `timeoutPolicy` | `RETRY`, `TIME_OUT_WF`, or `ALERT_ONLY`. |
 
 
 ## Workflow-level durability

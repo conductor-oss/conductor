@@ -42,7 +42,7 @@ Retries with exponential backoff for a task that calls an external API. The cap 
 
 ### Lease extension for long-running workers
 
-`responseTimeoutSeconds` is the heartbeat window: if the worker doesn't report back within this duration, Conductor applies the task's `timeoutPolicy`. With `timeoutPolicy: RETRY` (as in this recipe), it marks the task `TIMED_OUT` and retries it while `retryCount` allows. Under the default `TIME_OUT_WF`, it marks the task `TIMED_OUT` and times the workflow out. For tasks that take longer than the heartbeat window, workers extend the lease by posting an `IN_PROGRESS` update with `callbackAfterSeconds`.
+`responseTimeoutSeconds` is the heartbeat window: if the worker doesn't report back within this duration, Conductor marks the task `TIMED_OUT` and retries it. For tasks that take longer than the heartbeat window, workers extend the lease by posting an `IN_PROGRESS` update with `callbackAfterSeconds`.
 
 **Task definition**
 
@@ -59,7 +59,7 @@ Retries with exponential backoff for a task that calls an external API. The cap 
 }
 ```
 
-`responseTimeoutSeconds: 30` — Conductor will time the task out if the worker is silent for 30 seconds; `timeoutPolicy: RETRY` makes it schedule a retry.
+`responseTimeoutSeconds: 30` — Conductor will reschedule the task if the worker is silent for 30 seconds.
 `timeoutSeconds: 3600` — the task itself can take up to 1 hour across all heartbeats.
 
 **Worker: extend the lease every 25 seconds**
@@ -99,7 +99,7 @@ def transcode_video(task):
 
 ```
 t=0s   Worker polls task → IN_PROGRESS
-t=30s  responseTimeoutSeconds expires → TIMED_OUT → retry scheduled (timeoutPolicy RETRY)
+t=30s  responseTimeoutSeconds expires → TIMED_OUT → retry scheduled
 t=40s  Worker finishes (too late, task already terminated)
 ```
 
@@ -179,7 +179,7 @@ With `backoffJitterMs: 5000`, 500 tasks that all fail at `t=0` will retry at uni
 | Scenario | Recommended config |
 | :--- | :--- |
 | External API with rate limits | `EXPONENTIAL_BACKOFF` + `maxRetryDelaySeconds` + `backoffJitterMs` |
-| Long-running processing job | `responseTimeoutSeconds` (short) + heartbeats from worker + `timeoutSeconds` (long) + `timeoutPolicy: RETRY` to retry a silent worker |
+| Long-running processing job | `responseTimeoutSeconds` (short) + heartbeats from worker + `timeoutSeconds` (long) |
 | SLA-bounded task | `totalTimeoutSeconds` + `FIXED` or `EXPONENTIAL_BACKOFF` |
 | High fan-out with many concurrent failures | `backoffJitterMs` + `concurrentExecLimit` |
 | Non-retryable error | Return `FAILED_WITH_TERMINAL_ERROR` from the worker |

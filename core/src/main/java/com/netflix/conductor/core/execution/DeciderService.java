@@ -64,6 +64,10 @@ public class DeciderService {
     private final SystemTaskRegistry systemTaskRegistry;
     private final long taskPendingTimeThresholdMins;
 
+    // false: a response timeout times out the attempt only, whatever the timeout policy
+    @Value("${conductor.app.responseTimeoutFollowsTimeoutPolicy:false}")
+    private boolean responseTimeoutFollowsTimeoutPolicy;
+
     private final Map<String, TaskMapper> taskMappers;
     private final WorkflowDrivers drivers;
 
@@ -930,8 +934,18 @@ public class DeciderService {
                         + " with Task Definition: "
                         + task.getTaskDefName();
         LOGGER.debug(reason);
+        if (!responseTimeoutFollowsTimeoutPolicy) {
+            task.setStatus(TIMED_OUT);
+            task.setReasonForIncompletion(reason);
+            return;
+        }
         // isResponseTimedOut already counted task_response_timeout
         applyTimeoutPolicy(reason, taskDef, task);
+    }
+
+    @VisibleForTesting
+    void setResponseTimeoutFollowsTimeoutPolicy(boolean responseTimeoutFollowsTimeoutPolicy) {
+        this.responseTimeoutFollowsTimeoutPolicy = responseTimeoutFollowsTimeoutPolicy;
     }
 
     public List<TaskModel> getTasksToBeScheduled(
