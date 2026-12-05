@@ -264,7 +264,10 @@ public class WorkflowResource {
     public void skipTaskFromWorkflow(
             @PathVariable("workflowId") String workflowId,
             @PathVariable("taskReferenceName") String taskReferenceName,
-            SkipTaskRequest skipTaskRequest) {
+            // The JSON body is the documented request contract. The body is optional: when it is
+            // absent Spring passes null and the executor skips the task with no input/output
+            // overrides. Query/form parameters are no longer model-attributed onto this DTO.
+            @RequestBody(required = false) SkipTaskRequest skipTaskRequest) {
         workflowService.skipTaskFromWorkflow(workflowId, taskReferenceName, skipTaskRequest);
     }
 
