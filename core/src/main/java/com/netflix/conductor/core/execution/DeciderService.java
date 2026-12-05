@@ -842,7 +842,10 @@ public class DeciderService {
 
     void timeoutTaskWithTimeoutPolicy(String reason, TaskDef taskDef, TaskModel task) {
         Monitors.recordTaskTimeout(task.getTaskDefName());
+        applyTimeoutPolicy(reason, taskDef, task);
+    }
 
+    private void applyTimeoutPolicy(String reason, TaskDef taskDef, TaskModel task) {
         switch (taskDef.getTimeoutPolicy()) {
             case ALERT_ONLY:
                 LOGGER.info(reason);
@@ -927,7 +930,8 @@ public class DeciderService {
                         + " with Task Definition: "
                         + task.getTaskDefName();
         LOGGER.debug(reason);
-        timeoutTaskWithTimeoutPolicy(reason, taskDef, task);
+        // isResponseTimedOut already counted task_response_timeout
+        applyTimeoutPolicy(reason, taskDef, task);
     }
 
     public List<TaskModel> getTasksToBeScheduled(

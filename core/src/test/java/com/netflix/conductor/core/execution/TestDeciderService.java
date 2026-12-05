@@ -60,6 +60,7 @@ import com.netflix.conductor.core.utils.IDGenerator;
 import com.netflix.conductor.core.utils.ParametersUtils;
 import com.netflix.conductor.dao.MetadataDAO;
 import com.netflix.conductor.dao.QueueDAO;
+import com.netflix.conductor.metrics.Monitors;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
@@ -1352,6 +1353,23 @@ public class TestDeciderService {
     public void testResponseTimeout_timeOutWf_timesOutTheWorkflow() {
         deciderService.timeoutTask(
                 responseTimeoutOf(TaskDef.TimeoutPolicy.TIME_OUT_WF), silentAttempt());
+    }
+
+    @Test(expected = TerminateWorkflowException.class)
+    public void testResponseTimeout_nullPolicy_usesTheDefaultPolicy() {
+        deciderService.timeoutTask(responseTimeoutOf(null), silentAttempt());
+    }
+
+    @Test
+    public void testResponseTimeout_doesNotCountAsTaskTimeout() {
+        TaskModel task = silentAttempt();
+        task.setTaskDefName("response_timeout_metric_task");
+        deciderService.timeoutTask(responseTimeoutOf(TaskDef.TimeoutPolicy.RETRY), task);
+        assertEquals(
+                0.0,
+                Monitors.getCounter("task_timeout", "taskType", "response_timeout_metric_task")
+                        .count(),
+                0.001);
     }
 
     /** The total budget is a hard limit: ALERT_ONLY does not allow a retry after it. */
