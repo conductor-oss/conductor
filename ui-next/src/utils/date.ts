@@ -2,14 +2,12 @@ import { AdapterDateFns } from "@mui/x-date-pickers/AdapterDateFnsV3";
 import {
   addMinutes,
   differenceInSeconds,
-  Duration,
   endOfDay,
   format,
   formatDistance,
   formatDistanceStrict,
   formatDistanceToNow,
   fromUnixTime,
-  intervalToDuration,
   isValid,
   parseISO,
   setMilliseconds,
@@ -29,24 +27,32 @@ import {
 import { isNil as _isNil } from "lodash";
 import _isEmpty from "lodash/isEmpty";
 
+const MS_PER_SECOND = 1000;
+const MS_PER_MINUTE = 60 * MS_PER_SECOND;
+const MS_PER_HOUR = 60 * MS_PER_MINUTE;
+const MS_PER_DAY = 24 * MS_PER_HOUR;
+
+/**
+ * Renders an elapsed time in milliseconds, e.g. "4999ms", "0m 7s",
+ * "1h 0m 5s", "45d 3h 0m 0s". Pure arithmetic on purpose: days are fixed
+ * 24-hour blocks that keep counting up (no months), so the output doesn't
+ * depend on the user's timezone, DST or a date library's behavior.
+ */
 export function durationRenderer(durationMs: number) {
-  const duration: Duration = intervalToDuration({ start: 0, end: durationMs });
-  if (durationMs > 5000) {
-    if (duration?.months != null && duration.months > 0) {
-      return `${duration.months} months ${duration.days}d ${duration.hours}h ${duration.minutes}m ${duration.seconds}s`;
-    }
-    if (duration?.days != null && duration?.days > 0) {
-      return `${duration.days}d ${duration.hours}h ${duration.minutes}m ${duration.seconds}s`;
-    } else if (duration?.hours != null && duration.hours > 0) {
-      return `${duration.hours}h ${duration.minutes}m ${duration.seconds}s`;
-    } else {
-      return `${duration.minutes}m ${duration.seconds}s`;
-    }
-  } else {
+  if (durationMs <= 5000) {
     return `${durationMs}ms`;
   }
-
-  //return !isNaN(durationMs) && (durationMs > 0? formatDuration({seconds: durationMs/1000}): '0.0 seconds');
+  const days = Math.floor(durationMs / MS_PER_DAY);
+  const hours = Math.floor((durationMs % MS_PER_DAY) / MS_PER_HOUR);
+  const minutes = Math.floor((durationMs % MS_PER_HOUR) / MS_PER_MINUTE);
+  const seconds = Math.floor((durationMs % MS_PER_MINUTE) / MS_PER_SECOND);
+  if (days > 0) {
+    return `${days}d ${hours}h ${minutes}m ${seconds}s`;
+  }
+  if (hours > 0) {
+    return `${hours}h ${minutes}m ${seconds}s`;
+  }
+  return `${minutes}m ${seconds}s`;
 }
 
 export function timestampRenderer(date?: number | string) {

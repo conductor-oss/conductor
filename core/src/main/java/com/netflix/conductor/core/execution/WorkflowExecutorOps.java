@@ -29,6 +29,7 @@ import org.conductoross.conductor.core.exception.SchemaValidationException;
 import org.conductoross.conductor.service.SchemaService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.annotations.Trace;
@@ -2583,6 +2584,10 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     task.setStartTime(System.currentTimeMillis());
                 }
                 if (!workflowSystemTask.isAsync()) {
+                    // createTasks made the task visible, and a client can complete a task that
+                    // has not finished (a HUMAN task, through the task update API)
+                    boolean canBeCompletedMeanwhile =
+                            task.getStatus() != null && !task.getStatus().isTerminal();
                     try {
                         // start execution of synchronous system tasks
                         startSyncSystemTaskWithSecrets(workflowSystemTask, workflow, task);
@@ -2596,7 +2601,26 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                         throw new NonTransientException(errorMsg, e);
                     }
                     startedSystemTasks = true;
-                    executionDAOFacade.updateTask(task);
+                    if (!canBeCompletedMeanwhile) {
+                        executionDAOFacade.updateTask(task);
+                    } else if (!executionDAOFacade.updateTaskIfNotTerminal(task)) {
+                        TaskModel stored = executionDAOFacade.getTaskModel(task.getTaskId());
+                        if (stored == null) {
+                            // no stored task to keep: save the task, as before
+                            executionDAOFacade.updateTask(task);
+                        } else {
+                            // An update finished the task between createTasks and this save.
+                            // That result stays, and this decide goes on with the task as it
+                            // is stored.
+                            LOGGER.info(
+                                    "Task {}/{} was finished by an update while the decide started it; the update is kept",
+                                    task.getTaskType(),
+                                    task.getTaskId());
+                            BeanUtils.copyProperties(stored, task);
+                            // the copy does not carry an output kept in external storage
+                            executionDAOFacade.populateTaskData(task);
+                        }
+                    }
                 } else {
                     tasksToBeQueued.add(task);
                 }

@@ -27,6 +27,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.stereotype.Service;
 
+import com.netflix.conductor.common.run.SearchResult;
 import com.netflix.conductor.core.exception.AccessForbiddenException;
 import com.netflix.conductor.core.exception.ConflictException;
 import com.netflix.conductor.core.exception.NonTransientException;
@@ -78,6 +79,17 @@ public class FileStorageServiceImpl implements FileStorageService {
         long expiresAt = Instant.now().plus(properties.getSignedUrlExpiration()).toEpochMilli();
 
         return FileModelConverter.toFileUploadResponse(model, uploadUrl, expiresAt);
+    }
+
+    @Override
+    public SearchResult<FileHandle> searchFiles(String workflowId, int start, int size) {
+        if (workflowId == null || workflowId.isBlank()) {
+            throw new IllegalArgumentException("workflowId is required");
+        }
+        SearchResult<FileModel> page = fileMetadataDAO.searchUploadedFiles(workflowId, start, size);
+        return new SearchResult<>(
+                page.getTotalHits(),
+                page.getResults().stream().map(FileModelConverter::toFileHandle).toList());
     }
 
     @Override
