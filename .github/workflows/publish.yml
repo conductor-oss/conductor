@@ -42,6 +42,21 @@ jobs:
     needs: resolve-version
     runs-on: ubuntu-latest
     name: Gradle Build and Publish
+    # Maven Central is irreversible and now enforces stricter publish quotas, so
+    # only full releases land on it automatically. A release event for a
+    # prerelease/rc/beta/alpha tag skips this job entirely -- those are tested
+    # from the version-tagged Docker image and the versioned S3 JAR, which the
+    # publish-docker job and publish_s3.yaml still produce. When an rc genuinely
+    # needs to be on Central (e.g. to validate it as the Orkes substrate at the
+    # library level), run this workflow manually (workflow_dispatch) with the
+    # version input -- that path still publishes.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'release'
+        && !github.event.release.prerelease
+        && !contains(github.ref_name, 'rc')
+        && !contains(github.ref_name, 'beta')
+        && !contains(github.ref_name, 'alpha'))
     steps:
       - uses: actions/checkout@v7
         with:
@@ -74,6 +89,15 @@ jobs:
           ORG_GRADLE_PROJECT_signingKey: ${{ secrets.SIGNING_KEY }}
           ORG_GRADLE_PROJECT_signingPassword: ${{ secrets.SIGNING_PASSWORD }}
       - name: Point SDK e2e workflows at this version
+        # Full releases only -- never an rc, even one published manually via
+        # workflow_dispatch. The org-wide e2e baseline must be a GA version; a
+        # manual rc publish to Central should not repoint every SDK's e2e at it.
+        if: >-
+          github.event_name == 'release'
+          && !github.event.release.prerelease
+          && !contains(github.ref_name, 'rc')
+          && !contains(github.ref_name, 'beta')
+          && !contains(github.ref_name, 'alpha')
         # Publishes the org-level E2E_TEST_OSS_CONDUCTOR_VERSION variable -- the
         # single version both SDK e2e paths read:
         #   - pull_request.yml docker-compose e2e (a conductoross/conductor
