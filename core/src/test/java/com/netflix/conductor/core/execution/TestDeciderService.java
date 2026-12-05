@@ -1383,9 +1383,9 @@ public class TestDeciderService {
         assertFalse(retried.isPresent());
     }
 
-    /** Under TIME_OUT_WF the workflow times out, even for an optional task that merely failed. */
+    /** A task that its worker failed stays FAILED over the budget, and the workflow ends FAILED. */
     @Test
-    public void testRetry_totalTimeoutExceeded_timeOutWfPolicy_timesOutWorkflow() {
+    public void testRetry_totalTimeoutExceeded_timeOutWfPolicy_failedTaskFailsWorkflow() {
         WorkflowTask workflowTask = new WorkflowTask();
         workflowTask.setOptional(true);
         TaskModel task = failedOverBudget();
@@ -1395,10 +1395,10 @@ public class TestDeciderService {
                     workflowTask,
                     task,
                     createDefaultWorkflow());
-            fail("expected the workflow to time out");
+            fail("expected the workflow to end");
         } catch (TerminateWorkflowException e) {
-            assertEquals(WorkflowModel.Status.TIMED_OUT, e.getWorkflowStatus());
-            assertEquals(TaskModel.Status.TIMED_OUT, task.getStatus());
+            assertEquals(WorkflowModel.Status.FAILED, e.getWorkflowStatus());
+            assertEquals(TaskModel.Status.FAILED, task.getStatus());
         }
     }
 

@@ -25,7 +25,7 @@ stateDiagram-v2
     FAILED --> SCHEDULED : Retry (after delay)
     TIMED_OUT --> SCHEDULED : Retry (timeoutPolicy RETRY, after delay)
     COMPLETED --> [*]
-    FAILED --> [*] : Retries exhausted
+    FAILED --> [*] : Retries exhausted or totalTimeoutSeconds exceeded
     FAILED_WITH_TERMINAL_ERROR --> [*]
     TIMED_OUT --> [*] : TIME_OUT_WF policy, retries exhausted, or totalTimeoutSeconds exceeded
     CANCELED --> [*]
