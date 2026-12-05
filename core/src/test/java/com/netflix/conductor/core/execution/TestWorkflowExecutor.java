@@ -4468,6 +4468,44 @@ public class TestWorkflowExecutor {
     }
 
     @Test
+    public void testRerunDoesNotScheduleACaseThatAKeptSwitchDidNotTake() {
+        // p; sw with case x [a] and case y [b]; after
+        WorkflowTask pEntry = simpleEntry("p");
+        WorkflowTask sw = new WorkflowTask();
+        sw.setName("sw");
+        sw.setTaskReferenceName("sw");
+        sw.setType(TaskType.SWITCH.name());
+        sw.setEvaluatorType("value-param");
+        sw.setExpression("which");
+        sw.getInputParameters().put("which", "${workflow.input.which}");
+        sw.getDecisionCases().put("x", List.of(simpleEntry("a")));
+        sw.getDecisionCases().put("y", List.of(simpleEntry("b")));
+        WorkflowTask afterEntry = simpleEntry("after");
+        WorkflowModel workflow = completed("kept-switch-rerun", pEntry, sw, afterEntry);
+
+        // the switch took case x when it ran; what it reads says y now
+        workflow.setInput(new HashMap<>(Map.of("which", "y")));
+        workflow.getTasks().add(ran(pEntry, "p", 1, TaskModel.Status.COMPLETED));
+        TaskModel swTask = ran(sw, "sw", 2, TaskModel.Status.COMPLETED);
+        swTask.getInputData().put("case", "x");
+        workflow.getTasks().add(swTask);
+        workflow.getTasks().add(ran(simpleEntry("a"), "a", 3, TaskModel.Status.COMPLETED));
+        TaskModel after = ran(afterEntry, "after", 4, TaskModel.Status.COMPLETED);
+        workflow.getTasks().add(after);
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId(after.getTaskId());
+        workflowExecutor.rerun(request);
+
+        assertEquals(TaskModel.Status.SCHEDULED, after.getStatus());
+        // the switch is kept with the case it took: the rerun does not choose for it again
+        // (DECIDER_BUGS item 16)
+        assertEquals(List.of("p", "sw", "a", "after"), refs(workflow));
+    }
+
+    @Test
     public void testRerunGoesOnWhenWhatAKeptTaskStartedCannotBeWorkedOut() {
         WorkflowTask prepEntry = simpleEntry("prep");
         WorkflowTask dyn = new WorkflowTask();
