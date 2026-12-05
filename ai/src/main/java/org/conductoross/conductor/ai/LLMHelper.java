@@ -81,6 +81,9 @@ import static org.conductoross.conductor.ai.MimeExtensionResolver.getMimeTypeFro
 
 @Slf4j
 public class LLMHelper {
+    /** The user prompt that {@link #ensureLastMessageIsFromUser} appends. */
+    public static final String CONTINUE_PROMPT = "Please continue where you left off.";
+
     private static final TypeReference<Map<String, Object>> MAP_OF_STRING_TO_OBJ =
             new TypeReference<>() {};
     private static final Map<String, String> finishReasonMap =
@@ -869,7 +872,9 @@ public class LLMHelper {
     public static void ensureLastMessageIsFromUser(List<Message> messages) {
         if (messages.isEmpty()) return;
         Message last = messages.getLast();
-        if (last instanceof UserMessage) return;
+        // A tool result is a valid last message for every provider. A continuation prompt after
+        // it reads as a new user request, and models then call the tool with that text.
+        if (last instanceof UserMessage || last instanceof ToolResponseMessage) return;
 
         if (last instanceof AssistantMessage assistantMsg) {
             // Replace trailing assistant message with a user message that includes
@@ -879,10 +884,8 @@ public class LLMHelper {
             messages.removeLast();
             String continuation =
                     partialText != null && !partialText.isBlank()
-                            ? "You were saying:\n\n"
-                                    + partialText
-                                    + "\n\nPlease continue where you left off."
-                            : "Please continue where you left off.";
+                            ? "You were saying:\n\n" + partialText + "\n\n" + CONTINUE_PROMPT
+                            : CONTINUE_PROMPT;
             messages.add(
                     UserMessage.builder()
                             .text(continuation)
@@ -892,7 +895,7 @@ public class LLMHelper {
             // For any other non-user message type (tool_call, system, etc.)
             messages.add(
                     UserMessage.builder()
-                            .text("Please continue where you left off.")
+                            .text(CONTINUE_PROMPT)
                             .metadata(last.getMetadata())
                             .build());
         }

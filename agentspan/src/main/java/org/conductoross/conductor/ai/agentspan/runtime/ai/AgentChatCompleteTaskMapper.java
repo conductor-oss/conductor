@@ -22,6 +22,7 @@ import java.util.Set;
 
 import org.conductoross.conductor.ai.AIModel;
 import org.conductoross.conductor.ai.AIModelProvider;
+import org.conductoross.conductor.ai.agentspan.runtime.compiler.ToolCompiler;
 import org.conductoross.conductor.ai.agentspan.runtime.service.AgentStreamRegistry;
 import org.conductoross.conductor.ai.agentspan.runtime.util.ModelContextWindows;
 import org.conductoross.conductor.ai.model.ChatCompletion;
@@ -346,6 +347,19 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
      *       extracted cleanly from outputData.result instead of sending raw metadata
      * </ul>
      */
+    /**
+     * The output of a tool task as the LLM sees it: the replacement text that a tool-output
+     * guardrail recorded for the task (on retry or fix), else the task output.
+     */
+    private Map<String, Object> guardedToolOutput(WorkflowModel workflow, TaskModel toolTask) {
+        Object overrides = workflow.getVariables().get(ToolCompiler.TOOL_OUTPUT_OVERRIDES_VAR);
+        if (overrides instanceof Map<?, ?> map
+                && map.get(toolTask.getReferenceTaskName()) != null) {
+            return Map.of("result", map.get(toolTask.getReferenceTaskName()));
+        }
+        return toolTask.getOutputData();
+    }
+
     private void getHistory(
             WorkflowModel workflow, TaskModel chatCompleteTask, ChatCompletion chatCompletion) {
 
@@ -429,7 +443,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                 .name(task.getTaskDefName())
                                 .taskReferenceName(task.getReferenceTaskName())
                                 .type(task.getTaskType())
-                                .output(task.getOutputData())
+                                .output(guardedToolOutput(workflow, task))
                                 .build();
                 history.add(new ChatMessage(ChatMessage.Role.tool, toolCall));
 
@@ -487,7 +501,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
 
                         if (toolModel.getStatus().isSuccessful()) {
                             // For SUB_WORKFLOW tasks, extract clean result
-                            Map<String, Object> toolOutput = toolModel.getOutputData();
+                            Map<String, Object> toolOutput = guardedToolOutput(workflow, toolModel);
                             Map<String, Object> toolInput =
                                     stripInternalFields(toolModel.getInputData());
 

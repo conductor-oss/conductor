@@ -15,6 +15,7 @@ package org.conductoross.conductor.ai.agentspan.runtime.compiler;
 import java.util.List;
 import java.util.Map;
 
+import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.junit.jupiter.api.Test;
@@ -443,6 +444,107 @@ class ToolCompilerTest {
 
         // Verify guardrail refs are populated
         assertThat(result.getToolGuardrailRefs()).hasSize(1);
+    }
+
+    private static ToolConfig workerTool(GuardrailConfig guard) {
+        return ToolConfig.builder()
+                .name("fetch")
+                .description("Fetch data")
+                .inputSchema(Map.of("type", "object"))
+                .toolType("worker")
+                .guardrails(List.of(guard))
+                .build();
+    }
+
+    @Test
+    void toolInputGuardrailDecidesWhichToolCallsRun() {
+        GuardrailConfig guard =
+                GuardrailConfig.builder()
+                        .name("no_sql")
+                        .guardrailType("regex")
+                        .position("input")
+                        .onFail("retry")
+                        .patterns(List.of("DROP\\s+TABLE"))
+                        .mode("block")
+                        .build();
+
+        ToolCompiler.ToolCallRoutingResult result =
+                new ToolCompiler()
+                        .buildToolCallRoutingWithResult(
+                                "agent", "agent_llm", List.of(workerTool(guard)), false, "");
+        List<WorkflowTask> toolCallTasks =
+                result.getRouterTask().getDecisionCases().get("tool_call");
+
+        // format -> guardrail -> route -> resolve -> run switch (wraps the fork chain)
+        assertThat(toolCallTasks.get(0).getTaskReferenceName())
+                .isEqualTo("agent_format_tool_calls");
+        WorkflowTask resolve = findTaskByRef(toolCallTasks, "agent_resolve_tool_calls");
+        assertThat(resolve.getInputParameters().get("guards"))
+                .isEqualTo(List.of("${agent_tool_regex_guardrail_no_sql.output.result}"));
+        WorkflowTask run = toolCallTasks.get(toolCallTasks.size() - 1);
+        assertThat(run.getTaskReferenceName()).isEqualTo("agent_run_tool_calls");
+        assertThat(run.getDefaultCase()).isEmpty();
+
+        // The fork chain runs the resolved calls, not the raw LLM calls
+        WorkflowTask enrich =
+                findTaskByRef(run.getDecisionCases().get("run"), "agent_enrich_tools");
+        assertThat(enrich.getInputParameters().get("toolCalls"))
+                .isEqualTo("${agent_resolve_tool_calls.output.result.toolCalls}");
+
+        // Retry feedback says the tool call was blocked
+        WorkflowTask route = findTaskByRef(toolCallTasks, "agent_guardrail_route_tg");
+        assertThat(
+                        route.getDecisionCases()
+                                .get("retry")
+                                .get(0)
+                                .getInputParameters()
+                                .get("expression"))
+                .isEqualTo(JavaScriptBuilder.toolGuardrailRetryScript());
+    }
+
+    @Test
+    void toolOutputGuardrailChecksTheToolResultsAfterTheJoin() {
+        GuardrailConfig guard =
+                GuardrailConfig.builder()
+                        .name("no_secret")
+                        .guardrailType("regex")
+                        .position("output")
+                        .onFail("fix")
+                        .patterns(List.of("SECRET"))
+                        .mode("block")
+                        .build();
+
+        ToolCompiler.ToolCallRoutingResult result =
+                new ToolCompiler()
+                        .buildToolCallRoutingWithResult(
+                                "agent", "agent_llm", List.of(workerTool(guard)), false, "");
+        List<WorkflowTask> toolCallTasks =
+                result.getRouterTask().getDecisionCases().get("tool_call");
+        List<String> refs = toolCallTasks.stream().map(WorkflowTask::getTaskReferenceName).toList();
+
+        // No check of the tool calls before the tools run
+        assertThat(refs.get(0)).isEqualTo("agent_enrich_tools");
+        assertThat(result.getToolGuardrailRefs()).isEmpty();
+        assertThat(result.getToolGuardrailRetryRefs()).isEmpty();
+
+        // join -> format results -> guardrail -> route -> apply -> set overrides -> merge
+        assertThat(refs)
+                .containsSubsequence(
+                        "agent_fork_join",
+                        "agent_format_tool_results",
+                        "agent_tool_out_regex_guardrail_no_secret",
+                        "agent_guardrail_route_tog",
+                        "agent_apply_tool_output_guardrails",
+                        "agent_set_tool_output_overrides",
+                        "agent_merge_state");
+        WorkflowTask merge = findTaskByRef(toolCallTasks, "agent_merge_state");
+        assertThat(merge.getInputParameters().get("joinOutput"))
+                .isEqualTo("${agent_apply_tool_output_guardrails.output.result.joinOutput}");
+
+        // A tool guardrail fix must not set the agent's final answer
+        WorkflowTask route = findTaskByRef(toolCallTasks, "agent_guardrail_route_tog");
+        assertThat(route.getDecisionCases().get("fix"))
+                .noneMatch(t -> "SET_VARIABLE".equals(t.getType()));
     }
 
     @Test
