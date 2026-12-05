@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 
@@ -43,10 +44,13 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
+import com.netflix.conductor.annotations.VisibleForTesting;
 import com.netflix.conductor.core.exception.TerminateWorkflowException;
 import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
+
+import tools.jackson.core.JacksonException;
 
 import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_HTTP;
 import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_SIMPLE;
@@ -104,15 +108,17 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
     private AgentStreamRegistry streamRegistry;
 
     /** The primary mapper also serves ordinary AI workflows, so honor provider prefill support. */
-    @Autowired(required = false)
-    private AIModelProvider aiModelProvider;
+    private final AIModelProvider aiModelProvider;
 
-    public AgentChatCompleteTaskMapper() {
+    @Autowired
+    public AgentChatCompleteTaskMapper(Optional<AIModelProvider> aiModelProvider) {
         super(ChatCompletion.NAME);
+        this.aiModelProvider = aiModelProvider.orElse(null);
         this.recentExchangesToKeep = 5; // default; overridden by @Value in Spring context
     }
 
-    /** Package-private for testing — {@code @Value} is not injected outside of Spring. */
+    /** {@code @Value} is not injected outside of Spring. */
+    @VisibleForTesting
     void setRecentExchangesToKeep(int n) {
         this.recentExchangesToKeep = n;
     }
@@ -364,9 +370,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         }
 
         String previousResponseId = chatCompletion.getPreviousResponseId();
-        boolean suppressLoopAssistantHistory =
-                (previousResponseId != null && !previousResponseId.isBlank())
-                        || !providerSupportsAssistantPrefill(chatCompletion);
+        boolean hasPreviousResponseId = previousResponseId != null && !previousResponseId.isBlank();
+        boolean providerRejectsPrefill = !providerSupportsAssistantPrefill(chatCompletion);
 
         List<ChatMessage> history = new ArrayList<>();
 
@@ -389,8 +394,19 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                             chatCompleteTask
                                                     .getWorkflowTask()
                                                     .getTaskReferenceName());
+            LLMResponse response = null;
             if (sameRefNameLoopIteration) {
-                skipTask = suppressLoopAssistantHistory;
+                if (hasPreviousResponseId) {
+                    // The provider already stores every prior turn.
+                    skipTask = true;
+                } else if (providerRejectsPrefill) {
+                    // Only a trailing assistant message is rejected: keep tool turns, which end
+                    // with their tool results, so the model remembers them; drop text-only ones.
+                    response = toLlmResponse(task);
+                    skipTask = !hasToolCalls(response);
+                } else {
+                    skipTask = false;
+                }
             } else if (task.getParentTaskReferenceName() != null
                     && task.getParentTaskReferenceName().equals(historyContextTaskRefName)) {
                 skipTask = false;
@@ -414,11 +430,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                     task.getReferenceTaskName(),
                     task.getTaskType());
 
-            LLMResponse response = null;
-            try {
-                response = objectMapper.convertValue(task.getOutputData(), LLMResponse.class);
-            } catch (Exception ignore) {
-                response = LLMResponse.builder().result(task.getOutputData()).build();
+            if (response == null) {
+                response = toLlmResponse(task);
             }
 
             if (TOOL_TASK_TYPES.contains(task.getWorkflowTask().getType())) {
@@ -441,7 +454,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                         "Skipping direct SUB_WORKFLOW entry for {} — handled via toolCalls path",
                         task.getReferenceTaskName());
 
-            } else if (response.getToolCalls() != null && !response.getToolCalls().isEmpty()) {
+            } else if (hasToolCalls(response)) {
                 // LLM task with toolCalls — look up executed tasks and build
                 // ONE assistant message with ALL tool calls, then individual
                 // tool response messages. This matches the OpenAI API format
@@ -586,6 +599,26 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
             }
         }
         chatCompletion.getMessages().addAll(history);
+    }
+
+    private LLMResponse toLlmResponse(TaskModel task) {
+        try {
+            return objectMapper.convertValue(task.getOutputData(), LLMResponse.class);
+        } catch (JacksonException e) {
+            // History is rebuilt on every LLM call: one warn line, the stack trace at debug.
+            log.warn(
+                    "Output of task {} ({}) in workflow {} is not an LLM response; using it as plain text: {}",
+                    task.getTaskId(),
+                    task.getReferenceTaskName(),
+                    task.getWorkflowInstanceId(),
+                    e.getMessage());
+            log.debug("Conversion failure for task {}", task.getTaskId(), e);
+            return LLMResponse.builder().result(task.getOutputData()).build();
+        }
+    }
+
+    private static boolean hasToolCalls(LLMResponse response) {
+        return response.getToolCalls() != null && !response.getToolCalls().isEmpty();
     }
 
     private boolean providerSupportsAssistantPrefill(ChatCompletion chatCompletion) {
