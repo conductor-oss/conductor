@@ -569,3 +569,39 @@ jobs:
 
       - name: Build UI
         run: NODE_OPTIONS=--max-old-space-size=4096 pnpm build
+
+  # Single always-reporting gate for branch protection. The path-filtered jobs
+  # (build-ui, e2e, persistence tests) skip when nothing relevant changed, and a
+  # skipped job never posts a status -- so listing those jobs directly as required
+  # checks leaves docker/docs-only PRs stuck at "Expected -- waiting for status to
+  # be reported" forever. This job always runs, depends on every real job, and
+  # passes only if each one succeeded or was skipped (a real failure or cancel
+  # fails the gate). Make THIS the required status check in branch protection
+  # instead of the individual jobs. See issue #1810.
+  ci-gate:
+    if: always()
+    needs:
+      - detect-changes
+      - build
+      - unit-test
+      - test-harness
+      - generate-e2e-matrix
+      - e2e
+      - build-ui
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify every upstream job succeeded or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq .
+          failed=$(echo "$NEEDS" | jq -r '
+            to_entries[]
+            | select(.value.result != "success" and .value.result != "skipped")
+            | "\(.key): \(.value.result)"')
+          if [ -n "$failed" ]; then
+            echo "::error::One or more required jobs did not pass:"
+            echo "$failed"
+            exit 1
+          fi
+          echo "All upstream jobs succeeded or were skipped."
