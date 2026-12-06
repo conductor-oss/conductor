@@ -36,10 +36,10 @@ env:
 
 jobs:
   spec-check:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
       - name: Set up JDK 25
