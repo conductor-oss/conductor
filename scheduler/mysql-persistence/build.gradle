@@ -23,7 +23,6 @@ dependencies {
 }
 
 test {
-    maxParallelForks = 1
     // Docker Desktop on macOS requires API v1.44+; docker-java defaults to v1.41
     environment 'DOCKER_API_VERSION', '1.44'
 }

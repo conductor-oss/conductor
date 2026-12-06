@@ -74,10 +74,6 @@ dependencies {
     testImplementation "commons-io:commons-io:${revCommonsIo}"
 }
 
-tasks.withType(Test)  {
-    maxParallelForks = 3
-}
-
 // Conductor-Agents' deterministic suite uses real Conductor services plus Testcontainers. The live
 // suite additionally calls a configured LLM provider and is deliberately separate from the
 // default test task so local contributors do not need provider credentials to run unit tests.
@@ -95,7 +91,6 @@ tasks.register('agentspanDeterministicE2E', Test) {
     useJUnitPlatform {
         includeTags 'agentspan-deterministic-e2e'
     }
-    maxParallelForks = 1
 }
 
 tasks.register('agentspanRealE2E', Test) {
@@ -106,7 +101,6 @@ tasks.register('agentspanRealE2E', Test) {
     useJUnitPlatform {
         includeTags 'agentspan-live-e2e'
     }
-    maxParallelForks = 1
 }
 
 // File-storage backend integration tests (S3/Azure/GCS) require Docker. Exclude
@@ -125,7 +119,6 @@ task fileStorageIntegrationTest(type: Test) {
     useJUnitPlatform {
         includeTags 'file-storage-integration'
     }
-    maxParallelForks = 1
 }
 
 // Spotless cannot format files outside the project dir. The functionalTest source set
@@ -241,7 +234,6 @@ task functionalTest(type: Test) {
     testClassesDirs = sourceSets.functionalTest.output.classesDirs
     classpath = sourceSets.functionalTest.runtimeClasspath
     useJUnitPlatform()
-    maxParallelForks = 1
     minHeapSize = '512m'
     maxHeapSize = '2g'
     testLogging {

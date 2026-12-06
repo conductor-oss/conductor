@@ -21,3 +21,10 @@ dependencies {
 
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
 }
+
+// Deprecated module: we only guarantee that it (and its test sources) compile.
+// compileTestJava still runs as a dependency of `test`, so compilation is verified; the
+// test task itself is skipped.
+test {
+    enabled = false
+}

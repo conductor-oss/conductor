@@ -45,8 +45,3 @@ dependencies {
 configurations.testRuntimeClasspath {
     exclude group: 'org.conductoross', module: 'conductor-es8-persistence'
 }
-
-test {
-    //the MySQL unit tests must run within the same JVM to share the same embedded DB
-    maxParallelForks = 1
-}

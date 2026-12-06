@@ -17,7 +17,3 @@ dependencies {
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation testFixtures(project(':conductor-scheduler-core'))
 }
-
-test {
-    maxParallelForks = 1
-}

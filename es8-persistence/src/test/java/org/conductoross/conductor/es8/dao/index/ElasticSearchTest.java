@@ -51,7 +51,7 @@ public abstract class ElasticSearchTest {
             new ElasticsearchContainer(DockerImageName.parse("elasticsearch").withTag("8.19.11"))
                     .withEnv("xpack.security.enabled", "false")
                     .withEnv("discovery.type", "single-node")
-                    .withEnv("ES_JAVA_OPTS", "-Xms512m -Xmx512m");
+                    .withEnv("ES_JAVA_OPTS", "-Xms1024m -Xmx1024m");
 
     @Autowired protected ObjectMapper objectMapper;
 

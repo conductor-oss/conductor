@@ -164,6 +164,7 @@ allprojects {
             displayGranularity = 1
             showStandardStreams = false
         }
+        maxParallelForks = 8
     }
     jacocoTestReport {
         reports {

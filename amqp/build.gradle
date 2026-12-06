@@ -32,5 +32,4 @@ task amqpIntegrationTest(type: Test) {
     useJUnitPlatform {
         includeTags 'amqp-integration'
     }
-    maxParallelForks = 1
 }

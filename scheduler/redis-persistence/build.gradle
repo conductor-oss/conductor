@@ -18,7 +18,3 @@ dependencies {
     testImplementation "redis.clients:jedis"
     testImplementation testFixtures(project(':conductor-scheduler-core'))
 }
-
-test {
-    maxParallelForks = 1
-}
