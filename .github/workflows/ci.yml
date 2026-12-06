@@ -44,7 +44,7 @@ jobs:
   # lookup is not permitted (or returns none) we quietly fall back to hosted, so
   # the pipeline keeps working whether or not self-hosted runners exist.
   preflight:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-16vcpu-ubuntu-2604
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
