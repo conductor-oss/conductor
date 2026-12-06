@@ -109,12 +109,16 @@ jobs:
           # --parallel lets independent subprojects' tasks run concurrently instead of
           # strictly one after another; without it, every Testcontainers-backed
           # persistence module's tests run serially even on an otherwise-idle runner.
-          ./gradlew build -x :conductor-test-harness:test --parallel --max-workers=4
+          # Every forked test JVM takes a worker lease, so --max-workers is the hard
+          # cap on concurrent test processes across the whole build - size it to the
+          # 16-vCPU runner. Container boot-storms under load are absorbed by the
+          # 5-minute Testcontainers startup deadlines.
+          ./gradlew build -x :conductor-test-harness:test --parallel --max-workers=12
       - name: Build and Publish snapshot
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           echo "Running build for commit ${{ github.sha }}"
-          ./gradlew build -x :conductor-test-harness:test --parallel --max-workers=4
+          ./gradlew build -x :conductor-test-harness:test --parallel --max-workers=12
       - name: Generate aggregated coverage report
         if: always()
         run: ./gradlew jacocoAggregatedReport -x test || true
