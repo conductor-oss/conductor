@@ -25,14 +25,6 @@ jobs:
     steps:
       - uses: useblacksmith/checkout@v1
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /usr/local/share/boost
-          sudo apt-get clean
-
       # ── Docker image build (started first, runs in the background) ─────
       - name: Setup Blacksmith Builder
         uses: useblacksmith/setup-docker-builder@v1
