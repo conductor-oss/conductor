@@ -123,12 +123,17 @@ jobs:
           # Compile + spotless + unit tests in one job. Only test-harness is split
           # out (it has its own job); everything else, including persistence tests,
           # runs here.
-          ./gradlew build -x :conductor-test-harness:test
+          # EXPERIMENT: --parallel lets independent subprojects' tasks (including the
+          # many Testcontainers-backed persistence modules) run concurrently instead of
+          # one after another; --max-workers caps the total worker pool so we don't try
+          # to spin up every module's container at once. Starting at 4 to see the effect
+          # on this 16-vCPU runner before tuning further.
+          ./gradlew build -x :conductor-test-harness:test --parallel --max-workers=4
       - name: Build and Publish snapshot
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           echo "Running build for commit ${{ github.sha }}"
-          ./gradlew build -x :conductor-test-harness:test
+          ./gradlew build -x :conductor-test-harness:test --parallel --max-workers=4
       - name: Generate aggregated coverage report
         if: always()
         run: ./gradlew jacocoAggregatedReport -x test || true
