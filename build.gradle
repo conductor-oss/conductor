@@ -165,6 +165,14 @@ allprojects {
             showStandardStreams = false
         }
         maxParallelForks = 8
+        // Tests must always actually execute in CI, never be silently skipped via Gradle's
+        // UP-TO-DATE check or the build cache (org.gradle.caching=true, enabled repo-wide). The
+        // GitHub Actions "Cache Gradle packages" key only hashes *.gradle*/gradle-wrapper files,
+        // so a PR that doesn't touch those (e.g. a workflow-only change) can restore another
+        // run's cache verbatim and report every test task as UP-TO-DATE/FROM-CACHE without
+        // re-running a single test.
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
     }
     jacocoTestReport {
         reports {
