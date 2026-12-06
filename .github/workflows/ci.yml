@@ -373,6 +373,7 @@ jobs:
           path: agentspan/build/reports/jacoco/agentspanEndToEndCoverage
           if-no-files-found: error
   generate-e2e-matrix:
+    needs: build
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
