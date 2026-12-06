@@ -29,6 +29,7 @@ import org.conductoross.conductor.core.exception.SchemaValidationException;
 import org.conductoross.conductor.service.SchemaService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.annotations.Trace;
@@ -1442,6 +1443,13 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 }
             }
         }
+        List<WorkflowTask> choosers =
+                workflow.getWorkflowDefinition().collectTasks().stream()
+                        .filter(
+                                t ->
+                                        TaskType.SWITCH.name().equals(t.getType())
+                                                || TaskType.DECISION.name().equals(t.getType()))
+                        .toList();
         Map<String, TaskModel> missing = new LinkedHashMap<>();
         for (TaskModel task : List.copyOf(workflow.getTasks())) {
             if (task == rerunFromTask
@@ -1480,6 +1488,10 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             for (TaskModel next : started) {
                 if (next.getWorkflowTask() != null
                         && emptyJoins.contains(next.getWorkflowTask().getTaskReferenceName())) {
+                    continue;
+                }
+                // only the switch itself restores its case, from the one on record
+                if (entersASwitchAlreadyThere(choosers, byRef, task, next)) {
                     continue;
                 }
                 if (!byRef.containsKey(next.getReferenceTaskName())) {
@@ -1524,6 +1536,42 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             }
         }
         return joins;
+    }
+
+    /**
+     * True when the mapped task is in a case of a switch that is in the workflow already, and the
+     * task it was mapped from is outside that switch. Mapping a switch that is already there
+     * chooses its case again from what the switch reads now, and that can be another case than the
+     * one it took: in a loop, a later iteration changed what it reads. The walk of the kept switch
+     * gives back the case on record.
+     */
+    private static boolean entersASwitchAlreadyThere(
+            List<WorkflowTask> choosers,
+            Map<String, TaskModel> byRef,
+            TaskModel from,
+            TaskModel mapped) {
+        if (mapped.getWorkflowTask() == null) {
+            return false;
+        }
+        String mappedRef = mapped.getWorkflowTask().getTaskReferenceName();
+        String fromRef =
+                from.isLoopOverTask()
+                        ? TaskUtils.removeIterationFromTaskRefName(from.getReferenceTaskName())
+                        : from.getReferenceTaskName();
+        for (WorkflowTask chooser : choosers) {
+            String chooserRef = chooser.getTaskReferenceName();
+            if (chooserRef.equals(mappedRef) || !chooser.has(mappedRef) || chooser.has(fromRef)) {
+                continue;
+            }
+            String there =
+                    mapped.isLoopOverTask()
+                            ? TaskUtils.appendIteration(chooserRef, mapped.getIteration())
+                            : chooserRef;
+            if (byRef.containsKey(there)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The references a JOIN waits for, with the iteration when it runs in a loop. */
@@ -2536,6 +2584,10 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     task.setStartTime(System.currentTimeMillis());
                 }
                 if (!workflowSystemTask.isAsync()) {
+                    // createTasks made the task visible, and a client can complete a task that
+                    // has not finished (a HUMAN task, through the task update API)
+                    boolean canBeCompletedMeanwhile =
+                            task.getStatus() != null && !task.getStatus().isTerminal();
                     try {
                         // start execution of synchronous system tasks
                         startSyncSystemTaskWithSecrets(workflowSystemTask, workflow, task);
@@ -2549,7 +2601,26 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                         throw new NonTransientException(errorMsg, e);
                     }
                     startedSystemTasks = true;
-                    executionDAOFacade.updateTask(task);
+                    if (!canBeCompletedMeanwhile) {
+                        executionDAOFacade.updateTask(task);
+                    } else if (!executionDAOFacade.updateTaskIfNotTerminal(task)) {
+                        TaskModel stored = executionDAOFacade.getTaskModel(task.getTaskId());
+                        if (stored == null) {
+                            // no stored task to keep: save the task, as before
+                            executionDAOFacade.updateTask(task);
+                        } else {
+                            // An update finished the task between createTasks and this save.
+                            // That result stays, and this decide goes on with the task as it
+                            // is stored.
+                            LOGGER.info(
+                                    "Task {}/{} was finished by an update while the decide started it; the update is kept",
+                                    task.getTaskType(),
+                                    task.getTaskId());
+                            BeanUtils.copyProperties(stored, task);
+                            // the copy does not carry an output kept in external storage
+                            executionDAOFacade.populateTaskData(task);
+                        }
+                    }
                 } else {
                     tasksToBeQueued.add(task);
                 }

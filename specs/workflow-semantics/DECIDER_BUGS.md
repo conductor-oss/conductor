@@ -5,7 +5,7 @@ All are fixed, except the second half of bug 4.
 
 Bugs 1 to 8 were observed on a running server. Bugs 9 to 13 were found by reading the code; each fix
 note says how it was checked. Bugs 14 and 15 were observed on a running server, in a record of the
-workflow after each decide.
+workflow after each decide. Bug 16 was observed on a running server, after the fixes of bugs 1 to 15.
 
 Execution ids are from a local development server (SQLite, port 8099) and will not exist elsewhere.
 
@@ -26,6 +26,7 @@ Execution ids are from a local development server (SQLite, port 8099) and will n
 | 13 | Skipping can leave a workflow waiting | code only | medium | fixed |
 | 14 | A retry after a failure at a fork can fail the workflow again at once | observed once | medium | fixed |
 | 15 | A rerun task a worker finished at once runs again | observed once | medium | fixed |
+| 16 | A rerun schedules a case that a switch did not take | observed, repeated | high | fixed |
 
 ## Observed on a running server
 
@@ -288,3 +289,24 @@ run.
 - **Fix:** `finalizeRerun` leaves the rerun task out of that write: it was saved just before it was
   queued. Checked by `TestWorkflowExecutor.aRerunTaskIsNotWrittenAgainAfterItIsQueued`, which fails
   without the fix.
+
+## Observed after the fixes above
+
+### 16. A rerun schedules a case that a switch did not take
+
+- **Expected:** a rerun keeps each switch scheduled before the rerun task, with the case it took.
+- **Actual:** a loop holds a task and then a switch. The switch takes its default case, which is
+  empty, in iteration 1 and its other case in iteration 2. A rerun from the task of iteration 2
+  schedules the case task of iteration 1, and a worker runs it. The same occurs without a loop when
+  the input of a kept switch changed after it ran, for example when the rerun gives a new workflow
+  input.
+- **Cause:** `scheduleForgotten` asks the decider what each kept task started. For the task before
+  a switch, the decider maps the switch again and chooses its case from what the switch reads now.
+  `DeciderService.getTasksToBeScheduled` leaves out the switch, which is in the workflow, and
+  returns the tasks of that case. They are not in the workflow, so the rerun scheduled them.
+- **Fix:** `scheduleForgotten` leaves out a mapped task that is in a case of a switch already in
+  the workflow, when the task it was mapped from is outside that switch. The walk of the kept
+  switch gives back the first task of the case on record. Checked by
+  `TestWorkflowExecutor.testRerunDoesNotScheduleACaseThatAKeptSwitchDidNotTake`, which fails
+  without the fix, and by `server_check.py --tests 60 --size 4 --seed 255`: test `s255x16` does not
+  match without the fix, and all 60 match with it.
