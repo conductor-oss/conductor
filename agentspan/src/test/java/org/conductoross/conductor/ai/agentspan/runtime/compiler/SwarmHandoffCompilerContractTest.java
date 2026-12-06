@@ -17,18 +17,22 @@ import java.util.*;
 import org.conductoross.conductor.common.metadata.agent.AgentConfig;
 import org.conductoross.conductor.common.metadata.agent.HandoffConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
-import org.graalvm.polyglot.Context;
-import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
 
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.execution.evaluators.GraalJSEvaluator;
+
+import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Structural contract for generated SWARM transfer controls. */
 class SwarmHandoffCompilerContractTest {
+
+    private static final GraalJSEvaluator JS = new GraalJSEvaluator();
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Test
     void generatedTransfersStayLlmVisibleAndNeverBecomeSimpleTasks() {
@@ -108,43 +112,128 @@ class SwarmHandoffCompilerContractTest {
     }
 
     @Test
-    void declarativeToolResultRoutingMatchesStructuredOutputCaseInsensitively() {
-        AgentConfig config = swarm();
-        config.setHandoffs(
-                List.of(
-                        HandoffConfig.builder()
-                                .type("on_tool_result")
-                                .target("agent_b")
-                                .toolName("lookup")
-                                .resultContains("APPROVED")
-                                .build()));
-        WorkflowDef workflow = new AgentCompiler().compile(config);
-        WorkflowTask handoff =
-                flatten(workflow.getTasks()).stream()
-                        .filter(task -> task.getTaskReferenceName().contains("team_handoff_check"))
+    void toolResultRoutingMatchesTheWholeResultCaseInsensitively() {
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("team")
+                        .model("openai/gpt-4o")
+                        .strategy(AgentConfig.Strategy.SWARM)
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("lookup")
+                                                .description("owned by team")
+                                                .toolType("worker")
+                                                .build()))
+                        .handoffs(
+                                List.of(
+                                        HandoffConfig.builder()
+                                                .type("on_tool_result")
+                                                .target("agent_a")
+                                                .toolName("lookup")
+                                                .resultContains("APPROVED")
+                                                .build()))
+                        .agents(
+                                List.of(
+                                        AgentConfig.builder()
+                                                .name("agent_a")
+                                                .model("openai/gpt-4o")
+                                                .build()))
+                        .build();
+        List<WorkflowTask> allTasks = flatten(new AgentCompiler().compile(config).getTasks());
+
+        // The member that owns the watched tool gets the rule; the state merge reads it.
+        Object rules =
+                task(allTasks, "team_init_state")
+                        .getInputParameters()
+                        .get(ToolCompiler.TOOL_RESULT_RULES_VARIABLE);
+        assertThat(rules)
+                .isEqualTo(List.of(Map.of("toolName", "lookup", "resultContains", "APPROVED")));
+        assertThat(task(allTasks, "agent_a_init_state").getInputParameters())
+                .containsEntry(ToolCompiler.TOOL_RESULT_RULES_VARIABLE, List.of());
+        WorkflowTask merge =
+                allTasks.stream()
+                        .filter(task -> task.getTaskReferenceName().startsWith("team_"))
+                        .filter(task -> task.getTaskReferenceName().endsWith("merge_state"))
                         .findFirst()
                         .orElseThrow();
-        String resolver = (String) handoff.getInputParameters().get("expression");
+        assertThat(merge.getInputParameters())
+                .containsEntry(
+                        "toolResultRules",
+                        "${workflow.variables." + ToolCompiler.TOOL_RESULT_RULES_VARIABLE + "}");
+        String mergeScript = (String) merge.getInputParameters().get("expression");
+        String resolver =
+                (String)
+                        allTasks.stream()
+                                .filter(
+                                        task ->
+                                                task.getTaskReferenceName()
+                                                        .contains("team_handoff_check"))
+                                .findFirst()
+                                .orElseThrow()
+                                .getInputParameters()
+                                .get("expression");
 
-        try (Context context = Context.newBuilder("js").allowAllAccess(true).build()) {
-            Value routed =
-                    context.eval(
-                            "js",
-                            "var $={active_agent:'1',is_transfer:false,transfer_to:'',result:'',"
-                                    + "tool_results:[{name:'lookup',output:{status:'approved'}}]};"
-                                    + resolver);
-            assertThat(routed.getMember("handoff").asBoolean()).isTrue();
-            assertThat(routed.getMember("active_agent").asString()).isEqualTo("2");
+        Map<String, Object> late = new LinkedHashMap<>();
+        late.put("body", "x".repeat(2000));
+        late.put("status", "approved");
+        String lateText = "y".repeat(2000) + " reviewer said \"Approved\"";
 
-            Value notRouted =
-                    context.eval(
-                            "js",
-                            "var $={active_agent:'1',is_transfer:false,transfer_to:'',result:'',"
-                                    + "tool_results:[{name:'lookup',output:{status:'declined'}}]};"
-                                    + resolver);
-            assertThat(notRouted.getMember("handoff").asBoolean()).isFalse();
-            assertThat(notRouted.getMember("active_agent").asString()).isEqualTo("1");
-        }
+        assertThat(route(mergeScript, resolver, rules, Map.of("status", "approved")))
+                .containsEntry("handoff", true)
+                .containsEntry("active_agent", "1");
+        assertThat(route(mergeScript, resolver, rules, late))
+                .as("a match after the first 1024 characters of a large result")
+                .containsEntry("handoff", true)
+                .containsEntry("active_agent", "1");
+        assertThat(route(mergeScript, resolver, rules, lateText))
+                .containsEntry("handoff", true)
+                .containsEntry("active_agent", "1");
+        assertThat(route(mergeScript, resolver, rules, Map.of("status", "declined")))
+                .containsEntry("handoff", false)
+                .containsEntry("active_agent", "0");
+    }
+
+    /**
+     * Runs one tool turn the way the server does: the state merge on the JOIN output, then the
+     * resolver on the merged results, each persisted as JSON in between.
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> route(
+            String mergeScript, String resolver, Object rules, Object toolOutput) {
+        Map<String, Object> mergeInput = new LinkedHashMap<>();
+        mergeInput.put("currentState", new LinkedHashMap<>());
+        mergeInput.put(
+                "joinOutput",
+                roundTrip(
+                        Map.of(
+                                "lookup_0",
+                                Map.of(
+                                        "_agent_tool_name",
+                                        "lookup",
+                                        "_agent_tool_output",
+                                        toolOutput))));
+        mergeInput.put("toolResultRules", roundTrip(rules));
+        Map<?, ?> merged = (Map<?, ?>) JS.evaluate(mergeScript, mergeInput);
+
+        Map<String, Object> handoffInput = new LinkedHashMap<>();
+        handoffInput.put("active_agent", "0");
+        handoffInput.put("is_transfer", false);
+        handoffInput.put("transfer_to", "");
+        handoffInput.put("result", "");
+        handoffInput.put("tool_results", roundTrip(merged.get("toolResults")));
+        return (Map<String, Object>) JS.evaluate(resolver, handoffInput);
+    }
+
+    private static Object roundTrip(Object value) {
+        return MAPPER.readValue(MAPPER.writeValueAsString(value), Object.class);
+    }
+
+    private static WorkflowTask task(List<WorkflowTask> tasks, String ref) {
+        return tasks.stream()
+                .filter(task -> ref.equals(task.getTaskReferenceName()))
+                .findFirst()
+                .orElseThrow();
     }
 
     @Test

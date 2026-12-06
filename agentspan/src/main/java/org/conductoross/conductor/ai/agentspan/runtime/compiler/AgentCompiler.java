@@ -748,6 +748,7 @@ public class AgentCompiler {
         Map<String, Object> initVars = new LinkedHashMap<>();
         initVars.put("_agent_state", "${" + ctxResolveRef + ".output.result}");
         initVars.put("_last_tool_results", List.of());
+        initVars.put(ToolCompiler.TOOL_RESULT_RULES_VARIABLE, List.of());
         initVars.put("_stop_requested", false);
         initVars.put("_signal_injection", "");
         if (hasApproval) {
@@ -1108,6 +1109,7 @@ public class AgentCompiler {
         Map<String, Object> initHybridVars = new LinkedHashMap<>();
         initHybridVars.put("_agent_state", "${" + hybridCtxResolveRef + ".output.result}");
         initHybridVars.put("_last_tool_results", List.of());
+        initHybridVars.put(ToolCompiler.TOOL_RESULT_RULES_VARIABLE, List.of());
         initHybridVars.put("_stop_requested", false);
         initHybridVars.put("_signal_injection", "");
         if (hasApproval) {
@@ -1814,10 +1816,10 @@ public class AgentCompiler {
     }
 
     /**
-     * Builds the per-turn context-injection INLINE task: computes the state, signals, and
-     * immediately preceding tool-result prefix for the next LLM turn. Tool results are the durable
-     * observation channel for a ReAct turn — without them a resumed LLM only sees the original user
-     * prompt and can repeat a completed human/tool call indefinitely.
+     * Builds the per-turn context-injection INLINE task: computes the state and signals prefix for
+     * the next LLM turn. Tool results are not repeated here: the chat completion mapper rebuilds
+     * every tool call and result from the executed tasks, and {@code _last_tool_results} only says
+     * where this turn's results are.
      *
      * <p>Size limits come from this compiler's configured {@code contextMaxSizeBytes} / {@code
      * contextMaxValueSizeBytes} so every loop (single-agent, hybrid, swarm) honors the same
@@ -1831,7 +1833,6 @@ public class AgentCompiler {
         inputs.put("evaluatorType", "graaljs");
         inputs.put("state", "${workflow.variables._agent_state}");
         inputs.put("signals", "${workflow.variables._signal_injection}");
-        inputs.put("toolResults", "${workflow.variables._last_tool_results}");
         inputs.put("maxSize", contextMaxSizeBytes);
         inputs.put("maxValueSize", contextMaxValueSizeBytes);
         inputs.put("expression", JavaScriptBuilder.contextInjectionScript());

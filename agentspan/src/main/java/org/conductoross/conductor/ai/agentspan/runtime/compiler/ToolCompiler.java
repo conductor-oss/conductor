@@ -139,6 +139,13 @@ public class ToolCompiler {
     /** RAG tool types that map to Conductor RAG system tasks. */
     private static final Set<String> RAG_TOOL_TYPES = Set.of("rag_index", "rag_search");
 
+    /**
+     * Workflow variable with the swarm parent's {@code on_tool_result} rules ({@code toolName},
+     * {@code resultContains}) for this agent's tools. The state merge matches them on each full
+     * tool result. Empty outside a swarm.
+     */
+    static final String TOOL_RESULT_RULES_VARIABLE = "_tool_result_rules";
+
     /** Maps SDK tool type strings to Conductor task type strings. */
     private static final Map<String, String> TYPE_MAP =
             Map.ofEntries(
@@ -1860,9 +1867,14 @@ public class ToolCompiler {
      * <p>After a FORK_JOIN_DYNAMIC + JOIN, this creates:
      *
      * <ol>
-     *   <li>An INLINE task that merges {@code _state_updates} from all forked tool outputs
+     *   <li>An INLINE task that merges {@code _state_updates} from all forked tool outputs and
+     *       describes each tool result ({@code name}, {@code taskReferenceName}, {@code size}),
+     *       copying the result itself when it fits {@link
+     *       JavaScriptBuilder#TOOL_RESULT_INLINE_LIMIT}, and listing the {@link
+     *       #TOOL_RESULT_RULES_VARIABLE} rules each full result matches
      *   <li>A SET_VARIABLE task that persists the merged state to {@code
-     *       workflow.variables._agent_state}
+     *       workflow.variables._agent_state} and the descriptions to {@code
+     *       workflow.variables._last_tool_results}
      * </ol>
      *
      * @param agentName name of the owning agent
@@ -1885,8 +1897,10 @@ public class ToolCompiler {
         mergeInput.put("evaluatorType", "graaljs");
         mergeInput.put("expression", JavaScriptBuilder.stateMergeScript());
         mergeInput.put("currentState", "${workflow.variables._agent_state}");
-        mergeInput.put("previousToolResults", "${workflow.variables._last_tool_results}");
         mergeInput.put("joinOutput", "${" + joinRef + ".output}");
+        mergeInput.put(
+                JavaScriptBuilder.TOOL_RESULT_RULES_INPUT,
+                "${workflow.variables.%s}".formatted(TOOL_RESULT_RULES_VARIABLE));
         mergeTask.setInputParameters(mergeInput);
 
         // 2. SET_VARIABLE to persist merged state
