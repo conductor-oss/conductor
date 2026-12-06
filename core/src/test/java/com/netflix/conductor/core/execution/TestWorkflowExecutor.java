@@ -45,6 +45,7 @@ import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.tasks.TaskResult;
 import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.metadata.workflow.RerunWorkflowRequest;
+import com.netflix.conductor.common.metadata.workflow.SkipTaskRequest;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
 import com.netflix.conductor.common.run.NativeState;
@@ -1241,6 +1242,52 @@ public class TestWorkflowExecutor {
         assertEquals("test_task", skippedTask.getTaskDefName());
         assertEquals(workflowTask, skippedTask.getWorkflowTask());
         assertTrue(skippedTask.getScheduledTime() > 0);
+    }
+
+    @Test
+    public void testSkipTaskPersistsSuppliedInputAndOutput() {
+        WorkflowTask workflowTask = new WorkflowTask();
+        workflowTask.setName("test_task");
+        workflowTask.setTaskReferenceName("task_ref");
+        workflowTask.setType(TaskType.SIMPLE.name());
+
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("testDef");
+        workflowDef.getTasks().add(workflowTask);
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowDefinition(workflowDef);
+        workflow.setWorkflowId("test-skip-task-with-input-output");
+        workflow.setStatus(WorkflowModel.Status.RUNNING);
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+
+        // A skipped task is the persistence boundary for the REST payload: the executor copies
+        // the request's input/output onto the SKIPPED task before createTasks writes it. Nested
+        // maps must survive that copy so downstream expressions can read them.
+        Map<String, Object> input = Map.of("origin", "body");
+        Map<String, Object> output =
+                Map.of("outputs", Map.of("operator_so", Map.of("artifact_id", "F2")));
+        SkipTaskRequest request = new SkipTaskRequest();
+        request.setTaskInput(input);
+        request.setTaskOutput(output);
+
+        List<TaskModel> createdTasks = new ArrayList<>();
+        when(executionDAOFacade.createTasks(anyList()))
+                .thenAnswer(
+                        invocation -> {
+                            createdTasks.addAll(invocation.getArgument(0));
+                            return createdTasks;
+                        });
+
+        workflowExecutor.skipTaskFromWorkflow(workflow.getWorkflowId(), "task_ref", request);
+
+        assertEquals(1, createdTasks.size());
+        TaskModel skippedTask = createdTasks.get(0);
+        assertEquals(TaskModel.Status.SKIPPED, skippedTask.getStatus());
+        assertEquals("task_ref", skippedTask.getReferenceTaskName());
+        assertEquals(input, skippedTask.getInputData());
+        assertEquals(output, skippedTask.getOutputData());
     }
 
     @Test
