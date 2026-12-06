@@ -76,8 +76,10 @@ import static org.mockito.Mockito.when;
  * continuation had already applied: 4 of 200 executions of fork { child | child | task } then join
  * were held as diverged.
  *
- * <p>Those saves stay as they are. The markers are on the workflow row instead, which only code
- * under the lock saves: a stale task save lands, as for any workflow, and cannot touch them.
+ * <p>The markers are on the workflow row instead, which only code under the lock saves: a task save
+ * cannot touch them. And a save of a task that has finished meanwhile is refused by the store
+ * ({@code updateTaskIfNotTerminal}), for a worker's result and for an async system task's run: the
+ * run that read the row first cannot put a finished task back.
  *
  * <p>The store keeps rows as the persistence modules do: a read returns a copy, a save replaces the
  * whole row.
@@ -230,14 +232,15 @@ public class NativeStaleTaskWriteTest {
                         })
                 .when(store)
                 .updateTask(any());
-        // a worker's result is saved only if the stored task has not finished, as one step
+        // a worker's result, and the last save of an async system task's run, are saved only if
+        // the stored task is there and has not finished, as one step
         when(store.updateTaskIfNotTerminal(any()))
                 .thenAnswer(
                         i -> {
                             TaskModel task = i.getArgument(0);
                             synchronized (rows) {
                                 TaskModel stored = read(task.getTaskId());
-                                if (stored != null && stored.getStatus().isTerminal()) {
+                                if (stored == null || stored.getStatus().isTerminal()) {
                                     return false;
                                 }
                                 save(task);
@@ -323,9 +326,9 @@ public class NativeStaleTaskWriteTest {
     }
 
     /**
-     * A run that loaded the execution before the last lane settled finds the JOIN not done and
-     * saves it IN_PROGRESS after a later run completed it. The JOIN is evaluated again, as for any
-     * workflow; its continuation, which already applied, does not run again.
+     * A run that loaded the execution before the last lane settled finds the JOIN not done, after a
+     * later run completed it. Its save is refused: the JOIN stays COMPLETED. An evaluation that
+     * comes after it changes nothing; the continuation, which already applied, does not run again.
      */
     @Test
     public void aJoinEvaluatedOutOfOrderDoesNotRunItsContinuationAgain() throws Exception {
@@ -352,16 +355,73 @@ public class NativeStaleTaskWriteTest {
         assertEquals(TaskModel.Status.COMPLETED, read(JOIN_ID).getStatus());
         applyContinuation(JOIN_ID);
 
-        // run A finishes with what it loaded: the JOIN back IN_PROGRESS
+        // run A finishes with what it loaded, IN_PROGRESS: the store refuses its save
         slow.go.countDown();
         runA.join(10_000);
-        assertEquals(TaskModel.Status.IN_PROGRESS, read(JOIN_ID).getStatus());
+        assertEquals(TaskModel.Status.COMPLETED, read(JOIN_ID).getStatus());
         assertAppliedAsItWas(JOIN_ID);
 
-        // the JOIN is evaluated again and completes; its continuation stays applied
+        // an evaluation that comes later finds the JOIN completed; its continuation stays applied
         executor.execute(new Join(new ConductorProperties()), JOIN_ID);
         assertEquals(TaskModel.Status.COMPLETED, read(JOIN_ID).getStatus());
         assertAppliedAsItWas(JOIN_ID);
+    }
+
+    /**
+     * As above, but the continuation after the JOIN ends the execution: the main lane returns right
+     * after the join. If the stale run saved the JOIN IN_PROGRESS on the COMPLETED execution, the
+     * next evaluation would find the execution over and cancel the JOIN: a JOIN that completed,
+     * whose continuation ran on its output, would end CANCELED ("Workflow is in COMPLETED state"),
+     * and until its message came back the completed execution would show it running. The store
+     * refuses the stale save, so the JOIN stays COMPLETED.
+     */
+    @Test
+    public void aJoinSavedStaleAfterTheExecutionCompletedIsNotLeftRunningOrCancelled()
+            throws Exception {
+        // lane fork_1.1's task finished, but its continuation has not run yet: not settled
+        WorkflowModel workflow = readWorkflow();
+        workflow.getNativeState().getMarkers().put("id-b", new TaskContinuation());
+        saveWorkflow(workflow);
+
+        // run A loads the execution now and is slow to finish
+        SlowJoin slow = new SlowJoin();
+        Thread runA = new Thread(() -> executor.execute(slow, JOIN_ID));
+        runA.start();
+        assertTrue(slow.read.await(10, TimeUnit.SECONDS));
+
+        // fork_1.1#1 applies and ends its lane
+        workflow = readWorkflow();
+        TaskContinuation settled = workflow.getNativeState().getMarkers().get("id-b");
+        settled.setEndTime(10);
+        settled.setDone(true);
+        saveWorkflow(workflow);
+
+        // run B completes the JOIN; main#2 applies, and the main lane returns: the execution ends
+        executor.execute(new Join(new ConductorProperties()), JOIN_ID);
+        assertEquals(TaskModel.Status.COMPLETED, read(JOIN_ID).getStatus());
+        applyContinuation(JOIN_ID);
+        workflow = readWorkflow();
+        workflow.setStatus(WorkflowModel.Status.COMPLETED);
+        saveWorkflow(workflow);
+
+        // run A finishes with what it loaded
+        slow.go.countDown();
+        runA.join(10_000);
+        TaskModel.Status afterRunA = read(JOIN_ID).getStatus();
+
+        // the JOIN's message comes back, on an execution that is over
+        executor.execute(new Join(new ConductorProperties()), JOIN_ID);
+        TaskModel join = read(JOIN_ID);
+        assertEquals(
+                "the JOIN completed and the execution completed after it; run A's stale save left it "
+                        + afterRunA
+                        + ", then "
+                        + join.getStatus()
+                        + " ("
+                        + join.getReasonForIncompletion()
+                        + ")",
+                TaskModel.Status.COMPLETED,
+                join.getStatus());
     }
 
     /**

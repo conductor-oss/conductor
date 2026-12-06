@@ -24,6 +24,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
+import com.netflix.conductor.common.run.SearchResult;
+
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -51,6 +53,19 @@ public class FileResource {
     @Operation(summary = "Create a file record and get upload URL")
     public FileUploadResponse createFile(@Valid @RequestBody FileUploadRequest request) {
         return fileStorageService.createFile(request);
+    }
+
+    @GetMapping("/{workflowId}/search")
+    @Operation(summary = "Search the uploaded files owned by a workflow")
+    public SearchResult<FileHandle> searchFiles(
+            @PathVariable("workflowId") String workflowId,
+            @RequestParam(value = "start", defaultValue = "0", required = false) int start,
+            @RequestParam(
+                            value = "size",
+                            defaultValue = FileStorageService.DEFAULT_SEARCH_SIZE,
+                            required = false)
+                    int size) {
+        return fileStorageService.searchFiles(workflowId, start, size);
     }
 
     @GetMapping("/{workflowId}/{fileId}/upload-url")
