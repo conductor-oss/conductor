@@ -108,6 +108,21 @@ public class MySQLSystemTaskOverrunTest {
                         })
                 .when(facade)
                 .updateTask(any(TaskModel.class));
+        // the last save of a run, as ExecutionDAOFacade.updateTaskIfNotTerminal: refused when the
+        // stored task has finished
+        when(facade.updateTaskIfNotTerminal(any(TaskModel.class)))
+                .thenAnswer(
+                        i -> {
+                            TaskModel task = i.getArgument(0);
+                            if (stored.get().getStatus().isTerminal()) {
+                                return false;
+                            }
+                            if (!task.getStatus().isTerminal() || task.getUpdateTime() == 0) {
+                                task.setUpdateTime(System.currentTimeMillis());
+                            }
+                            stored.set(task.copy());
+                            return true;
+                        });
 
         var parametersUtils = mock(ParametersUtils.class);
         when(parametersUtils.substituteSecrets(any())).thenAnswer(i -> i.getArgument(0));
