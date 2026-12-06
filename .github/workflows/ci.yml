@@ -38,8 +38,41 @@ permissions:
   contents: read
 
 jobs:
-  detect-changes:
+  # Prefer self-hosted runners when any are online, otherwise fall back to the
+  # GitHub-hosted ubuntu-latest pool. Every other job reads this job's `runner`
+  # output for its runs-on. Listing runners needs an admin-scoped token; if the
+  # lookup is not permitted (or returns none) we quietly fall back to hosted, so
+  # the pipeline keeps working whether or not self-hosted runners exist.
+  preflight:
     runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - name: Pick runner (prefer self-hosted if any are online)
+        id: pick
+        env:
+          # Optionally set a PAT secret RUNNER_LOOKUP_TOKEN with admin:read to
+          # enable detection; the default GITHUB_TOKEN usually cannot list runners.
+          GH_TOKEN: ${{ secrets.RUNNER_LOOKUP_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          online=$(gh api --paginate "repos/${{ github.repository }}/actions/runners" \
+            --jq '[.runners[] | select(.status=="online") | select(any(.labels[]?; .name=="self-hosted"))] | length' 2>/dev/null)
+          if ! [ "$online" -eq "$online" ] 2>/dev/null; then
+            echo "Runner lookup unavailable (missing admin scope?); falling back to GitHub-hosted."
+            online=0
+          fi
+          if [ "$online" -gt 0 ]; then
+            echo "Found $online online self-hosted runner(s); using self-hosted."
+            echo "runner=self-hosted" >> "$GITHUB_OUTPUT"
+          else
+            echo "No self-hosted runners online; using ubuntu-latest."
+            echo "runner=ubuntu-latest" >> "$GITHUB_OUTPUT"
+          fi
+
+  detect-changes:
+    needs: preflight
+    runs-on: ${{ needs.preflight.outputs.runner }}
     outputs:
       persistence: ${{ steps.filter.outputs.persistence }}
       ui: ${{ steps.filter.outputs.ui }}
@@ -74,7 +107,8 @@ jobs:
               - 'ui-next/**'
 
   build:
-    runs-on: ubuntu-latest
+    needs: preflight
+    runs-on: ${{ needs.preflight.outputs.runner }}
     # checks: write is required for the "Publish Test Report" step below; without
     # it the default read-only token fails with "Resource not accessible by integration".
     permissions:
@@ -86,6 +120,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
       - name: Free disk space
+        if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet
           sudo rm -rf /usr/local/lib/android
@@ -148,8 +183,8 @@ jobs:
           name: coverage-report
           path: build/reports/jacoco/aggregated
   test-harness:
-    needs: build
-    runs-on: ubuntu-latest
+    needs: [preflight, build]
+    runs-on: ${{ needs.preflight.outputs.runner }}
     # checks: write is required for the test-result check below; without it the
     # default read-only token fails with "Resource not accessible by integration".
     permissions:
@@ -161,6 +196,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
       - name: Free disk space
+        if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet
           sudo rm -rf /usr/local/lib/android
@@ -231,9 +267,9 @@ jobs:
           name: test-harness-coverage-report
           path: "test-harness/build/reports/jacoco"
   agentspan-e2e:
-    needs: build
+    needs: [preflight, build]
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.preflight.outputs.runner }}
     # checks: write is required for the test-result check below; without it the
     # default read-only token fails with "Resource not accessible by integration".
     permissions:
@@ -245,6 +281,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
       - name: Free disk space
+        if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet
           sudo rm -rf /usr/local/lib/android
@@ -299,8 +336,8 @@ jobs:
           path: agentspan/build/reports/jacoco/agentspanEndToEndCoverage
           if-no-files-found: error
   generate-e2e-matrix:
-    needs: build
-    runs-on: ubuntu-latest
+    needs: [preflight, build]
+    runs-on: ${{ needs.preflight.outputs.runner }}
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
@@ -354,9 +391,9 @@ jobs:
           echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
 
   e2e:
-    needs: generate-e2e-matrix
+    needs: [preflight, generate-e2e-matrix]
     if: ${{ needs.generate-e2e-matrix.outputs.matrix != '{"include":[]}' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.preflight.outputs.runner }}
     permissions:
       contents: read
       checks: write
@@ -371,6 +408,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
       - name: Free disk space
+        if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet
           sudo rm -rf /usr/local/lib/android
@@ -461,12 +499,12 @@ jobs:
   build-ui:
     # ui-next is the default UI: it is what docker/server/Dockerfile bundles
     # into the conductor:server image, so it is what CI builds and tests.
-    needs: [detect-changes, build]
+    needs: [preflight, detect-changes, build]
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'schedule' ||
       needs.detect-changes.outputs.ui == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.preflight.outputs.runner }}
     defaults:
       run:
         working-directory: ui-next
