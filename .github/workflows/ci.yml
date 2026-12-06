@@ -95,49 +95,129 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
           restore-keys: ${{ runner.os }}-gradle-
-      - name: Force Docker API Version
-        run: echo 'api.version=1.44' > ~/.docker-java.properties
-      - name: Build with Gradle
-        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+      - name: Compile and check (no tests)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: |
-          # Compile + spotless + unit tests in one job. Only test-harness is split
-          # out (it has its own job); everything else, including persistence tests,
-          # runs here.
-          # --parallel lets independent subprojects' tasks run concurrently instead of
-          # strictly one after another; without it, every Testcontainers-backed
-          # persistence module's tests run serially even on an otherwise-idle runner.
-          # Every forked test JVM takes a worker lease, so --max-workers is the hard
-          # cap on concurrent test processes across the whole build - size it to the
-          # 16-vCPU runner. Container boot-storms under load are absorbed by the
-          # 5-minute Testcontainers startup deadlines.
-          ./gradlew build -x :conductor-test-harness:test --parallel --max-workers=12
-      - name: Build and Publish snapshot
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+          # Compile everything + spotless/static checks, fail fast. Test execution is
+          # fanned out to the unit-tests / persistence-tests / test-harness jobs, which
+          # restore this job's Gradle cache so their compile phase is a cache replay.
+          ./gradlew build -x test --parallel --max-workers=12
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: build-artifacts-compile
+          path: "**/build/reports"
+
+  unit-tests:
+    needs: build
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "25"
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+      - name: Force Docker API Version
+        run: echo 'api.version=1.44' > ~/.docker-java.properties
+      - name: Run non-persistence module tests
         run: |
-          echo "Running build for commit ${{ github.sha }}"
-          ./gradlew build -x :conductor-test-harness:test --parallel --max-workers=12
-      - name: Generate aggregated coverage report
+          # CPU-bound unit tests isolated from the container-heavy persistence slice,
+          # so DB/ES boot-storms cannot starve wall-clock-sensitive tests (GraalJS et al).
+          ./gradlew nonPersistenceTest --parallel --max-workers=12
+      - name: Generate coverage report
         if: always()
         run: ./gradlew jacocoAggregatedReport -x test || true
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
         if: always()
         with:
+          check_name: "Unit test results"
           report_paths: "**/build/test-results/test/TEST-*.xml"
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
+        if: always()
         with:
-          name: build-artifacts
+          name: build-artifacts-unit
           path: "**/build/reports"
       - name: Upload coverage report
         uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: coverage-report
+          name: coverage-report-unit
           path: build/reports/jacoco/aggregated
+
+  persistence-tests:
+    needs: build
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "25"
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+      - name: Force Docker API Version
+        run: echo 'api.version=1.44' > ~/.docker-java.properties
+      - name: Run persistence module tests
+        run: |
+          # DB/Testcontainers-backed modules; I/O-wait-dominated, so a high worker
+          # count is safe here. Container startup under load is absorbed by the
+          # 5-minute Testcontainers startup deadlines.
+          ./gradlew persistenceTest --parallel --max-workers=12
+      - name: Generate coverage report
+        if: always()
+        run: ./gradlew jacocoAggregatedReport -x test || true
+      - name: Publish Test Report
+        uses: mikepenz/action-junit-report@v6
+        if: always()
+        with:
+          check_name: "Persistence test results"
+          report_paths: "**/build/test-results/test/TEST-*.xml"
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: build-artifacts-persistence
+          path: "**/build/reports"
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: coverage-report-persistence
+          path: build/reports/jacoco/aggregated
+
   test-harness:
     needs: build
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}

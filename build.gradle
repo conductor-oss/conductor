@@ -247,3 +247,30 @@ spotless {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// CI fan-out aggregators. The build pipeline compiles once, then runs test
+// slices on separate runners: persistence modules (DB/Testcontainers-heavy,
+// I/O-wait-dominated — tolerate high worker counts) apart from the rest
+// (CPU-bound unit tests that container boot-storms would starve). Defining the
+// split here keeps it from drifting out of sync with the module list in CI YAML.
+// test-harness and e2e have their own dedicated CI jobs and are excluded.
+// ---------------------------------------------------------------------------
+def ciSliceExcluded = { p -> p.name == 'conductor-test-harness' || p.name == 'conductor-e2e' }
+def isPersistenceModule = { p -> p.name.contains('persistence') }
+
+tasks.register('persistenceTest') {
+    group = 'verification'
+    description = 'Runs the test task of every *-persistence module'
+    dependsOn subprojects
+            .findAll { isPersistenceModule(it) && !ciSliceExcluded(it) }
+            .collect { p -> p.tasks.matching { it.name == 'test' } }
+}
+
+tasks.register('nonPersistenceTest') {
+    group = 'verification'
+    description = 'Runs the test task of every module except *-persistence, test-harness and e2e'
+    dependsOn subprojects
+            .findAll { !isPersistenceModule(it) && !ciSliceExcluded(it) }
+            .collect { p -> p.tasks.matching { it.name == 'test' } }
+}
