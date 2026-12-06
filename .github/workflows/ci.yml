@@ -103,7 +103,7 @@ jobs:
           # Compile everything + spotless/static checks, fail fast. Test execution is
           # fanned out to the unit-tests / persistence-tests / test-harness jobs, which
           # restore this job's Gradle cache so their compile phase is a cache replay.
-          ./gradlew build -x test --parallel --max-workers=12
+          ./gradlew build -x test --max-workers=16
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         if: failure()
@@ -141,7 +141,9 @@ jobs:
         run: |
           # CPU-bound unit tests isolated from the container-heavy persistence slice,
           # so DB/ES boot-storms cannot starve wall-clock-sensitive tests (GraalJS et al).
-          ./gradlew nonPersistenceTest --parallel --max-workers=12
+          # forks=4 x workers=16: a single module's forks must not monopolize the worker
+          # pool, or modules serialize on an idle machine (the forks-vs-workers lease math).
+          ./gradlew nonPersistenceTest --max-workers=16 -PtestForks=4
       - name: Generate coverage report
         if: always()
         run: ./gradlew jacocoAggregatedReport -x test || true
@@ -192,10 +194,12 @@ jobs:
         run: echo 'api.version=1.44' > ~/.docker-java.properties
       - name: Run persistence module tests
         run: |
-          # DB/Testcontainers-backed modules; I/O-wait-dominated, so a high worker
-          # count is safe here. Container startup under load is absorbed by the
-          # 5-minute Testcontainers startup deadlines.
-          ./gradlew persistenceTest --parallel --max-workers=12
+          # DB/Testcontainers-backed modules; I/O-wait-dominated, so breadth beats
+          # depth: forks=2 x workers=16 runs ~8 modules concurrently instead of one
+          # 8-fork module monopolizing the pool, and also means each module boots 2
+          # containers/Spring stacks instead of 8. Container startup under load is
+          # absorbed by the 5-minute Testcontainers startup deadlines.
+          ./gradlew persistenceTest --max-workers=16 -PtestForks=2
       - name: Generate coverage report
         if: always()
         run: ./gradlew jacocoAggregatedReport -x test || true

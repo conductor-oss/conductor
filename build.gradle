@@ -164,7 +164,13 @@ allprojects {
             displayGranularity = 1
             showStandardStreams = false
         }
-        maxParallelForks = 8
+        // Every forked test JVM holds a Gradle worker lease, and a single Test task's forks
+        // are allocated greedily from the shared --max-workers pool. When forks >= workers,
+        // one module monopolizes the pool and modules execute one after another on a mostly
+        // idle machine (observed: 1.5-3% median CPU on a 16-vCPU runner). Cross-module
+        // throughput wants MANY modules x FEW forks, so CI passes -PtestForks per slice
+        // (e.g. 2 for the container-bound persistence slice) with a high --max-workers.
+        maxParallelForks = (findProperty('testForks') ?: '8') as int
         // Tests must always actually execute in CI, never be silently skipped via Gradle's
         // UP-TO-DATE check or the build cache (org.gradle.caching=true, enabled repo-wide). The
         // GitHub Actions "Cache Gradle packages" key only hashes *.gradle*/gradle-wrapper files,
