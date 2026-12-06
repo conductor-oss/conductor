@@ -20,13 +20,13 @@ permissions:
 jobs:
   lint-format-test:
     name: Lint, Format & Test
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     defaults:
       run:
         working-directory: ui-next
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -61,14 +61,14 @@ jobs:
 
   e2e-mocked:
     name: E2E (Mocked)
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     needs: lint-format-test
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@v1
 
       - name: Run E2E tests in Docker
         run: docker compose -f docker-compose.snapshots.yml run --rm playwright
