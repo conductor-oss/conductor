@@ -16,7 +16,8 @@ dependencies {
     testImplementation 'org.apache.logging.log4j:log4j-slf4j2-impl'
     testImplementation 'org.projectlombok:lombok:1.18.42'
     testAnnotationProcessor 'org.projectlombok:lombok:1.18.42'
-    testImplementation 'org.apache.commons:commons-lang3:3.14.0'
+    // Security: drop the 3.14.0 pin (CVE-2025-48924) and let the Boot BOM manage 3.20.0.
+    testImplementation 'org.apache.commons:commons-lang3'
     testImplementation 'org.apache.commons:commons-compress:1.26.1'
     testImplementation 'com.squareup.okhttp3:okhttp:4.12.0'
 }
