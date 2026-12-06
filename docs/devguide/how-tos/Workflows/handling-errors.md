@@ -364,11 +364,11 @@ Set the timeouts in the task definition for `call_external_api`:
 
 ## Timeout policies
 
-Timeout policies determine what Conductor does when a task exceeds its `timeoutSeconds`, `responseTimeoutSeconds`, or `pollTimeoutSeconds` limit.
+Timeout policies determine what Conductor does when a task exceeds its `timeoutSeconds`, `responseTimeoutSeconds`, `pollTimeoutSeconds`, or `totalTimeoutSeconds` limit. The default is `TIME_OUT_WF`.
 
 ### RETRY
 
-Re-queue the task for another attempt. The retry counts against the task's `retryCount`.
+Mark the task `TIMED_OUT` and schedule another attempt. The retry counts against the task's `retryCount`; once retries are exhausted, the workflow is marked `TIMED_OUT`.
 
 ```json
 {
@@ -380,7 +380,7 @@ Re-queue the task for another attempt. The retry counts against the task's `retr
 
 ### TIME_OUT_WF
 
-Fail the entire workflow immediately when the task times out. Use this for tasks where a timeout indicates a critical problem that makes continuing the workflow pointless.
+Time out the entire workflow immediately when the task times out: the task and the workflow are both marked `TIMED_OUT`. This is the default policy. Use this for tasks where a timeout indicates a critical problem that makes continuing the workflow pointless.
 
 ```json
 {
