@@ -97,6 +97,54 @@ public class TaskResourceTest {
     }
 
     @Test
+    public void updateV2HandsBackTheNextTaskAfterALongPoll() {
+        TaskResult taskResult = new TaskResult();
+        taskResult.setStatus(TaskResult.Status.COMPLETED);
+        taskResult.setTaskId("123");
+        taskResult.setWorkerId("worker-1");
+        TaskModel updated = new TaskModel();
+        updated.setTaskId("123");
+        updated.setTaskType("SIMPLE");
+        updated.setStatus(TaskModel.Status.COMPLETED);
+        Task next = new Task();
+        next.setTaskId("124");
+        when(mockTaskService.updateTask(any(TaskResult.class))).thenReturn(updated);
+        when(mockTaskService.poll("SIMPLE", "worker-1", null)).thenReturn(next);
+
+        assertEquals(ResponseEntity.ok(next), taskResource.updateTaskV2(taskResult));
+        verify(mockTaskService, times(0))
+                .batchPoll(anyString(), anyString(), any(), anyInt(), anyInt());
+    }
+
+    @Test
+    public void updateV2AfterANativeContinuationDoesNotWaitForTheNextOne() {
+        TaskResult taskResult = new TaskResult();
+        taskResult.setStatus(TaskResult.Status.COMPLETED);
+        taskResult.setTaskId("123");
+        taskResult.setWorkerId("worker-1");
+        taskResult.setOutputData(Map.of("protocol", 2, "done", true));
+        TaskModel standIn = new TaskModel(); // what a continuation's completion returns
+        standIn.setTaskId("123");
+        standIn.setTaskType("orders.v1.code");
+        standIn.setDomain("pin-worker-1-abc");
+        standIn.setStatus(TaskModel.Status.COMPLETED);
+        when(mockTaskService.updateTask(any(TaskResult.class))).thenReturn(standIn);
+        when(mockTaskService.batchPoll("orders.v1.code", "worker-1", "pin-worker-1-abc", 1, 0))
+                .thenReturn(List.of());
+
+        assertEquals(204, taskResource.updateTaskV2(taskResult).getStatusCode().value());
+        verify(mockTaskService, times(1))
+                .batchPoll("orders.v1.code", "worker-1", "pin-worker-1-abc", 1, 0);
+        verify(mockTaskService, times(0)).poll(anyString(), anyString(), any());
+
+        Task next = new Task();
+        next.setTaskId("125");
+        when(mockTaskService.batchPoll("orders.v1.code", "worker-1", "pin-worker-1-abc", 1, 0))
+                .thenReturn(List.of(next));
+        assertEquals(ResponseEntity.ok(next), taskResource.updateTaskV2(taskResult));
+    }
+
+    @Test
     public void testLog() {
         taskResource.log("123", "test log");
         verify(mockTaskService, times(1)).log(anyString(), anyString());

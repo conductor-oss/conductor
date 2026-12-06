@@ -17,9 +17,13 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
@@ -42,7 +46,20 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
 
     private static final Long UNACK_SCHEDULE_MS = 60_000L;
 
+    /** How long a waiting poll goes without checking the table: the fallback when nothing rings. */
+    private static final long RECHECK_MS = 100;
+
     private final ScheduledExecutorService scheduledExecutorService;
+
+    /**
+     * A doorbell per queue: the polls waiting on a queue wait on its future, and a push in this
+     * process that makes a message due completes it, so they check the table at once rather than at
+     * their next recheck. A poll takes the future before it checks the table, so a push between the
+     * check and the wait is not missed. A push from another server, or a delayed message becoming
+     * due, is found by the recheck.
+     */
+    private final ConcurrentHashMap<String, CompletableFuture<Void>> doorbells =
+            new ConcurrentHashMap<>();
 
     public SqliteQueueDAO(
             RetryTemplate retryTemplate,
@@ -89,6 +106,9 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
     @Override
     public void push(String queueName, String id, int priority, long offsetTimeInSecond) {
         withTransaction(tx -> pushMessage(tx, queueName, id, null, priority, offsetTimeInSecond));
+        if (offsetTimeInSecond <= 0) {
+            ring(queueName);
+        }
     }
 
     @Override
@@ -104,6 +124,22 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
                                                 message.getPayload(),
                                                 message.getPriority(),
                                                 0)));
+        if (!messages.isEmpty()) {
+            ring(queueName);
+        }
+    }
+
+    /** The future the polls waiting on a queue wait on, until a push completes it. */
+    private CompletableFuture<Void> doorbell(String queueName) {
+        return doorbells.computeIfAbsent(queueName, queue -> new CompletableFuture<>());
+    }
+
+    /** Wakes the polls waiting on a queue: a message became due there, and is committed. */
+    private void ring(String queueName) {
+        CompletableFuture<Void> waiting = doorbells.remove(queueName);
+        if (waiting != null) {
+            waiting.complete(null);
+        }
     }
 
     @Override
@@ -114,14 +150,19 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
     @Override
     public boolean pushIfNotExists(
             String queueName, String id, int priority, long offsetTimeInSecond) {
-        return getWithRetriedTransactions(
-                tx -> {
-                    if (!existsMessage(tx, queueName, id)) {
-                        pushMessage(tx, queueName, id, null, priority, offsetTimeInSecond);
-                        return true;
-                    }
-                    return false;
-                });
+        boolean pushed =
+                getWithRetriedWriteTransactions(
+                        tx -> {
+                            if (!existsMessage(tx, queueName, id)) {
+                                pushMessage(tx, queueName, id, null, priority, offsetTimeInSecond);
+                                return true;
+                            }
+                            return false;
+                        });
+        if (pushed && offsetTimeInSecond <= 0) {
+            ring(queueName);
+        }
+        return pushed;
     }
 
     @Override
@@ -164,6 +205,8 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
         long start = System.currentTimeMillis();
 
         while (true) {
+            // taken before the table is checked: a push after the check completes it
+            CompletableFuture<Void> doorbell = doorbell(queueName);
             List<Message> messagesSlice =
                     getWithTransactionWithOutErrorPropagation(
                             tx -> popMessages(tx, queueName, count, timeout));
@@ -181,7 +224,12 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
             if (!messagesSlice.isEmpty() || ((System.currentTimeMillis() - start) > timeout)) {
                 return messagesSlice;
             }
-            Uninterruptibles.sleepUninterruptibly(100, TimeUnit.MILLISECONDS);
+            // until a push to this queue in this process rings, or the recheck is due
+            try {
+                Uninterruptibles.getUninterruptibly(doorbell, RECHECK_MS, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException | ExecutionException e) {
+                // the recheck: a push from another server, or a delayed message now due
+            }
         }
     }
 
@@ -206,18 +254,22 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
     public boolean setUnackTimeout(String queueName, String messageId, long unackTimeout) {
         long updatedOffsetTimeInSecond = unackTimeout / 1000;
 
+        // popped = false: the message is due again at exactly the new time, through the normal
+        // pop, rather than when processAllUnacks next finds it more than 60 s past due.
         final String UPDATE_UNACK_TIMEOUT =
-                "UPDATE queue_message SET offset_time_seconds = ?, deliver_on = strftime('%Y-%m-%d %H:%M:%f', 'now', '+' || ? || ' seconds') WHERE queue_name = ? AND message_id = ?";
+                "UPDATE queue_message SET popped = false, offset_time_seconds = ?, deliver_on = strftime('%Y-%m-%d %H:%M:%f', 'now', '+' || ? || ' seconds') WHERE queue_name = ? AND message_id = ?";
 
-        return queryWithTransaction(
-                        UPDATE_UNACK_TIMEOUT,
-                        q ->
-                                q.addParameter(updatedOffsetTimeInSecond)
-                                        .addParameter(updatedOffsetTimeInSecond)
-                                        .addParameter(queueName)
-                                        .addParameter(messageId)
-                                        .executeUpdate())
-                == 1;
+        boolean updated =
+                queryWithTransaction(
+                                UPDATE_UNACK_TIMEOUT,
+                                q ->
+                                        q.addParameter(updatedOffsetTimeInSecond)
+                                                .addParameter(updatedOffsetTimeInSecond)
+                                                .addParameter(queueName)
+                                                .addParameter(messageId)
+                                                .executeUpdate())
+                        == 1;
+        return ringIfDue(queueName, updated, updatedOffsetTimeInSecond);
     }
 
     @Override
@@ -226,20 +278,24 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
 
         // Only update when the proposed deliver_on is earlier than what is already set,
         // mirroring the ZADD LT semantics used by the Redis implementation.
+        // popped = false: the message is due again at exactly the new time, through the normal
+        // pop, rather than when processAllUnacks next finds it more than 60 s past due.
         final String UPDATE_UNACK_TIMEOUT_IF_SHORTER =
-                "UPDATE queue_message SET offset_time_seconds = ?, deliver_on = strftime('%Y-%m-%d %H:%M:%f', 'now', '+' || ? || ' seconds')"
+                "UPDATE queue_message SET popped = false, offset_time_seconds = ?, deliver_on = strftime('%Y-%m-%d %H:%M:%f', 'now', '+' || ? || ' seconds')"
                         + " WHERE queue_name = ? AND message_id = ? AND deliver_on > strftime('%Y-%m-%d %H:%M:%f', 'now', '+' || ? || ' seconds')";
 
-        return queryWithTransaction(
-                        UPDATE_UNACK_TIMEOUT_IF_SHORTER,
-                        q ->
-                                q.addParameter(updatedOffsetTimeInSecond)
-                                        .addParameter(updatedOffsetTimeInSecond)
-                                        .addParameter(queueName)
-                                        .addParameter(messageId)
-                                        .addParameter(updatedOffsetTimeInSecond)
-                                        .executeUpdate())
-                == 1;
+        boolean updated =
+                queryWithTransaction(
+                                UPDATE_UNACK_TIMEOUT_IF_SHORTER,
+                                q ->
+                                        q.addParameter(updatedOffsetTimeInSecond)
+                                                .addParameter(updatedOffsetTimeInSecond)
+                                                .addParameter(queueName)
+                                                .addParameter(messageId)
+                                                .addParameter(updatedOffsetTimeInSecond)
+                                                .executeUpdate())
+                        == 1;
+        return ringIfDue(queueName, updated, updatedOffsetTimeInSecond);
     }
 
     @Override
@@ -309,7 +365,7 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
     public void processAllUnacks() {
         logger.trace("processAllUnacks started");
 
-        getWithRetriedTransactions(
+        getWithRetriedWriteTransactions(
                 tx -> {
                     String LOCK_TASKS =
                             "SELECT queue_name, message_id FROM queue_message WHERE popped = true AND strftime('%Y-%m-%d %H:%M:%f', deliver_on, '+60 seconds') < strftime('%Y-%m-%d %H:%M:%f', 'now') limit 1000";
@@ -392,15 +448,25 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
                 "UPDATE queue_message SET offset_time_seconds = ?, deliver_on = strftime('%Y-%m-%d %H:%M:%f', 'now', '+' || ? || ' seconds') "
                         + "WHERE queue_name = ? AND message_id = ?";
 
-        return queryWithTransaction(
-                SET_OFFSET_TIME,
-                q ->
-                        q.addParameter(offsetTimeInSecond)
-                                        .addParameter(offsetTimeInSecond)
-                                        .addParameter(queueName)
-                                        .addParameter(id)
-                                        .executeUpdate()
-                                == 1);
+        boolean updated =
+                queryWithTransaction(
+                        SET_OFFSET_TIME,
+                        q ->
+                                q.addParameter(offsetTimeInSecond)
+                                                .addParameter(offsetTimeInSecond)
+                                                .addParameter(queueName)
+                                                .addParameter(id)
+                                                .executeUpdate()
+                                        == 1);
+        return ringIfDue(queueName, updated, offsetTimeInSecond);
+    }
+
+    /** A message updated to be due now rings its queue's doorbell. */
+    private boolean ringIfDue(String queueName, boolean updated, long offsetTimeInSecond) {
+        if (updated && offsetTimeInSecond <= 0) {
+            ring(queueName);
+        }
+        return updated;
     }
 
     private boolean existsMessage(Connection connection, String queueName, String messageId) {
@@ -464,8 +530,14 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
     private List<Message> popMessages(
             Connection connection, String queueName, int count, int timeout) {
 
+        // The queue is named on the update too, not only where the ids are chosen: a message id
+        // is unique within a queue (the table's key), and the same id may wait on another queue,
+        // which this pop must neither take nor return.
+        // deliver_on is the time the row was taken. Reset it with the take,
+        // or the unack sweep hands the message out again when it had already
+        // been waiting for more than 60 seconds.
         String POP_QUERY =
-                "UPDATE queue_message SET popped = true WHERE message_id IN ("
+                "UPDATE queue_message SET popped = true, deliver_on = strftime('%Y-%m-%d %H:%M:%f', 'now') WHERE queue_name = ? AND message_id IN ("
                         + "SELECT message_id FROM queue_message WHERE queue_name = ? AND popped = false AND "
                         + "deliver_on <= strftime('%Y-%m-%d %H:%M:%f', 'now') "
                         + "ORDER BY priority DESC, deliver_on, created_on LIMIT ?"
@@ -476,6 +548,7 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
                 POP_QUERY,
                 p ->
                         p.addParameter(queueName)
+                                .addParameter(queueName)
                                 .addParameter(count)
                                 .executeAndFetch(
                                         rs -> {

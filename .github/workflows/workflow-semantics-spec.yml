@@ -1,0 +1,98 @@
+name: Workflow semantics spec
+
+# Checks specs/workflow-semantics: the TLA+ spec against itself, and a server built from this
+# commit against the spec. See specs/workflow-semantics/README.md.
+on:
+  pull_request:
+    paths:
+      - "specs/workflow-semantics/**"
+      - "core/src/main/**"
+      - "common/src/main/**"
+      - ".github/workflows/workflow-semantics-spec.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "specs/workflow-semantics/**"
+      - "core/src/main/**"
+      - "common/src/main/**"
+      - ".github/workflows/workflow-semantics-spec.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: workflow-semantics-spec-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # A release whose files do not change. The 1.8.0 pre-release is built again each day, so its
+  # checksum cannot be pinned.
+  TLA_TOOLS_URL: https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+  TLA_TOOLS_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+  # The sample of generated programs and tests. A fixed seed gives the same sample on each run.
+  SPEC_SEED: "255"
+
+jobs:
+  spec-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "25"
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+      - name: Download the TLA+ tools
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/tla2tools.jar" "$TLA_TOOLS_URL"
+          echo "$TLA_TOOLS_SHA256  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
+          echo "TLA2TOOLS=$RUNNER_TEMP/tla2tools.jar" >> "$GITHUB_ENV"
+      - name: Check the spec against itself
+        working-directory: specs/workflow-semantics
+        run: SEED="$SPEC_SEED" ./verify.sh
+      - name: Build the server
+        run: ./gradlew :conductor-server:bootJar -x test
+      - name: Start the server
+        run: |
+          mkdir -p "$RUNNER_TEMP/server"
+          cp server/build/libs/conductor-server-*-boot.jar "$RUNNER_TEMP/server/server.jar"
+          cd "$RUNNER_TEMP/server"
+          nohup java -jar server.jar --server.port=8099 > server.log 2>&1 &
+          for i in $(seq 1 90); do
+            if curl -sf -o /dev/null http://localhost:8099/health; then
+              echo "server is up after about $((i * 2)) seconds"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "the server did not start"
+          tail -n 100 server.log
+          exit 1
+      - name: Check the server against the spec
+        working-directory: specs/workflow-semantics
+        run: |
+          python3 server_check.py --server http://localhost:8099/api \
+            --tests 60 --size 4 --seed "$SPEC_SEED" --jobs 4 --deadline 90 \
+            --keep "$RUNNER_TEMP/spec-mismatches"
+      - name: Upload the server log and the models that did not match
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: workflow-semantics-spec-failure
+          path: |
+            ${{ runner.temp }}/server/server.log
+            ${{ runner.temp }}/spec-mismatches
+          if-no-files-found: ignore
