@@ -60,16 +60,13 @@ public class Bedrock implements AIModel {
     @Override
     public List<Float> generateEmbeddings(EmbeddingGenRequest embeddingGenRequest) {
         String modelId = embeddingGenRequest.getModel();
-        if (!modelId.startsWith("cohere.")) {
-            throw new RuntimeException("Unsupported model " + modelId);
-        }
         var client =
                 BedrockRuntimeClient.builder()
                         .credentialsProvider(config.getAwsCredentialsProvider())
                         .region(Region.of(config.getRegion()))
                         .build();
         Map<String, Object> requestMap =
-                getEmbeddingRequest(embeddingGenRequest.getModel(), embeddingGenRequest.getText());
+                getEmbeddingRequest(modelId, embeddingGenRequest.getText());
         byte[] body = om.writeValueAsBytes(requestMap);
         InvokeModelRequest request =
                 InvokeModelRequest.builder()
@@ -77,10 +74,7 @@ public class Bedrock implements AIModel {
                         .body(SdkBytes.fromByteArray(body))
                         .build();
         InvokeModelResponse response = client.invokeModel(request);
-        byte[] byteArray = response.body().asByteArray();
-        Map<String, Map<String, Object>> ressMap = om.readValue(byteArray, Map.class);
-        List<List<Float>> floats = (List<List<Float>>) ressMap.get("embeddings").get("float");
-        return floats.get(0);
+        return extractEmbeddings(modelId, response);
     }
 
     @Override
@@ -148,20 +142,33 @@ public class Bedrock implements AIModel {
     }
 
     private Map<String, Object> getEmbeddingRequest(String modelId, String text) {
-        return Map.of(
-                "input_type", "search_document",
-                "embedding_types", List.of("float"),
-                "texts", List.of(text));
+        if (modelId.startsWith("cohere.")) {
+            return Map.of(
+                    "input_type", "search_document",
+                    "embedding_types", List.of("float"),
+                    "texts", List.of(text));
+        }
+        if (modelId.startsWith("amazon.titan-embed")) {
+            // Titan Text Embeddings G1 (v1) and V2 both accept a plain inputText; the
+            // optional dimensions/normalize/embeddingTypes default to a float embedding.
+            return Map.of("inputText", text);
+        }
+        throw new RuntimeException("Unsupported model " + modelId);
     }
 
     @SneakyThrows
     private List<Float> extractEmbeddings(String modelId, InvokeModelResponse response) {
-        if (!modelId.startsWith("cohere.")) {
-            throw new RuntimeException("Unsupported model " + modelId);
-        }
         byte[] byteArray = response.body().asByteArray();
-        Map<String, Map<String, Object>> ressMap = om.readValue(byteArray, Map.class);
-        List<List<Float>> floats = (List<List<Float>>) ressMap.get("embeddings").get("float");
-        return floats.get(0);
+        if (modelId.startsWith("cohere.")) {
+            Map<String, Map<String, Object>> ressMap = om.readValue(byteArray, Map.class);
+            List<List<Float>> floats = (List<List<Float>>) ressMap.get("embeddings").get("float");
+            return floats.get(0);
+        }
+        if (modelId.startsWith("amazon.titan-embed")) {
+            Map<String, Object> ressMap = om.readValue(byteArray, Map.class);
+            List<Number> embedding = (List<Number>) ressMap.get("embedding");
+            return embedding.stream().map(Number::floatValue).toList();
+        }
+        throw new RuntimeException("Unsupported model " + modelId);
     }
 }

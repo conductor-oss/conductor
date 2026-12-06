@@ -216,13 +216,14 @@ public class AIModelIntegrationTest {
             // Use generic ImageOptions to set model and parameters
             var imageOptions =
                     ImageOptionsBuilder.builder()
-                            .model("gpt-image-1")
+                            .model("gpt-image-2.5-sunburst")
                             .height(1024)
                             .width(1024)
                             .build();
 
             ImagePrompt prompt =
-                    new ImagePrompt("A simple blue circle on white background", imageOptions);
+                    new ImagePrompt(
+                            "A simple blue circle 10x10 pixel on white background", imageOptions);
             ImageResponse response = imageModel.call(prompt);
 
             assertNotNull(response);

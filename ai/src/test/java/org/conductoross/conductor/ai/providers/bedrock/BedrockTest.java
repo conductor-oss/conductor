@@ -120,9 +120,32 @@ class BedrockTest {
         }
 
         @Test
+        void testChatCompletionErgo() {
+            // Amazon Ergo is a reasoning/chat model, exercised through the Bedrock Converse
+            // path (getChatModel), not the embeddings path. Model id is env-overridable:
+            // bare ids may be rejected for on-demand throughput, so CI can point
+            // BEDROCK_ERGO_MODEL at the inference-profile id if needed.
+            ChatCompletion input = new ChatCompletion();
+            input.setModel(TestModels.envOrDefault("BEDROCK_ERGO_MODEL", "us.amazon.ergo-1.0"));
+            input.setMaxTokens(100);
+            // Ergo is a reasoning model and rejects the temperature field; leave it unset.
+
+            var chatModel = bedrock.getChatModel();
+            var options = bedrock.getChatOptions(input);
+
+            Prompt prompt = new Prompt(List.of(new UserMessage("Say hello in one word")), options);
+            var response = chatModel.call(prompt);
+
+            assertNotNull(response);
+            assertNotNull(response.getResult());
+            assertNotNull(response.getResult().getOutput());
+            assertFalse(response.getResult().getOutput().getText().isEmpty());
+        }
+
+        @Test
         void testEmbeddings() {
             EmbeddingGenRequest request = new EmbeddingGenRequest();
-            request.setModel("amazon.titan-embed-text-v2:0");
+            request.setModel("amazon.titan-embed-text-v1");
             request.setText("Hello world");
 
             var embeddings = bedrock.generateEmbeddings(request);
