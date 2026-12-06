@@ -281,7 +281,7 @@ export const tasksAsNodes: TaskWalkerFn = async (
         await processSubWorkflow(
           currentTask,
           crumbs,
-          tasksAsNodes, // We don't want to mantain the subworkflow props since we want this only on the outer layer
+          tasksAsNodes, // We don't want to maintain the subworkflow props since we want this only on the outer layer
           subWorkFlowFetcher,
         );
 
