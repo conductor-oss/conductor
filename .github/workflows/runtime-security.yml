@@ -19,7 +19,8 @@ permissions:
 
 jobs:
   runtime-security:
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    # Run arm64 checks on native arm64 runners instead of QEMU emulation.
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'blacksmith-4vcpu-ubuntu-2604-arm' || 'blacksmith-4vcpu-ubuntu-2604' }}
     strategy:
       fail-fast: false
       matrix:
