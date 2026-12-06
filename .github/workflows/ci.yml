@@ -51,22 +51,35 @@ jobs:
       - name: Pick runner (prefer self-hosted if any are online)
         id: pick
         env:
-          # Optionally set a PAT secret RUNNER_LOOKUP_TOKEN with admin:read to
-          # enable detection; the default GITHUB_TOKEN usually cannot list runners.
+          # Detection needs a token that can list runners. For org-level runners
+          # that means a PAT/app token with the org "admin:org" (or fine-grained
+          # "Self-hosted runners: read") scope, stored as the RUNNER_LOOKUP_TOKEN
+          # secret. The default GITHUB_TOKEN cannot list runners, so without this
+          # secret detection returns 0 and we fall back to GitHub-hosted.
           GH_TOKEN: ${{ secrets.RUNNER_LOOKUP_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           set +e
-          online=$(gh api --paginate "repos/${{ github.repository }}/actions/runners" \
-            --jq '[.runners[] | select(.status=="online") | select(any(.labels[]?; .name=="self-hosted"))] | length' 2>/dev/null)
-          if ! [ "$online" -eq "$online" ] 2>/dev/null; then
-            echo "Runner lookup unavailable (missing admin scope?); falling back to GitHub-hosted."
-            online=0
-          fi
+          # Count online, self-hosted-labeled runners visible to this repo. Runners
+          # are registered at the org level here, so check the org first, then the
+          # repo. Either call needs an admin-scoped token (RUNNER_LOOKUP_TOKEN);
+          # any failure leaves the count at 0 and we fall back to GitHub-hosted.
+          count_online() {
+            gh api --paginate "$1" \
+              --jq '[.runners[] | select(.status=="online") | select(any(.labels[]?; .name=="self-hosted"))] | length' \
+              2>/dev/null
+          }
+          org="${{ github.repository_owner }}"
+          online_org=$(count_online "orgs/$org/actions/runners")
+          online_repo=$(count_online "repos/${{ github.repository }}/actions/runners")
+          [ "$online_org"  -eq "$online_org"  ] 2>/dev/null || online_org=0
+          [ "$online_repo" -eq "$online_repo" ] 2>/dev/null || online_repo=0
+          online=$((online_org + online_repo))
+          echo "Online self-hosted runners: org=$online_org repo=$online_repo total=$online"
           if [ "$online" -gt 0 ]; then
-            echo "Found $online online self-hosted runner(s); using self-hosted."
+            echo "Using self-hosted."
             echo "runner=self-hosted" >> "$GITHUB_OUTPUT"
           else
-            echo "No self-hosted runners online; using ubuntu-latest."
+            echo "No self-hosted runners online (or lookup not permitted); using ubuntu-latest."
             echo "runner=ubuntu-latest" >> "$GITHUB_OUTPUT"
           fi
 
