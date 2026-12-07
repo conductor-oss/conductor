@@ -45,7 +45,8 @@ class AnthropicThinkingMaxTokensTest {
                                 "assistant",
                                 List.of(
                                         new ResponseContentBlock(
-                                                "text", "ok", null, null, null, null, null, null)),
+                                                "text", "ok", null, null, null, null, null, null,
+                                                null)),
                                 "claude-sonnet-4-5",
                                 "end_turn",
                                 null,

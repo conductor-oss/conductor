@@ -154,6 +154,8 @@ public class ToolCompiler {
                     Map.entry("generate_video", "GENERATE_VIDEO"),
                     Map.entry("rag_index", "LLM_INDEX_TEXT"),
                     Map.entry("rag_search", "LLM_SEARCH_INDEX"),
+                    Map.entry("web_search", "WEB_SEARCH"),
+                    Map.entry("web_fetch", "WEB_FETCH"),
                     Map.entry("pull_workflow_messages", "PULL_WORKFLOW_MESSAGES"));
 
     /**
@@ -398,6 +400,8 @@ public class ToolCompiler {
                                     "generate_pdf",
                                     "rag_index",
                                     "rag_search",
+                                    "web_search",
+                                    "web_fetch",
                                     "human",
                                     "pull_workflow_messages",
                                     "decision"));
@@ -452,7 +456,9 @@ public class ToolCompiler {
                     mediaEntry.put("taskType", taskType);
                     mediaEntry.put("defaults", cfgCopy);
                     mediaConfig.put(tool.getName(), mediaEntry);
-                } else if (RAG_TOOL_TYPES.contains(toolType)) {
+                } else if (RAG_TOOL_TYPES.contains(toolType)
+                        || "web_search".equals(toolType)
+                        || "web_fetch".equals(toolType)) {
                     Map<String, Object> cfgCopy = new LinkedHashMap<>(cfg);
                     String taskType =
                             cfgCopy.containsKey("taskType")
@@ -1652,7 +1658,9 @@ public class ToolCompiler {
                     mediaEntry.put("taskType", taskType);
                     mediaEntry.put("defaults", cfgCopy);
                     mediaConfig.put(tool.getName(), mediaEntry);
-                } else if (RAG_TOOL_TYPES.contains(toolType)) {
+                } else if (RAG_TOOL_TYPES.contains(toolType)
+                        || "web_search".equals(toolType)
+                        || "web_fetch".equals(toolType)) {
                     Map<String, Object> cfgCopy = new LinkedHashMap<>(cfg);
                     String taskType =
                             cfgCopy.containsKey("taskType")
