@@ -59,7 +59,7 @@ public class TaskTimeoutTests {
         TaskDef taskDef = new TaskDef();
         taskDef.setName(TASK_NAME);
         taskDef.setOwnerEmail("test@conductor.io");
-        taskDef.setPollTimeoutSeconds(25); // Task will be timed out if not polled in 5s
+        taskDef.setPollTimeoutSeconds(5); // Task will be timed out if not polled in 5s
         taskDef.setTimeoutSeconds(100); // Task execution timeout
         taskDef.setResponseTimeoutSeconds(40);
         taskDef.setRetryCount(0); // No retries

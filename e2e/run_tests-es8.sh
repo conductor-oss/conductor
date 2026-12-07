@@ -44,11 +44,25 @@ done
 
 cd "$SCRIPT_DIR/.."
 set +e
+
+# Run the MCP conformance suite CONCURRENTLY with the gradle e2e tests - both
+# target the same server and are independent; serializing them wasted ~25s.
+CONFORMANCE_PID=""
+if [ "${RUN_MCP_CONFORMANCE:-0}" = "1" ]; then
+    CONDUCTOR_URL="$SERVER_ROOT_URI" ./e2e/mcp-conformance/run_conformance.sh > /tmp/mcp-conformance.log 2>&1 &
+    CONFORMANCE_PID=$!
+fi
+
 ./gradlew :conductor-e2e:test -PrunE2E -DSERVER_ROOT_URI="$SERVER_ROOT_URI" "$@"
 EXIT_CODE=$?
 
-# CI sets RUN_MCP_CONFORMANCE=1 to run the MCP conformance suite against the same server.
-if [ "${RUN_MCP_CONFORMANCE:-0}" = "1" ]; then
-    CONDUCTOR_URL="$SERVER_ROOT_URI" ./e2e/mcp-conformance/run_conformance.sh || EXIT_CODE=1
+if [ -n "$CONFORMANCE_PID" ]; then
+    if ! wait "$CONFORMANCE_PID"; then
+        echo "MCP conformance suite FAILED:"
+        cat /tmp/mcp-conformance.log
+        EXIT_CODE=1
+    else
+        tail -5 /tmp/mcp-conformance.log
+    fi
 fi
 exit $EXIT_CODE

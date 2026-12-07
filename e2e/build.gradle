@@ -26,7 +26,7 @@ test {
     useJUnitPlatform()
     // Wait-bound REST tests against one shared server: more forks = more concurrent
     // waiters, not more CPU. 10 measured safe for the server under test.
-    maxParallelForks = 10
+    maxParallelForks = 16
     minHeapSize = '512m'
     maxHeapSize = '2g'
     testLogging {
