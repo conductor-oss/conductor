@@ -177,11 +177,21 @@ public class PostgresQueueListenerTest {
                 .until(() -> listener.hasMessagesReady("dummy-task"));
     }
 
+    // LISTEN/NOTIFY delivery to the listener's connection is asynchronous: asserting the
+    // cached size IMMEDIATELY after a write races notification delivery and loses under CI
+    // load (observed: expected 2, was 0). Poll for the eventual value with the same
+    // await(500ms) idiom the other tests in this file already use - a deadline, not a sleep.
+    private void awaitSize(String queue, int expected) {
+        await().atMost(2, TimeUnit.SECONDS)
+                .pollInterval(20, TimeUnit.MILLISECONDS)
+                .until(() -> listener.getSize(queue).get().intValue() == expected);
+    }
+
     @Test
     public void testGetSize() {
         assertEquals(0, listener.getSize("dummy-task").get().intValue());
         sendNotification("dummy-task", 3, System.currentTimeMillis() + 100);
-        assertEquals(3, listener.getSize("dummy-task").get().intValue());
+        awaitSize("dummy-task", 3);
     }
 
     @Test
@@ -191,19 +201,19 @@ public class PostgresQueueListenerTest {
 
         createQueueMessage("dummy-task", "dummy-id1");
         createQueueMessage("dummy-task", "dummy-id2");
-        assertEquals(2, listener.getSize("dummy-task").get().intValue());
+        awaitSize("dummy-task", 2);
         assertTrue(listener.hasMessagesReady("dummy-task"));
 
         popQueueMessage("dummy-id2");
-        assertEquals(1, listener.getSize("dummy-task").get().intValue());
+        awaitSize("dummy-task", 1);
         assertTrue(listener.hasMessagesReady("dummy-task"));
 
         deleteQueueMessage("dummy-id2");
-        assertEquals(1, listener.getSize("dummy-task").get().intValue());
+        awaitSize("dummy-task", 1);
         assertTrue(listener.hasMessagesReady("dummy-task"));
 
         deleteQueueMessage("dummy-id1");
-        assertEquals(0, listener.getSize("dummy-task").get().intValue());
+        awaitSize("dummy-task", 0);
         assertFalse(listener.hasMessagesReady("test-task"));
     }
 }
