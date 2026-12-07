@@ -231,7 +231,8 @@ dependencies {
     functionalTestImplementation 'org.awaitility:awaitility'
 
     // Commons used by e2e utilities
-    functionalTestImplementation 'org.apache.commons:commons-lang3:3.14.0'
+    // Security: drop the 3.14.0 pin (CVE-2025-48924) and let the Boot BOM manage 3.20.0.
+    functionalTestImplementation 'org.apache.commons:commons-lang3'
     functionalTestImplementation 'org.apache.commons:commons-compress:1.26.1'
 }
 

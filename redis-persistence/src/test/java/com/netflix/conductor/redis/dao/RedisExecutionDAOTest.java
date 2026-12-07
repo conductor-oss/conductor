@@ -457,4 +457,55 @@ public class RedisExecutionDAOTest extends ExecutionDAOTest {
         assertEquals(
                 TaskModel.Status.CANCELED, getExecutionDAO().getTask(task.getTaskId()).getStatus());
     }
+
+    @Test
+    public void testGetTasksReturnsStoredTasksInOrderAndSkipsMissingIds() {
+        // Default: one GET per task.
+        assertGetTasksOrderAndMissingIds(executionDAO);
+    }
+
+    @Test
+    public void testGetTasksBatchedReturnsStoredTasksInOrderAndSkipsMissingIds() {
+        ConductorProperties conductorProperties = new ConductorProperties();
+        RedisProperties redisProperties = new RedisProperties(conductorProperties);
+        redisProperties.setBatchedTaskReadsEnabled(true);
+        RedisExecutionDAO batchedDAO =
+                new RedisExecutionDAO(
+                        new JedisProxy(new JedisStandalone(jedisPool)),
+                        new ObjectMapperProvider().getObjectMapper(),
+                        conductorProperties,
+                        redisProperties,
+                        mock(QueueDAO.class));
+        assertGetTasksOrderAndMissingIds(batchedDAO);
+    }
+
+    private void assertGetTasksOrderAndMissingIds(RedisExecutionDAO dao) {
+        List<TaskModel> tasks = new ArrayList<>();
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 25; i++) {
+            TaskModel task = new TaskModel();
+            task.setTaskId("batched-task-" + i);
+            task.setWorkflowInstanceId("batched-wf");
+            task.setReferenceTaskName("ref_" + i);
+            task.setTaskDefName("batched_task");
+            task.setTaskType("batched_task");
+            task.setStatus(TaskModel.Status.SCHEDULED);
+            tasks.add(task);
+            ids.add(task.getTaskId());
+        }
+        dao.createTasks(tasks);
+        // Ids with no stored task are skipped, wherever they are in the list.
+        ids.add(10, "no-such-task");
+        ids.add("another-missing-task");
+
+        List<TaskModel> loaded = dao.getTasks(ids);
+
+        assertEquals(25, loaded.size());
+        for (int i = 0; i < 25; i++) {
+            assertEquals("batched-task-" + i, loaded.get(i).getTaskId());
+            assertEquals("ref_" + i, loaded.get(i).getReferenceTaskName());
+        }
+        assertTrue(dao.getTasks(Collections.emptyList()).isEmpty());
+        assertTrue(dao.getTasks(List.of("no-such-task")).isEmpty());
+    }
 }
