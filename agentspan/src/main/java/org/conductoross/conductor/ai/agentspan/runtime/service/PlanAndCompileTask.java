@@ -1714,6 +1714,9 @@ public class PlanAndCompileTask extends WorkflowSystemTask {
      *       generate_pdf} → the matching media task type
      *   <li>{@code rag_index} → {@code LLM_INDEX_TEXT}; {@code rag_search} → {@code
      *       LLM_SEARCH_INDEX}
+     *   <li>{@code web_search} → {@code WEB_SEARCH}; {@code web_fetch} → {@code WEB_FETCH}; the
+     *       tool config (the resolved {@code llmProvider} and {@code model}) is merged with the op
+     *       args, like the rag tools
      *   <li>{@code pull_workflow_messages} → {@code PULL_WORKFLOW_MESSAGES}
      * </ul>
      *
@@ -1856,9 +1859,16 @@ public class PlanAndCompileTask extends WorkflowSystemTask {
                 }
             case "rag_index":
             case "rag_search":
+            case "web_search":
+            case "web_fetch":
                 {
                     String taskType =
-                            "rag_index".equals(toolType) ? "LLM_INDEX_TEXT" : "LLM_SEARCH_INDEX";
+                            switch (toolType) {
+                                case "rag_index" -> "LLM_INDEX_TEXT";
+                                case "rag_search" -> "LLM_SEARCH_INDEX";
+                                case "web_search" -> "WEB_SEARCH";
+                                default -> "WEB_FETCH";
+                            };
                     task.put("name", taskType.toLowerCase());
                     task.put("type", taskType);
                     Map<String, Object> inputs = new LinkedHashMap<>();

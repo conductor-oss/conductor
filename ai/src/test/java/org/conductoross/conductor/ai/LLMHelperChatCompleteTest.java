@@ -24,6 +24,7 @@ import org.conductoross.conductor.ai.model.EmbeddingGenRequest;
 import org.conductoross.conductor.ai.model.LLMResponse;
 import org.conductoross.conductor.ai.model.ToolCall;
 import org.conductoross.conductor.ai.model.ToolSpec;
+import org.conductoross.conductor.ai.model.WebSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -298,6 +299,54 @@ public class LLMHelperChatCompleteTest {
         LLMResponse out =
                 helper.chatComplete(task("t6"), new FakeAIModel(model), in, null, x -> {});
         assertEquals(99, out.getReasoningTokens());
+    }
+
+    @Test
+    void chatComplete_webSourcesFromMetadata() {
+        List<WebSource> sources =
+                List.of(
+                        new WebSource("Page", "https://example.com/a", "2 days ago", "cited"),
+                        new WebSource("Other", "https://example.com/b", null, null));
+        LLMResponse out = chatWithMetadata(WebSource.METADATA_KEY, sources);
+        assertEquals(sources, out.getWebSources());
+    }
+
+    @Test
+    void chatComplete_webSourcesAsMapsFromARecordedReplay() {
+        // A recorded replay reads the sources back from JSON as plain maps.
+        List<Map<String, Object>> sources =
+                List.of(
+                        Map.of(
+                                "title", "Page",
+                                "url", "https://example.com/a",
+                                "published", "2 days ago",
+                                "snippet", "cited"));
+        LLMResponse out = chatWithMetadata(WebSource.METADATA_KEY, sources);
+        assertEquals(
+                List.of(new WebSource("Page", "https://example.com/a", "2 days ago", "cited")),
+                out.getWebSources());
+    }
+
+    @Test
+    void chatComplete_noWebSourcesWithoutWebSearch() {
+        LLMResponse out = chatWithMetadata("reasoning", "none");
+        assertNull(out.getWebSources());
+    }
+
+    private LLMResponse chatWithMetadata(String key, Object value) {
+        ChatResponseMetadata meta =
+                ChatResponseMetadata.builder()
+                        .usage(new DefaultUsage(1, 1, 2))
+                        .keyValue(key, value)
+                        .build();
+        StagedChatModel model = new StagedChatModel();
+        model.stage(responseOf(new AssistantMessage("x"), "stop", meta));
+
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, "go"));
+        return helper.chatComplete(task("t-web"), new FakeAIModel(model), in, null, x -> {});
     }
 
     // =================================================================
