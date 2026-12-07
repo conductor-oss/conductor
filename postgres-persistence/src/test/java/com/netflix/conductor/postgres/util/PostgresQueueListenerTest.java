@@ -52,7 +52,14 @@ import static org.junit.Assert.*;
             "spring.flyway.clean-disabled=false",
             "conductor.database.type=postgres",
             "conductor.postgres.experimentalQueueNotify=true",
-            "conductor.postgres.experimentalQueueNotifyStalePeriod=5000"
+            "conductor.postgres.experimentalQueueNotifyStalePeriod=5000",
+            // Own database: experimentalQueueNotify adds the migration_postgres_notify Flyway
+            // location (V10.1), so this context's schema history diverges from every other
+            // postgres test's. When Gradle schedules this class before a standard-config class
+            // in the SAME fork JVM (one tc: container per JVM, shared database), the next
+            // context's Flyway validation fails with "applied migration not resolved locally:
+            // 10.1". A separate database name isolates the divergent history.
+            "spring.datasource.url=jdbc:tc:postgresql:11.15-alpine:///conductor_notify"
         })
 @SpringBootTest
 public class PostgresQueueListenerTest {
