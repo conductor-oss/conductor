@@ -521,8 +521,17 @@ jobs:
               ;;
           esac
 
-          include=$(jq -cn --argjson always "$always" --argjson extra "$extra" '$always + $extra')
-          echo "Selected e2e profiles: $(jq -r 'map(.name) | join(", ")' <<< "$include")"
+          # Each flavor is split into SHARDS disjoint class subsets (deterministic name-hash
+          # in e2e/build.gradle); every shard gets its own runner VM and server stack, so the
+          # suite's wall time stays flat as tests are added - raise SHARDS to absorb growth.
+          SHARDS=2
+          include=$(jq -cn --argjson always "$always" --argjson extra "$extra" --argjson n "$SHARDS" '
+            ($always + $extra)
+            | map(. as $f | range(0; $n) | {
+                name: "\($f.name)-s\(.)",
+                script: "\($f.script) -PshardTotal=\($n) -PshardIndex=\(.)"
+              })')
+          echo "Selected e2e jobs: $(jq -r 'map(.name) | join(", ")' <<< "$include")"
           echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
 
   e2e:
@@ -562,7 +571,7 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
           restore-keys: ${{ runner.os }}-gradle-
       - name: Set up Node (MCP conformance)
-        if: matrix.name == 'redis-es8'
+        if: matrix.name == 'redis-es8-s0'
         uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -579,7 +588,7 @@ jobs:
       - name: Run E2E tests (${{ matrix.name }})
         run: ${{ matrix.script }}
         env:
-          RUN_MCP_CONFORMANCE: ${{ matrix.name == 'redis-es8' && '1' || '0' }}
+          RUN_MCP_CONFORMANCE: ${{ matrix.name == 'redis-es8-s0' && '1' || '0' }}
           PREBUILT: "true"
           SKIP_UI: "true"
       - name: Publish Test Report
