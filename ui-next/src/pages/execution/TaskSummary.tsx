@@ -5,6 +5,7 @@ import { NavLink, KeyValueTable } from "components";
 import { Link, Paper } from "@mui/material";
 import { ExecutionTask, TaskType } from "types";
 import { ReactNode, useMemo } from "react";
+import { guardrailSummaryRows } from "./guardrailTaskSummary";
 import { continuationOf } from "./held";
 
 interface TaskSummaryProps {
@@ -39,6 +40,10 @@ export default function TaskSummary({ taskResult, held }: TaskSummaryProps) {
       value: taskResult.workflowTask.taskReferenceName,
     },
   ] as DataType[];
+
+  // For a guardrail detector the generic rows below describe it accurately and say nothing useful;
+  // which guardrail it was, what it inspected and what it decided goes directly under the identity.
+  data.push(...guardrailSummaryRows(taskResult));
 
   // Native workflows record where in the source each task was called.
   const site = (
