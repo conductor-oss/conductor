@@ -1,4 +1,9 @@
-name: UI v2 Integration CI
+name: CI UI
+
+# Single UI pipeline for ui-next: quality gate (lint/format/typecheck/unit tests/build),
+# mocked-backend Playwright E2E, and real-server Playwright integration E2E with the
+# frontend coverage threshold. Merged from the former ui-next-ci.yml and
+# ui-next-integration-ci.yml workflows. All jobs run on Blacksmith runners.
 
 on:
   pull_request:
@@ -14,10 +19,79 @@ on:
       - "ui/**"
       - "ui-next/**"
 
+# One UI pipeline per ref; a new push supersedes the previous run.
+concurrency:
+  group: ci-ui-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
+  lint-format-test:
+    name: Lint, Format & Test
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    defaults:
+      run:
+        working-directory: ui-next
+
+    steps:
+      - uses: useblacksmith/checkout@v1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.32.0
+
+      # setup-node must come after pnpm/action-setup so it can locate the store.
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui-next/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Prettier check
+        run: pnpm prettier:check
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Type check
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+  e2e-mocked:
+    name: E2E (Mocked)
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    needs: lint-format-test
+
+    steps:
+      - uses: useblacksmith/checkout@v1
+
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@v1
+
+      - name: Run E2E tests in Docker
+        run: docker compose -f docker-compose.snapshots.yml run --rm playwright
+        working-directory: ui-next
+
+      - name: Upload Playwright report
+        uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-report
+          path: ui-next/playwright-snapshots-report/
+          retention-days: 7
+
   e2e-integration:
     name: E2E (Integration)
     runs-on: blacksmith-4vcpu-ubuntu-2604
