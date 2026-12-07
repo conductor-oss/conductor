@@ -28,6 +28,7 @@ import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
 
 import com.netflix.conductor.redis.jedis.JedisClusterCommands;
+import com.netflix.conductor.redis.jedis.ProviderAwareJedisCluster;
 import com.netflix.dyno.connectionpool.Host;
 
 import lombok.extern.slf4j.Slf4j;
@@ -112,8 +113,9 @@ public class RedisClusterConfiguration extends RedisConfiguration {
             configBuilder.user(properties.getUser());
         }
 
+        // ProviderAwareJedisCluster exposes the slot cache so batched reads can be grouped by node.
         JedisCluster clusterClient =
-                new JedisCluster(
+                new ProviderAwareJedisCluster(
                         hosts,
                         configBuilder.build(),
                         DEFAULT_MAX_ATTEMPTS,
