@@ -155,7 +155,7 @@ public class TaskTimeoutTests {
         String workflowId = workflowClient.startWorkflow(request);
         assertNotNull(workflowId);
 
-        await().pollInterval(30, TimeUnit.SECONDS)
+        await().pollInterval(500, TimeUnit.MILLISECONDS)
                 .atMost(45, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {
@@ -180,7 +180,7 @@ public class TaskTimeoutTests {
         assertEquals(workflowId, polledTask.getWorkflowInstanceId());
 
         // Wait for response timeout (should timeout in 30s)
-        await().pollInterval(30, TimeUnit.SECONDS)
+        await().pollInterval(500, TimeUnit.MILLISECONDS)
                 .atMost(2, TimeUnit.MINUTES)
                 .untilAsserted(
                         () -> {
@@ -205,7 +205,7 @@ public class TaskTimeoutTests {
         assertEquals(workflowId, polledTask.getWorkflowInstanceId());
 
         // Wait for overall timeout (should timeout in 45s)
-        await().pollInterval(4, TimeUnit.SECONDS)
+        await().pollInterval(500, TimeUnit.MILLISECONDS)
                 .atMost(40, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {

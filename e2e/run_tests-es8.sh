@@ -28,18 +28,18 @@ fi
 docker compose up -d
 
 echo "Waiting for Conductor server at $SERVER_ROOT_URI/health ..."
-for i in $(seq 1 60); do
+for i in $(seq 1 300); do
     if curl -sf "$SERVER_ROOT_URI/health" > /dev/null 2>&1; then
         echo "Conductor is up after ${i} attempt(s)!"
         break
     fi
-    if [ "$i" -eq 60 ]; then
+    if [ "$i" -eq 300 ]; then
         echo "ERROR: Conductor did not start in time"
         docker compose logs conductor-server 2>/dev/null || docker compose logs
         exit 1
     fi
-    echo "  Attempt $i/60 — waiting 5s..."
-    sleep 5
+    echo "  Attempt $i/300 — waiting 1s..."
+    sleep 1
 done
 
 cd "$SCRIPT_DIR/.."
