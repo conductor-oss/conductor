@@ -201,6 +201,18 @@ jobs:
         run: |
           echo "Running build for commit ${{ github.sha }}"
           ./gradlew build -x :conductor-test-harness:test
+      - name: Upload server boot jar for downstream jobs
+        # The e2e matrix consumes this instead of each flavor re-building the jar;
+        # it also guarantees every flavor tests a byte-identical server. bootJar is
+        # already produced by the build above; the explicit call is an UP-TO-DATE no-op
+        # safety net.
+        run: ./gradlew :conductor-server:bootJar
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-boot-jar
+          path: server/build/libs/*-boot.jar
+          retention-days: 1
+          if-no-files-found: error
       - name: Generate aggregated coverage report
         if: always()
         run: ./gradlew jacocoAggregatedReport -x test || true
@@ -554,14 +566,16 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
-      - name: Build server jar on host (warm Gradle cache)
+      - name: Download server boot jar (built once in the build job)
+        uses: actions/download-artifact@v7
+        with:
+          name: server-boot-jar
+          path: docker/server/libs
+      - name: Stage server jar for the PREBUILT image path
         run: |
-          # The in-container Gradle build has no cache and cost ~1m53s per e2e job.
-          # Build the boot jar here with the restored Gradle cache and let the
-          # Dockerfile's PREBUILT path COPY it instead.
-          ./gradlew :conductor-server:bootJar
-          mkdir -p docker/server/libs
-          cp server/build/libs/*-boot.jar docker/server/libs/conductor-server.jar
+          # One jar, built once in the build job: every flavor tests a byte-identical
+          # server, and no flavor re-runs Gradle to produce it.
+          mv docker/server/libs/*-boot.jar docker/server/libs/conductor-server.jar
       - name: Run E2E tests (${{ matrix.name }})
         run: ${{ matrix.script }}
         env:
