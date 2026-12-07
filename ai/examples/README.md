@@ -87,6 +87,8 @@ Examples `37` and `38` do not use mcp-testkit: they call Conductor's own MCP ser
 | `18-code-execution.json` | Chat with built-in code execution sandbox | Google Gemini |
 | `19-coding-agent.json` | Coding agent: plan → write & run code → review | OpenAI |
 | `20-extended-thinking.json` | Extended thinking with token budget for reasoning | Anthropic |
+| `39-thinking-off.json` | `reasoningEffort: "none"` turns thinking off. Sends: Anthropic `thinking` disabled/between_tools (Opus 5.5: `output_config.effort` low); Gemini `thinkingBudget` 0 (2.5 Pro 128) or `thinkingLevel` minimal/low; OpenAI/Azure `none`, `minimal` or `low` by model; Bedrock `additionalModelRequestFields.thinking`; Ollama `think: false` | Anthropic (default), any provider via `llmProvider` input |
+| `40-thinking-on-vs-off.json` | Fork: same model with `reasoningEffort: "none"` vs `thinkingTokenLimit: 4000`, then join; outputs both answers and token usage | Anthropic (default), any provider via `llmProvider` input |
 | `21-web-search-research-agent.json` | Research agent: web search → synthesize → PDF | OpenAI, Anthropic |
 | `22-multi-turn-chain.json` | Multi-turn conversation chaining with previousResponseId | OpenAI |
 | `36-ai-workflow-routing.json` | LLM selects an approved child workflow, then runs it as a dynamic sub-workflow | OpenAI; register the paired `36a`–`36c` child workflows |
