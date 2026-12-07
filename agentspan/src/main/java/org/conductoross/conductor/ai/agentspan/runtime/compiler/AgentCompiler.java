@@ -3805,7 +3805,6 @@ public class AgentCompiler {
             metadata.put("model", config.getModel());
         }
         wf.setMetadata(metadata);
-        applyTimeout(wf, config);
 
         return wf;
     }
@@ -3852,7 +3851,6 @@ public class AgentCompiler {
                 Map.of(
                         "result", "${_fw_task.output.result}",
                         "context", "${workflow.input.context}"));
-        applyTimeout(wf, config);
 
         stampAgentMetadata(wf, config);
 
