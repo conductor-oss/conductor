@@ -1,14 +1,5 @@
-
-<picture>
-  <!-- Dark mode logo -->
-  <source srcset="https://github.com/user-attachments/assets/104b3a67-6013-4622-8075-a45da3a9e726" media="(prefers-color-scheme: dark)">
-  <!-- Light mode logo -->
-  <img src="https://assets.conductor-oss.org/logo.png" alt="Conductor logo">
-</picture>
-
-
-<h1 align="center" style="border-bottom: none">
-    Conductor: Durable Workflow and Agent Orchestration
+<h1 align="center">
+  <img src="docs/assets/images/conductor-mark.svg" height="40" align="absmiddle" alt="Conductor">&nbsp;Durable Workflow and Agent Orchestration
 </h1>
 
 <p align="center">
