@@ -58,27 +58,4 @@ test {
             exclude pattern.trim()
         }
     }
-
-    // Shard the suite across CI runners: -PshardTotal=N -PshardIndex=i (0-based) selects a
-    // deterministic, disjoint and jointly-exhaustive subset of test classes by name hash.
-    // Each shard runs on its own VM with its own server stack, so suite growth is absorbed
-    // by raising N instead of lengthening the wall clock. Without the properties the full
-    // suite runs, exactly as before.
-    if (project.hasProperty('shardTotal')) {
-        int shardTotal = (project.property('shardTotal') as String) as int
-        int shardIndex = (project.property('shardIndex') as String) as int
-        if (shardIndex < 0 || shardIndex >= shardTotal) {
-            throw new GradleException("shardIndex must be in [0, ${shardTotal})")
-        }
-        exclude { details ->
-            if (details.directory || !details.name.endsWith('.class')) return false
-            String cls = details.path.replace('/', '.').replace('.class', '')
-            if (cls.contains('$')) return false // keep inner classes with their outer class
-            // Float the hash to a stable, JVM-independent value.
-            int h = 0
-            for (char c : cls.toCharArray()) { h = (31 * h + (int) c) & 0x7fffffff }
-            return (h % shardTotal) != shardIndex
-        }
-        logger.lifecycle("e2e shard ${shardIndex}/${shardTotal} selected")
-    }
 }
