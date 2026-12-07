@@ -69,6 +69,10 @@ services:
       - internal
     healthcheck:
       test: [ "CMD", "redis-cli","ping" ]
+      # Without an explicit interval Docker defaults to 30s, and the server waits on this check.
+      interval: 2s
+      timeout: 2s
+      retries: 15
 
   conductor-elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.19.11
