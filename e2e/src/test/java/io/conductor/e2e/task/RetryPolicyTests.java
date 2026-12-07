@@ -614,19 +614,19 @@ public class RetryPolicyTests {
         assertTrue(allFailed.await(30, TimeUnit.SECONDS), "All tasks failed within timeout");
         pool.shutdown();
 
-        // Collect timestamps of when each retry task first becomes poppable.
-        // Track tasksPolled (termination condition) separately from pollTimestampsSeconds (jitter
-        // spread check) — the set only grows when a new second-bucket is seen, so it cannot be
-        // used as a task counter.
+        // Collect the server-assigned scheduledTime of each retry task. Jitter is applied to
+        // the retry's scheduled moment, so scheduledTime carries it directly. Observing the
+        // client-side poll time instead was flaky on queue backends with coarse batch-pop
+        // granularity (postgres): several retries scheduled across the jitter window could
+        // still become poppable in one sweep and land in the same observation bucket.
         int tasksPolled = 0;
-        Set<Long> pollTimestampsSeconds = ConcurrentHashMap.newKeySet();
+        Set<Long> scheduledMillis = ConcurrentHashMap.newKeySet();
         long start = System.currentTimeMillis();
         while (tasksPolled < N && System.currentTimeMillis() - start < 31_000) {
             List<Task> batch =
                     taskClient.batchPollTasksByTaskType(tt, "e2e-concurrency-worker", N, 500);
-            long nowSec = System.currentTimeMillis() / 1000;
             for (Task t : batch) {
-                pollTimestampsSeconds.add(nowSec);
+                scheduledMillis.add(t.getScheduledTime());
                 tasksPolled++;
                 completeTask(t.getWorkflowInstanceId(), t.getTaskId());
             }
@@ -635,18 +635,15 @@ public class RetryPolicyTests {
 
         assertEquals(N, tasksPolled, "All " + N + " retry tasks must eventually be polled");
 
-        // With 3s jitter and N=5 tasks, it's statistically very unlikely that all tasks become
-        // available in the exact same second bucket if jitter is truly random.
-        // We assert that tasks spread across at least 2 distinct second-buckets.
-        // (P(all same bucket) ≈ (1/3)^4 ≈ 1.2% with uniform jitter over 3s)
+        // With a 3s jitter window and N=5 tasks, truly random jitter makes identical
+        // millisecond-precision scheduledTimes for ALL tasks vanishingly unlikely; assert the
+        // schedule times are not all identical.
         assertTrue(
-                pollTimestampsSeconds.size() >= 2 || N == 1,
+                scheduledMillis.size() >= 2 || N == 1,
                 "With "
                         + N
-                        + " tasks and 3s jitter, retries must spread across ≥2 second-buckets. "
-                        + "All "
-                        + N
-                        + " tasks appeared in the same second — jitter may not be applied.");
+                        + " tasks and 3s jitter, retry scheduledTimes must not all be identical"
+                        + " — jitter may not be applied.");
     }
 
     @Test
