@@ -24,10 +24,10 @@
 Conductor runs your workflows and agents so they finish. Every completed step is saved, so a crash, a deploy, or a wait of weeks resumes the run instead of starting it over. It began at [Netflix](https://netflixtechblog.com/netflix-conductor-a-microservices-orchestrator-2e8d4771bf40), is free under Apache 2.0, and is maintained by [Orkes](https://orkes.io) and the [community](https://join.slack.com/t/orkes-conductor/shared_invite/zt-4gilmdmpj-Fu_PxACC60BG4ctur8OeDg).
 
 <p align="center">
-  <a href="#get-running-in-60-seconds"><img alt="Get started in 60 seconds" src="https://img.shields.io/badge/Get_started-in_60_seconds-2563eb?style=for-the-badge"></a>
-  <a href="https://docs.conductor-oss.org/quickstart/first-agent.html"><img alt="Build your first agent" src="https://img.shields.io/badge/Build-your_first_agent-7c3aed?style=for-the-badge"></a>
-  <a href="https://developer.orkescloud.com/"><img alt="Try it free in the browser" src="https://img.shields.io/badge/Try_it_free-in_the_browser-0f766e?style=for-the-badge"></a>
-  <a href="https://github.com/conductor-oss/conductor/fork"><img alt="Fork the repo" src="https://img.shields.io/badge/Fork-the_repo-24292f?style=for-the-badge&logo=github"></a>
+  <a href="#get-running-in-60-seconds"><b>Get started in 60 seconds</b></a> &nbsp;·&nbsp;
+  <a href="https://docs.conductor-oss.org/quickstart/first-agent.html"><b>Build your first agent</b></a> &nbsp;·&nbsp;
+  <a href="https://developer.orkescloud.com/"><b>Try it free in the browser</b></a> &nbsp;·&nbsp;
+  <a href="https://github.com/conductor-oss/conductor/fork"><b>Fork the repo</b></a>
 </p>
 
 <p align="center">
