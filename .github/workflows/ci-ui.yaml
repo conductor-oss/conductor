@@ -10,13 +10,11 @@ on:
     branches:
       - main
     paths:
-      - "ui/**"
       - "ui-next/**"
   push:
     branches:
       - main
     paths:
-      - "ui/**"
       - "ui-next/**"
 
 # One UI pipeline per ref; a new push supersedes the previous run.
