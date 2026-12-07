@@ -11,6 +11,10 @@ services:
       dockerfile: docker/server/Dockerfile
       args:
         INDEXING_BACKEND: elasticsearch8
+        # CI builds the server jar on the host (warm Gradle cache) and sets PREBUILT=true
+        # so the image build is a COPY instead of a cold in-container Gradle build.
+        PREBUILT: "${PREBUILT:-false}"
+        SKIP_UI: "${SKIP_UI:-false}"
     networks:
       - internal
     ports:

@@ -386,10 +386,20 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
+      - name: Build server jar on host (warm Gradle cache)
+        run: |
+          # The in-container Gradle build has no cache and cost ~1m53s per e2e job.
+          # Build the boot jar here with the restored Gradle cache and let the
+          # Dockerfile's PREBUILT path COPY it instead.
+          ./gradlew :conductor-server:bootJar
+          mkdir -p docker/server/libs
+          cp server/build/libs/*-boot.jar docker/server/libs/conductor-server.jar
       - name: Run E2E tests (${{ matrix.name }})
         run: ${{ matrix.script }}
         env:
           RUN_MCP_CONFORMANCE: ${{ matrix.name == 'redis-es8' && '1' || '0' }}
+          PREBUILT: "true"
+          SKIP_UI: "true"
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
         if: always()
