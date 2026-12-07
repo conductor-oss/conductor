@@ -38,7 +38,8 @@ export default defineConfig({
   // Files themselves run in parallel across workers (fullyParallel: false
   // means tests within a single file run serially).
   fullyParallel: false,
-  workers: 2,
+  // CI runs on an 8-vCPU runner; local dev stays conservative.
+  workers: process.env.CI ? 4 : 2,
 
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,

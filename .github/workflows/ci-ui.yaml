@@ -92,20 +92,31 @@ jobs:
 
   e2e-integration:
     name: E2E (Integration)
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    # 8 vCPUs: Playwright runs 4 workers against the live server here.
+    runs-on: blacksmith-8vcpu-ubuntu-2604
 
     steps:
       - uses: useblacksmith/checkout@v1
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /usr/local/share/boost
-          sudo apt-get clean
+      # ── Server image build (started first, runs in the background) ─────
+      # The jar is built on the HOST with the restored Gradle cache and COPY'd in via
+      # the Dockerfile's PREBUILT path; the old in-container Gradle build dominated
+      # this job's critical path (~2m background, ~85s of it past the UI build).
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "25"
 
-      # ── Docker image build (started first, runs in the background) ─────
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+
       - name: Setup Blacksmith Builder
         uses: useblacksmith/setup-docker-builder@v1
 
@@ -119,18 +130,23 @@ jobs:
       - name: Build conductor:server image (background)
         run: |
           nohup bash -c '
+            set -e
+            ./gradlew :conductor-server:bootJar
+            mkdir -p docker/server/libs
+            cp server/build/libs/*-boot.jar docker/server/libs/conductor-server.jar
             docker buildx build \
               --file docker/server/Dockerfile \
               --tag conductor:server \
+              --build-arg PREBUILT=true \
               --build-arg SKIP_UI=true \
               --cache-from type=local,src=/tmp/.buildx-cache \
               --cache-to type=local,dest=/tmp/.buildx-cache-new,mode=min \
               --load \
               . > /tmp/docker-build.log 2>&1
             echo $? > /tmp/docker-build-exit
-          ' &
+          ' > /tmp/docker-build.log 2>&1 &
           echo $! > /tmp/docker-build.pid
-          echo "Docker build started in background (PID: $(cat /tmp/docker-build.pid))"
+          echo "Server jar + image build started in background (PID: $(cat /tmp/docker-build.pid))"
 
       # ── Node / Playwright setup (runs while Docker builds) ─────────────
       - name: Setup pnpm
