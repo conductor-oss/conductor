@@ -86,7 +86,7 @@ Multi-turn conversational AI with support for tool calling.
 | `codeInterpreter` | Boolean | ❌ | Enable sandboxed code execution (OpenAI, Anthropic, Gemini) |
 | `fileSearchVectorStoreIds` | Array | ❌ | Vector store IDs for OpenAI file search |
 | `thinkingTokenLimit` | Integer | ❌ | Token budget for extended thinking (Anthropic, Gemini) |
-| `reasoningEffort` | String | ❌ | Reasoning effort: `low`, `medium`, `high` (OpenAI) |
+| `reasoningEffort` | String | ❌ | Reasoning effort: `low`, `medium`, `high` (OpenAI, Gemini; Anthropic also `xhigh`, `max`); `none` turns thinking off or minimizes it on Anthropic, Gemini, OpenAI, Bedrock (Claude) and Ollama (see [THINKING_OFF_PROOF.md](THINKING_OFF_PROOF.md)) |
 | `googleSearchRetrieval` | Boolean | ❌ | Enable Google Search grounding (Gemini only) |
 | `previousResponseId` | String | ❌ | Chain multi-turn conversations without resending history (OpenAI/Azure) |
 
@@ -454,7 +454,7 @@ conductor.integrations.ai.enabled=true
 conductor.ai.payload-store-location=/tmp/conductor-ai
 ```
 
-> **Note**: AI workers are disabled by default. You must set `conductor.integrations.ai.enabled=true` to enable them.
+> **Note**: AI workers are enabled by default. Set `conductor.integrations.ai.enabled=false` to disable them.
 
 ### Vector Database Configuration
 
@@ -1668,7 +1668,7 @@ conductor.integrations.ai.enabled=true
 To disable:
 
 ```properties
-# Disable all AI workers (or simply omit the property)
+# Disable all AI workers
 conductor.integrations.ai.enabled=false
 ```
 

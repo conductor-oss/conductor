@@ -160,7 +160,24 @@ public class ScriptEvaluator {
                     "Script execution context pool initialized with {} contexts", contextPoolSize);
         }
 
+        warmUpEngine();
+
         initialized = true;
+    }
+
+    /**
+     * Evaluates a trivial script once, outside the execution watchdog, so the shared engine's
+     * Truffle/JIT cold-start cost is paid at initialization. The per-eval timeout exists to catch
+     * runaway scripts; without this warm-up, first-evaluation compilation on a loaded host (for
+     * example CI running many test JVMs in parallel) can exceed that deadline and fail an
+     * otherwise-fine evaluation.
+     */
+    private static void warmUpEngine() {
+        try (Context context = createNewContext()) {
+            context.eval(Source.create("js", "1"));
+        } catch (RuntimeException e) {
+            LOGGER.warn("GraalJS engine warm-up failed; first evaluation may be slow", e);
+        }
     }
 
     /** Initialize with default values from environment variables or defaults. */

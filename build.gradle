@@ -148,6 +148,15 @@ allprojects {
             implementation('org.jsoup:jsoup:1.23.2') {
                 because 'CVE-2026-75140: DoS via deeply nested XML'
             }
+            implementation('org.json:json:20260719') {
+                because 'CVE-2026-59171: DoS via excessively long numeric input (pulled by jedis 7.4.1)'
+            }
+            implementation("com.google.guava:guava:${revGuava}") {
+                because 'CVE-2026-102554: keep every module (grpc, test-harness, etc.) on the patched guava'
+            }
+            implementation("org.apache.commons:commons-compress:${revCommonsCompress}") {
+                because 'CVE-2024-25710 / CVE-2024-26308: commons-compress 1.24.0 pulled transitively by testcontainers on test classpaths'
+            }
         }
     }
     // processes additional configuration metadata json file as described here
@@ -163,6 +172,16 @@ allprojects {
             exceptionFormat = "full"
             displayGranularity = 1
             showStandardStreams = false
+        }
+        // In CI, tests must always actually execute - never be skipped via the UP-TO-DATE
+        // check or the build cache. The GitHub Actions cache key only hashes *.gradle* files,
+        // so a PR that does not touch them can restore another run's cache verbatim and
+        // report every test task UP-TO-DATE/FROM-CACHE without running a single test
+        // (observed: a 'build' job with all unit tests 'passing' in 2m02s that executed
+        // none of them). Local builds keep normal incremental behavior.
+        if (System.getenv('CI') != null) {
+            outputs.upToDateWhen { false }
+            outputs.cacheIf { false }
         }
     }
     jacocoTestReport {

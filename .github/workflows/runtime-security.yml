@@ -19,7 +19,8 @@ permissions:
 
 jobs:
   runtime-security:
-    runs-on: ubuntu-latest
+    # Run arm64 checks on native arm64 runners instead of QEMU emulation.
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'blacksmith-4vcpu-ubuntu-2604-arm' || 'blacksmith-4vcpu-ubuntu-2604' }}
     strategy:
       fail-fast: false
       matrix:
@@ -27,7 +28,7 @@ jobs:
         platform: [linux/amd64, linux/arm64]
         stage: [jdk, runtime]
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: actions/setup-java@v5
         with:
           distribution: "temurin"

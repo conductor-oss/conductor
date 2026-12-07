@@ -1,7 +1,7 @@
 site_name: Durable execution for workflows and agents
 site_description: Conductor is an open-source durable code execution engine and agentic workflow engine. Orchestrate distributed workflows with saga pattern compensation, at-least-once task delivery, and polyglot workers in Java, Python, Go, and more.
 repo_url: https://github.com/conductor-oss/conductor
-site_url: https://conductor-oss.github.io/conductor
+site_url: https://docs.conductor-oss.org
 edit_uri: ''
 strict: false
 use_directory_urls: false
@@ -60,7 +60,7 @@ nav:
     - Agent Concepts: devguide/concepts/agents.md
     - Durable Agents: devguide/ai/durable-agents.md
     - Why Conductor for Agents: devguide/ai/why-conductor.md
-    - Your First Agent: /conductor/quickstart/first-agent.html?nav=agents-ai
+    - Your First Agent: quickstart/first-agent.html?nav=agents-ai
     - Build:
       - Conductor Agents: devguide/ai/conductor-agents.md
       - Framework Agents: devguide/ai/agent-framework-recipes.md

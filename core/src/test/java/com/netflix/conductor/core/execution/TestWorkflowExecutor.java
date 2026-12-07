@@ -352,13 +352,13 @@ public class TestWorkflowExecutor {
 
         when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
         AtomicInteger startedTaskCount = new AtomicInteger(0);
-        doAnswer(
+        // a started task is saved unless an update finished it meanwhile
+        when(executionDAOFacade.updateTaskIfNotTerminal(any(TaskModel.class)))
+                .thenAnswer(
                         invocation -> {
                             startedTaskCount.incrementAndGet();
-                            return null;
-                        })
-                .when(executionDAOFacade)
-                .updateTask(any());
+                            return true;
+                        });
 
         AtomicInteger queuedTaskCount = new AtomicInteger(0);
         final Answer answer =
@@ -377,6 +377,79 @@ public class TestWorkflowExecutor {
         assertTrue(stateChanged);
         assertFalse(httpTask.isStarted());
         assertTrue(http2Task.isStarted());
+        // the started task is saved one time, with the conditional save
+        verify(executionDAOFacade, never()).updateTask(any(TaskModel.class));
+    }
+
+    /** A synchronous system task (HTTP2 here) to schedule, with the workflow it is in. */
+    private TaskModel syncSystemTask(WorkflowModel workflow, TaskModel.Status status) {
+        workflow.setWorkflowId("1");
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("1");
+        workflowDef.setVersion(1);
+        workflow.setWorkflowDefinition(workflowDef);
+        WorkflowTask entry = new WorkflowTask();
+        entry.setWorkflowTaskType(TaskType.USER_DEFINED);
+        entry.setType("HTTP2");
+        TaskModel task = new TaskModel();
+        task.setTaskType(entry.getType());
+        task.setWorkflowInstanceId(workflow.getWorkflowId());
+        task.setTaskId(new IDGenerator().generate());
+        task.setInputData(new HashMap<>());
+        task.setStatus(status);
+        task.setWorkflowTask(entry);
+        return task;
+    }
+
+    @Test
+    public void testScheduleTaskSavesATaskCreatedFinishedAsBefore() {
+        WorkflowModel workflow = new WorkflowModel();
+        TaskModel task = syncSystemTask(workflow, TaskModel.Status.COMPLETED);
+        List<TaskModel> tasks = new LinkedList<>(List.of(task));
+        when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
+
+        workflowExecutor.scheduleTask(workflow, tasks);
+
+        // no update can finish a task that was created finished: the save is not conditional
+        verify(executionDAOFacade).updateTask(task);
+        verify(executionDAOFacade, never()).updateTaskIfNotTerminal(any(TaskModel.class));
+    }
+
+    @Test
+    public void testScheduleTaskKeepsTheUpdateThatFinishedTheTaskMeanwhile() {
+        WorkflowModel workflow = new WorkflowModel();
+        TaskModel task = syncSystemTask(workflow, TaskModel.Status.SCHEDULED);
+        List<TaskModel> tasks = new LinkedList<>(List.of(task));
+        when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
+        // an update finished the task after createTasks: the store refuses the decide's save
+        TaskModel stored = task.copy();
+        stored.setStatus(TaskModel.Status.COMPLETED);
+        stored.addOutput("approved", true);
+        when(executionDAOFacade.updateTaskIfNotTerminal(task)).thenReturn(false);
+        when(executionDAOFacade.getTaskModel(task.getTaskId())).thenReturn(stored);
+
+        assertTrue(workflowExecutor.scheduleTask(workflow, tasks));
+
+        verify(executionDAOFacade, never()).updateTask(any(TaskModel.class));
+        // the decide goes on with the task as it is stored, output in external storage included
+        assertEquals(TaskModel.Status.COMPLETED, task.getStatus());
+        assertEquals(true, task.getOutputData().get("approved"));
+        verify(executionDAOFacade).populateTaskData(task);
+    }
+
+    @Test
+    public void testScheduleTaskSavesTheStartedTaskWhenItsStoredTaskIsGone() {
+        WorkflowModel workflow = new WorkflowModel();
+        TaskModel task = syncSystemTask(workflow, TaskModel.Status.SCHEDULED);
+        List<TaskModel> tasks = new LinkedList<>(List.of(task));
+        when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
+        // the store refuses the conditional save because it has no such task
+        when(executionDAOFacade.updateTaskIfNotTerminal(task)).thenReturn(false);
+        when(executionDAOFacade.getTaskModel(task.getTaskId())).thenReturn(null);
+
+        workflowExecutor.scheduleTask(workflow, tasks);
+
+        verify(executionDAOFacade).updateTask(task);
     }
 
     @Test(expected = TerminateWorkflowException.class)
@@ -1123,6 +1196,51 @@ public class TestWorkflowExecutor {
         assertEquals(
                 workflow.getWorkflowId(), argumentCaptor.getAllValues().get(1).getWorkflowId());
         assertEquals(workflowDef, argumentCaptor.getAllValues().get(1).getWorkflowDefinition());
+    }
+
+    @Test
+    public void testSkipTaskPopulatesTaskModelFields() {
+        WorkflowTask workflowTask = new WorkflowTask();
+        workflowTask.setName("test_task");
+        workflowTask.setTaskReferenceName("task_ref");
+        workflowTask.setType(TaskType.SIMPLE.name());
+
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("testDef");
+        workflowDef.setVersion(1);
+        workflowDef.getTasks().add(workflowTask);
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowDefinition(workflowDef);
+        workflow.setWorkflowId("test-workflow-id");
+        workflow.setStatus(WorkflowModel.Status.RUNNING);
+        workflow.setCorrelationId("test-corr");
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        when(executionLockService.acquireLock(anyString())).thenReturn(false);
+
+        List<TaskModel> createdTasks = new ArrayList<>();
+        when(executionDAOFacade.createTasks(anyList()))
+                .thenAnswer(
+                        invocation -> {
+                            createdTasks.addAll(invocation.getArgument(0));
+                            return new ArrayList<>(createdTasks);
+                        });
+
+        workflowExecutor.skipTaskFromWorkflow(workflow.getWorkflowId(), "task_ref", null);
+
+        // The skipped task must carry the same identity fields a decider-scheduled task
+        // gets from TaskMapperContext#createTaskModel. A later rerun of the workflow
+        // updates this task and the index DAOs write task.getWorkflowType() into
+        // task_index.workflow_type, which is NOT NULL - a null there fails the rerun
+        // with a constraint violation.
+        assertEquals(1, createdTasks.size());
+        TaskModel skippedTask = createdTasks.get(0);
+        assertEquals(TaskModel.Status.SKIPPED, skippedTask.getStatus());
+        assertEquals("testDef", skippedTask.getWorkflowType());
+        assertEquals("test_task", skippedTask.getTaskDefName());
+        assertEquals(workflowTask, skippedTask.getWorkflowTask());
+        assertTrue(skippedTask.getScheduledTime() > 0);
     }
 
     @Test
@@ -4066,6 +4184,883 @@ public class TestWorkflowExecutor {
         verify(queueDAO, never()).push(eq(TASK_TYPE_SWITCH), anyString(), anyInt(), anyLong());
         verify(queueDAO, never()).push(eq(TASK_TYPE_SWITCH), anyString(), anyLong());
         assertEquals(TaskModel.Status.IN_PROGRESS, regular.getStatus());
+    }
+
+    /**
+     * A retry reopens a cancelled JOIN in place. It reaches the system-task queue only once the
+     * retry is saved: otherwise the async executor can run it on the stored workflow, where the
+     * attempt the retry replaces is not yet marked retried, and fail the workflow again on it.
+     */
+    @Test
+    public void testRetryQueuesAReopenedJoinOnlyAfterSavingTheRetry() {
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("testRetryJoinOrder");
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("testRetryJoinOrder");
+        workflowDef.setVersion(1);
+        workflow.setWorkflowDefinition(workflowDef);
+        workflow.setStatus(WorkflowModel.Status.FAILED);
+
+        TaskModel forkTask = new TaskModel();
+        forkTask.setTaskType(TaskType.FORK_JOIN.toString());
+        forkTask.setTaskId(UUID.randomUUID().toString());
+        forkTask.setSeq(1);
+        forkTask.setStatus(TaskModel.Status.COMPLETED);
+        forkTask.setReferenceTaskName("task_fork");
+
+        TaskModel branch = new TaskModel();
+        branch.setTaskId(UUID.randomUUID().toString());
+        branch.setSeq(2);
+        branch.setTaskType(TaskType.SIMPLE.toString());
+        branch.setStatus(TaskModel.Status.FAILED);
+        branch.setTaskDefName("task1");
+        branch.setWorkflowTask(new WorkflowTask());
+        branch.setReferenceTaskName("task1_ref");
+
+        TaskModel joinTask = new TaskModel();
+        joinTask.setTaskType(TaskType.JOIN.toString());
+        joinTask.setTaskId(UUID.randomUUID().toString());
+        joinTask.setSeq(3);
+        joinTask.setStatus(TaskModel.Status.CANCELED);
+        joinTask.setReferenceTaskName("task_join");
+        joinTask.getInputData().put("joinOn", List.of(branch.getReferenceTaskName()));
+
+        workflow.getTasks().addAll(Arrays.asList(forkTask, branch, joinTask));
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        when(metadataDAO.getWorkflowDef(anyString(), anyInt()))
+                .thenReturn(Optional.of(new WorkflowDef()));
+
+        workflowExecutor.retry(workflow.getWorkflowId(), false);
+
+        assertEquals(TaskModel.Status.IN_PROGRESS, joinTask.getStatus());
+        org.mockito.InOrder order = inOrder(executionDAOFacade, queueDAO);
+        order.verify(executionDAOFacade).updateTasks(any());
+        order.verify(queueDAO).push(anyString(), eq(joinTask.getTaskId()), anyInt(), anyLong());
+    }
+
+    @Test
+    public void aRerunTaskIsNotWrittenAgainAfterItIsQueued() {
+        // a worker can poll and complete the task as soon as it is queued: a later write of the
+        // rerun's copy would put it back to SCHEDULED, and it would run again
+        WorkflowTask entry = new WorkflowTask();
+        entry.setName("task1");
+        entry.setTaskReferenceName("task1_ref");
+        WorkflowDef def = new WorkflowDef();
+        def.setName("rerun_order");
+        def.setVersion(1);
+        def.getTasks().add(entry);
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("rerun-order-1");
+        workflow.setWorkflowDefinition(def);
+        workflow.setStatus(WorkflowModel.Status.FAILED);
+        TaskModel task = new TaskModel();
+        task.setTaskId("task1-id");
+        task.setSeq(1);
+        task.setTaskType(TaskType.SIMPLE.toString());
+        task.setTaskDefName("task1");
+        task.setReferenceTaskName("task1_ref");
+        task.setWorkflowTask(entry);
+        task.setStatus(TaskModel.Status.FAILED);
+        workflow.getTasks().add(task);
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        when(metadataDAO.getWorkflowDef(anyString(), anyInt())).thenReturn(Optional.of(def));
+        List<String> events = new ArrayList<>();
+        doAnswer(
+                        i -> {
+                            if ("task1-id".equals(i.getArgument(1))) {
+                                events.add("queued");
+                            }
+                            return null;
+                        })
+                .when(queueDAO)
+                .push(anyString(), anyString(), anyInt(), anyLong());
+        doAnswer(
+                        i -> {
+                            if (((TaskModel) i.getArgument(0)).getTaskId().equals("task1-id")) {
+                                events.add("written");
+                            }
+                            return null;
+                        })
+                .when(executionDAOFacade)
+                .updateTask(any());
+        doAnswer(
+                        i -> {
+                            List<TaskModel> tasks = i.getArgument(0);
+                            if (tasks.stream().anyMatch(t -> t.getTaskId().equals("task1-id"))) {
+                                events.add("written");
+                            }
+                            return null;
+                        })
+                .when(executionDAOFacade)
+                .updateTasks(any());
+
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId("task1-id");
+        workflowExecutor.rerun(request);
+
+        assertEquals("queued", events.get(events.size() - 1));
+        assertEquals(1, events.stream().filter("queued"::equals).count());
+    }
+
+    @Test
+    public void testRerunFromADynamicForkLeavesItsJoinToTheForksOwnMapping() {
+        WorkflowTask prepEntry = simpleEntry("prep");
+        WorkflowTask dyn = new WorkflowTask();
+        dyn.setName("dyn");
+        dyn.setTaskReferenceName("dyn");
+        dyn.setType(TaskType.FORK_JOIN_DYNAMIC.name());
+        dyn.setDynamicForkTasksParam("dynamicTasks");
+        dyn.setDynamicForkTasksInputParamName("dynamicTasksInput");
+        dyn.getInputParameters().put("dynamicTasks", "${prep.output.dynamicTasks}");
+        dyn.getInputParameters().put("dynamicTasksInput", "${prep.output.dynamicTasksInput}");
+        WorkflowTask joinEntry = new WorkflowTask();
+        joinEntry.setName("j1");
+        joinEntry.setTaskReferenceName("j1");
+        joinEntry.setType(TaskType.JOIN.name());
+        WorkflowTask afterEntry = simpleEntry("after");
+
+        WorkflowDef def = new WorkflowDef();
+        def.setName("dyn_rerun");
+        def.setVersion(1);
+        def.setTasks(new ArrayList<>(List.of(prepEntry, dyn, joinEntry, afterEntry)));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("dyn-rerun");
+        workflow.setWorkflowDefinition(def);
+        workflow.setStatus(WorkflowModel.Status.COMPLETED);
+
+        TaskModel prep = ran(prepEntry, "prep", 1, TaskModel.Status.COMPLETED);
+        Map<String, Object> d1 = new HashMap<>();
+        d1.put("name", "d1");
+        d1.put("taskReferenceName", "d1");
+        d1.put("type", "SIMPLE");
+        d1.put("taskDefinition", Map.of("name", "d1"));
+        Map<String, Object> d2 = new HashMap<>(d1);
+        d2.put("name", "d2");
+        d2.put("taskReferenceName", "d2");
+        d2.put("taskDefinition", Map.of("name", "d2"));
+        prep.getOutputData().put("dynamicTasks", List.of(d1, d2));
+        prep.getOutputData()
+                .put("dynamicTasksInput", Map.of("d1", Map.of("k", 1), "d2", Map.of("k", 2)));
+        workflow.getTasks().add(prep);
+        TaskModel forkTask = ran(dyn, "dyn", 2, TaskModel.Status.COMPLETED);
+        forkTask.setTaskType(TaskType.TASK_TYPE_FORK);
+        workflow.getTasks().add(forkTask);
+        workflow.getTasks().add(ran(simpleEntry("d1"), "d1", 3, TaskModel.Status.COMPLETED));
+        workflow.getTasks().add(ran(simpleEntry("d2"), "d2", 4, TaskModel.Status.COMPLETED));
+        TaskModel join = ran(joinEntry, "j1", 5, TaskModel.Status.COMPLETED);
+        join.setTaskType(TaskType.TASK_TYPE_JOIN);
+        join.getInputData().put("joinOn", List.of("d1", "d2"));
+        workflow.getTasks().add(join);
+        workflow.getTasks().add(ran(afterEntry, "after", 6, TaskModel.Status.COMPLETED));
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId(forkTask.getTaskId());
+        workflowExecutor.rerun(request);
+
+        // the JOIN waits for the copies the fork makes again, and nothing passed it
+        List<TaskModel> joins =
+                workflow.getTasks().stream()
+                        .filter(t -> "j1".equals(t.getReferenceTaskName()))
+                        .toList();
+        assertEquals(1, joins.size());
+        assertEquals(List.of("d1", "d2"), joins.get(0).getInputData().get("joinOn"));
+        assertEquals(TaskModel.Status.IN_PROGRESS, joins.get(0).getStatus());
+        assertEquals(List.of("prep", "dyn", "d1", "d2", "j1"), refs(workflow));
+        assertEquals(TaskModel.Status.SCHEDULED, workflow.getTaskByRefName("d1").getStatus());
+        assertEquals(TaskModel.Status.SCHEDULED, workflow.getTaskByRefName("d2").getStatus());
+    }
+
+    @Test
+    public void testRerunReopensAnOuterJoinThatWaitsForAJoinTheRerunReopened() {
+        // outer fork of [x, inner fork of [a1, a2] and [c], j2] and [b1]; j1 on j2 and b1; after
+        WorkflowTask inner =
+                forkEntry(
+                        "inner",
+                        List.of(simpleEntry("a1"), simpleEntry("a2")),
+                        List.of(simpleEntry("c")));
+        WorkflowTask j2Entry = joinEntry("j2", "a2", "c");
+        WorkflowTask outer =
+                forkEntry(
+                        "outer",
+                        List.of(simpleEntry("x"), inner, j2Entry),
+                        List.of(simpleEntry("b1")));
+        WorkflowTask j1Entry = joinEntry("j1", "j2", "b1");
+        WorkflowTask afterEntry = simpleEntry("after");
+        WorkflowModel workflow = completed("nested-join-rerun", outer, j1Entry, afterEntry);
+
+        // both JOINs were scheduled before a2, the task the rerun starts from
+        workflow.getTasks().add(ran(outer, "outer", 1, TaskModel.Status.COMPLETED));
+        workflow.getTasks().add(ran(simpleEntry("x"), "x", 2, TaskModel.Status.COMPLETED));
+        workflow.getTasks().add(ran(simpleEntry("b1"), "b1", 3, TaskModel.Status.COMPLETED));
+        TaskModel j1 = ran(j1Entry, "j1", 4, TaskModel.Status.COMPLETED);
+        j1.getInputData().put("joinOn", List.of("j2", "b1"));
+        workflow.getTasks().add(j1);
+        workflow.getTasks().add(ran(inner, "inner", 5, TaskModel.Status.COMPLETED));
+        workflow.getTasks().add(ran(simpleEntry("a1"), "a1", 6, TaskModel.Status.COMPLETED));
+        workflow.getTasks().add(ran(simpleEntry("c"), "c", 7, TaskModel.Status.COMPLETED));
+        TaskModel j2 = ran(j2Entry, "j2", 8, TaskModel.Status.COMPLETED);
+        j2.getInputData().put("joinOn", List.of("a2", "c"));
+        workflow.getTasks().add(j2);
+        TaskModel a2 = ran(simpleEntry("a2"), "a2", 9, TaskModel.Status.COMPLETED);
+        workflow.getTasks().add(a2);
+        workflow.getTasks().add(ran(afterEntry, "after", 10, TaskModel.Status.COMPLETED));
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId(a2.getTaskId());
+        workflowExecutor.rerun(request);
+
+        assertEquals(TaskModel.Status.SCHEDULED, a2.getStatus());
+        assertEquals(TaskModel.Status.IN_PROGRESS, j2.getStatus());
+        // j1 waits for j2, which waits again: j1 waits again too, and nothing passes it
+        assertEquals(TaskModel.Status.IN_PROGRESS, j1.getStatus());
+        assertFalse(j1.isExecuted());
+        assertNull(workflow.getTaskByRefName("after"));
+    }
+
+    @Test
+    public void testRerunFromTheLastTaskOfACaseReopensTheJoinThatNamesTheSwitch() {
+        // fork of [x, sw with case [s1, s2]] and [b1]; j1 on sw and b1; after
+        WorkflowTask sw = new WorkflowTask();
+        sw.setName("sw");
+        sw.setTaskReferenceName("sw");
+        sw.setType(TaskType.SWITCH.name());
+        sw.setEvaluatorType("value-param");
+        sw.setExpression("which");
+        sw.getInputParameters().put("which", "x");
+        sw.getDecisionCases().put("x", List.of(simpleEntry("s1"), simpleEntry("s2")));
+        WorkflowTask fork =
+                forkEntry("fork", List.of(simpleEntry("x"), sw), List.of(simpleEntry("b1")));
+        WorkflowTask j1Entry = joinEntry("j1", "sw", "b1");
+        WorkflowTask afterEntry = simpleEntry("after");
+        WorkflowModel workflow = completed("switch-join-rerun", fork, j1Entry, afterEntry);
+
+        // the JOIN was scheduled before the switch and its case tasks
+        workflow.getTasks().add(ran(fork, "fork", 1, TaskModel.Status.COMPLETED));
+        workflow.getTasks().add(ran(simpleEntry("x"), "x", 2, TaskModel.Status.COMPLETED));
+        workflow.getTasks().add(ran(simpleEntry("b1"), "b1", 3, TaskModel.Status.COMPLETED));
+        TaskModel j1 = ran(j1Entry, "j1", 4, TaskModel.Status.COMPLETED);
+        j1.getInputData().put("joinOn", List.of("sw", "b1"));
+        workflow.getTasks().add(j1);
+        TaskModel swTask = ran(sw, "sw", 5, TaskModel.Status.COMPLETED);
+        swTask.getInputData().put("case", "x");
+        workflow.getTasks().add(swTask);
+        workflow.getTasks().add(ran(simpleEntry("s1"), "s1", 6, TaskModel.Status.COMPLETED));
+        TaskModel s2 = ran(simpleEntry("s2"), "s2", 7, TaskModel.Status.COMPLETED);
+        workflow.getTasks().add(s2);
+        workflow.getTasks().add(ran(afterEntry, "after", 8, TaskModel.Status.COMPLETED));
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId(s2.getTaskId());
+        workflowExecutor.rerun(request);
+
+        assertEquals(TaskModel.Status.SCHEDULED, s2.getStatus());
+        // a JOIN that names a switch waits for the last task of its case, which runs again
+        assertEquals(TaskModel.Status.IN_PROGRESS, j1.getStatus());
+        assertFalse(j1.isExecuted());
+        assertNull(workflow.getTaskByRefName("after"));
+    }
+
+    @Test
+    public void testRerunDoesNotScheduleACaseThatAKeptSwitchDidNotTake() {
+        // p; sw with case x [a] and case y [b]; after
+        WorkflowTask pEntry = simpleEntry("p");
+        WorkflowTask sw = new WorkflowTask();
+        sw.setName("sw");
+        sw.setTaskReferenceName("sw");
+        sw.setType(TaskType.SWITCH.name());
+        sw.setEvaluatorType("value-param");
+        sw.setExpression("which");
+        sw.getInputParameters().put("which", "${workflow.input.which}");
+        sw.getDecisionCases().put("x", List.of(simpleEntry("a")));
+        sw.getDecisionCases().put("y", List.of(simpleEntry("b")));
+        WorkflowTask afterEntry = simpleEntry("after");
+        WorkflowModel workflow = completed("kept-switch-rerun", pEntry, sw, afterEntry);
+
+        // the switch took case x when it ran; what it reads says y now
+        workflow.setInput(new HashMap<>(Map.of("which", "y")));
+        workflow.getTasks().add(ran(pEntry, "p", 1, TaskModel.Status.COMPLETED));
+        TaskModel swTask = ran(sw, "sw", 2, TaskModel.Status.COMPLETED);
+        swTask.getInputData().put("case", "x");
+        workflow.getTasks().add(swTask);
+        workflow.getTasks().add(ran(simpleEntry("a"), "a", 3, TaskModel.Status.COMPLETED));
+        TaskModel after = ran(afterEntry, "after", 4, TaskModel.Status.COMPLETED);
+        workflow.getTasks().add(after);
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId(after.getTaskId());
+        workflowExecutor.rerun(request);
+
+        assertEquals(TaskModel.Status.SCHEDULED, after.getStatus());
+        // the switch is kept with the case it took: the rerun does not choose for it again
+        // (DECIDER_BUGS item 16)
+        assertEquals(List.of("p", "sw", "a", "after"), refs(workflow));
+    }
+
+    @Test
+    public void testRerunGoesOnWhenWhatAKeptTaskStartedCannotBeWorkedOut() {
+        WorkflowTask prepEntry = simpleEntry("prep");
+        WorkflowTask dyn = new WorkflowTask();
+        dyn.setName("dyn");
+        dyn.setTaskReferenceName("dyn");
+        dyn.setType(TaskType.FORK_JOIN_DYNAMIC.name());
+        dyn.setDynamicForkTasksParam("dynamicTasks");
+        dyn.setDynamicForkTasksInputParamName("dynamicTasksInput");
+        dyn.getInputParameters().put("dynamicTasks", "${prep.output.dynamicTasks}");
+        dyn.getInputParameters().put("dynamicTasksInput", "${prep.output.dynamicTasksInput}");
+        WorkflowTask j1Entry = joinEntry("j1");
+        WorkflowTask afterEntry = simpleEntry("after");
+        WorkflowModel workflow = completed("unmappable-rerun", prepEntry, dyn, j1Entry, afterEntry);
+
+        // prep's output no longer holds the fork's input: the fork cannot be mapped again
+        workflow.getTasks().add(ran(prepEntry, "prep", 1, TaskModel.Status.COMPLETED));
+        TaskModel forkTask = ran(dyn, "dyn", 2, TaskModel.Status.COMPLETED);
+        forkTask.setTaskType(TaskType.TASK_TYPE_FORK);
+        workflow.getTasks().add(forkTask);
+        workflow.getTasks().add(ran(simpleEntry("d1"), "d1", 3, TaskModel.Status.COMPLETED));
+        TaskModel j1 = ran(j1Entry, "j1", 4, TaskModel.Status.COMPLETED);
+        j1.getInputData().put("joinOn", List.of("d1"));
+        workflow.getTasks().add(j1);
+        TaskModel after = ran(afterEntry, "after", 5, TaskModel.Status.COMPLETED);
+        workflow.getTasks().add(after);
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId(after.getTaskId());
+        workflowExecutor.rerun(request);
+
+        // the rerun did not stop half way: the task runs again and the kept tasks stay
+        assertEquals(TaskModel.Status.SCHEDULED, after.getStatus());
+        assertEquals(WorkflowModel.Status.RUNNING, workflow.getStatus());
+        assertEquals(List.of("prep", "dyn", "d1", "j1", "after"), refs(workflow));
+        assertEquals(TaskModel.Status.COMPLETED, j1.getStatus());
+    }
+
+    @SafeVarargs
+    private static WorkflowTask forkEntry(String ref, List<WorkflowTask>... branches) {
+        WorkflowTask fork = new WorkflowTask();
+        fork.setName(ref);
+        fork.setTaskReferenceName(ref);
+        fork.setType(TaskType.FORK_JOIN.name());
+        fork.setForkTasks(List.of(branches));
+        return fork;
+    }
+
+    private static WorkflowTask joinEntry(String ref, String... joinOn) {
+        WorkflowTask join = new WorkflowTask();
+        join.setName(ref);
+        join.setTaskReferenceName(ref);
+        join.setType(TaskType.JOIN.name());
+        join.setJoinOn(List.of(joinOn));
+        return join;
+    }
+
+    private static WorkflowModel completed(String id, WorkflowTask... tasks) {
+        WorkflowDef def = new WorkflowDef();
+        def.setName(id.replace('-', '_'));
+        def.setVersion(1);
+        def.setTasks(new ArrayList<>(List.of(tasks)));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId(id);
+        workflow.setWorkflowDefinition(def);
+        workflow.setStatus(WorkflowModel.Status.COMPLETED);
+        return workflow;
+    }
+
+    private static WorkflowTask simpleEntry(String ref) {
+        WorkflowTask entry = new WorkflowTask();
+        entry.setName(ref);
+        entry.setTaskReferenceName(ref);
+        entry.setType(TaskType.SIMPLE.name());
+        TaskDef taskDef = new TaskDef(ref);
+        taskDef.setRetryCount(0);
+        entry.setTaskDefinition(taskDef);
+        return entry;
+    }
+
+    private static TaskModel ran(WorkflowTask entry, String ref, int seq, TaskModel.Status status) {
+        TaskModel task = new TaskModel();
+        task.setTaskId(ref + "-" + seq);
+        task.setSeq(seq);
+        task.setTaskType(
+                TaskType.FORK_JOIN.name().equals(entry.getType())
+                        ? TaskType.TASK_TYPE_FORK
+                        : entry.getType());
+        task.setTaskDefName(entry.getName());
+        task.setReferenceTaskName(ref);
+        task.setWorkflowTask(entry);
+        task.setStatus(status);
+        task.setExecuted(true);
+        task.setScheduledTime(seq);
+        task.setFirstScheduledTime(seq);
+        task.setEndTime(100 + seq);
+        return task;
+    }
+
+    /** fork of [b1a, b1b] and [b2a, b2b], then a JOIN on b1b and b2b */
+    private WorkflowModel forkOfTwoBranchesOfTwo(String id) {
+        WorkflowTask fork = new WorkflowTask();
+        fork.setName("fork");
+        fork.setTaskReferenceName("fork");
+        fork.setType(TaskType.FORK_JOIN.name());
+        fork.setForkTasks(
+                List.of(
+                        List.of(simpleEntry("b1a"), simpleEntry("b1b")),
+                        List.of(simpleEntry("b2a"), simpleEntry("b2b"))));
+        WorkflowTask join = new WorkflowTask();
+        join.setName("join");
+        join.setTaskReferenceName("join");
+        join.setType(TaskType.JOIN.name());
+        join.setJoinOn(List.of("b1b", "b2b"));
+        WorkflowDef def = new WorkflowDef();
+        def.setName("fork_rerun");
+        def.setVersion(1);
+        def.setTasks(new ArrayList<>(List.of(fork, join)));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId(id);
+        workflow.setWorkflowDefinition(def);
+        workflow.setStatus(WorkflowModel.Status.COMPLETED);
+        return workflow;
+    }
+
+    private WorkflowModel running(String id, WorkflowTask... tasks) {
+        WorkflowDef def = new WorkflowDef();
+        def.setName(id.replace('-', '_'));
+        def.setVersion(1);
+        def.setTasks(new ArrayList<>(List.of(tasks)));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId(id);
+        workflow.setWorkflowDefinition(def);
+        workflow.setStatus(WorkflowModel.Status.RUNNING);
+        workflow.setCreateTime(1L);
+        when(executionDAOFacade.getWorkflowModel(eq(id), anyBoolean())).thenReturn(workflow);
+        when(executionLockService.acquireLock(anyString())).thenReturn(true);
+        return workflow;
+    }
+
+    private static TaskModel skipped(String ref) {
+        TaskModel task = new TaskModel();
+        task.setTaskId(ref + "-skipped");
+        task.setReferenceTaskName(ref);
+        task.setTaskType(ref);
+        task.setStatus(TaskModel.Status.SKIPPED);
+        return task;
+    }
+
+    private static List<String> refs(WorkflowModel workflow) {
+        return workflow.getTasks().stream().map(TaskModel::getReferenceTaskName).toList();
+    }
+
+    @Test
+    public void testRerunFromATaskInsideACompletedLoopReopensTheLoop() {
+        WorkflowTask body = new WorkflowTask();
+        body.setName("a");
+        body.setTaskReferenceName("a");
+        body.setType(TaskType.SIMPLE.name());
+        WorkflowTask loopEntry = new WorkflowTask();
+        loopEntry.setName("loop");
+        loopEntry.setTaskReferenceName("loop");
+        loopEntry.setType(TaskType.DO_WHILE.name());
+        loopEntry.setLoopOver(List.of(body));
+        WorkflowTask afterEntry = new WorkflowTask();
+        afterEntry.setName("after");
+        afterEntry.setTaskReferenceName("after");
+        afterEntry.setType(TaskType.SIMPLE.name());
+        WorkflowDef def = new WorkflowDef();
+        def.setName("loop_rerun");
+        def.setVersion(1);
+        def.setTasks(new ArrayList<>(List.of(loopEntry, afterEntry)));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("loop-rerun");
+        workflow.setWorkflowDefinition(def);
+        workflow.setStatus(WorkflowModel.Status.COMPLETED);
+
+        TaskModel loop = new TaskModel();
+        loop.setTaskId("loop-id");
+        loop.setSeq(1);
+        loop.setTaskType(TaskType.TASK_TYPE_DO_WHILE);
+        loop.setReferenceTaskName("loop");
+        loop.setWorkflowTask(loopEntry);
+        loop.setStatus(TaskModel.Status.COMPLETED);
+        loop.setExecuted(true);
+        loop.setEndTime(500);
+        loop.setIteration(3);
+        loop.getOutputData().put("iteration", 3);
+        for (int i = 1; i <= 3; i++) {
+            loop.getOutputData().put(String.valueOf(i), Map.of("a", Map.of("n", i)));
+        }
+        workflow.getTasks().add(loop);
+        for (int i = 1; i <= 3; i++) {
+            TaskModel a = new TaskModel();
+            a.setTaskId("a-" + i);
+            a.setSeq(1 + i);
+            a.setTaskType(TaskType.SIMPLE.name());
+            a.setTaskDefName("a");
+            a.setReferenceTaskName("a__" + i);
+            a.setIteration(i);
+            a.setWorkflowTask(body);
+            a.setStatus(TaskModel.Status.COMPLETED);
+            workflow.getTasks().add(a);
+        }
+        TaskModel after = new TaskModel();
+        after.setTaskId("after-id");
+        after.setSeq(5);
+        after.setTaskType(TaskType.SIMPLE.name());
+        after.setTaskDefName("after");
+        after.setReferenceTaskName("after");
+        after.setWorkflowTask(afterEntry);
+        after.setStatus(TaskModel.Status.COMPLETED);
+        workflow.getTasks().add(after);
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId("a-2");
+        workflowExecutor.rerun(request);
+
+        // the rest of iteration 2, iteration 3 and the task after the loop are gone
+        assertEquals(
+                List.of("loop", "a__1", "a__2"),
+                workflow.getTasks().stream().map(TaskModel::getReferenceTaskName).toList());
+        // the loop goes on from iteration 2: it waits for it, then decides by its condition
+        assertEquals(TaskModel.Status.IN_PROGRESS, loop.getStatus());
+        assertEquals(2, loop.getIteration());
+        assertEquals(0, loop.getEndTime());
+        assertFalse(loop.isExecuted());
+        assertEquals(Set.of("iteration", "1"), loop.getOutputData().keySet());
+        assertEquals(2, loop.getOutputData().get("iteration"));
+    }
+
+    @Test
+    public void testRerunFromABranchSchedulesAgainWhatTheOtherBranchScheduledAfterIt() {
+        WorkflowModel workflow = forkOfTwoBranchesOfTwo("fork-rerun");
+        WorkflowTask fork = workflow.getWorkflowDefinition().getTasks().get(0);
+        WorkflowTask joinEntry = workflow.getWorkflowDefinition().getTasks().get(1);
+        workflow.getTasks().add(ran(fork, "fork", 1, TaskModel.Status.COMPLETED));
+        workflow.getTasks()
+                .add(ran(fork.getForkTasks().get(0).get(0), "b1a", 2, TaskModel.Status.COMPLETED));
+        workflow.getTasks()
+                .add(ran(fork.getForkTasks().get(1).get(0), "b2a", 3, TaskModel.Status.COMPLETED));
+        TaskModel join = ran(joinEntry, "join", 4, TaskModel.Status.COMPLETED);
+        join.setTaskType(TaskType.TASK_TYPE_JOIN);
+        join.getInputData().put("joinOn", List.of("b1b", "b2b"));
+        workflow.getTasks().add(join);
+        TaskModel b1b =
+                ran(fork.getForkTasks().get(0).get(1), "b1b", 5, TaskModel.Status.COMPLETED);
+        workflow.getTasks().add(b1b);
+        // the other branch's second task was scheduled after b1b
+        workflow.getTasks()
+                .add(ran(fork.getForkTasks().get(1).get(1), "b2b", 6, TaskModel.Status.COMPLETED));
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId(b1b.getTaskId());
+        workflowExecutor.rerun(request);
+
+        // b2b, removed because it was scheduled later, is scheduled again (DECIDER_BUGS item 3)
+        TaskModel b2b = workflow.getTaskByRefName("b2b");
+        assertNotNull(b2b);
+        assertEquals(TaskModel.Status.SCHEDULED, b2b.getStatus());
+        assertNotEquals("b2b-6", b2b.getTaskId());
+        // the JOIN waits again, for b1b's new run and for b2b
+        assertEquals(TaskModel.Status.IN_PROGRESS, join.getStatus());
+        assertFalse(join.isExecuted());
+        assertEquals(TaskModel.Status.SCHEDULED, b1b.getStatus());
+        // a rerun gives the task a fresh total time budget (DECIDER_BUGS item 12)
+        assertTrue(b1b.getFirstScheduledTime() > 1_000);
+        assertEquals(
+                List.of("fork", "b1a", "b2a", "join", "b1b", "b2b"),
+                workflow.getTasks().stream().map(TaskModel::getReferenceTaskName).toList());
+    }
+
+    @Test
+    public void testRerunQueuesAReopenedJoinOnlyAfterSavingTheRerunTaskAndTheJoin() {
+        // the async executor can run a JOIN as soon as it is queued, on the stored workflow: the
+        // rerun task's reset and the reopened JOIN must be stored by then (DECIDER_BUGS item 14)
+        WorkflowModel workflow = forkOfTwoBranchesOfTwo("fork-rerun-order");
+        WorkflowTask fork = workflow.getWorkflowDefinition().getTasks().get(0);
+        WorkflowTask joinEntry = workflow.getWorkflowDefinition().getTasks().get(1);
+        workflow.getTasks().add(ran(fork, "fork", 1, TaskModel.Status.COMPLETED));
+        workflow.getTasks()
+                .add(ran(fork.getForkTasks().get(0).get(0), "b1a", 2, TaskModel.Status.COMPLETED));
+        workflow.getTasks()
+                .add(ran(fork.getForkTasks().get(1).get(0), "b2a", 3, TaskModel.Status.COMPLETED));
+        TaskModel join = ran(joinEntry, "join", 4, TaskModel.Status.COMPLETED);
+        join.setTaskType(TaskType.TASK_TYPE_JOIN);
+        join.getInputData().put("joinOn", List.of("b1b", "b2b"));
+        workflow.getTasks().add(join);
+        workflow.getTasks()
+                .add(ran(fork.getForkTasks().get(1).get(1), "b2b", 5, TaskModel.Status.COMPLETED));
+        TaskModel b1b =
+                ran(fork.getForkTasks().get(0).get(1), "b1b", 6, TaskModel.Status.COMPLETED);
+        workflow.getTasks().add(b1b);
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId(b1b.getTaskId());
+        workflowExecutor.rerun(request);
+
+        assertEquals(TaskModel.Status.IN_PROGRESS, join.getStatus());
+        InOrder order = inOrder(executionDAOFacade, queueDAO);
+        order.verify(executionDAOFacade).updateTask(b1b);
+        order.verify(executionDAOFacade).updateTask(join);
+        order.verify(queueDAO).push(anyString(), eq(join.getTaskId()), anyInt(), anyLong());
+    }
+
+    @Test
+    public void testRerunFromAnAttemptARetryReplacedRerunsFromTheLatestAttempt() {
+        WorkflowModel workflow = forkOfTwoBranchesOfTwo("old-attempt-rerun");
+        WorkflowTask fork = workflow.getWorkflowDefinition().getTasks().get(0);
+        WorkflowTask joinEntry = workflow.getWorkflowDefinition().getTasks().get(1);
+        WorkflowTask b1bEntry = fork.getForkTasks().get(0).get(1);
+        workflow.getTasks().add(ran(fork, "fork", 1, TaskModel.Status.COMPLETED));
+        workflow.getTasks()
+                .add(ran(fork.getForkTasks().get(0).get(0), "b1a", 2, TaskModel.Status.COMPLETED));
+        workflow.getTasks()
+                .add(ran(fork.getForkTasks().get(1).get(0), "b2a", 3, TaskModel.Status.COMPLETED));
+        TaskModel join = ran(joinEntry, "join", 4, TaskModel.Status.COMPLETED);
+        join.setTaskType(TaskType.TASK_TYPE_JOIN);
+        join.getInputData().put("joinOn", List.of("b1b", "b2b"));
+        workflow.getTasks().add(join);
+        TaskModel firstAttempt = ran(b1bEntry, "b1b", 5, TaskModel.Status.FAILED);
+        firstAttempt.setExecuted(false);
+        firstAttempt.setRetried(true);
+        workflow.getTasks().add(firstAttempt);
+        workflow.getTasks()
+                .add(ran(fork.getForkTasks().get(1).get(1), "b2b", 6, TaskModel.Status.COMPLETED));
+        TaskModel secondAttempt = ran(b1bEntry, "b1b", 7, TaskModel.Status.COMPLETED);
+        secondAttempt.setRetryCount(1);
+        workflow.getTasks().add(secondAttempt);
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId(firstAttempt.getTaskId());
+        workflowExecutor.rerun(request);
+
+        // the rerun starts from the latest attempt; the replaced one stays as it was
+        // (DECIDER_BUGS item 8)
+        assertEquals(TaskModel.Status.SCHEDULED, secondAttempt.getStatus());
+        assertEquals(TaskModel.Status.FAILED, firstAttempt.getStatus());
+        assertTrue(firstAttempt.isRetried());
+        assertEquals(TaskModel.Status.IN_PROGRESS, join.getStatus());
+        // b2b was scheduled before the latest attempt, so it is kept
+        assertEquals(TaskModel.Status.COMPLETED, workflow.getTaskByRefName("b2b").getStatus());
+    }
+
+    @Test
+    public void testAnOptionalTaskThatFailsLastIsSavedAsCompletedWithErrors() {
+        WorkflowTask first = simpleEntry("first");
+        first.setOptional(true);
+        WorkflowTask last = simpleEntry("last");
+        last.setOptional(true);
+        WorkflowDef def = new WorkflowDef();
+        def.setName("optional_last");
+        def.setVersion(1);
+        def.setTasks(new ArrayList<>(List.of(first, last)));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("optional-last");
+        workflow.setCreateTime(1L);
+        workflow.setWorkflowDefinition(def);
+        workflow.setStatus(WorkflowModel.Status.RUNNING);
+        workflow.getTasks().add(ran(first, "first", 1, TaskModel.Status.COMPLETED_WITH_ERRORS));
+        TaskModel failed = ran(last, "last", 2, TaskModel.Status.FAILED);
+        failed.setExecuted(false);
+        workflow.getTasks().add(failed);
+
+        when(executionDAOFacade.getWorkflowModel(workflow.getWorkflowId(), true))
+                .thenReturn(workflow);
+        when(executionLockService.acquireLock(anyString())).thenReturn(true);
+        workflowExecutor.decide(workflow.getWorkflowId());
+
+        assertEquals(WorkflowModel.Status.COMPLETED, workflow.getStatus());
+        assertEquals(TaskModel.Status.COMPLETED_WITH_ERRORS, failed.getStatus());
+        // the change is saved, not only made in memory (DECIDER_BUGS item 1)
+        verify(executionDAOFacade)
+                .updateTasks(
+                        org.mockito.ArgumentMatchers.argThat(
+                                (List<TaskModel> tasks) -> tasks.contains(failed)));
+    }
+
+    @Test
+    public void testASkippedFirstTaskOfABranchLetsTheBranchGoOn() {
+        WorkflowTask fork = new WorkflowTask();
+        fork.setName("fork");
+        fork.setTaskReferenceName("fork");
+        fork.setType(TaskType.FORK_JOIN.name());
+        fork.setForkTasks(
+                List.of(List.of(simpleEntry("a"), simpleEntry("b")), List.of(simpleEntry("c"))));
+        WorkflowTask join = new WorkflowTask();
+        join.setName("join");
+        join.setTaskReferenceName("join");
+        join.setType(TaskType.JOIN.name());
+        join.setJoinOn(List.of("b", "c"));
+        WorkflowModel workflow = running("skip-branch-head", fork, join);
+        workflow.getTasks().add(skipped("a"));
+
+        workflowExecutor.decide(workflow.getWorkflowId());
+
+        // the skipped task counts as finished when reached: its branch goes on with b
+        // (DECIDER_BUGS item 13)
+        assertEquals(List.of("a", "fork", "b", "c", "join"), refs(workflow));
+        assertEquals(TaskModel.Status.SCHEDULED, workflow.getTaskByRefName("b").getStatus());
+    }
+
+    @Test
+    public void testASkippedFirstTaskOfACaseLetsTheCaseGoOn() {
+        WorkflowTask choose = new WorkflowTask();
+        choose.setName("choose");
+        choose.setTaskReferenceName("choose");
+        choose.setType(TaskType.SWITCH.name());
+        choose.setEvaluatorType("value-param");
+        choose.setExpression("pick");
+        choose.getInputParameters().put("pick", "x");
+        choose.setDecisionCases(Map.of("x", List.of(simpleEntry("a"), simpleEntry("b"))));
+        WorkflowModel workflow = running("skip-case-head", choose, simpleEntry("after"));
+        workflow.getTasks().add(skipped("a"));
+
+        workflowExecutor.decide(workflow.getWorkflowId());
+
+        assertTrue(refs(workflow).contains("b"));
+        assertEquals(TaskModel.Status.SCHEDULED, workflow.getTaskByRefName("b").getStatus());
+        assertFalse(refs(workflow).contains("after"));
+    }
+
+    @Test
+    public void testSkippingAForkSkipsItsJoinAndTheFlowGoesOnAfterIt() {
+        WorkflowTask fork = new WorkflowTask();
+        fork.setName("fork");
+        fork.setTaskReferenceName("fork");
+        fork.setType(TaskType.FORK_JOIN.name());
+        fork.setForkTasks(List.of(List.of(simpleEntry("a")), List.of(simpleEntry("b"))));
+        WorkflowTask join = new WorkflowTask();
+        join.setName("join");
+        join.setTaskReferenceName("join");
+        join.setType(TaskType.JOIN.name());
+        join.setJoinOn(List.of("a", "b"));
+        WorkflowModel workflow =
+                running("skip-fork", simpleEntry("pre"), fork, join, simpleEntry("after"));
+        TaskModel pre = ran(simpleEntry("pre"), "pre", 1, TaskModel.Status.IN_PROGRESS);
+        pre.setExecuted(false);
+        pre.setStartTime(System.currentTimeMillis());
+        pre.setUpdateTime(System.currentTimeMillis());
+        pre.setEndTime(0);
+        workflow.getTasks().add(pre);
+
+        workflowExecutor.skipTaskFromWorkflow(workflow.getWorkflowId(), "fork", null);
+
+        org.mockito.ArgumentCaptor<List<TaskModel>> created =
+                org.mockito.ArgumentCaptor.forClass(List.class);
+        verify(executionDAOFacade).createTasks(created.capture());
+        assertEquals(
+                List.of("fork", "join"),
+                created.getValue().stream().map(TaskModel::getReferenceTaskName).toList());
+        assertTrue(
+                created.getValue().stream()
+                        .allMatch(t -> t.getStatus() == TaskModel.Status.SKIPPED));
+
+        // once pre finishes, the flow goes on after the JOIN, not to a JOIN waiting alone
+        workflow.getTasks().addAll(created.getValue());
+        pre.setStatus(TaskModel.Status.COMPLETED);
+        workflowExecutor.decide(workflow.getWorkflowId());
+        assertEquals(WorkflowModel.Status.RUNNING, workflow.getStatus());
+        assertEquals(List.of("pre", "fork", "join", "after"), refs(workflow));
+    }
+
+    @Test
+    public void testATerminateThatRanEndsTheWorkflowAsItSaysAfterARetry() {
+        WorkflowTask terminate = new WorkflowTask();
+        terminate.setName("stop");
+        terminate.setTaskReferenceName("stop");
+        terminate.setType(TaskType.TERMINATE.name());
+        WorkflowTask joinEntry = new WorkflowTask();
+        joinEntry.setName("join");
+        joinEntry.setTaskReferenceName("join");
+        joinEntry.setType(TaskType.JOIN.name());
+        WorkflowModel workflow = running("terminate-retry", terminate, joinEntry);
+        TaskModel stop = ran(terminate, "stop", 1, TaskModel.Status.COMPLETED);
+        stop.setTaskType(TaskType.TASK_TYPE_TERMINATE);
+        stop.getInputData().put("terminationStatus", "FAILED");
+        workflow.getTasks().add(stop);
+        // what a retry reopens: the JOIN the TERMINATE cancelled, judged again
+        TaskModel join = ran(joinEntry, "join", 2, TaskModel.Status.CANCELED);
+        join.setTaskType(TaskType.TASK_TYPE_JOIN);
+        join.setExecuted(false);
+        workflow.getTasks().add(join);
+
+        workflowExecutor.decide(workflow.getWorkflowId());
+
+        // DECIDER_BUGS item 6: the TERMINATE decides, not the cancelled JOIN
+        assertEquals(WorkflowModel.Status.FAILED, workflow.getStatus());
+    }
+
+    @Test
+    public void testACompletedWorkflowCannotBeRetried() {
+        // a TERMINATE with status COMPLETED ended it and cancelled the other branch's task
+        WorkflowTask entry = simpleEntry("t");
+        WorkflowModel workflow = running("completed-retry", entry);
+        workflow.setStatus(WorkflowModel.Status.COMPLETED);
+        TaskModel cancelled = ran(entry, "t", 1, TaskModel.Status.CANCELED);
+        workflow.getTasks().add(cancelled);
+
+        // DECIDER_BUGS item 11
+        assertThrows(
+                ConflictException.class,
+                () -> workflowExecutor.retry(workflow.getWorkflowId(), false));
+        assertEquals(WorkflowModel.Status.COMPLETED, workflow.getStatus());
+        assertEquals(List.of(cancelled), workflow.getTasks());
+        verify(executionDAOFacade, never()).updateWorkflow(any(WorkflowModel.class));
+    }
+
+    @Test
+    public void testAWorkflowThatAlreadyEndedCannotBeTerminated() {
+        // DECIDER_BUGS item 10
+        for (WorkflowModel.Status ended :
+                List.of(WorkflowModel.Status.FAILED, WorkflowModel.Status.TIMED_OUT)) {
+            WorkflowModel workflow = running("ended-" + ended, simpleEntry("t"));
+            workflow.setStatus(ended);
+            workflow.setReasonForIncompletion("card declined");
+
+            assertThrows(
+                    ConflictException.class,
+                    () -> workflowExecutor.terminateWorkflow(workflow.getWorkflowId(), "cleanup"));
+            assertEquals(ended, workflow.getStatus());
+            assertEquals("card declined", workflow.getReasonForIncompletion());
+        }
+        verify(executionDAOFacade, never()).updateWorkflow(any(WorkflowModel.class));
+    }
+
+    @Test
+    public void testAnOperatorRetryGivesTheTaskAFreshTotalTimeBudget() {
+        WorkflowTask entry = simpleEntry("t");
+        WorkflowModel workflow = running("retry-budget", entry);
+        workflow.setStatus(WorkflowModel.Status.FAILED);
+        TaskModel failed = ran(entry, "t", 1, TaskModel.Status.FAILED);
+        failed.setFirstScheduledTime(5);
+        workflow.getTasks().add(failed);
+        when(metadataDAO.getWorkflowDef(anyString(), anyInt()))
+                .thenReturn(Optional.of(workflow.getWorkflowDefinition()));
+
+        workflowExecutor.retry(workflow.getWorkflowId(), false);
+
+        TaskModel attempt =
+                workflow.getTasks().stream()
+                        .filter(t -> !t.isRetried() && t != failed)
+                        .findFirst()
+                        .orElseThrow();
+        // DECIDER_BUGS item 12
+        assertTrue(attempt.getFirstScheduledTime() > 1_000);
     }
 
     private static com.netflix.conductor.common.metadata.tasks.TaskContinuation marker(

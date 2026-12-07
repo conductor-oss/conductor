@@ -9,13 +9,17 @@ services:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - COHERE_API_KEY=${COHERE_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
     image: conductor:server
     container_name: conductor-server
     build:
       context: ../
       dockerfile: docker/server/Dockerfile
       args:
-        YARN_OPTS: ${YARN_OPTS}
+        # CI builds the elasticsearch8 server jar once and sets PREBUILT=true, so the image
+        # build copies it instead of building it again.
+        PREBUILT: "${PREBUILT:-false}"
+        SKIP_UI: "${SKIP_UI:-false}"
     networks:
       - internal
     ports:

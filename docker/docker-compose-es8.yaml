@@ -10,8 +10,11 @@ services:
       context: ../
       dockerfile: docker/server/Dockerfile
       args:
-        YARN_OPTS: ${YARN_OPTS}
         INDEXING_BACKEND: elasticsearch8
+        # CI builds the server jar on the host (warm Gradle cache) and sets PREBUILT=true
+        # so the image build is a COPY instead of a cold in-container Gradle build.
+        PREBUILT: "${PREBUILT:-false}"
+        SKIP_UI: "${SKIP_UI:-false}"
     networks:
       - internal
     ports:
@@ -22,8 +25,8 @@ services:
       - /tmp/conductor-file-storage-e2e:/tmp/conductor-file-storage-e2e
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
-      interval: 60s
-      timeout: 30s
+      interval: 5s
+      timeout: 5s
       retries: 12
     links:
       - conductor-elasticsearch:es
@@ -47,6 +50,11 @@ services:
       - internal
     healthcheck:
       test: [ "CMD", "redis-cli","ping" ]
+      # Without an explicit interval Docker defaults to 30s - compose waited 30s
+      # to health-check a server that is ready in milliseconds.
+      interval: 2s
+      timeout: 2s
+      retries: 30
 
   conductor-elasticsearch:
     # Keep ES image aligned with elasticsearch-java client version (8.19.11).
@@ -61,7 +69,7 @@ services:
       - internal
     healthcheck:
       test: curl http://localhost:9200/_cluster/health -o /dev/null
-      interval: 5s
+      interval: 2s
       timeout: 5s
       retries: 12
     logging:
