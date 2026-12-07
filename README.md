@@ -36,6 +36,8 @@ Conductor runs your workflows and agents so they finish. Every completed step is
 
 [![conductor_oss_getting_started](https://github.com/user-attachments/assets/6153aa58-8ad1-4ec5-93d1-38ba1b83e3f4)](https://youtu.be/4azDdDlx27M)
 
+<p align="center">More demos and talks on the <a href="https://www.youtube.com/@orkesio">Orkes YouTube channel</a>.</p>
+
 ## Start here
 
 | I want to… | Start with |
@@ -82,8 +84,8 @@ conductor workflow start -w hello_workflow --sync
 **Or run it with Docker** (UI included):
 
 ```shell
-# UI at http://localhost:5000  |  API at http://localhost:8080
-docker run -p 5000:5000 -p 8080:8080 conductoross/conductor:next
+# UI and API at http://localhost:8080
+docker run -p 8080:8080 conductoross/conductor:latest
 ```
 
 Every CLI command has an equivalent REST call. The [Quickstart](https://docs.conductor-oss.org/quickstart/) walks through workers, agents, and replaying runs.
@@ -237,6 +239,7 @@ powershell -c "irm https://conductor-oss.github.io/conductor-skills/install.ps1 
 - **[Documentation](https://docs.conductor-oss.org)**: architecture, guides, API reference, and cookbook recipes.
 - **[Slack](https://join.slack.com/t/orkes-conductor/shared_invite/zt-4gilmdmpj-Fu_PxACC60BG4ctur8OeDg)**: community discussion and support.
 - **[Community Forum](https://community.orkes.io/)**: ask questions and share patterns.
+- **[YouTube](https://www.youtube.com/@orkesio)**: demos, tutorials, and talks.
 
 ---
 
