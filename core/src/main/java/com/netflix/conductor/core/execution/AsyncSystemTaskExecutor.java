@@ -260,7 +260,17 @@ public class AsyncSystemTaskExecutor {
             Monitors.error(AsyncSystemTaskExecutor.class.getSimpleName(), "executeSystemTask");
             LOGGER.error("Error executing system task - {}, with id: {}", systemTask, taskId, e);
         } finally {
-            executionDAOFacade.updateTask(task);
+            // This run saves the copy of the task that it loaded. Another run of the same task, or
+            // a client's update, may have finished the task since, or the execution was removed:
+            // this save then writes nothing, and the task needs no message.
+            if (!executionDAOFacade.updateTaskIfNotTerminal(task)) {
+                LOGGER.info(
+                        "Task {}/{} was finished or removed while this run was in progress; its {} result is not saved",
+                        task.getTaskType(),
+                        task.getTaskId(),
+                        task.getStatus());
+                shouldRemoveTaskFromQueue = true;
+            }
             if (shouldRemoveTaskFromQueue) {
                 queueDAO.remove(queueName, task.getTaskId());
                 LOGGER.debug("{} removed from queue: {}", task, queueName);

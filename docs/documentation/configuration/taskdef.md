@@ -22,10 +22,10 @@ This should not be confused with [*Task Configurations*](workflowdef/index.md#ta
 | retryDelaySeconds           | number             | Base delay before the first retry. The meaning varies by `retryLogic`.                                                                                                                                        | Defaults to 60 seconds                                                           |
 | maxRetryDelaySeconds        | number             | Maximum delay between retries, in seconds. Caps the computed delay for `EXPONENTIAL_BACKOFF` and `LINEAR_BACKOFF` so delays never grow beyond this value. `0` disables the cap.                              | Defaults to 0 (no cap). See [Retry Logic](#retry-logic)                          |
 | backoffJitterMs             | number             | Adds a random jitter of up to this many milliseconds to each retry delay. Spreads simultaneous retries across time to prevent thundering herd. `0` disables jitter.                                          | Defaults to 0 (no jitter). See [Retry Logic](#retry-logic)                       |
-| totalTimeoutSeconds         | number             | Maximum wall-clock time (in seconds) across all retry attempts combined. Once exceeded, `timeoutPolicy` applies and no further retries are scheduled, regardless of `retryCount` (under `ALERT_ONLY` a running attempt is not stopped). `0` disables this limit. | Defaults to 0 (no limit). See [Timeout scenarios](../../devguide/architecture/tasklifecycle.md#total-timeout)  |
+| totalTimeoutSeconds         | number             | Maximum wall-clock time (in seconds) across all retry attempts combined. Once exceeded, no further retries are scheduled under any `timeoutPolicy`, regardless of `retryCount`. An attempt that is still running gets `timeoutPolicy` (under `ALERT_ONLY` it is not stopped); an attempt that failed keeps `FAILED` and the workflow is marked `FAILED`. `0` disables this limit. | Defaults to 0 (no limit). See [Timeout scenarios](../../devguide/architecture/tasklifecycle.md#total-timeout)  |
 | timeoutPolicy               | string (enum)      | What happens when the task exceeds `timeoutSeconds`, `pollTimeoutSeconds`, or `totalTimeoutSeconds`.                                                                                | Defaults to `TIME_OUT_WF`; See [Timeout Policy](#timeout-policy)                 |
 | timeoutSeconds              | number             | Time in seconds, after which `timeoutPolicy` is applied if the task has not reached a terminal state after transitioning to `IN_PROGRESS` status for the first time.                                                                 | No timeouts if set to 0                                                          |
-| responseTimeoutSeconds      | number             | Time in seconds after which an `IN_PROGRESS` task that has not been updated with a status is marked `TIMED_OUT` and rescheduled while `retryCount` allows (heartbeat mechanism). Useful when the worker polls for the task but fails to complete due to errors/network failure. With `conductor.app.responseTimeoutFollowsTimeoutPolicy=true`, `timeoutPolicy` is applied instead. | Defaults to 3600. Must be at least 1 and not more than `timeoutSeconds` (when `timeoutSeconds` > 0) |
+| responseTimeoutSeconds      | number             | Time in seconds after which an `IN_PROGRESS` task that has not been updated with a status is marked `TIMED_OUT` and rescheduled while `retryCount` allows (heartbeat mechanism). Useful when the worker polls for the task but fails to complete due to errors/network failure. With the server property `conductor.app.responseTimeoutFollowsTimeoutPolicy` set to `true` (default `false`), `timeoutPolicy` is applied instead. | Defaults to 3600. Must be at least 1 and not more than `timeoutSeconds` (when `timeoutSeconds` > 0) |
 | pollTimeoutSeconds          | number             | Time in seconds, after which `timeoutPolicy` is applied if the task is not polled by a worker.                                                                                                                 | No timeouts if set to 0                                                          |
 | inputKeys                   | array of string(s) | Array of keys of task's expected input. Used for documenting task's input.                                                                                                                                    | Optional. See [Using inputKeys and outputKeys](#using-inputkeys-and-outputkeys). |
 | outputKeys                  | array of string(s) | Array of keys of task's expected output. Used for documenting task's output.                                                                                                                                  | Optional. See [Using inputKeys and outputKeys](#using-inputkeys-and-outputkeys). |
@@ -64,7 +64,17 @@ where `clamp` only applies when `maxRetryDelaySeconds > 0`.
 
 ### Timeout Policy
 
-The timeout policy applies to `timeoutSeconds`, `pollTimeoutSeconds`, and `totalTimeoutSeconds`. A response timeout marks the task `TIMED_OUT` and retries it while `retryCount` allows, whatever the policy. To apply the timeout policy to a response timeout too, set `conductor.app.responseTimeoutFollowsTimeoutPolicy=true`.
+The timeout policy applies to `timeoutSeconds`, `pollTimeoutSeconds`, and `totalTimeoutSeconds`. Whether it also applies to `responseTimeoutSeconds` depends on the server property `conductor.app.responseTimeoutFollowsTimeoutPolicy`:
+
+| Property value | A response timeout |
+| --- | --- |
+| `false` (the default) | Marks the attempt `TIMED_OUT` and retries the task while `retryCount` allows, whatever the `timeoutPolicy`. |
+| `true` | Applies the task's `timeoutPolicy` below, the same as `timeoutSeconds`. With the default `TIME_OUT_WF`, a task whose worker goes silent times its workflow out. |
+
+```properties
+# Off by default; set to true to apply timeoutPolicy to response timeouts too.
+conductor.app.responseTimeoutFollowsTimeoutPolicy=false
+```
 
 * `RETRY`: The task is marked `TIMED_OUT` and retried like any failed attempt, while `retryCount` allows.
 * `TIME_OUT_WF`: The task and the workflow are marked as `TIMED_OUT` and the workflow is terminated. This is the default value.
@@ -152,7 +162,7 @@ Retries up to 5 times with delays 2s, 4s, 8s, 16s, 32s — capped at 60s — plu
 }
 ```
 
-Retries every 5 seconds, but the entire sequence — all attempts combined — must finish within 2 minutes. Even if `retryCount` isn't exhausted, once the 2-minute budget is consumed the task and the workflow are marked `TIMED_OUT` (`timeoutPolicy: TIME_OUT_WF`). The budget runs from when the task was first scheduled and carries across automatic retries. An operator's retry (`POST /api/workflow/{workflowId}/retry`) or a rerun starts the task with a fresh budget.
+Retries every 5 seconds, but the entire sequence — all attempts combined — must finish within 2 minutes. Even if `retryCount` isn't exhausted, once the 2-minute budget is consumed no further retry is scheduled. An attempt that is still running is marked `TIMED_OUT` and the workflow is marked `TIMED_OUT` (`timeoutPolicy: TIME_OUT_WF`); an attempt that failed stays `FAILED` and the workflow is marked `FAILED`. The budget runs from when the task was first scheduled and carries across automatic retries. An operator's retry (`POST /api/workflow/{workflowId}/retry`) or a rerun starts the task with a fresh budget.
 
 ### High-throughput worker with jitter
 
