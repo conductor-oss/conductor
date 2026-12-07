@@ -77,7 +77,7 @@ public class SubWorkflowVersionTests {
 
         // Wait for workflow to get completed
         await().atMost(42, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow workflow1 = workflowClient.getWorkflow(workflowId, false);
@@ -262,7 +262,7 @@ public class SubWorkflowVersionTests {
     private String awaitSubWorkflowId(WorkflowClient workflowClient, String workflowId) {
         final String[] subWorkflowId = new String[1];
         await().atMost(42, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow workflow = workflowClient.getWorkflow(workflowId, true);
@@ -276,7 +276,7 @@ public class SubWorkflowVersionTests {
     private String awaitFirstTaskId(WorkflowClient workflowClient, String workflowId) {
         final String[] taskId = new String[1];
         await().atMost(42, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow workflow = workflowClient.getWorkflow(workflowId, true);

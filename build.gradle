@@ -173,6 +173,16 @@ allprojects {
             displayGranularity = 1
             showStandardStreams = false
         }
+        // In CI, tests must always actually execute - never be skipped via the UP-TO-DATE
+        // check or the build cache. The GitHub Actions cache key only hashes *.gradle* files,
+        // so a PR that does not touch them can restore another run's cache verbatim and
+        // report every test task UP-TO-DATE/FROM-CACHE without running a single test
+        // (observed: a 'build' job with all unit tests 'passing' in 2m02s that executed
+        // none of them). Local builds keep normal incremental behavior.
+        if (System.getenv('CI') != null) {
+            outputs.upToDateWhen { false }
+            outputs.cacheIf { false }
+        }
     }
     jacocoTestReport {
         reports {
