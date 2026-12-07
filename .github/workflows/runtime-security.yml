@@ -2,6 +2,8 @@ name: Runtime security
 
 on:
   pull_request:
+    # Draft PRs skip CI; ready_for_review triggers the run when the draft is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "docker/server/Dockerfile*"
       - "docker/server/tests/**"
@@ -19,6 +21,7 @@ permissions:
 
 jobs:
   runtime-security:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # Run arm64 checks on native arm64 runners instead of QEMU emulation.
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'blacksmith-4vcpu-ubuntu-2604-arm' || 'blacksmith-4vcpu-ubuntu-2604' }}
     strategy:
