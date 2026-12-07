@@ -35,6 +35,7 @@ concurrency:
 jobs:
   detect-changes:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
     outputs:
       persistence: ${{ steps.filter.outputs.persistence }}
       ui: ${{ steps.filter.outputs.ui }}
@@ -153,6 +154,7 @@ jobs:
 
   build:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
     # checks: write is required for the "Publish Test Report" step below; without
     # it the default read-only token fails with "Resource not accessible by integration".
     permissions:
@@ -207,18 +209,6 @@ jobs:
         run: |
           echo "Running build for commit ${{ github.sha }}"
           ./gradlew build -x :conductor-test-harness:test
-      - name: Upload server boot jar for downstream jobs
-        # The e2e matrix consumes this instead of each flavor re-building the jar;
-        # it also guarantees every flavor tests a byte-identical server. bootJar is
-        # already produced by the build above; the explicit call is an UP-TO-DATE no-op
-        # safety net.
-        run: ./gradlew :conductor-server:bootJar
-      - uses: actions/upload-artifact@v7
-        with:
-          name: server-boot-jar
-          path: server/build/libs/*-boot.jar
-          retention-days: 1
-          if-no-files-found: error
       - name: Generate aggregated coverage report
         if: always()
         run: ./gradlew jacocoAggregatedReport -x test || true
@@ -294,9 +284,40 @@ jobs:
         with:
           name: coverage-report
           path: build/reports/jacoco/aggregated
-  test-harness:
-    needs: build
+  # Builds only the server jar (no tests) so the e2e flavors can start while the unit
+  # tests in `build` are still running. Every flavor tests this one jar.
+  server-jar:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "25"
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+      - name: Build the server jar
+        run: ./gradlew :conductor-server:bootJar -x test
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-boot-jar
+          path: server/build/libs/*-boot.jar
+          retention-days: 1
+          if-no-files-found: error
+
+  test-harness:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
     # checks: write is required for the test-result check below; without it the
     # default read-only token fails with "Resource not accessible by integration".
     permissions:
@@ -410,6 +431,7 @@ jobs:
     needs: build
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 60
     # checks: write is required for the test-result check below; without it the
     # default read-only token fails with "Resource not accessible by integration".
     permissions:
@@ -476,8 +498,9 @@ jobs:
           path: agentspan/build/reports/jacoco/agentspanEndToEndCoverage
           if-no-files-found: error
   generate-e2e-matrix:
-    needs: build
+    needs: server-jar
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
@@ -535,6 +558,7 @@ jobs:
     needs: generate-e2e-matrix
     if: ${{ needs.generate-e2e-matrix.outputs.matrix != '{"include":[]}' }}
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 60
     permissions:
       contents: read
       checks: write
@@ -572,14 +596,14 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
-      - name: Download server boot jar (built once in the build job)
+      - name: Download server boot jar (built once in the server-jar job)
         uses: actions/download-artifact@v7
         with:
           name: server-boot-jar
           path: docker/server/libs
       - name: Stage server jar for the PREBUILT image path
         run: |
-          # One jar, built once in the build job: every flavor tests a byte-identical
+          # One jar, built once in the server-jar job: every flavor that uses it tests a byte-identical
           # server, and no flavor re-runs Gradle to produce it.
           mv docker/server/libs/*-boot.jar docker/server/libs/conductor-server.jar
       - name: Run E2E tests (${{ matrix.name }})
@@ -658,6 +682,7 @@ jobs:
       github.event_name == 'schedule' ||
       needs.detect-changes.outputs.ui == 'true'
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: ui-next
