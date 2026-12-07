@@ -24,7 +24,6 @@ import org.mockito.stubbing.Answer;
 
 import com.netflix.conductor.core.events.queue.Message;
 
-import com.google.common.util.concurrent.Uninterruptibles;
 import rx.Observable;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.GetQueueAttributesRequest;
@@ -36,6 +35,7 @@ import software.amazon.awssdk.services.sqs.model.ReceiveMessageResponse;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -61,12 +61,14 @@ public class SQSObservableQueueTest {
         when(queue.getOnSubscribe()).thenCallRealMethod();
         when(queue.observe()).thenCallRealMethod();
 
-        List<Message> found = new LinkedList<>();
+        List<Message> found = Collections.synchronizedList(new LinkedList<>());
         Observable<Message> observable = queue.observe();
         assertNotNull(observable);
         observable.subscribe(found::add);
 
-        Uninterruptibles.sleepUninterruptibly(1000, TimeUnit.MILLISECONDS);
+        // Poll instead of a fixed sleep: fast when idle, robust when many test JVMs
+        // run in parallel and the observable's scheduler is CPU-starved.
+        await().atMost(30, TimeUnit.SECONDS).until(() -> found.size() >= messages.size());
 
         assertEquals(messages.size(), found.size());
         assertEquals(messages, found);
@@ -97,12 +99,14 @@ public class SQSObservableQueueTest {
                 new SQSObservableQueue.Builder().withQueueName("junit").withClient(client).build();
         queue.start();
 
-        List<Message> found = new LinkedList<>();
+        List<Message> found = Collections.synchronizedList(new LinkedList<>());
         Observable<Message> observable = queue.observe();
         assertNotNull(observable);
         observable.subscribe(found::add);
 
-        Uninterruptibles.sleepUninterruptibly(1000, TimeUnit.MILLISECONDS);
+        // First receive throws (the point of the test); poll for the retry's delivery
+        // instead of racing a fixed sleep against a loaded scheduler.
+        await().atMost(30, TimeUnit.SECONDS).until(() -> found.size() >= 1);
         assertEquals(1, found.size());
     }
 
