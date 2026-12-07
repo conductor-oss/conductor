@@ -23,7 +23,30 @@
 
 Conductor runs your workflows and agents so they finish. Every completed step is saved, so a crash, a deploy, or a wait of weeks resumes the run instead of starting it over. It began at [Netflix](https://netflixtechblog.com/netflix-conductor-a-microservices-orchestrator-2e8d4771bf40), is free under Apache 2.0, and is maintained by [Orkes](https://orkes.io) and the [community](https://join.slack.com/t/orkes-conductor/shared_invite/zt-4gilmdmpj-Fu_PxACC60BG4ctur8OeDg).
 
+<p align="center">
+  <a href="#get-running-in-60-seconds"><img alt="Get started in 60 seconds" src="https://img.shields.io/badge/Get_started-in_60_seconds-2563eb?style=for-the-badge"></a>
+  <a href="https://docs.conductor-oss.org/quickstart/first-agent.html"><img alt="Build your first agent" src="https://img.shields.io/badge/Build-your_first_agent-7c3aed?style=for-the-badge"></a>
+  <a href="https://developer.orkescloud.com/"><img alt="Try it free in the browser" src="https://img.shields.io/badge/Try_it_free-in_the_browser-0f766e?style=for-the-badge"></a>
+  <a href="https://github.com/conductor-oss/conductor/fork"><img alt="Fork the repo" src="https://img.shields.io/badge/Fork-the_repo-24292f?style=for-the-badge&logo=github"></a>
+</p>
+
+<p align="center">
+  ⭐ <strong>Star this repo</strong> to follow releases and help other developers find Conductor.
+</p>
+
 [![conductor_oss_getting_started](https://github.com/user-attachments/assets/6153aa58-8ad1-4ec5-93d1-38ba1b83e3f4)](https://youtu.be/4azDdDlx27M)
+
+## Start here
+
+| I want to… | Start with |
+|---|---|
+| Run Conductor on my laptop | [Two commands](#get-running-in-60-seconds) |
+| Build an AI agent | [Your First Agent](https://docs.conductor-oss.org/quickstart/first-agent.html) (Python, Java, TypeScript, C#) |
+| Make my LangChain, LangGraph, OpenAI Agents, or ADK agent durable | [Bring your framework agent](https://docs.conductor-oss.org/quickstart/framework-agents.html) |
+| Orchestrate microservices and APIs | [Your first workflow](https://docs.conductor-oss.org/quickstart/first-workflow.html) |
+| Try it with nothing to install | [Developer Edition](https://developer.orkescloud.com/), free |
+| Have my coding assistant build it | [Conductor Skills](#conductor-skills-for-ai-coding-assistants) |
+| Contribute | [Good first issues](https://github.com/conductor-oss/conductor/labels/good%20first%20issue) |
 
 ---
 
@@ -64,6 +87,8 @@ docker run -p 5000:5000 -p 8080:8080 conductoross/conductor:next
 ```
 
 Every CLI command has an equivalent REST call. The [Quickstart](https://docs.conductor-oss.org/quickstart/) walks through workers, agents, and replaying runs.
+
+**It's running.** Next, [build an agent](#ai-agent-orchestration-on-both-levels), and ⭐ [star the repo](https://github.com/conductor-oss/conductor) so you see new releases.
 
 ---
 
@@ -376,10 +401,13 @@ Workers and agents are plain code in your language, with full IDE support and de
 
 ---
 
-# Contributing
+# Get involved
 
-We welcome contributions from everyone!
+Conductor is built in the open, and every contribution counts.
 
+- **⭐ Star the repo:** it helps other developers find Conductor.
+- **🍴 [Fork it](https://github.com/conductor-oss/conductor/fork):** build on it, then send a pull request.
+- **💬 [Join Slack](https://join.slack.com/t/orkes-conductor/shared_invite/zt-4gilmdmpj-Fu_PxACC60BG4ctur8OeDg):** show what you built, or ask for help.
 - **Report issues:** open an [issue on GitHub](https://github.com/conductor-oss/conductor/issues).
 - **Contribute code:** read the [Contribution Guide](CONTRIBUTING.md) and pick a [good first issue](https://github.com/conductor-oss/conductor/labels/good%20first%20issue).
 - **Improve docs:** help keep the [documentation](https://github.com/conductor-oss/conductor/tree/main/docs) great.
