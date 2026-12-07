@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       e2e_profiles:
-        description: 'E2E profiles to run in addition to redis-es8 (which always runs): "all", "none", or a comma separated subset of postgres, mysql, postgres-es8, mysql-es8, redis-os3'
+        description: 'E2E profiles to run in addition to redis-es8, postgres and mysql (which always run): "all", "none", or a comma separated subset of postgres-es8, mysql-es8, redis-os3'
         required: false
         default: all
         type: string
@@ -471,16 +471,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          # redis-es8 runs on every trigger, so every push and pull request gets one full
-          # end-to-end run. It is listed first in the matrix.
+          # redis-es8, postgres and mysql run on every trigger, so every push and pull
+          # request covers the three primary backend stacks end-to-end. The remaining
+          # flavors run nightly (schedule) and on workflow_dispatch.
           # redis-es7 and cassandra-es7 are disabled: ES7 coverage is superseded by the
           # redis-es8 flavor and cassandra support is partial. Re-enable by adding them back
           # to the optional list (scripts remain in e2e/).
-          always='[{"name":"redis-es8","script":"./e2e/run_tests-es8.sh"}]'
+          always='[{"name":"redis-es8","script":"./e2e/run_tests-es8.sh"},
+                   {"name":"postgres","script":"./e2e/run_tests-postgres.sh"},
+                   {"name":"mysql","script":"./e2e/run_tests-mysql.sh"}]'
           optional='[{"name":"postgres-es8","script":"./e2e/run_tests-postgres-es8.sh"},
                      {"name":"mysql-es8","script":"./e2e/run_tests-mysql-es8.sh"},
-                     {"name":"postgres","script":"./e2e/run_tests-postgres.sh"},
-                     {"name":"mysql","script":"./e2e/run_tests-mysql.sh"},
                      {"name":"redis-os3","script":"./e2e/run_tests-redis-os3.sh"}]'
 
           case "$EVENT_NAME" in
@@ -494,12 +495,12 @@ jobs:
             none) extra='[]' ;;
             *)
               # Comma separated subset, e.g. "mysql,postgres". redis-es8 is always added.
-              unknown=$(jq -rn --argjson optional "$optional" --arg sel "$selection" '
+              unknown=$(jq -rn --argjson optional "$optional" --argjson always "$always" --arg sel "$selection" '
                 ($sel | split(",") | map(gsub("^\\s+|\\s+$";"")) | map(select(length > 0))) as $want
-                | (($optional | map(.name)) + ["redis-es8"]) as $known
+                | (($optional + $always) | map(.name)) as $known
                 | [$want[] | select(. as $n | ($known | any(. == $n)) | not)] | join(", ")')
               if [ -n "$unknown" ]; then
-                echo "::error::Unknown e2e profile(s): $unknown. Valid values: all, none, redis-es8, $(jq -r --argjson o "$optional" -n '$o | map(.name) | join(", ")')"
+                echo "::error::Unknown e2e profile(s): $unknown. Valid values: all, none, $(jq -r --argjson a "$always" --argjson o "$optional" -n '($a + $o) | map(.name) | join(", ")')"
                 exit 1
               fi
               extra=$(jq -c --arg sel "$selection" '
