@@ -2141,7 +2141,12 @@ export function AgentDetailPanel({
           activeTab === `${PLUGIN_TAB_PREFIX}${panel.id}` ? (
             <Box
               key={panel.id}
-              sx={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden" }}
+              sx={{
+                flex: 1,
+                minHeight: 0,
+                overflowY: "auto",
+                overflowX: "hidden",
+              }}
             >
               <panel.component taskResult={backingTask} />
             </Box>
