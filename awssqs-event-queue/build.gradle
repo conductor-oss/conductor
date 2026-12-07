@@ -15,5 +15,6 @@ dependencies {
     implementation "io.reactivex:rxjava:${revRxJava}"
 
     testImplementation 'org.springframework.boot:spring-boot-starter'
+    testImplementation 'org.awaitility:awaitility'
     testImplementation rootProject.project(':conductor-common').sourceSets.test.output
 }

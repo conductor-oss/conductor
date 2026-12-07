@@ -312,7 +312,7 @@ public class DoWhileTests {
             taskClient.updateTaskSync(
                     workflowId, "simple_ref_2", TaskResult.Status.COMPLETED, Map.of());
         }
-        await().pollInterval(2000, TimeUnit.MILLISECONDS)
+        await().pollInterval(500, TimeUnit.MILLISECONDS)
                 .atMost(25, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {
@@ -331,17 +331,13 @@ public class DoWhileTests {
         StartWorkflowRequest request = new StartWorkflowRequest();
         request.setName(DO_WHILE_SET_VARIABLE_FIX);
         String workflowId = workflowClient.startWorkflow(request);
-        // Sleep to allow the workflow to complete.
-        // The workflow has two sequential WAIT tasks with 2-second duration each.
-        // With conductor-oss postgres queue, WAIT sweeper adds ~10s overhead per task,
-        // so 2 tasks need ~25-30s total.
-        try {
-            Thread.sleep(30000);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        await().pollInterval(Duration.ofSeconds(1))
-                .atMost(Duration.ofSeconds(30))
+        // The workflow has two sequential WAIT tasks with 2-second duration each; with the
+        // postgres queue the WAIT sweeper adds ~10s overhead per task (~25-30s total). The
+        // await below polls until completion - a fixed 30s pre-sleep here was pure waste on
+        // faster backends. atMost is a deadline, not a sleep: it returns the moment the
+        // workflow finishes.
+        await().pollInterval(Duration.ofMillis(500))
+                .atMost(Duration.ofSeconds(60))
                 .untilAsserted(
                         () -> {
                             Workflow workflow = workflowClient.getWorkflow(workflowId, true);

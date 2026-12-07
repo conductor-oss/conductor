@@ -99,6 +99,9 @@ const searchableWorkflow = (workflow: IStartWorkflowRequest) => {
     : `${workflow.name} - Latest`;
 };
 
+// Table metadata shared with tests; extracting it (plus its JSX renderers) into a
+// module is tracked follow-up work.
+// eslint-disable-next-line react-refresh/only-export-components
 export const columns = [
   {
     id: "cronExpression",
@@ -286,6 +289,7 @@ export const columns = [
   },
 ];
 
+// eslint-disable-next-line react-refresh/only-export-components -- see note on `columns`.
 export const getDefaultShowColumns = (tagsEnabled: boolean) => [
   "name",
   "nextRunTime",

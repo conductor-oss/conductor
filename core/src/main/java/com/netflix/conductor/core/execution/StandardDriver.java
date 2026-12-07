@@ -162,6 +162,8 @@ public class StandardDriver implements WorkflowDriver {
     public WorkflowDef resetForRestart(
             WorkflowModel workflow, WorkflowDef definition, boolean useLatestDefinitions) {
         workflow.setNativeState(null); // the latest definition is not native
+        Map<String, Object> defaults = definition.getVariables();
+        workflow.setVariables(defaults == null ? new HashMap<>() : new HashMap<>(defaults));
         return definition;
     }
 
