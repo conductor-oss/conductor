@@ -137,7 +137,7 @@ public class ConcurrentExecLimitTests {
         // complete.
         // To speed up, set conductor.app.taskExecutionPostponeDuration=10s in server config.
         await().atMost(180, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             try {
@@ -297,7 +297,7 @@ public class ConcurrentExecLimitTests {
                 TaskResult.Status.COMPLETED,
                 Map.of("updatedBy", "e2e"));
         await().atMost(20, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () ->
                                 assertEquals(

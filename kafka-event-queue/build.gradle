@@ -22,6 +22,7 @@ dependencies {
 
     // Test dependencies
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'org.awaitility:awaitility'
     testImplementation rootProject.project(':conductor-common').sourceSets.test.output
     
 
