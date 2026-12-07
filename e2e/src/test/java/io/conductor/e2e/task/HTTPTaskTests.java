@@ -46,7 +46,7 @@ public class HTTPTaskTests {
         startWorkflowRequest.setVersion(1);
         startWorkflowRequest.setName("http_async_complete");
         String workflowId = workflowClient.startWorkflow(startWorkflowRequest);
-        await().pollInterval(5, TimeUnit.SECONDS)
+        await().pollInterval(500, TimeUnit.MILLISECONDS)
                 .atMost(1, TimeUnit.MINUTES)
                 .untilAsserted(
                         () -> {
@@ -66,7 +66,7 @@ public class HTTPTaskTests {
         TaskResult taskResult = new TaskResult(workflow.getTasks().getFirst());
         taskResult.setStatus(TaskResult.Status.COMPLETED);
         taskClient.updateTask(taskResult);
-        await().pollInterval(5, TimeUnit.SECONDS)
+        await().pollInterval(500, TimeUnit.MILLISECONDS)
                 .atMost(1, TimeUnit.MINUTES)
                 .untilAsserted(
                         () -> {

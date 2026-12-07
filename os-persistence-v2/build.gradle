@@ -24,10 +24,14 @@ dependencies {
 
     implementation 'tools.jackson.core:jackson-core'
 
-    implementation 'org.opensearch.client:opensearch-java:2.18.0'
+    // Security: the 2.18.0 clients pull org.opensearch:opensearch-common 2.18.0 (CVE-2025-9624).
+    // 2.19.8 clears it. opensearch-java has no 2.19.x beyond 2.19.0, so it moves to 2.19.0; the rest
+    // clients (which bring opensearch-common) move to 2.19.8. Staying on the 2.x line by design — the
+    // shaded v2 persistence module must not pull OpenSearch 3.x.
+    implementation 'org.opensearch.client:opensearch-java:2.19.0'
     implementation 'org.apache.httpcomponents.client5:httpclient5'
-    implementation "org.opensearch.client:opensearch-rest-client:2.18.0"
-    implementation "org.opensearch.client:opensearch-rest-high-level-client:2.18.0"
+    implementation "org.opensearch.client:opensearch-rest-client:2.19.8"
+    implementation "org.opensearch.client:opensearch-rest-high-level-client:2.19.8"
 
     testImplementation "net.java.dev.jna:jna:5.7.0"
     testImplementation "org.awaitility:awaitility"
