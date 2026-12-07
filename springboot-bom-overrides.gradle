@@ -35,6 +35,11 @@ ext['tomcat.version'] = '11.0.25'
 ext['jackson-bom.version'] = '3.1.7'
 ext['jackson-2-bom.version'] = '2.21.7'
 
+// Security: the Boot 4.1 BOM manages the OpenTelemetry BOM at 1.62.0, which carries CVE-2026-118259
+// (quadratic CPU consumption in W3C tracestate parsing) and reaches the server jar via
+// spring-boot-opentelemetry. 1.67.0 clears it.
+ext['opentelemetry.version'] = '1.67.0'
+
 // Compat: Conductor ships selectable indexing backends (ES6/ES7/ES8 and OpenSearch) and picks one at
 // build time. The Spring Boot BOM tracks the latest Elasticsearch client, which does not speak to the
 // older clusters Conductor still supports, so the Elasticsearch coordinates are managed here instead.

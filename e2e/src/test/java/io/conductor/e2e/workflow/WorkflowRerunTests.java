@@ -252,7 +252,7 @@ public class WorkflowRerunTests {
         subWorkflow = completeTask(scheduledTask, TaskResult.Status.COMPLETED);
         assertEquals(Workflow.WorkflowStatus.COMPLETED, subWorkflow.getStatus());
 
-        await().pollInterval(Duration.ofSeconds(1))
+        await().pollInterval(Duration.ofMillis(500))
                 .atMost(Duration.ofSeconds(30))
                 .untilAsserted(
                         () -> {
@@ -435,7 +435,7 @@ public class WorkflowRerunTests {
         subWorkflow = completeTask(awaitFirstTask(subworkflowId), TaskResult.Status.COMPLETED);
         assertEquals(Workflow.WorkflowStatus.COMPLETED, subWorkflow.getStatus());
 
-        await().pollInterval(Duration.ofSeconds(1))
+        await().pollInterval(Duration.ofMillis(500))
                 .atMost(Duration.ofSeconds(10))
                 .untilAsserted(
                         () -> {
@@ -1980,7 +1980,7 @@ public class WorkflowRerunTests {
         completeTask(simpleTaskFork4ToComplete, TaskResult.Status.COMPLETED);
 
         await().atMost(15, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow wf = workflowClient.getWorkflow(workflowId, true);
@@ -2041,7 +2041,7 @@ public class WorkflowRerunTests {
         assertEquals(workflow.getWorkflowId(), rerun);
 
         await().atMost(5, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             var wf = workflowClient.getWorkflow(wfId, false);
@@ -2122,7 +2122,7 @@ public class WorkflowRerunTests {
         assertEquals(workflow.getWorkflowId(), rerun);
 
         await().atMost(5, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             var wf = workflowClient.getWorkflow(wfId, false);
@@ -5076,7 +5076,7 @@ public class WorkflowRerunTests {
 
         // Verify rerun behavior
         await().atMost(30, TimeUnit.SECONDS)
-                .pollInterval(Duration.ofSeconds(1))
+                .pollInterval(Duration.ofMillis(500))
                 .untilAsserted(
                         () -> {
                             Workflow wf = workflowClient.getWorkflow(workflowId, true);

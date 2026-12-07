@@ -291,7 +291,9 @@ def tlc(directory, model, workers=1):
     started = time.time()
     try:
         flags = ['-XX:+UseParallelGC'] if workers > 1 else ['-XX:+UseSerialGC', '-XX:TieredStopAtLevel=1', '-Xshare:auto']
-        return subprocess.run([JAVA, *flags, '-cp', TOOLS, 'tlc2.TLC', '-workers', str(workers),
+        # its own temporary directory: TLC unpacks its standard modules there, and runs at the
+        # same time that share one can read a half-written file
+        return subprocess.run([JAVA, *flags, f'-Djava.io.tmpdir={meta}', '-cp', TOOLS, 'tlc2.TLC', '-workers', str(workers),
                                '-metadir', meta, model],
                               cwd=directory, capture_output=True, text=True).stdout
     finally:

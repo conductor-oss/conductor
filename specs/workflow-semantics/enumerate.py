@@ -146,7 +146,8 @@ def run(job):
     open(os.path.join(d, name + '.tla'), 'w').write(text)
     open(os.path.join(d, name + '.cfg'), 'w').write(cfg(ops))
     try:
-        out = subprocess.run([JAVA, '-XX:+UseParallelGC', '-Xmx2g', '-cp', TOOLS, 'tlc2.TLC', '-workers', '1',
+        # its own temporary directory: see check.py
+        out = subprocess.run([JAVA, '-XX:+UseParallelGC', '-Xmx2g', f'-Djava.io.tmpdir={d}', '-cp', TOOLS, 'tlc2.TLC', '-workers', '1',
                               '-metadir', os.path.join(d, 'states'), name],
                              cwd=d, capture_output=True, text=True, timeout=timeout).stdout
     except subprocess.TimeoutExpired:

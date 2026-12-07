@@ -118,17 +118,17 @@ public class PostgresPollDataDAOCacheTest {
 
     @Test
     public void cacheFlushTest() throws SQLException, JacksonException {
-        waitForCacheFlush();
+        // Note: asserting the record is NOT yet in the DB right after the update is inherently
+        // racy - the flush interval is 200ms, so any pause longer than that between the update
+        // and the SELECT (easy under parallel CI load) lets the next flush land first. Only the
+        // durable behavior is asserted: the cached write is eventually flushed, exactly once,
+        // with the right contents.
         pollDataDAO.updateLastPollData("dummy-task", "dummy-domain", "dummy-worker-id");
+
+        waitForCacheFlush();
 
         List<Map<String, Object>> records =
                 queryDb("SELECT * FROM poll_data WHERE queue_name = 'dummy-task'");
-
-        assertEquals("Poll data records returned", 0, records.size());
-
-        waitForCacheFlush();
-
-        records = queryDb("SELECT * FROM poll_data WHERE queue_name = 'dummy-task'");
         assertEquals("Poll data records returned", 1, records.size());
         assertEquals("Wrong domain set", "dummy-domain", records.get(0).get("domain"));
 
