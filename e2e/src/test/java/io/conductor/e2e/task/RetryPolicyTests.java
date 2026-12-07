@@ -582,11 +582,14 @@ public class RetryPolicyTests {
         final int N = 5;
         String tt = "e2e-concurrent-jitter-task", wf = "e2e-concurrent-jitter-wf";
 
-        // base=1s, jitter=3000ms — large jitter relative to base to make spread observable
+        // base=1s, jitter=10000ms — a wide window keeps the statistical guard sound: with
+        // 1-second observation buckets, P(all N land in one bucket under true uniform
+        // jitter) ~= (1/10)^(N-1) ~ 0.01%, versus ~1.2% at the old 3s window (which is
+        // exactly the false-failure rate the nightly matrix eventually hit).
         Map<String, Object> def = taskDefBase(tt);
         def.put("retryDelaySeconds", 1);
         def.put("retryLogic", "FIXED");
-        def.put("backoffJitterMs", 3000);
+        def.put("backoffJitterMs", 10000);
         registerTaskDef(def);
         registerWorkflow(wf, tt);
 
@@ -614,19 +617,20 @@ public class RetryPolicyTests {
         assertTrue(allFailed.await(30, TimeUnit.SECONDS), "All tasks failed within timeout");
         pool.shutdown();
 
-        // Collect the server-assigned scheduledTime of each retry task. Jitter is applied to
-        // the retry's scheduled moment, so scheduledTime carries it directly. Observing the
-        // client-side poll time instead was flaky on queue backends with coarse batch-pop
-        // granularity (postgres): several retries scheduled across the jitter window could
-        // still become poppable in one sweep and land in the same observation bucket.
+        // Collect timestamps of when each retry task first becomes poppable. The jitter
+        // value itself is not client-visible (it lives in the server-side callbackAfterMs;
+        // Task.scheduledTime is stamped at decide time without jitter), so poll-availability
+        // time is the only honest observable. Track tasksPolled (termination condition)
+        // separately from the bucket set, which only grows when a new second is seen.
         int tasksPolled = 0;
-        Set<Long> scheduledMillis = ConcurrentHashMap.newKeySet();
+        Set<Long> pollTimestampsSeconds = ConcurrentHashMap.newKeySet();
         long start = System.currentTimeMillis();
         while (tasksPolled < N && System.currentTimeMillis() - start < 31_000) {
             List<Task> batch =
                     taskClient.batchPollTasksByTaskType(tt, "e2e-concurrency-worker", N, 500);
+            long nowSec = System.currentTimeMillis() / 1000;
             for (Task t : batch) {
-                scheduledMillis.add(t.getScheduledTime());
+                pollTimestampsSeconds.add(nowSec);
                 tasksPolled++;
                 completeTask(t.getWorkflowInstanceId(), t.getTaskId());
             }
@@ -635,15 +639,14 @@ public class RetryPolicyTests {
 
         assertEquals(N, tasksPolled, "All " + N + " retry tasks must eventually be polled");
 
-        // With a 3s jitter window and N=5 tasks, truly random jitter makes identical
-        // millisecond-precision scheduledTimes for ALL tasks vanishingly unlikely; assert the
-        // schedule times are not all identical.
+        // With a 10s jitter window, N=5 tasks and 1s buckets, true uniform jitter makes
+        // all-in-one-bucket vanishingly unlikely (~0.01%); require spread across >=2 buckets.
         assertTrue(
-                scheduledMillis.size() >= 2 || N == 1,
+                pollTimestampsSeconds.size() >= 2 || N == 1,
                 "With "
                         + N
-                        + " tasks and 3s jitter, retry scheduledTimes must not all be identical"
-                        + " — jitter may not be applied.");
+                        + " tasks and 10s jitter, retries must spread across >=2 second-buckets."
+                        + " All appeared in the same second — jitter may not be applied.");
     }
 
     @Test
