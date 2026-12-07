@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"output\":{\"account_id\":\"ACC-789\",\"balance\":15000},\"name\":\"check_balance\"},{\"output\":{\"amount\":500,\"from\":\"ACC-789\",\"to\":\"ACC-456\",\"status\":\"completed\"},\"name\":\"transfer_funds\"}]\n[/TOOL RESULTS]\n\nTransfer $500 from ACC-789 to ACC-456. Check the balance first.",
+      "text" : "Transfer $500 from ACC-789 to ACC-456. Check the balance first.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {

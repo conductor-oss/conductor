@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"output\":{\"condition\":\"Sunny\",\"city\":\"San Francisco\",\"temp_f\":72},\"name\":\"get_weather\"}]\n[/TOOL RESULTS]\n\nWhat's the weather like in San Francisco?",
+      "text" : "What's the weather like in San Francisco?",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {

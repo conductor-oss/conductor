@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"output\":{\"service\":\"payments\",\"status\":\"unhealthy\",\"uptime\":\"0m\"},\"name\":\"check_service\"}]\n[/TOOL RESULTS]\n\nThe payments service is down. Check it, restart it, and clear its stale cache data.",
+      "text" : "The payments service is down. Check it, restart it, and clear its stale cache data.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {

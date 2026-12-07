@@ -1860,9 +1860,15 @@ public class ToolCompiler {
      * <p>After a FORK_JOIN_DYNAMIC + JOIN, this creates:
      *
      * <ol>
-     *   <li>An INLINE task that merges {@code _state_updates} from all forked tool outputs
+     *   <li>An INLINE task that merges {@code _state_updates} from all forked tool outputs and
+     *       describes each tool result ({@code name}, {@code taskReferenceName}, {@code size}),
+     *       copying the result itself when it fits {@link
+     *       JavaScriptBuilder#TOOL_RESULT_INLINE_LIMIT}, and listing which of the {@code
+     *       _tool_result_rules} (a swarm parent's {@code on_tool_result} rules for this agent's
+     *       tools; empty outside a swarm) each full result matches
      *   <li>A SET_VARIABLE task that persists the merged state to {@code
-     *       workflow.variables._agent_state}
+     *       workflow.variables._agent_state} and the descriptions to {@code
+     *       workflow.variables._last_tool_results}
      * </ol>
      *
      * @param agentName name of the owning agent
@@ -1885,8 +1891,8 @@ public class ToolCompiler {
         mergeInput.put("evaluatorType", "graaljs");
         mergeInput.put("expression", JavaScriptBuilder.stateMergeScript());
         mergeInput.put("currentState", "${workflow.variables._agent_state}");
-        mergeInput.put("previousToolResults", "${workflow.variables._last_tool_results}");
         mergeInput.put("joinOutput", "${" + joinRef + ".output}");
+        mergeInput.put("toolResultRules", "${workflow.variables._tool_result_rules}");
         mergeTask.setInputParameters(mergeInput);
 
         // 2. SET_VARIABLE to persist merged state

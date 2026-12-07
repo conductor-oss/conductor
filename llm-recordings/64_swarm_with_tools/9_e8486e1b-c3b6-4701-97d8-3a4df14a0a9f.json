@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"output\":{\"eta\":\"2 days\",\"order_id\":\"ORD-789\",\"status\":\"shipped\"},\"name\":\"lookup_order\"}]\n[/TOOL RESULTS]\n\nWhere is my order ORD-789?\n\n[support -> order_specialist]: Please check order ORD-789 and provide its current shipping status and estimated delivery date to the customer.\n\n[order_specialist]: Your order **ORD-789** has **shipped** and is estimated to arrive in **2 days**.",
+      "text" : "Where is my order ORD-789?\n\n[support -> order_specialist]: Please check order ORD-789 and provide its current shipping status and estimated delivery date to the customer.\n\n[order_specialist]: Your order **ORD-789** has **shipped** and is estimated to arrive in **2 days**.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
