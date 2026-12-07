@@ -2107,6 +2107,7 @@ public class MultiAgentCompiler {
         WorkflowDef outerWf = agentCompiler.createWorkflow(config);
         outerWf.setTasks(List.of(doWhile));
         outerWf.setOutputParameters(Map.of("result", contentRef));
+        agentCompiler.applyTimeout(outerWf, config);
         return outerWf;
     }
 
@@ -2521,6 +2522,7 @@ public class MultiAgentCompiler {
         routerWf.setInputParameters(List.of("conversation"));
         routerWf.setTasks(List.of(llm));
         routerWf.setOutputParameters(Map.of("result", ref(taskRef + "_llm.output.result")));
+        agentCompiler.applyTimeout(routerWf, parentAgent);
         // Routers are implementation details of a Conductor-Agents execution. Stamping the inline
         // definition preserves that identity in the execution index, where parentWorkflowId
         // distinguishes this generated child from the top-level agent run.
