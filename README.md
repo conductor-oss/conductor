@@ -34,7 +34,9 @@ Conductor runs your workflows and agents so they finish. Every completed step is
   ⭐ <strong>Star this repo</strong> to follow releases and help other developers find Conductor.
 </p>
 
-[![conductor_oss_getting_started](https://github.com/user-attachments/assets/6153aa58-8ad1-4ec5-93d1-38ba1b83e3f4)](https://youtu.be/4azDdDlx27M)
+<p align="center">
+  <img src="docs/assets/images/conductor-crash-resume.gif" width="880" alt="A Conductor run survives a server crash: the server is killed while a worker holds a task, restarted, and the run resumes and completes">
+</p>
 
 <p align="center">More demos and talks on the <a href="https://www.youtube.com/@orkesio">Orkes YouTube channel</a>.</p>
 
