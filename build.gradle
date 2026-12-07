@@ -148,6 +148,15 @@ allprojects {
             implementation('org.jsoup:jsoup:1.23.2') {
                 because 'CVE-2026-75140: DoS via deeply nested XML'
             }
+            implementation('org.json:json:20260719') {
+                because 'CVE-2026-59171: DoS via excessively long numeric input (pulled by jedis 7.4.1)'
+            }
+            implementation("com.google.guava:guava:${revGuava}") {
+                because 'CVE-2026-102554: keep every module (grpc, test-harness, etc.) on the patched guava'
+            }
+            implementation("org.apache.commons:commons-compress:${revCommonsCompress}") {
+                because 'CVE-2024-25710 / CVE-2024-26308: commons-compress 1.24.0 pulled transitively by testcontainers on test classpaths'
+            }
         }
     }
     // processes additional configuration metadata json file as described here
