@@ -204,6 +204,62 @@ jobs:
       - name: Generate aggregated coverage report
         if: always()
         run: ./gradlew jacocoAggregatedReport -x test || true
+      - name: Failed tests summary
+        if: always()
+        shell: python3 {0}
+        run: |
+          import glob, os, xml.etree.ElementTree as ET
+          rows, total, failed, skipped = [], 0, 0, 0
+          for f in sorted(glob.glob("**/build/test-results/test/TEST-*.xml", recursive=True)):
+              mod = f.split("/build/")[0]
+              try: root = ET.parse(f).getroot()
+              except ET.ParseError: continue
+              for tc in root.iter("testcase"):
+                  total += 1
+                  if tc.find("skipped") is not None: skipped += 1; continue
+                  node = tc.find("failure") if tc.find("failure") is not None else tc.find("error")
+                  if node is None: continue
+                  failed += 1
+                  msg = (node.get("message") or (node.text or "")).strip().replace("|", "\\|").replace("\n", " ")[:160]
+                  rows.append((mod, tc.get("classname","").split(".")[-1], tc.get("name","")[:70],
+                               f"{float(tc.get('time',0)):.1f}s", msg))
+          lines = []
+          if rows:
+              lines += [f"## ❌ Failed tests — {failed} failed · {total-failed-skipped} passed · {skipped} skipped", "",
+                        "| Module | Class | Test | Duration | Message |", "|---|---|---|---|---|"]
+              lines += [f"| {m} | {c} | {n} | {d} | `{msg}` |" for m,c,n,d,msg in rows]
+          else:
+              lines.append(f"## ✅ All tests passed — {total-skipped} executed · {skipped} skipped")
+          with open(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a") as fh:
+              fh.write("\n".join(lines) + "\n")
+      - name: Coverage summary
+        if: always()
+        shell: python3 {0}
+        run: |
+          import glob, os, xml.etree.ElementTree as ET
+          xmls = glob.glob("build/reports/jacoco/**/jacocoAggregatedReport.xml", recursive=True) \
+               + glob.glob("build/reports/jacoco/aggregated/**/*.xml", recursive=True)
+          out = open(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a")
+          if not xmls:
+              out.write("## 📊 JaCoCo Coverage\n_No aggregated coverage report found._\n"); raise SystemExit(0)
+          root = ET.parse(xmls[0]).getroot()
+          def pct(node, kind):
+              for c in node.findall("counter"):
+                  if c.get("type") == kind:
+                      m, cv = int(c.get("missed")), int(c.get("covered"))
+                      return (100.0*cv/(m+cv) if m+cv else 0.0, cv, m+cv)
+              return (0.0, 0, 0)
+          ins = pct(root, "INSTRUCTION"); br = pct(root, "BRANCH")
+          lines = ["## 📊 JaCoCo Coverage", "",
+                   f"**Instructions: {ins[0]:.1f}%** ({ins[1]}/{ins[2]}) · **Branches: {br[0]:.1f}%** ({br[1]}/{br[2]})", "",
+                   "<details><summary>Lowest-coverage packages</summary>", "",
+                   "| Package | Instructions | Branches |", "|---|---|---|"]
+          pk = sorted(((pct(p,"INSTRUCTION"), pct(p,"BRANCH"), p.get("name","").replace("/", "."))
+                       for p in root.findall("package")), key=lambda r: r[0][0])
+          for i,b,name in pk[:15]:
+              lines.append(f"| {name} | {i[0]:.1f}% | {b[0]:.1f}% |")
+          lines += ["", "</details>"]
+          out.write("\n".join(lines) + "\n")
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
         if: always()
@@ -266,6 +322,34 @@ jobs:
       - name: Run test-harness tests
         run: |
           ./gradlew :conductor-test-harness:test
+      - name: Failed tests summary
+        if: always()
+        shell: python3 {0}
+        run: |
+          import glob, os, xml.etree.ElementTree as ET
+          rows, total, failed, skipped = [], 0, 0, 0
+          for f in sorted(glob.glob("**/build/test-results/test/TEST-*.xml", recursive=True)):
+              mod = f.split("/build/")[0]
+              try: root = ET.parse(f).getroot()
+              except ET.ParseError: continue
+              for tc in root.iter("testcase"):
+                  total += 1
+                  if tc.find("skipped") is not None: skipped += 1; continue
+                  node = tc.find("failure") if tc.find("failure") is not None else tc.find("error")
+                  if node is None: continue
+                  failed += 1
+                  msg = (node.get("message") or (node.text or "")).strip().replace("|", "\\|").replace("\n", " ")[:160]
+                  rows.append((mod, tc.get("classname","").split(".")[-1], tc.get("name","")[:70],
+                               f"{float(tc.get('time',0)):.1f}s", msg))
+          lines = []
+          if rows:
+              lines += [f"## ❌ Failed tests — {failed} failed · {total-failed-skipped} passed · {skipped} skipped", "",
+                        "| Module | Class | Test | Duration | Message |", "|---|---|---|---|---|"]
+              lines += [f"| {m} | {c} | {n} | {d} | `{msg}` |" for m,c,n,d,msg in rows]
+          else:
+              lines.append(f"## ✅ All tests passed — {total-skipped} executed · {skipped} skipped")
+          with open(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a") as fh:
+              fh.write("\n".join(lines) + "\n")
       - name: Save Docker images for cache
         if: steps.docker-cache.outputs.cache-hit != 'true'
         run: |
