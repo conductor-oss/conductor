@@ -12,6 +12,8 @@
  */
 package org.conductoross.conductor.os3.dao.index;
 
+import java.time.Duration;
+
 import org.conductoross.conductor.os3.config.OpenSearchProperties;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
@@ -52,11 +54,14 @@ public abstract class OpenSearchTest {
         }
     }
 
+    // The startup timeout is a deadline, not a sleep: an idle host proceeds the moment
+    // OpenSearch is up. It guards against CI running many container-backed modules in
+    // parallel, where a CPU-starved JVM boot can exceed the fixed default deadline.
     protected static OpensearchContainer<?> container =
             new OpensearchContainer<>(
-                    DockerImageName.parse(
-                            "opensearchproject/opensearch:3.0.0")); // this should match the client
-    // version
+                            DockerImageName.parse(
+                                    "opensearchproject/opensearch:3.0.0")) // match client version
+                    .withStartupTimeout(Duration.ofMinutes(5));
 
     @Autowired protected ObjectMapper objectMapper;
 
