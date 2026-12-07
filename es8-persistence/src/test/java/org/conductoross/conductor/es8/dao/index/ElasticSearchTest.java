@@ -59,6 +59,7 @@ public abstract class ElasticSearchTest {
                     .withEnv("xpack.security.enabled", "false")
                     .withEnv("discovery.type", "single-node")
                     .withEnv("ES_JAVA_OPTS", "-Xms1024m -Xmx1024m")
+                    .withReuse(true)
                     .withStartupTimeout(Duration.ofMinutes(5));
 
     @Autowired protected ObjectMapper objectMapper;
@@ -77,6 +78,11 @@ public abstract class ElasticSearchTest {
 
     @AfterClass
     public static void stopServer() {
-        container.stop();
+        // Reused containers must not be stopped - the next build attaches instead of
+        // paying the engine boot again. Only stop when reuse is not enabled.
+        if (!org.testcontainers.utility.TestcontainersConfiguration.getInstance()
+                .environmentSupportsReuse()) {
+            container.stop();
+        }
     }
 }

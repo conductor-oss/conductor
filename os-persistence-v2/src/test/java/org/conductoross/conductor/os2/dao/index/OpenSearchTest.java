@@ -61,6 +61,7 @@ public abstract class OpenSearchTest {
             new OpensearchContainer<>(
                             DockerImageName.parse(
                                     "opensearchproject/opensearch:2.18.0")) // match client version
+                    .withReuse(true)
                     .withStartupTimeout(Duration.ofMinutes(5));
 
     @Autowired protected ObjectMapper objectMapper;
@@ -74,6 +75,11 @@ public abstract class OpenSearchTest {
 
     @AfterClass
     public static void stopServer() {
-        container.stop();
+        // Reused containers must not be stopped - the next build attaches instead of
+        // paying the engine boot again. Only stop when reuse is not enabled.
+        if (!org.testcontainers.utility.TestcontainersConfiguration.getInstance()
+                .environmentSupportsReuse()) {
+            container.stop();
+        }
     }
 }
