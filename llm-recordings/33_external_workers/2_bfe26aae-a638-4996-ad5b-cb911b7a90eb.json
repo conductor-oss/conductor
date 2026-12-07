@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"output\":{\"name\":\"Example Customer\",\"orders\":[{\"product_id\":\"PROD-001\",\"customer_id\":\"C-1234\",\"warehouse\":\"default\",\"order_id\":\"ORD-5678\",\"status\":\"pending\"}],\"customer_id\":\"C-1234\"},\"name\":\"get_customer\"}]\n[/TOOL RESULTS]\n\nCustomer C-1234 wants to cancel order ORD-5678. Look up the customer, check if we have the product in stock, and process the cancellation.",
+      "text" : "Customer C-1234 wants to cancel order ORD-5678. Look up the customer, check if we have the product in stock, and process the cancellation.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {

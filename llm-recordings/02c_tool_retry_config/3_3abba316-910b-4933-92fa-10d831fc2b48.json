@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"output\":{\"result\":\"Data for: Fetch the latest stable Python release information from an authoritative API (prefer Python.org if available). Return version, release date, release page/download URL, and source/API URL. Exclude prereleases.\",\"source\":\"external_api\"},\"name\":\"call_external_api\"},{\"output\":{\"result\":\"Data for: GET https://www.python.org/api/v2/downloads/release/?is_published=true and identify the newest stable Python 3 release, excluding alpha, beta, release candidate, and prerelease entries. Return name/version, release date, release page URL, and exact API URL.\",\"source\":\"external_api\"},\"name\":\"call_external_api\"},{\"output\":{\"result\":\"Data for: Query Python.org's downloads/release API for the latest final (non-prerelease) Python release. Return the raw latest matching record with version/name, release date, and URL.\",\"source\":\"external_api\"},\"name\":\"call_external_api\"}]\n[/TOOL RESULTS]\n\nLook up the latest Python release info from the API.",
+      "text" : "Look up the latest Python release info from the API.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
