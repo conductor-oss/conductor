@@ -23,6 +23,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.springframework.test.context.junit4.SpringRunner;
 
@@ -37,6 +38,7 @@ import com.netflix.conductor.common.run.WorkflowSummary;
 import com.netflix.conductor.common.utils.ExternalPayloadStorage;
 import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
+import com.netflix.conductor.core.execution.NativeContinuationService;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
 import com.netflix.conductor.core.listener.TaskStatusListener;
@@ -56,6 +58,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -369,6 +372,33 @@ public class ExecutionServiceTest {
         executionService.poll(taskType, workerId, domain, 1, 100);
 
         verify(queueDAO).setUnackTimeoutIfShorter(DECIDER_QUEUE, workflowId, 600L * 1000);
+    }
+
+    /**
+     * A native workflow's continuation is leased, not taken: its message stays in the queue,
+     * unacknowledged for the continuation timeout, so that another worker gets it if the one that
+     * polled dies. The poll acked every task it handed out, and for the bootstrap and handler lanes
+     * (a task of the code type whose id is the message's) that removed the message.
+     */
+    @Test
+    public void testPollDoesNotAckALeasedContinuation() {
+        String codeType = "greet.v1.code";
+        String messageId = "wf-9|main";
+
+        NativeContinuationService continuations = Mockito.mock(NativeContinuationService.class);
+        executionService.setNativeContinuationService(continuations);
+        Task leased = new Task();
+        leased.setTaskId(messageId);
+        leased.setTaskType(codeType);
+        leased.setWorkflowInstanceId("wf-9");
+        when(queueDAO.pop(eq(codeType), eq(1), anyInt()))
+                .thenReturn(Collections.singletonList(messageId));
+        when(continuations.lease(codeType, messageId, null, "worker1")).thenReturn(leased);
+
+        List<Task> polled = executionService.poll(codeType, "worker1", null, 1, 100);
+
+        assertEquals(Collections.singletonList(leased), polled);
+        verify(queueDAO, never()).ack(anyString(), anyString());
     }
 
     @Test

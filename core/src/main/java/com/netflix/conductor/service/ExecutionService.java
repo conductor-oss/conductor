@@ -128,6 +128,8 @@ public class ExecutionService {
 
         List<String> taskIds = new LinkedList<>();
         List<Task> tasks = new LinkedList<>();
+        // native workflow continuations handed out by this poll: their messages are not acked
+        Set<Task> continuations = Collections.newSetFromMap(new IdentityHashMap<>());
         try {
             taskIds = queueDAO.pop(queueName, count, timeoutInMilliSecond);
         } catch (Exception e) {
@@ -160,6 +162,7 @@ public class ExecutionService {
                             nativeContinuationService.lease(queueName, taskId, taskModel, workerId);
                     if (leased != null) {
                         tasks.add(leased);
+                        continuations.add(leased);
                     }
                     continue;
                 }
@@ -272,7 +275,14 @@ public class ExecutionService {
                         });
         executionDAOFacade.updateTaskLastPoll(taskType, domain, workerId);
         Monitors.recordTaskPoll(queueName);
-        tasks.forEach(this::ackTaskReceived);
+        // A task's message is acked, which removes it: a task whose worker dies is found by its
+        // response timeout. A continuation has no such timeout: its message is what gives it to
+        // another worker when the continuation timeout passes (see
+        // NativeContinuationService.lease),
+        // and it is removed when the continuation applies. Acked here, the message of a bootstrap
+        // or handler continuation (a task of the code type, with the message's id) was deleted as
+        // it was handed out, and one whose worker died waited for the sweeper instead.
+        tasks.stream().filter(task -> !continuations.contains(task)).forEach(this::ackTaskReceived);
         return tasks;
     }
 
