@@ -58,9 +58,79 @@ public class TerminationCompiler {
         inputs.put("result", resultRef);
         inputs.put("iteration", iterationRef);
         inputs.put("messages", "${" + llmRef + ".input.messages}");
+        if (usesTokenUsage(config)) {
+            inputs.put("token_usage", "${" + tokenUsageRef(agentName) + ".output.result}");
+        }
         task.setInputParameters(inputs);
 
         return task;
+    }
+
+    /**
+     * Whether the condition, or a condition inside an and/or, limits token usage. Such a
+     * termination needs the agent's token usage so far, which {@link #compileTokenUsage} adds up.
+     */
+    public static boolean usesTokenUsage(TerminationConfig config) {
+        if (config == null) {
+            return false;
+        }
+        if ("token_usage".equals(config.getType())) {
+            return true;
+        }
+        return config.getConditions() != null
+                && config.getConditions().stream().anyMatch(TerminationCompiler::usesTokenUsage);
+    }
+
+    /**
+     * An INLINE task for the agent loop, after the LLM task: the token usage of the agent so far,
+     * as {@code prompt_tokens}, {@code completion_tokens} and {@code total_tokens}. It adds this
+     * turn's usage to its own output of the turn before: inside a DO_WHILE, a reference to a loop
+     * task resolves to its latest iteration.
+     *
+     * @param agentName the agent name (used for task reference naming)
+     * @param llmRef the task reference name of the agent's LLM task
+     * @return a fully configured WorkflowTask of type INLINE
+     */
+    public static WorkflowTask compileTokenUsage(String agentName, String llmRef) {
+        String refName = tokenUsageRef(AgentCompiler.toRef(agentName));
+
+        Map<String, Object> inputs = new LinkedHashMap<>();
+        inputs.put("evaluatorType", "graaljs");
+        inputs.put("previous", "${" + refName + ".output.result}");
+        inputs.put("promptTokens", "${" + llmRef + ".output.promptTokens}");
+        inputs.put("completionTokens", "${" + llmRef + ".output.completionTokens}");
+        inputs.put("tokenUsed", "${" + llmRef + ".output.tokenUsed}");
+        inputs.put("expression", tokenUsageScript());
+
+        WorkflowTask task = new WorkflowTask();
+        task.setName(refName);
+        task.setTaskReferenceName(refName);
+        task.setType("INLINE");
+        task.setInputParameters(inputs);
+        return task;
+    }
+
+    /**
+     * The script of {@link #compileTokenUsage}. The total of a turn is the provider's {@code
+     * tokenUsed} when it reports one, and prompt plus completion tokens otherwise.
+     */
+    static String tokenUsageScript() {
+        return JavaScriptBuilder.iife(
+                "  var field = function(o, k) { return o == null ? null : (o.get ? o.get(k) : o[k]); };"
+                        + "  var num = function(v) { var n = Number(v); return isFinite(n) ? n : 0; };"
+                        + "  var prompt = num($.promptTokens);"
+                        + "  var completion = num($.completionTokens);"
+                        + "  var used = num($.tokenUsed);"
+                        + "  var previous = $.previous;"
+                        + "  return {"
+                        + "    prompt_tokens: num(field(previous, 'prompt_tokens')) + prompt,"
+                        + "    completion_tokens: num(field(previous, 'completion_tokens')) + completion,"
+                        + "    total_tokens: num(field(previous, 'total_tokens')) + (used > 0 ? used : prompt + completion)"
+                        + "  };");
+    }
+
+    private static String tokenUsageRef(String agentRef) {
+        return agentRef + "_token_usage";
     }
 
     /**

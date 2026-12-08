@@ -663,6 +663,9 @@ public class AgentCompiler {
         // Optional termination condition
         String terminationRef = null;
         if (config.getTermination() != null) {
+            if (TerminationCompiler.usesTokenUsage(config.getTermination())) {
+                loopTasks.add(TerminationCompiler.compileTokenUsage(config.getName(), llmRef));
+            }
             WorkflowTask termTask =
                     TerminationCompiler.compileTermination(
                             config.getTermination(), config.getName(), llmRef);

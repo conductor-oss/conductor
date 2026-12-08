@@ -231,6 +231,61 @@ class AgentCompilerTest {
     }
 
     @Test
+    void aTokenLimitAddsUpTheTokenUsageBeforeTheTermination() {
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("budget_agent")
+                        .model("openai/gpt-4o")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("calc")
+                                                .description("Calculator")
+                                                .inputSchema(Map.of("type", "object"))
+                                                .toolType("worker")
+                                                .build()))
+                        .termination(
+                                TerminationConfig.builder()
+                                        .type("token_usage")
+                                        .maxTotalTokens(1000)
+                                        .build())
+                        .build();
+
+        WorkflowDef wf = compiler.compile(config);
+
+        WorkflowTask loop =
+                wf.getTasks().stream()
+                        .filter(t -> "DO_WHILE".equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow();
+        List<String> refs =
+                loop.getLoopOver().stream().map(WorkflowTask::getTaskReferenceName).toList();
+        assertThat(refs).contains("budget_agent_token_usage", "budget_agent_termination");
+        assertThat(refs.indexOf("budget_agent_token_usage"))
+                .isLessThan(refs.indexOf("budget_agent_termination"));
+    }
+
+    @Test
+    void otherTerminationsAddNoTokenUsageTask() {
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("term_agent")
+                        .model("openai/gpt-4o")
+                        .termination(
+                                TerminationConfig.builder()
+                                        .type("max_message")
+                                        .maxMessages(5)
+                                        .build())
+                        .build();
+
+        WorkflowDef wf = compiler.compile(config);
+
+        assertThat(wf.collectTasks())
+                .extracting(WorkflowTask::getTaskReferenceName)
+                .doesNotContain("term_agent_token_usage");
+    }
+
+    @Test
     void testCompileWithStopWhen() {
         ToolConfig tool =
                 ToolConfig.builder()
