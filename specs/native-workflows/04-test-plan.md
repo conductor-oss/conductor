@@ -7,7 +7,7 @@ protocol end to end with no SDK code involved.
 
 ## Conformance suite
 
-`native-examples/src/main/java/conformance/Conformance.java` checks that code is translated and run
+`harness/src/main/java/conformance/Conformance.java` checks that code is translated and run
 correctly against a live server: 160 scenarios combining the SDK's constructs in nested positions
 (a switch in a fork, a fan-out in a case, a loop in a lane, failures caught at each level, value
 types, `${` in every kind of value). Each has a hand-written expected result and graph; every run
@@ -59,9 +59,9 @@ Scenario 2 is the acceptance test for the design: it is the kitchensink's `forkx
 
 Covered end to end by the SDK repository rather than by the harness: handlers (claimed messages,
 `replies`, `releases`, completion deferral), failover to another worker, `WAIT` and `HUMAN` timeouts,
-restart, rerun and retry (`native-examples`: kitchensink, `operator.OperatorChecks`, `chaos.sh`
+restart, rerun and retry (`harness`: kitchensink, `operator.OperatorServerTest`, `chaos.sh`
 and the durability bench, see [06-implementation.md](06-implementation.md)), every construct with
-its alternatives (`native-examples`' `primitives.Main`: one workflow per construct, each run against a
+its alternatives (`harness`' `primitives.PrimitivesServerTest`: one workflow per construct, each run against a
 server with its result, the execution's shape and a replay of the execution against the code
 checked), and `switchOn`
 (`conductor-client`'s `SwitchOnTest`: the first continuation emits the switch with every case and
@@ -75,7 +75,7 @@ only a recorded case the code no longer declares is a `NonDeterminismException`
 (`untakenCasesShowTheTasksTheyWouldHaveCalled`: `shipB_if_b`, a `fork_if_b` with two branches and
 its `fork_if_b_join`, `notify_if_b`, a nested `inner_if_c` switch with `shipA_if_c_x` and
 `shipB_if_c_default`, `notify_if_default`; every preview carries `metadata.preview` and no
-marker, and the live instance's fields are untouched). `native-examples`' `switches.Switches` runs
+marker, and the live instance's fields are untouched). `harness`' `switches.Switches` runs
 a nested switch, an empty case, the default case and an unhandled value against a server; the
 kitchensink checks the `SWITCH` task's `selectedCase` equals the input's `oddEven`). Discovery of
 the SDK's result format and task-definition ownership by `conductor-client`'s `WorkerProtocolTest` (a failed continuation carries `protocol`; a definition owned by someone else is not overwritten); the registered definition is covered by `conductor-client`'s `DiscoveryTest`
@@ -88,15 +88,15 @@ server-only test: that `initialize` clears a discovered task list from the execu
 (verified live, see 06). Not covered by any
 server-only test: a lease expiring and the queue redelivering the same offer at the same `retryCount`; the handler lane through
 the harness; rerun from a task inside a fork branch through the harness (covered against a live
-server by `operator.OperatorChecks`).
+server by `operator.OperatorServerTest`).
 
 ## Failure injection
 
-The durability bench (`java-sdk/native-examples/bench.sh`) runs with deliberate bugs switched on
+The durability bench (`java-sdk/harness/bench.sh`) runs with deliberate bugs switched on
 to prove its checker catches them. The bugs are not in the server or SDK code: each is a patch in
-`java-sdk/native-examples/mutants/` (`server/<name>.patch` against the server repository,
+`java-sdk/harness/mutants/` (`server/<name>.patch` against the server repository,
 `sdk/<name>.patch` against the SDK), applied to a scratch copy that is built and benched. See the
-SDK's `native-examples/DURABILITY-BENCH.md`. Server mutants:
+SDK's `harness/DURABILITY-BENCH.md`. Server mutants:
 
 | Mutant | What it disables | Where |
 |---|---|---|
