@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi;
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.ContentBlock;
@@ -127,7 +128,18 @@ public class AnthropicChatModel implements ChatModel {
             boolean wantsThinking = budget != null && budget > 0;
             String effort = opts.getReasoningEffort();
 
-            if (adaptiveOnly) {
+            if (EFFORT_NONE.equalsIgnoreCase(effort)) {
+                // reasoningEffort "none" asks for no thinking. Recent models think by default when
+                // the thinking field is omitted, and each line has its own off switch (see
+                // thinkingOff). An off switch replaces any thinking budget, and
+                // output_config.effort
+                // is left out: between_tools and disabled reject the xhigh and max levels.
+                ThinkingOff off = thinkingOff(opts.getModel());
+                effort = off.effort();
+                if (off.thinking() != null) {
+                    builder.thinking(off.thinking());
+                }
+            } else if (adaptiveOnly) {
                 if (wantsThinking) {
                     builder.thinking(Thinking.adaptive());
                     if (effort == null || effort.isBlank()) {
@@ -364,6 +376,43 @@ public class AnthropicChatModel implements ChatModel {
         if (model == null) return false;
         String m = model.toLowerCase();
         return ADAPTIVE_LINES.stream().anyMatch(m::contains);
+    }
+
+    /** The reasoningEffort value that asks for no thinking. */
+    public static final String EFFORT_NONE = "none";
+
+    /** What a request without thinking sends: the thinking field (null: none) and the effort. */
+    public record ThinkingOff(Thinking thinking, String effort) {}
+
+    private static final Pattern SONNET_5_5 = Pattern.compile("sonnet-5-5");
+    private static final Pattern DISABLE_LINES =
+            Pattern.compile("sonnet-5(-\\d{8})?$|haiku-5|opus-5(-\\d{8})?$");
+
+    /**
+     * How to turn thinking off on {@code model} (reasoningEffort "none"). Omitting the thinking
+     * field no longer means "no thinking": Sonnet 5, Sonnet 5.5, Haiku 5.x, Opus 5 and later run
+     * adaptive thinking by default. Per the Anthropic model docs (checked 2026-12):
+     *
+     * <ul>
+     *   <li>Sonnet 5.5 rejects {@code disabled}; its off switch is {@code between_tools} (the model
+     *       does not think before responding).
+     *   <li>Sonnet 5, Haiku 5.x and Opus 5 accept {@code disabled}.
+     *   <li>Opus 5.5, Fable and Mythos cannot turn thinking off: the lowest effort is the closest.
+     *   <li>Earlier models (the 4.x and 3.x lines) do not think unless asked: nothing is sent.
+     * </ul>
+     */
+    public static ThinkingOff thinkingOff(String model) {
+        String m = model == null ? "" : model.toLowerCase();
+        if (SONNET_5_5.matcher(m).find()) {
+            return new ThinkingOff(Thinking.betweenTools(), null);
+        }
+        if (DISABLE_LINES.matcher(m).find()) {
+            return new ThinkingOff(Thinking.disabled(), null);
+        }
+        if (requiresAdaptiveThinking(m) && !m.contains("-4-")) {
+            return new ThinkingOff(null, "low");
+        }
+        return new ThinkingOff(null, null);
     }
 
     /**

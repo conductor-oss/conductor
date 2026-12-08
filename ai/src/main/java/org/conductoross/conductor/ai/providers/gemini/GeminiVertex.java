@@ -127,6 +127,7 @@ public class GeminiVertex implements AIModel {
                                         && !input.getReasoningSummary().isBlank()
                                 ? Boolean.TRUE
                                 : null)
+                .reasoningEffort(input.getReasoningEffort())
                 .build();
     }
 
