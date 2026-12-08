@@ -277,8 +277,7 @@ public class ExecutionService {
         Monitors.recordTaskPoll(queueName);
         // A task's message is acked, which removes it: a task whose worker dies is found by its
         // response timeout. A continuation has no such timeout: its message is what gives it to
-        // another worker when the continuation timeout passes (see
-        // NativeContinuationService.lease),
+        // another worker when the continuation timeout passes (NativeContinuationService.lease),
         // and it is removed when the continuation applies. Acked here, the message of a bootstrap
         // or handler continuation (a task of the code type, with the message's id) was deleted as
         // it was handed out, and one whose worker died waited for the sweeper instead.
