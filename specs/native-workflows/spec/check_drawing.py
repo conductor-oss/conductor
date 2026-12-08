@@ -1163,7 +1163,7 @@ def main():
 
     java = os.path.join(args.java, 'bin', 'java') if args.java else 'java'
     javac = os.path.join(args.java, 'bin', 'javac') if args.java else 'javac'
-    lib = os.path.join(os.path.abspath(args.sdk), 'native-examples', 'build', 'install', 'native-examples', 'lib', '*')
+    lib = os.path.join(os.path.abspath(args.sdk), 'harness', 'build', 'install', 'harness', 'lib', '*')
     r = subprocess.run([javac, '-parameters', '-g', '-cp', lib, '-d', classes] + [os.path.join(src, c + '.java') for c, *_ in built],
                        capture_output=True, text=True)
     if r.returncode:
