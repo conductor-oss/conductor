@@ -7,6 +7,8 @@ on:
     paths-ignore:
       - "conductor-clients/**"
   pull_request:
+    # Draft PRs skip CI; ready_for_review triggers the run when the draft is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - "conductor-clients/**"
   workflow_dispatch:
@@ -34,6 +36,7 @@ concurrency:
 
 jobs:
   detect-changes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     outputs:
@@ -153,6 +156,7 @@ jobs:
           if-no-files-found: ignore
 
   build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
     # checks: write is required for the "Publish Test Report" step below; without
@@ -287,6 +291,7 @@ jobs:
   # Builds only the server jar (no tests) so the e2e flavors can start while the unit
   # tests in `build` are still running. Every flavor tests this one jar.
   server-jar:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
@@ -316,6 +321,7 @@ jobs:
           if-no-files-found: error
 
   test-harness:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
     # checks: write is required for the test-result check below; without it the
