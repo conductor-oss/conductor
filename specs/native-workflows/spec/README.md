@@ -112,7 +112,7 @@ make every mutant look rejected, and a server error never counts as a rejection.
     python3 kitchensink_mutants.py --server http://localhost:8099/api <odd id>
 
 With `--chaos` it checks executions run under faults (`durability.KitchenSinkChaos` in
-`native-examples`: workers killed, paused and cut off from the server at random, seeded): what
+`harness`: workers killed, paused and cut off from the server at random, seeded): what
 infrastructure failures decide is then part of what the code does not determine (extra failed
 attempts of a task whose worker died, when the per-process `check_status` counter reports done, a
 `charge` that fails because its worker died), and everything else is checked as before.
@@ -199,7 +199,7 @@ execution replays against the code). When two calls cannot tell whether the code
 loop to a decision again, the call is not drawn in it until a later call shows it for sure; the
 checker tracks the same certainty. A catalogue of shapes that once failed always runs.
 
-The java-sdk's `native-examples` `branches.Check` runs every way of writing an if or a switch
+The java-sdk's `harness` `branches.Check` runs every way of writing an if or a switch
 (else-if chains, `&&`/`||`, negation, ternaries, `instanceof` patterns, guard clauses with
 `return`/`continue`/`break`/`throw`, old and arrow switches, stacked and comma labels, fall-through,
 string, char, enum, boxed and task-valued switches, switch expressions with `yield`, exhaustive
