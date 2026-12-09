@@ -1,8 +1,9 @@
 import { LinearProgress } from "@mui/material";
-import { ReactNode, useEffect, useState } from "react";
+import { ReactNode, useEffect, useMemo, useState } from "react";
 
 import { DataTable, NavLink, Paper, Text } from "components";
 import { ColumnCustomType, LegacyColumn } from "components/ui/DataTable/types";
+import { useFitColumnWidth } from "components/ui/DataTable/fitColumnWidth";
 import { usePushHistory } from "utils/hooks/usePushHistory";
 import NoDataComponent from "components/ui/NoDataComponent";
 import { SnackbarMessage } from "components/ui/SnackbarMessage";
@@ -83,6 +84,14 @@ const executionFields: LegacyColumn[] = [
     name: "taskType",
     label: "Task Type",
     sortable: true,
+    // Task types are single identifiers with no spaces, so the table's default
+    // wrap breaks them mid-token (LLM_CHA/T_COMPL/ETE). This column had no
+    // width at all and grow 1, while taskId and workflowType beside it take
+    // grow 2 -- so it was first to be squeezed. Width is pinned per render to
+    // what the rows on the page need; see taskTypeWidth below.
+    wrap: false,
+    renderer: (taskType?: string) =>
+      taskType ? <span title={taskType}>{taskType}</span> : null,
   },
   {
     id: "taskReferenceName",
@@ -94,7 +103,7 @@ const executionFields: LegacyColumn[] = [
     id: "workflowType",
     name: "workflowType",
     label: "Workflow Name",
-    sortable: true,
+    sortable: false,
     grow: 2,
     renderer: (workflowName) => (
       <NavLink
@@ -252,6 +261,26 @@ export default function ResultsTable({
 
   const totalCount = resultObj?.totalHits ?? resultObj?.results?.length;
 
+  // Capped at the widest TaskType there is: LLM_GENERATE_EMBEDDINGS measures
+  // 204px in Lexend 13px, plus the cell's 2x16px padding.
+  const taskTypeWidth = useFitColumnWidth(
+    (resultObj?.results ?? []).map(
+      (task: { taskType?: string }) => task?.taskType,
+    ),
+    { label: "Task Type", max: 250 },
+  );
+
+  const columns = useMemo(() => {
+    const fields = showTaskReferenceName
+      ? executionFields
+      : executionFields.filter((column) => column.id !== "taskReferenceName");
+    return fields.map((column) =>
+      column.id === "taskType"
+        ? { ...column, minWidth: taskTypeWidth, maxWidth: taskTypeWidth }
+        : column,
+    );
+  }, [showTaskReferenceName, taskTypeWidth]);
+
   return (
     <Paper sx={executionsStyles.paper} variant="outlined">
       {error && (
@@ -282,13 +311,7 @@ export default function ResultsTable({
           )}`
         }
         data={resultObj?.results ? resultObj?.results : []}
-        columns={
-          showTaskReferenceName
-            ? executionFields
-            : executionFields.filter(
-                (column) => column.id !== "taskReferenceName",
-              )
-        }
+        columns={columns}
         defaultShowColumns={[
           "startTime",
           "endTime",
