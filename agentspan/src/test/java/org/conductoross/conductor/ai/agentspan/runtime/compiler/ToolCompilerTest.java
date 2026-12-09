@@ -849,4 +849,143 @@ class ToolCompilerTest {
         assertThat(((Map<?, ?>) groups.get(1)).get("tool")).isEqualTo("db");
         assertThat((List<?>) ((Map<?, ?>) groups.get(1)).get("guards")).hasSize(2);
     }
+
+    // ── Tool result guardrails (position "result") ───────────────────────────
+
+    private static GuardrailConfig guardrailAt(String name, String position, String onFail) {
+        return GuardrailConfig.builder()
+                .name(name)
+                .guardrailType("custom")
+                .taskName(name + "_worker")
+                .position(position)
+                .onFail(onFail)
+                .build();
+    }
+
+    private static ToolConfig workerTool(String name, GuardrailConfig... guards) {
+        return ToolConfig.builder()
+                .name(name)
+                .description("Tool " + name)
+                .inputSchema(Map.of("type", "object"))
+                .toolType("worker")
+                .guardrails(List.of(guards))
+                .build();
+    }
+
+    @Test
+    void resultGuardrailsRunAfterTheJoinAndFeedTheStateMerge() {
+        ToolCompiler tc = new ToolCompiler();
+        ToolCompiler.ToolCallRoutingResult result =
+                tc.buildToolCallRoutingWithResult(
+                        "agent",
+                        "agent_llm",
+                        List.of(
+                                workerTool("customers", guardrailAt("redact", "result", "fix")),
+                                workerTool("stock")),
+                        false,
+                        "openai/gpt-4o");
+        List<WorkflowTask> toolCall = result.getRouterTask().getDecisionCases().get("tool_call");
+        List<String> order = toolCall.stream().map(WorkflowTask::getTaskReferenceName).toList();
+
+        // No call checks: the only guardrail checks results.
+        assertThat(findTaskByRef(toolCall, "agent_resolve_tool_calls")).isNull();
+        WorkflowTask join =
+                toolCall.stream().filter(t -> "JOIN".equals(t.getType())).findFirst().orElseThrow();
+        assertThat(order)
+                .containsSubsequence(
+                        join.getTaskReferenceName(),
+                        "agent_customers_result_guard",
+                        "agent_apply_tool_results",
+                        "agent_merge_state");
+
+        WorkflowTask block = findTaskByRef(toolCall, "agent_customers_result_guard");
+        assertThat(block.getExpression()).contains("\"customers\"");
+        assertThat(block.getInputParameters())
+                .containsEntry("toolCalls", "${agent_llm.output.toolCalls}");
+        WorkflowTask format = block.getDecisionCases().get("ran").get(0);
+        assertThat(format.getInputParameters())
+                .containsEntry("tool", "customers")
+                .containsEntry("joinOutput", "${" + join.getTaskReferenceName() + ".output}");
+        assertThat(findTaskByRef(toolCall, "agent_merge_state").getInputParameters())
+                .containsEntry(
+                        "joinOutput", "${agent_apply_tool_results.output.result.joinOutput}");
+        List<?> groups =
+                (List<?>)
+                        findTaskByRef(toolCall, "agent_apply_tool_results")
+                                .getInputParameters()
+                                .get("groups");
+        assertThat(groups).hasSize(1);
+        assertThat(((Map<?, ?>) groups.get(0)).get("tool")).isEqualTo("customers");
+    }
+
+    @Test
+    void callChecksAndResultChecksOfOneToolRunAtTheirOwnPoint() {
+        ToolCompiler tc = new ToolCompiler();
+        ToolCompiler.ToolCallRoutingResult result =
+                tc.buildToolCallRoutingWithResult(
+                        "agent",
+                        "agent_llm",
+                        List.of(
+                                workerTool(
+                                        "db",
+                                        guardrailAt("no_sql", "input", "retry"),
+                                        guardrailAt("default_pos", "output", "retry"),
+                                        guardrailAt("redact", "result", "fix"))),
+                        false,
+                        "openai/gpt-4o");
+        List<WorkflowTask> toolCall = result.getRouterTask().getDecisionCases().get("tool_call");
+
+        List<String> callWorkers =
+                flatten(List.of(findTaskByRef(toolCall, "agent_db_guard"))).stream()
+                        .filter(t -> "SIMPLE".equals(t.getType()))
+                        .map(WorkflowTask::getName)
+                        .toList();
+        assertThat(callWorkers).containsExactly("no_sql_worker", "default_pos_worker");
+        List<String> resultWorkers =
+                flatten(List.of(findTaskByRef(toolCall, "agent_db_result_guard"))).stream()
+                        .filter(t -> "SIMPLE".equals(t.getType()))
+                        .map(WorkflowTask::getName)
+                        .toList();
+        assertThat(resultWorkers).containsExactly("redact_worker");
+        // The result checks read the calls that ran, which the resolve step decided.
+        assertThat(findTaskByRef(toolCall, "agent_db_result_guard").getInputParameters())
+                .containsEntry("toolCalls", "${agent_resolve_tool_calls.output.result.toolCalls}");
+    }
+
+    @Test
+    void everyForkChainGetsItsOwnResultChecks() {
+        ToolConfig tool =
+                ToolConfig.builder()
+                        .name("mailer")
+                        .description("Send mail")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .approvalRequired(true)
+                        .guardrails(List.of(guardrailAt("redact", "result", "fix")))
+                        .build();
+        ToolCompiler tc = new ToolCompiler();
+        for (ToolCompiler.ToolCallRoutingResult result :
+                List.of(
+                        tc.buildToolCallRoutingWithResult(
+                                "agent", "agent_llm", List.of(tool), true, "openai/gpt-4o"),
+                        tc.buildToolCallRoutingDynamicWithResult(
+                                "agent",
+                                "agent_llm",
+                                List.of(tool),
+                                true,
+                                "openai/gpt-4o",
+                                "${mcp.output}",
+                                null))) {
+            List<WorkflowTask> all =
+                    flatten(result.getRouterTask().getDecisionCases().get("tool_call"));
+            List<String> refs = all.stream().map(WorkflowTask::getTaskReferenceName).toList();
+            assertThat(refs).doesNotHaveDuplicates();
+            assertThat(refs)
+                    .contains(
+                            "agent_approved_mailer_result_guard",
+                            "agent_approved_apply_tool_results",
+                            "agent_direct_mailer_result_guard",
+                            "agent_direct_apply_tool_results");
+        }
+    }
 }

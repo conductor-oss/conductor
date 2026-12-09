@@ -109,11 +109,39 @@ public class AgentCompiler {
     }
 
     /**
+     * Reject a guardrail with position {@code result} on an agent: {@code result} checks the result
+     * of a tool, so it is valid only on a tool guardrail (rule T2 of
+     * specs/agent-guardrails/tool-guardrails.md). Checks the sub-agents too.
+     */
+    static void rejectResultGuardrailsOnAgents(AgentConfig config) {
+        if (config == null) return;
+        if (config.getGuardrails() != null) {
+            for (GuardrailConfig g : config.getGuardrails()) {
+                if ("result".equals(g.getPosition())) {
+                    throw new IllegalArgumentException(
+                            "Guardrail '"
+                                    + g.getName()
+                                    + "' of agent '"
+                                    + config.getName()
+                                    + "' has position 'result'. Position 'result' checks the"
+                                    + " result of a tool, so it is valid only on a tool guardrail.");
+                }
+            }
+        }
+        if (config.getAgents() != null) {
+            config.getAgents().forEach(AgentCompiler::rejectResultGuardrailsOnAgents);
+        }
+        rejectResultGuardrailsOnAgents(config.getPlanner());
+        rejectResultGuardrailsOnAgents(config.getFallback());
+    }
+
+    /**
      * Public entry point: compile an {@link AgentConfig} into a {@link WorkflowDef}. An agent's
      * compiled tool list is exactly its declared tool list — capabilities are opted into explicitly
      * from the SDK, never injected here.
      */
     public WorkflowDef compile(AgentConfig config) {
+        rejectResultGuardrailsOnAgents(config);
         WorkflowDef wf;
 
         // Passthrough check MUST be first — passthrough configs have null model.

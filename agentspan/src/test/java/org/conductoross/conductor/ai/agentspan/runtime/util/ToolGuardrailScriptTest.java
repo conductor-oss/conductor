@@ -325,6 +325,157 @@ class ToolGuardrailScriptTest {
                 .endsWith("or answer without them.]");
     }
 
+    // ── formatToolResultsScript / applyToolResultsScript ───────────────────────
+
+    /** A JOIN output with one entry for each {@code callRef, result} pair, as a fork in turn 1. */
+    private static Map<String, Object> joinOutput(Object... refAndResult) {
+        Map<String, Object> join = new HashMap<>();
+        for (int i = 0; i < refAndResult.length; i += 2) {
+            Map<String, Object> out = new HashMap<>();
+            out.put("result", refAndResult[i + 1]);
+            join.put(refAndResult[i] + "_" + (i / 2) + "__1", out);
+        }
+        return join;
+    }
+
+    private static Map<String, Object> callWithRef(String ref, String name) {
+        Map<String, Object> call = call(name);
+        call.put("taskReferenceName", ref);
+        return call;
+    }
+
+    @SafeVarargs
+    private static Map<String, Object> applyResults(
+            Map<String, Object> join,
+            List<Map<String, Object>> calls,
+            Map<String, Object>... groups) {
+        Map<String, Object> input = new HashMap<>();
+        input.put("joinOutput", join);
+        input.put("toolCalls", new ArrayList<>(calls));
+        input.put("groups", new ArrayList<>(List.of(groups)));
+        return eval(JavaScriptBuilder.applyToolResultsScript(), input);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String resultOf(Map<String, Object> out, String key) {
+        Map<String, Object> join = (Map<String, Object>) out.get("joinOutput");
+        return String.valueOf(((Map<String, Object>) join.get(key)).get("result"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> overridesOf(Map<String, Object> out) {
+        return (Map<String, Object>) out.get(JavaScriptBuilder.TOOL_RESULT_OVERRIDES);
+    }
+
+    @Test
+    void formatGivesTheResultsOfTheNamedToolOnly() {
+        Map<String, Object> input = new HashMap<>();
+        input.put("joinOutput", joinOutput("c1", "ssn 123-45-6789", "c2", "inventory 42"));
+        input.put(
+                "toolCalls",
+                new ArrayList<>(
+                        List.of(callWithRef("c1", "customers"), callWithRef("c2", "stock"))));
+        input.put("tool", "customers");
+
+        Map<String, Object> out = eval(JavaScriptBuilder.formatToolResultsScript(), input);
+
+        assertThat(out.get("formatted")).isEqualTo("ssn 123-45-6789");
+        assertThat(((Number) out.get("count")).intValue()).isEqualTo(1);
+    }
+
+    @Test
+    void formatGivesOneBlockForEachResultWhenTheToolRanTwice() {
+        Map<String, Object> input = new HashMap<>();
+        input.put("joinOutput", joinOutput("c1", "one", "c2", Map.of("n", 2)));
+        input.put(
+                "toolCalls",
+                new ArrayList<>(List.of(callWithRef("c1", "lookup"), callWithRef("c2", "lookup"))));
+        input.put("tool", "lookup");
+
+        Map<String, Object> out = eval(JavaScriptBuilder.formatToolResultsScript(), input);
+
+        assertThat((String) out.get("formatted"))
+                .contains("Tool: lookup\nResult: one\n---")
+                .contains("Tool: lookup\nResult: {\"n\":2}\n---");
+    }
+
+    @Test
+    void resultFixReplacesTheResultOfItsToolOnlyAndKeepsStateUpdates() {
+        Map<String, Object> join = joinOutput("c1", "ssn 123-45-6789", "c2", "inventory 42");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> first = (Map<String, Object>) join.get("c1_0__1");
+        first.put("_state_updates", Map.of("seen", true));
+
+        Map<String, Object> out =
+                applyResults(
+                        join,
+                        List.of(callWithRef("c1", "customers"), callWithRef("c2", "stock")),
+                        group("customers", failed("pii", "fix", "pii", "ssn [REDACTED]")));
+
+        assertThat(resultOf(out, "c1_0__1")).isEqualTo("ssn [REDACTED]");
+        assertThat(resultOf(out, "c2_1__1")).isEqualTo("inventory 42");
+        assertThat(String.valueOf(((Map<?, ?>) out.get("joinOutput")).get("c1_0__1")))
+                .contains("_state_updates");
+        assertThat(overridesOf(out))
+                .containsOnlyKeys("c1_0__1")
+                .containsEntry("c1_0__1", "ssn [REDACTED]");
+    }
+
+    @Test
+    void resultFixBlocksWhenTheToolHasMoreThanOneResult() {
+        Map<String, Object> out =
+                applyResults(
+                        joinOutput("c1", "a 123-45-6789", "c2", "b"),
+                        List.of(callWithRef("c1", "lookup"), callWithRef("c2", "lookup")),
+                        group("lookup", failed("pii", "fix", "pii", "a [SSN]")));
+
+        assertThat(resultOf(out, "c1_0__1")).startsWith("[The result of lookup was blocked");
+        assertThat(resultOf(out, "c2_1__1")).startsWith("[The result of lookup was blocked");
+    }
+
+    @Test
+    void resultFixFollowedByAFailingGuardrailBlocksTheResult() {
+        Map<String, Object> out =
+                applyResults(
+                        joinOutput("c1", "ssn 123-45-6789 you idiot"),
+                        List.of(callWithRef("c1", "lookup")),
+                        group(
+                                "lookup",
+                                failed("pii", "fix", "pii", "ssn [SSN] you idiot"),
+                                failed("polite", "retry", "rude result", null)));
+
+        assertThat(resultOf(out, "c1_0__1"))
+                .isEqualTo(
+                        "[The result of lookup was blocked by a guardrail: polite: rude result]");
+    }
+
+    @Test
+    void humanApprovalKeepsTheResult() {
+        Map<String, Object> out =
+                applyResults(
+                        joinOutput("c1", "fine data"),
+                        List.of(callWithRef("c1", "lookup")),
+                        group(
+                                "lookup",
+                                List.of(failed("review", "human", "check it", null)),
+                                List.of(Map.of("action", "approve", "result", "", "reason", ""))));
+
+        assertThat(resultOf(out, "c1_0__1")).isEqualTo("fine data");
+        assertThat(overridesOf(out)).isEmpty();
+    }
+
+    @Test
+    void resultGroupsOfToolsThatDidNotRunAreIgnored() {
+        Map<String, Object> out =
+                applyResults(
+                        joinOutput("c2", "inventory 42"),
+                        List.of(callWithRef("c2", "stock")),
+                        group("customers", failed("pii", "retry", "pii", null)));
+
+        assertThat(resultOf(out, "c2_0__1")).isEqualTo("inventory 42");
+        assertThat(overridesOf(out)).isEmpty();
+    }
+
     // ── helpers ────────────────────────────────────────────────────────────────
 
     @SuppressWarnings("unchecked")

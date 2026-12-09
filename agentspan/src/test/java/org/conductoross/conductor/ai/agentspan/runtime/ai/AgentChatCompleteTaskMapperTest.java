@@ -734,4 +734,64 @@ class AgentChatCompleteTaskMapperTest {
         method.setAccessible(true);
         method.invoke(mapper, workflow, currentLlm, completion);
     }
+
+    /** A tool result that a tool result guardrail replaced reaches the model as the replacement. */
+    @Test
+    void replacedToolResultReachesTheModelInsteadOfTheToolOutput() throws Exception {
+        TaskModel priorLlm = new TaskModel();
+        WorkflowTask priorLlmTask = workflowTask("agent_llm");
+        priorLlmTask.setType("LLM_CHAT_COMPLETE");
+        priorLlm.setWorkflowTask(priorLlmTask);
+        priorLlm.setTaskType("LLM_CHAT_COMPLETE");
+        priorLlm.setStatus(TaskModel.Status.COMPLETED);
+        priorLlm.setIteration(1);
+        priorLlm.setOutputData(
+                Map.of(
+                        "toolCalls",
+                        List.of(
+                                Map.of(
+                                        "name",
+                                        "customers",
+                                        "taskReferenceName",
+                                        "toolu_abc",
+                                        "type",
+                                        "SIMPLE",
+                                        "inputParameters",
+                                        Map.of("id", "c1")))));
+
+        TaskModel tool = new TaskModel();
+        tool.setWorkflowTask(workflowTask("toolu_abc_0"));
+        tool.setReferenceTaskName("toolu_abc_0__1");
+        tool.setTaskType("SIMPLE");
+        tool.setTaskDefName("customers");
+        tool.setStatus(TaskModel.Status.COMPLETED);
+        tool.setOutputData(Map.of("result", "customer ssn 123-45-6789"));
+
+        TaskModel apply = new TaskModel();
+        apply.setWorkflowTask(workflowTask("agent_apply_tool_results"));
+        apply.setTaskType("INLINE");
+        apply.setStatus(TaskModel.Status.COMPLETED);
+        apply.setOutputData(
+                Map.of(
+                        "result",
+                        Map.of(
+                                "joinOutput",
+                                Map.of(),
+                                "_tool_result_overrides",
+                                Map.of("toolu_abc_0__1", "customer ssn [REDACTED]"))));
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(priorLlm, tool, apply));
+        TaskModel currentLlm = new TaskModel();
+        currentLlm.setWorkflowTask(workflowTask("agent_llm"));
+
+        ChatCompletion completion = new ChatCompletion();
+        invokeGetHistory(workflow, currentLlm, completion);
+
+        assertThat(completion.getMessages())
+                .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
+                .singleElement()
+                .satisfies(m -> assertThat(m.getMessage()).isEqualTo("customer ssn [REDACTED]"));
+        assertThat(String.valueOf(completion.getMessages())).doesNotContain("123-45-6789");
+    }
 }

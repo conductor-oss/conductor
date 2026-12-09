@@ -2661,6 +2661,27 @@ public class MultiAgentCompiler {
         // guardrail wrapping; the recommended shape always sets tools.
         List<ToolConfig> parentTools = config.getTools() != null ? config.getTools() : List.of();
 
+        // Plan mode checks every tool guardrail before its tool runs (PlanAndCompileTask), so a
+        // guardrail with position ``result`` would check the call instead of the result.
+        List<String> resultChecks = new ArrayList<>();
+        for (ToolConfig t : parentTools) {
+            if (t.getGuardrails() == null) continue;
+            for (GuardrailConfig g : t.getGuardrails()) {
+                if ("result".equals(g.getPosition())) {
+                    resultChecks.add(t.getName() + ":" + g.getName());
+                }
+            }
+        }
+        if (!resultChecks.isEmpty()) {
+            throw new IllegalStateException(
+                    "PLAN_EXECUTE harness '"
+                            + config.getName()
+                            + "' has tool guardrails with position=result: "
+                            + String.join(", ", resultChecks)
+                            + ". Plan mode checks every tool guardrail before the tool runs and"
+                            + " does not support result checks yet.");
+        }
+
         // Warn when a tool's guardrail uses a non-RAISE on_fail and there's
         // no fallback agent to recover. In plan mode, RETRY/FIX/HUMAN all
         // collapse to TERMINATE on the dynamic plan SUB_WORKFLOW; without a

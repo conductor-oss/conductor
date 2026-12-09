@@ -56,6 +56,29 @@ class AgentGuardrailDefectsTest {
     private final ParametersUtils parametersUtils =
             new ParametersUtils(new ObjectMapperProvider().getObjectMapper());
 
+    // ── Tool-result guardrails ───────────────────────────────────────────────
+
+    /**
+     * A tool guardrail with position {@code result} must check what the tool returned. It can only
+     * do that if it runs after the tool, on data that comes from the tool's JOIN. Positions {@code
+     * input} and {@code output} keep checking the call before the tool runs (see
+     * specs/agent-guardrails/tool-guardrails.md, decision D1).
+     */
+    @Test
+    void toolResultGuardrailChecksTheToolResult() {
+        WorkflowDef wf = compile(agentWithToolGuardrail(regex("no_secret", "result", "fix")));
+        List<WorkflowTask> branch = toolCallBranch(wf);
+
+        WorkflowTask check = guardrailCheck(branch, "no_secret");
+        WorkflowTask join = toolJoin(branch);
+
+        assertThat(dependsOn(check, join.getTaskReferenceName(), byRef(wf)))
+                .as(
+                        "the guardrail input %s must come from the tool results (%s)",
+                        check.getInputParameters(), join.getTaskReferenceName())
+                .isTrue();
+    }
+
     // ── Tool-input guardrail, on_fail=retry ──────────────────────────────────
 
     /**
@@ -252,6 +275,16 @@ class AgentGuardrailDefectsTest {
                 .filter(t -> "FORK_JOIN_DYNAMIC".equals(t.getType()))
                 .findFirst()
                 .orElseThrow();
+    }
+
+    /** The JOIN that waits for the tool fork. */
+    private static WorkflowTask toolJoin(List<WorkflowTask> branch) {
+        String forkRef = toolFork(branch).getTaskReferenceName();
+        List<WorkflowTask> list = listContaining(branch, forkRef);
+        for (int i = 0; i < list.size() - 1; i++) {
+            if (list.get(i).getTaskReferenceName().equals(forkRef)) return list.get(i + 1);
+        }
+        throw new AssertionError("no JOIN after " + forkRef);
     }
 
     private static List<WorkflowTask> listContaining(List<WorkflowTask> tasks, String ref) {

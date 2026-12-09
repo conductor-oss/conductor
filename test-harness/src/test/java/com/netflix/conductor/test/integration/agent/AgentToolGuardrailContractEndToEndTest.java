@@ -346,6 +346,84 @@ class AgentToolGuardrailContractEndToEndTest {
                 "the next call must not send the rejected arguments again: " + messages);
     }
 
+    // ── T2: result checks ──────────────────────────────────────────────────────
+
+    /**
+     * T2: a guardrail with position {@code result} checks the result of its tool. Its fix replaces
+     * that result only, before the model sees it.
+     */
+    @Test
+    void resultGuardrailChecksTheResultOfItsOwnTool() {
+        String customers = makeName("customers");
+        String inventory = makeName("inventory");
+        String redact = makeName("redact");
+        Workers workers =
+                new Workers()
+                        .add(redact, fixByReplacing("123-45-6789", "[REDACTED]"))
+                        .add(customers, returnResult("customer ssn 123-45-6789"))
+                        .add(inventory, returnResult("inventory 42"));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(customers, buildGuardrail(redact, "result", "fix")),
+                                buildWorkerTool(inventory)),
+                        "Look up the customer and the stock");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", customers, Map.of("id", "c1")),
+                        buildToolCall("call_2", inventory, Map.of("sku", "s1"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get the results");
+        assertTrue(
+                workers.inputsOf(redact).stream()
+                        .map(AgentToolGuardrailContractEndToEndTest::readContent)
+                        .anyMatch(content -> content.contains("123-45-6789")),
+                "the guardrail must check the result: " + workers.inputsOf(redact));
+        String messages = readMessages(next);
+        assertFalse(messages.contains("123-45-6789"), "the model saw the SSN: " + messages);
+        assertTrue(messages.contains("[REDACTED]"), "the model must see the fix: " + messages);
+        assertTrue(
+                messages.contains("inventory 42"),
+                "the result of the other tool must not change: " + messages);
+    }
+
+    /**
+     * T3, D6: a result guardrail fixes the result, and a second result guardrail rejects it.
+     * Neither the rejected nor the removed content reaches the model.
+     */
+    @Test
+    void resultFixFollowedByAFailingResultGuardrailNeverShowsRejectedContentToTheModel() {
+        String lookup = makeName("lookup");
+        String redact = makeName("redact");
+        String polite = makeName("polite");
+        Workers workers =
+                new Workers()
+                        .add(redact, fixByReplacing("123-45-6789", "[SSN]"))
+                        .add(polite, rejectWhenContains("idiot", "rude result"))
+                        .add(lookup, returnResult("ssn 123-45-6789 you idiot"));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(
+                                        lookup,
+                                        buildGuardrail(redact, "result", "fix"),
+                                        buildGuardrail(polite, "result", "retry"))),
+                        "Look it up");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", lookup, Map.of("id", "c1"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get another turn");
+        String messages = readMessages(next);
+        assertFalse(messages.contains("123-45-6789"), "the model saw the SSN: " + messages);
+        assertFalse(messages.contains("idiot"), "the model saw the rejected text: " + messages);
+    }
+
     // ── T8: no stale verdicts ──────────────────────────────────────────────────
 
     /** T8: after a retried call, the run ends on the next turn without tool calls. */
