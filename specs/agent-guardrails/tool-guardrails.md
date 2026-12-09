@@ -166,7 +166,7 @@ Follow-up work in each SDK: accept `result` on tool guardrails only, send it, sk
 | this PR | This note. | `main` |
 | C1, #1989 | Call-side T4 (blocked calls do not run; fixes apply or block), T6 for blocked calls, T7, T8, the loop condition (M8), swarm retry feedback (M12). The `after_tool` callback runs only when the tools ran. | `main` |
 | S, #1990 | T1 per-tool scope. | C1 |
-| C2 | T2 `result`: result-side T4; deploy errors for `result` on agent level and in plan-and-compile; correct the user guide (M16). | S |
+| C2, #1991 | T2 `result`: result-side T4; deploy errors for `result` on agent level and in plan-and-compile; correct the user guide (M16). | S |
 | D | T3 pipeline, T6 for fixed calls, human edit as `fix`. | C2 |
 | F | T5 retry budget, for tool and agent-level guardrails. | `main` |
 | B | No "Please continue where you left off." after a tool result; re-recorded playback recordings. Not a guardrail change. | `main` |
