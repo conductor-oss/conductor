@@ -67,15 +67,17 @@ class AgentGuardrailDefectsTest {
     private final ParametersUtils parametersUtils =
             new ParametersUtils(new ObjectMapperProvider().getObjectMapper());
 
-    // ── 1. Tool-output guardrails ────────────────────────────────────────────
+    // ── 1. Tool-result guardrails ────────────────────────────────────────────
 
     /**
-     * A tool-output guardrail must check what the tool returned. It can only do that if it runs
-     * after the tool, on data that comes from the tool's JOIN.
+     * A tool guardrail with position {@code result} must check what the tool returned. It can only
+     * do that if it runs after the tool, on data that comes from the tool's JOIN. Positions {@code
+     * input} and {@code output} keep checking the call before the tool runs (see
+     * specs/agent-guardrails/tool-guardrails.md, decision D1).
      */
     @Test
-    void toolOutputGuardrailChecksTheToolResult() {
-        WorkflowDef wf = compile(agentWithToolGuardrail(regex("no_secret", "output", "fix")));
+    void toolResultGuardrailChecksTheToolResult() {
+        WorkflowDef wf = compile(agentWithToolGuardrail(regex("no_secret", "result", "fix")));
         List<WorkflowTask> branch = toolCallBranch(wf);
 
         WorkflowTask check = guardrailCheck(branch, "no_secret");
