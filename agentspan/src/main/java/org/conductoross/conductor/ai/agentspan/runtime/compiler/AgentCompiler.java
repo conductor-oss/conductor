@@ -315,6 +315,7 @@ public class AgentCompiler {
             simpleOutput.put("finishReason", ref(llmRef + ".output.finishReason"));
             simpleOutput.put("context", "${workflow.input.context}");
             wf.setOutputParameters(simpleOutput);
+            applyTimeout(wf, config);
             return wf;
         }
 
