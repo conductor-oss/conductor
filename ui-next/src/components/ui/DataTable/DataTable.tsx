@@ -41,6 +41,7 @@ import {
   defaultFilterItemsSorter,
   formatForColumn,
   selectorForColumn,
+  sortRows,
 } from "./helpers";
 import { QuickSearch, QuickSearchProps } from "./QuickSearch";
 import { dataTableMachine } from "./state";
@@ -462,6 +463,7 @@ export const DataTable: FunctionComponent<DataTableProps> = (props) => {
           theme={mode === "light" ? "default" : "dark"}
           highlightOnHover={true}
           sortIcon={<SortIcon />}
+          sortFunction={sortRows}
           onRowMouseEnter={onRowMouseEnter}
           title={
             titleComponent ? (
