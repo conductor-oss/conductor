@@ -186,6 +186,62 @@ class AgentToolGuardrailContractEndToEndTest {
                 List.of(), workers.inputsOf(tool), "the rejected call must not reach the tool");
     }
 
+    /** T4: one guardrail fixes a call. The tool runs once, with the fixed arguments. */
+    @Test
+    void fixedToolCallRunsWithTheFixedArguments() {
+        String tool = makeName("mailer");
+        String guard = makeName("pii");
+        Workers workers =
+                new Workers()
+                        .add(guard, fixByReplacing("123-45-6789", "[SSN]"))
+                        .add(tool, returnResult("sent"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "fix"))),
+                        "Send the note");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", tool, Map.of("body", "ssn 123-45-6789"))));
+
+        assertNotNull(runToNextLlmCall(run, workers), "the model must get the result");
+        assertEquals(1, workers.inputsOf(tool).size(), "the fixed call must run once");
+        assertEquals("ssn [SSN]", workers.inputsOf(tool).get(0).get("body"));
+    }
+
+    /**
+     * T7: a tool guardrail fix changes the call, not the agent's final answer. The agent also has
+     * an agent-level output guardrail: only then does the final answer read the fix variables.
+     */
+    @Test
+    void toolGuardrailFixDoesNotReplaceTheAgentsAnswer() {
+        String tool = makeName("mailer");
+        String guard = makeName("pii");
+        String answerCheck = makeName("answer_check");
+        Workers workers =
+                new Workers()
+                        .add(guard, fixByReplacing("123-45-6789", "[SSN]"))
+                        .add(answerCheck, passAlways())
+                        .add(tool, returnResult("sent"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "fix"))),
+                        List.of(buildGuardrail(answerCheck, "output", "retry")),
+                        "Send the note");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", tool, Map.of("body", "ssn 123-45-6789"))));
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("The note is sent."));
+
+        assertNull(runToNextLlmCall(run, workers), "the run must end");
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(Workflow.WorkflowStatus.COMPLETED, workflow.getStatus());
+        assertEquals("The note is sent.", workflow.getOutput().get("result"));
+    }
+
     /**
      * D6, T3: two guardrails fix the same call. Whatever the server does, the tool never receives
      * content that one of the guardrails rejected.
@@ -547,6 +603,15 @@ class AgentToolGuardrailContractEndToEndTest {
 
     /** Deploys and starts an agent with these tools. Returns the execution id. */
     private String startAgent(List<ToolConfig> tools, String prompt) {
+        return startAgent(tools, List.of(), prompt);
+    }
+
+    /**
+     * Deploys and starts an agent with these tools and agent-level guardrails. Returns the
+     * execution id.
+     */
+    private String startAgent(
+            List<ToolConfig> tools, List<GuardrailConfig> guardrails, String prompt) {
         String name = makeName("agent");
         agentService.deploy(
                 AgentStartRequest.builder()
@@ -555,6 +620,7 @@ class AgentToolGuardrailContractEndToEndTest {
                                         .name(name)
                                         .model(MODEL)
                                         .tools(tools)
+                                        .guardrails(guardrails)
                                         .maxTurns(10)
                                         .build())
                         .build());
