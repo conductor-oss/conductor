@@ -45,9 +45,7 @@ import { usePushHistory } from "utils/hooks/usePushHistory";
 import { useActionWithPath, useFetch } from "utils/query";
 import { featureFlags, FEATURES } from "utils/flags";
 import Header from "components/ui/Header";
-import {
-  activeFilterGroups,
-} from "./rowColorHelpers";
+import { activeFilterGroups } from "./rowColorHelpers";
 
 const getStatusLabel = (status: boolean) => (status ? "Active" : "Inactive");
 
