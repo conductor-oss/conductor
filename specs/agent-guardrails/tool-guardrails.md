@@ -168,7 +168,7 @@ Follow-up work in each SDK: accept `result` on tool guardrails only, send it, sk
 | S, #1990 | T1 per-tool scope. | C1 |
 | C2, #1991 | T2 `result`: result-side T4; deploy errors for `result` on agent level and in plan-and-compile; correct the user guide (M16). | S |
 | D, #1992 | T3 pipeline, T6 for fixed calls, human edit as `fix`. | C2 |
-| F | T5 retry budget, for tool and agent-level guardrails. | `main` |
+| F, #1993 | T5 retry budget, for tool and agent-level guardrails. | `main` |
 | B | No "Please continue where you left off." after a tool result; re-recorded playback recordings. Not a guardrail change. | `main` |
 | E | A retried LLM task keeps its conversation and JSON instruction. Earlier attempts: #1480, #1523. Not a guardrail change. | `main` |
 
@@ -192,7 +192,7 @@ The tests run the real engine in `AgentSpanDeploymentContractEndToEndTest`: `./g
 | A result fix, then a failing result guardrail: the rejected content never reaches the next LLM call. | T3, D6 | C2 (by blocking), D |
 | Human approve, edit and reject on a tool guardrail, call and result side. Not written yet: unit tests cover the logic. | T4, T7 | C1 (approve, reject, no final-answer change), C2 (result approve), D (edit) |
 | A verdict from an earlier turn does not act in a later turn. | T8 | C1 |
-| The retry budget counts failures, not turns. | T5 | F |
+| The retry budget counts failures, not turns, for a tool guardrail and for an agent-level guardrail. | T5 | F |
 | The next LLM call shows what ran. | T6 | C1 (blocked), D (fixed) |
 
 ## Alternatives considered
