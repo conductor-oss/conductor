@@ -12,6 +12,7 @@
  */
 package com.netflix.conductor.postgres.dao;
 
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -69,14 +70,19 @@ public class PostgresLockDAOTest {
     @Test
     public void testLockAcquisitionAndRelease() throws SQLException {
         String lockId = UUID.randomUUID().toString();
-        Instant beforeAcquisitionTimeUtc = Instant.now();
         long leaseTime = 2000;
 
         try (var connection = dataSource.getConnection()) {
+            // Bracket the lease window using the database clock, not the JVM clock. The DAO
+            // computes
+            // lease_expiration from the Postgres server clock (now() + interval), so comparing it
+            // against JVM Instant.now() is sensitive to container/host clock skew — which flakes
+            // under parallel-fork load. Reading now() from the same server removes that skew.
+            Instant dbBeforeAcquisition = databaseNow(connection);
             assertTrue(
                     postgresLock.acquireLock(lockId, 500, leaseTime, TimeUnit.MILLISECONDS),
                     "Lock acquisition failed");
-            Instant afterAcquisitionTimeUtc = Instant.now();
+            Instant dbAfterAcquisition = databaseNow(connection);
 
             try (var ps = connection.prepareStatement("SELECT * FROM locks WHERE lock_id = ?")) {
                 ps.setString(1, lockId);
@@ -87,13 +93,11 @@ public class PostgresLockDAOTest {
                     long leaseExpirationTime = rs.getTimestamp("lease_expiration").getTime();
                     assertTrue(
                             leaseExpirationTime
-                                    >= beforeAcquisitionTimeUtc
-                                            .plusMillis(leaseTime)
-                                            .toEpochMilli(),
+                                    >= dbBeforeAcquisition.plusMillis(leaseTime).toEpochMilli(),
                             "Lease expiration is too early");
                     assertTrue(
                             leaseExpirationTime
-                                    <= afterAcquisitionTimeUtc.plusMillis(leaseTime).toEpochMilli(),
+                                    <= dbAfterAcquisition.plusMillis(leaseTime).toEpochMilli(),
                             "Lease expiration is too late");
                 } else {
                     Assertions.fail("Lock not found in the database");
@@ -108,6 +112,20 @@ public class PostgresLockDAOTest {
                 var rs = ps.executeQuery();
                 Assertions.assertFalse(rs.next(), "Lock was not released properly");
             }
+        }
+    }
+
+    /**
+     * Reads the current wall-clock time from the Postgres server. Uses clock_timestamp() rather
+     * than now()/transaction_timestamp(): now() is frozen at the start of the (possibly pooled,
+     * still-open) transaction, so it cannot reliably bracket a write that happens on another
+     * connection. clock_timestamp() advances within a transaction and reflects real time.
+     */
+    private static Instant databaseNow(Connection connection) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement("SELECT clock_timestamp()")) {
+            var rs = ps.executeQuery();
+            rs.next();
+            return rs.getTimestamp(1).toInstant();
         }
     }
 

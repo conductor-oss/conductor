@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   resolve-version:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     name: Resolve release version
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
@@ -40,10 +40,10 @@ jobs:
 
   publish:
     needs: resolve-version
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     name: Gradle Build and Publish
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
         with:
           ref: refs/tags/${{ needs.resolve-version.outputs.tag }}
       - name: Set up JDK 25
@@ -98,10 +98,10 @@ jobs:
 
   publish-docker:
     needs: resolve-version
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     name: Gradle Build and Publish to Container Registry
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
         with:
           ref: refs/tags/${{ needs.resolve-version.outputs.tag }}
       - name: Set up JDK 25
@@ -148,11 +148,11 @@ jobs:
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@v1
 
       - name: Build and push Server
-        uses: docker/build-push-action@v7
+        uses: useblacksmith/build-push-action@v2
         with:
           context: .
           file: docker/server/Dockerfile
