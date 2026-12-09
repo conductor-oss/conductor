@@ -1,5 +1,6 @@
 import fastDeepEqual from "fast-deep-equal";
 import _get from "lodash/get";
+import type { Selector, SortFunction } from "react-data-table-component";
 import { TableColumn } from "react-data-table-component";
 import { timestampRenderer } from "utils/index";
 import { FilterObjectItem } from "./state/types";
@@ -65,6 +66,9 @@ export const defaultFilterItemsSorter = (filteredItems: any[]) =>
   });
 
 export const booleanRenderer = (value: boolean) => (value ? "Yes" : "No");
+
+export const selectorForColumn = (column: LegacyColumn): Selector<any> =>
+  column.selector ?? ((row: any) => _get(row, column.name as string));
 
 export const formatForColumn = (column: LegacyColumn): Format<any> => {
   if (column?.type === ColumnCustomType.DATE) {
