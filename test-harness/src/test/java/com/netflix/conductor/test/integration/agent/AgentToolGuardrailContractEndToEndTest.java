@@ -544,6 +544,50 @@ class AgentToolGuardrailContractEndToEndTest {
                         + executionService.getExecutionStatus(run, false).getStatus());
     }
 
+    /**
+     * T5: an agent-level output guardrail with {@code maxRetries} 2 first fails in turn 2. It
+     * retries twice, and its third failure ends the run.
+     */
+    @Test
+    void agentGuardrailRetryBudgetCountsTheFailuresOfTheGuardrailNotTheTurns() {
+        String ping = makeName("ping");
+        String answerCheck = makeName("answer_check");
+        Workers workers =
+                new Workers()
+                        .add(answerCheck, rejectWhenContains("draft", "not a final answer"))
+                        .add(ping, returnResult("pong"));
+        GuardrailConfig budget =
+                GuardrailConfig.builder()
+                        .name(answerCheck)
+                        .guardrailType("custom")
+                        .taskName(answerCheck)
+                        .position("output")
+                        .onFail("retry")
+                        .maxRetries(2)
+                        .build();
+        String run = startAgent(List.of(buildWorkerTool(ping)), List.of(budget), "Answer it");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("ping_1", ping, Map.of("n", 1))));
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("draft one"));
+        Task afterFirstFailure = runToNextLlmCall(run, workers);
+        assertNotNull(
+                afterFirstFailure,
+                "the first failure, in turn 2, must be retried; run status: "
+                        + executionService.getExecutionStatus(run, false).getStatus());
+
+        completeScriptedLlm(afterFirstFailure, buildTextTurn("draft two"));
+        Task afterSecondFailure = runToNextLlmCall(run, workers);
+        assertNotNull(afterSecondFailure, "the second failure must be retried");
+
+        completeScriptedLlm(afterSecondFailure, buildTextTurn("draft three"));
+        assertNull(runToNextLlmCall(run, workers), "the third failure must end the run");
+        assertEquals(
+                Workflow.WorkflowStatus.FAILED,
+                executionService.getExecutionStatus(run, false).getStatus());
+    }
+
     // ── T6: what the model is told ─────────────────────────────────────────────
 
     /**
