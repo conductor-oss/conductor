@@ -107,9 +107,9 @@ The approval step of a tool with `approval_required` comes after the call checks
 
 ## What the model sees
 
-T6 needs a tool result for each call, also for a blocked call. There are two candidates. C1 chooses one.
+T6 needs a tool result for each call, also for a blocked call. There are two candidates. C1 (#1989) uses (b): it needs no change to the history mapper. D changes the mapper anyway (T6 for fixed calls) and can move to (a).
 
-- **(a) Blocked result in the fork (recommended).** The resolve step replaces each blocked call with an `INLINE` task in the fork. The task returns the blocked message. The history mapper then finds a result for every call. The mapper must also show the arguments that ran, not the arguments the model sent: today it takes them from the LLM output.
+- **(a) Blocked result in the fork.** The resolve step replaces each blocked call with an `INLINE` task in the fork. The task returns the blocked message. The history mapper then finds a result for every call. The mapper must also show the arguments that ran, not the arguments the model sent: today it takes them from the LLM output.
 - **(b) User message (#1977).** The server drops the blocked calls from the history and adds the guardrail message as a `user` message. This meets T6, but the text is in the voice of the user. A model can read it as a new request, as it did with "Please continue where you left off.".
 
 ## Compiled shape
@@ -164,7 +164,7 @@ Follow-up work in each SDK: accept `result` on tool guardrails only, send it, sk
 |---|---|---|
 | #1987 | API key not logged when a provider fails to start. Not a guardrail change. | `main` |
 | this PR | This note. | `main` |
-| C1 | Call-side T4 (blocked calls do not run; fixes apply or block), T6 for blocked calls, T7, T8, the loop condition (M8), swarm retry feedback (M12). | `main` |
+| C1, #1989 | Call-side T4 (blocked calls do not run; fixes apply or block), T6 for blocked calls, T7, T8, the loop condition (M8), swarm retry feedback (M12). The `after_tool` callback runs only when the tools ran. | `main` |
 | S | T1 per-tool scope. | C1 |
 | C2 | T2 `result`: result-side T4; deploy errors for `result` on agent level and in plan-and-compile; correct the user guide (M16). | S |
 | D | T3 pipeline, T6 for fixed calls, human edit as `fix`. | C2 |
@@ -182,6 +182,8 @@ The tests run the real engine in `AgentSpanDeploymentContractEndToEndTest`: `./g
 |---|---|---|
 | A tool guardrail with the default position runs before the tool. | D1 | `main` (a pin) |
 | A blocked call never reaches the worker. | T4 | C1 |
+| One fix on one call: the worker gets the fixed arguments. | T4 | C1 |
+| A tool guardrail fix does not replace the final answer of an agent that also has an output guardrail. | T7 | C1 |
 | Two fixes on one call: the worker never gets content that a guardrail rejected. | D6 | C1 (by blocking) |
 | Two fixes on one call: the worker gets both fixes. | T3 | D |
 | The guardrail of tool A is not evaluated for a call to tool B, alone or in the same turn. | T1 | S |
