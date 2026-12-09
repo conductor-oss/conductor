@@ -258,6 +258,16 @@ class AgentToolGuardrailContractEndToEndTest {
         }
     }
 
+    /** T3: two guardrails fix the same call. The tool runs once, with both fixes. */
+    @Test
+    void twoFixesOnOneCallBothReachTheTool() {
+        String tool = makeName("mailer");
+        Workers workers = runOneCallThroughTwoFixes(tool);
+
+        assertEquals(1, workers.inputsOf(tool).size(), "the fixed call must run once");
+        assertEquals("ssn [SSN] you [CENSORED]", workers.inputsOf(tool).get(0).get("body"));
+    }
+
     // ── T1: scope ──────────────────────────────────────────────────────────────
 
     /**
@@ -521,6 +531,34 @@ class AgentToolGuardrailContractEndToEndTest {
         assertTrue(
                 messages.contains("no destructive SQL"),
                 "the next call must say why the call was blocked: " + messages);
+    }
+
+    /** T6: after a fixed call, the next model call shows the arguments that ran. */
+    @Test
+    void nextModelCallShowsTheArgumentsThatRan() {
+        String tool = makeName("mailer");
+        String guard = makeName("pii");
+        Workers workers =
+                new Workers()
+                        .add(guard, fixByReplacing("123-45-6789", "[SSN]"))
+                        .add(tool, returnResult("sent"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "fix"))),
+                        "Send the note");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", tool, Map.of("body", "ssn 123-45-6789"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get the result");
+        String messages = readMessages(next);
+        assertFalse(
+                messages.contains("123-45-6789"),
+                "the next call must not show the removed content: " + messages);
+        assertTrue(messages.contains("[SSN]"), "the next call must show the fix: " + messages);
     }
 
     // ── Scenarios ──────────────────────────────────────────────────────────────

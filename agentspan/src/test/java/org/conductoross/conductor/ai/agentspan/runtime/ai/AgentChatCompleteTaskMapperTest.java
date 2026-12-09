@@ -794,4 +794,81 @@ class AgentChatCompleteTaskMapperTest {
                 .satisfies(m -> assertThat(m.getMessage()).isEqualTo("customer ssn [REDACTED]"));
         assertThat(String.valueOf(completion.getMessages())).doesNotContain("123-45-6789");
     }
+
+    /** After a guardrail fixed a call, the model sees the arguments that ran, not its own. */
+    @Test
+    void fixedToolCallShowsTheArgumentsThatRan() throws Exception {
+        TaskModel priorLlm = new TaskModel();
+        WorkflowTask priorLlmTask = workflowTask("agent_llm");
+        priorLlmTask.setType("LLM_CHAT_COMPLETE");
+        priorLlm.setWorkflowTask(priorLlmTask);
+        priorLlm.setTaskType("LLM_CHAT_COMPLETE");
+        priorLlm.setStatus(TaskModel.Status.COMPLETED);
+        priorLlm.setIteration(1);
+        priorLlm.setOutputData(
+                Map.of(
+                        "toolCalls",
+                        List.of(
+                                Map.of(
+                                        "name",
+                                        "mailer",
+                                        "taskReferenceName",
+                                        "toolu_abc",
+                                        "type",
+                                        "SIMPLE",
+                                        "inputParameters",
+                                        Map.of("body", "ssn 123-45-6789")))));
+
+        TaskModel resolve = new TaskModel();
+        resolve.setWorkflowTask(workflowTask("agent_resolve_tool_calls"));
+        resolve.setTaskType("INLINE");
+        resolve.setStatus(TaskModel.Status.COMPLETED);
+        resolve.setIteration(1);
+        resolve.setOutputData(
+                Map.of(
+                        "result",
+                        Map.of(
+                                "run",
+                                true,
+                                "_tool_call_overrides",
+                                Map.of("toolu_abc", Map.of("body", "ssn [SSN]")))));
+
+        TaskModel tool = new TaskModel();
+        tool.setWorkflowTask(workflowTask("toolu_abc_0"));
+        tool.setReferenceTaskName("toolu_abc_0__1");
+        tool.setTaskType("SIMPLE");
+        tool.setTaskDefName("mailer");
+        tool.setStatus(TaskModel.Status.COMPLETED);
+        tool.setIteration(1);
+        tool.setInputData(Map.of("body", "ssn [SSN]"));
+        tool.setOutputData(Map.of("result", "sent"));
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(priorLlm, resolve, tool));
+        TaskModel currentLlm = new TaskModel();
+        currentLlm.setWorkflowTask(workflowTask("agent_llm"));
+
+        ChatCompletion completion = new ChatCompletion();
+        invokeGetHistory(workflow, currentLlm, completion);
+
+        ChatMessage call =
+                completion.getMessages().stream()
+                        .filter(m -> m.getRole() == ChatMessage.Role.tool_call)
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(call.getToolCalls())
+                .singleElement()
+                .satisfies(
+                        c -> assertThat(c.getInputParameters()).containsEntry("body", "ssn [SSN]"));
+        assertThat(completion.getMessages())
+                .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
+                .singleElement()
+                .satisfies(
+                        m ->
+                                assertThat(m.getMessage())
+                                        .isEqualTo(
+                                                "[A guardrail changed the arguments of this call"
+                                                        + " before it ran.]\nsent"));
+        assertThat(String.valueOf(completion.getMessages())).doesNotContain("123-45-6789");
+    }
 }

@@ -334,6 +334,40 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                         .anyMatch(media -> !media.isBlank());
     }
 
+    /** Precedes the result of a tool call that a tool guardrail changed before it ran. */
+    static final String FIXED_CALL_NOTE =
+            "[A guardrail changed the arguments of this call before it ran.]\n";
+
+    /**
+     * The arguments of the tool calls that a tool guardrail fixed, by loop iteration and then by
+     * tool call reference. The task that resolves the tool calls of each turn records them in its
+     * output (see {@link JavaScriptBuilder#resolveToolCallsScript()}). A tool call reference is
+     * unique only within its turn, so the iteration is part of the key.
+     */
+    private static Map<Integer, Map<String, Object>> collectToolCallOverrides(
+            WorkflowModel workflow) {
+        Map<Integer, Map<String, Object>> overrides = new HashMap<>();
+        for (TaskModel task : workflow.getTasks()) {
+            if (!"INLINE".equals(task.getTaskType()) || task.getOutputData() == null) {
+                continue;
+            }
+            if (task.getOutputData().get("result") instanceof Map<?, ?> result
+                    && result.get(JavaScriptBuilder.TOOL_CALL_OVERRIDES) instanceof Map<?, ?> fixed
+                    && !fixed.isEmpty()) {
+                Map<String, Object> turn =
+                        overrides.computeIfAbsent(task.getIteration(), i -> new HashMap<>());
+                fixed.forEach((ref, arguments) -> turn.put(String.valueOf(ref), arguments));
+            }
+        }
+        return overrides;
+    }
+
+    private static Map<String, Object> toStringKeyMap(Map<?, ?> map) {
+        Map<String, Object> copy = new java.util.LinkedHashMap<>();
+        map.forEach((k, v) -> copy.put(String.valueOf(k), v));
+        return copy;
+    }
+
     /**
      * The tool results that a tool result guardrail replaced, by tool task reference name. The task
      * that applies the result guardrails of each turn records them in its output (see {@link
@@ -403,6 +437,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         List<ChatMessage> history = new ArrayList<>();
         // Tool results that a tool result guardrail replaced: the model sees the replacement.
         Map<String, Object> resultOverrides = collectToolResultOverrides(workflow);
+        // Tool calls that a tool guardrail fixed: the model sees the arguments that ran.
+        Map<Integer, Map<String, Object>> callOverrides = collectToolCallOverrides(workflow);
 
         for (TaskModel task : workflow.getTasks()) {
             if (!task.getStatus().isTerminal()) {
@@ -483,7 +519,10 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                 List<ToolCall> assistantToolCalls = new ArrayList<>();
                 List<ChatMessage> toolResponses = new ArrayList<>();
 
+                Map<String, Object> fixedCalls =
+                        callOverrides.getOrDefault(task.getIteration(), Map.of());
                 for (ToolCall toolCall : response.getToolCalls()) {
+                    Object fixedArguments = fixedCalls.get(toolCall.getTaskReferenceName());
                     String toolRefName = toolCall.getTaskReferenceName();
                     List<TaskModel> toolModels =
                             refNameToTask.getOrDefault(toolRefName, new ArrayList<>());
@@ -512,7 +551,10 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                         // Build a tool call with the unique ref name for the assistant message
                         ToolCall uniqueToolCall =
                                 ToolCall.builder()
-                                        .inputParameters(toolCall.getInputParameters())
+                                        .inputParameters(
+                                                fixedArguments instanceof Map<?, ?> fixed
+                                                        ? toStringKeyMap(fixed)
+                                                        : toolCall.getInputParameters())
                                         .name(toolCall.getName())
                                         .taskReferenceName(uniqueRefName)
                                         .type(toolCall.getType())
@@ -549,7 +591,9 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                             // in an infinite loop.
                             ChatMessage toolMsg =
                                     new ChatMessage(ChatMessage.Role.tool, toolCallResult);
-                            toolMsg.setMessage(extractToolResultText(toolOutput));
+                            toolMsg.setMessage(
+                                    (fixedArguments != null ? FIXED_CALL_NOTE : "")
+                                            + extractToolResultText(toolOutput));
                             toolResponses.add(toolMsg);
                         } else {
                             // Failed tool — send error feedback to LLM

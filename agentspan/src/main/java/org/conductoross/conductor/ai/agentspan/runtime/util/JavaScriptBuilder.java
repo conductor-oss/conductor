@@ -49,31 +49,41 @@ public class JavaScriptBuilder {
     public static final String TOOL_RESULT_OVERRIDES = "_tool_result_overrides";
 
     /**
+     * Output key of the task that resolves the tool calls of a turn: a map from the reference of
+     * each tool call that a guardrail fixed to the arguments it ran with (see {@link
+     * #resolveToolCallsScript()}). The history mapper shows the model these arguments instead of
+     * the ones the model sent.
+     */
+    public static final String TOOL_CALL_OVERRIDES = "_tool_call_overrides";
+
+    /**
      * JavaScript {@code readVerdicts(group)}: reads the guardrail results of one tool and returns
-     * {@code {blocked, fixes}}. {@code blocked} lists a reason for each guardrail that blocks:
-     * {@code retry}, a human edit, or any other failed verdict except {@code fix}. {@code fixes}
-     * lists {@code {reason, text}} for each {@code fix}. A human approval passes. More than one fix
-     * blocks: fixes made from the same original text can undo each other.
+     * {@code {blocked, fixers}}. {@code blocked} lists a reason for each guardrail that blocks:
+     * {@code retry}, or any failed verdict that is not a {@code fix}, a human approval or a human
+     * edit. {@code fixers} lists a reason for each {@code fix} and each human edit: their content
+     * reaches the group through the pipeline ({@code group.content}, see {@link
+     * #carryGuardrailContentScript()}).
      */
     private static final String READ_VERDICTS =
             "function readVerdicts(group) {"
                     + "  var guards = group.guards || [];"
                     + "  var humans = group.humans || [];"
-                    + "  var blocked = [], fixes = [];"
+                    + "  var blocked = [], fixers = [];"
                     + "  for (var i = 0; i < guards.length; i++) {"
                     + "    var g = guards[i];"
                     + "    if (!g || g.passed !== false) continue;"
                     + "    var reason = (g.guardrail_name || ('guardrail ' + (i + 1)))"
                     + "      + (g.message ? ': ' + g.message : '');"
-                    + "    if (g.on_fail === 'fix') { fixes.push({reason: reason, text: g.fixed_output}); continue; }"
-                    + "    if (g.on_fail === 'human' && (humans[i] || {}).action === 'approve') continue;"
+                    + "    if (g.on_fail === 'fix') { fixers.push(reason); continue; }"
+                    + "    if (g.on_fail === 'human') {"
+                    + "      var review = humans[i] || {};"
+                    + "      if (review.action === 'approve') continue;"
+                    + "      if (review.action === 'edit' && review.result !== undefined && review.result !== null"
+                    + "          && review.result !== '') { fixers.push(reason); continue; }"
+                    + "    }"
                     + "    blocked.push(reason);"
                     + "  }"
-                    + "  if (blocked.length === 0 && fixes.length > 1) {"
-                    + "    for (var f = 0; f < fixes.length; f++) blocked.push(fixes[f].reason);"
-                    + "  }"
-                    + "  if (blocked.length > 0) fixes = [];"
-                    + "  return {blocked: blocked, fixes: fixes};"
+                    + "  return {blocked: blocked, fixers: fixers};"
                     + "}";
 
     /**
@@ -529,6 +539,35 @@ public class JavaScriptBuilder {
                         + "  return {formatted: lines.join('\\n'), count: count};");
     }
 
+    /**
+     * The content that the next guardrail of a tool checks: guardrails of one tool run as a
+     * pipeline (rule T3 of specs/agent-guardrails/tool-guardrails.md).
+     *
+     * <p>Input: {@code $.content} and {@code $.changed} (the content that this guardrail checked,
+     * and whether a guardrail before it changed it), {@code $.verdict} (the result of this
+     * guardrail) and {@code $.human} (its human review result, or an empty value). A {@code fix}
+     * passes on its {@code fixed_output}, a human edit passes on the edited text, and every other
+     * verdict passes on the content unchanged. Output: {@code {content, changed}}.
+     */
+    public static String carryGuardrailContentScript() {
+        return iife(
+                TO_PLAIN
+                        + "  var content = $.content;"
+                        + "  var changed = $.changed === true;"
+                        + "  var v = toPlain($.verdict);"
+                        + "  var review = toPlain($.human);"
+                        + "  function toText(x) { return typeof x === 'string' ? x : JSON.stringify(x); }"
+                        + "  if (v && v.passed === false) {"
+                        + "    if (v.on_fail === 'fix' && v.fixed_output !== null && v.fixed_output !== undefined) {"
+                        + "      content = toText(v.fixed_output); changed = true;"
+                        + "    } else if (v.on_fail === 'human' && review && review.action === 'edit'"
+                        + "        && review.result !== null && review.result !== undefined && review.result !== '') {"
+                        + "      content = toText(review.result); changed = true;"
+                        + "    }"
+                        + "  }"
+                        + "  return {content: content, changed: changed};");
+    }
+
     /** Build the guardrail retry feedback JavaScript. */
     public static String guardrailRetryScript() {
         return iife(
@@ -546,29 +585,30 @@ public class JavaScriptBuilder {
      * Decide which tool calls run after the tool guardrails of a turn.
      *
      * <p>Input: {@code $.toolCalls} (the calls of the model) and {@code $.groups}, one group for
-     * each tool with guardrails: {@code {tool, guards, humans}}. {@code guards} holds the result of
-     * each guardrail of the tool, in order. {@code humans} holds, for each guardrail, its human
-     * review result {@code {action, result, reason}}, or an empty value. Output: {@code {run,
-     * toolCalls, blocked}}: the calls that run, and one reason for each tool whose calls were
-     * blocked.
+     * each tool with call guardrails: {@code {tool, guards, humans, content, changed}}. {@code
+     * guards} holds the result of each guardrail of the tool, in order. {@code humans} holds, for
+     * each guardrail, its human review result {@code {action, result, reason}}, or an empty value.
+     * {@code content} and {@code changed} are the formatted calls after the last guardrail, and
+     * whether a guardrail changed them (see {@link #carryGuardrailContentScript()}).
+     *
+     * <p>Output: {@code {run, toolCalls, blocked, _tool_call_overrides}}: the calls that run, one
+     * reason for each tool whose calls were blocked, and the arguments of each call that a
+     * guardrail changed, by call reference (see {@link #TOOL_CALL_OVERRIDES}).
      *
      * <p>A group counts only when the model calls its tool in this turn. The guardrails of a tool
      * run only in such a turn, so the results of a group whose tool is not called are from an
-     * earlier turn. A group decides only about the calls of its own tool (rules T1 and T8 of
+     * earlier turn. A group decides only about the calls of its own tool (rules T1, T3 and T8 of
      * specs/agent-guardrails/tool-guardrails.md). For each called tool:
      *
      * <ul>
-     *   <li>{@code retry} blocks the calls of the tool: they do not run.
-     *   <li>A human approval passes. A human edit blocks the calls: an edited call is not applied
-     *       yet. A human reject or {@code raise} ended the run before this script.
-     *   <li>One {@code fix} runs the call with the fixed arguments: the {@code Arguments:} line of
-     *       the fixed text (see {@link #formatToolCallsScript()}). The fix blocks the calls when
-     *       the tool has more than one call in the turn, when the fixed text has not exactly one
-     *       {@code Arguments:} line with a JSON object, or when its {@code Tool:} line names
-     *       another tool.
-     *   <li>More than one {@code fix} blocks the calls: fixes made from the same original text can
-     *       undo each other.
-     *   <li>Any other failed verdict blocks the calls.
+     *   <li>{@code retry}, or any failed verdict that is not a {@code fix}, a human approval or a
+     *       human edit, blocks the calls of the tool: they do not run. A human reject or {@code
+     *       raise} ended the run before this script.
+     *   <li>When a {@code fix} or a human edit changed the content, the call runs with the
+     *       arguments of the {@code Arguments:} line of the content after the last guardrail (see
+     *       {@link #formatToolCallsScript()}). The calls are blocked when the tool has more than
+     *       one call in the turn, when that content has not exactly one {@code Arguments:} line
+     *       with a JSON object, or when its {@code Tool:} line names another tool.
      * </ul>
      */
     public static String resolveToolCallsScript() {
@@ -579,6 +619,7 @@ public class JavaScriptBuilder {
                         + "  var groups = toPlain($.groups) || [];"
                         + "  var blockedTools = {};"
                         + "  var reasons = [];"
+                        + "  var changedCalls = {};"
                         + "  function parseFix(tool, toolCalls, text) {"
                         + "    if (toolCalls.length !== 1 || typeof text !== 'string') return null;"
                         + "    var tools = [], args = [];"
@@ -610,10 +651,15 @@ public class JavaScriptBuilder {
                         + "    }"
                         + "    if (toolCalls.length === 0) continue;"
                         + "    var verdicts = readVerdicts(group);"
-                        + "    if (verdicts.fixes.length === 1) {"
-                        + "      var parsed = parseFix(group.tool, toolCalls, verdicts.fixes[0].text);"
-                        + "      if (parsed === null) verdicts.blocked.push(verdicts.fixes[0].reason);"
-                        + "      else applyArgs(toolCalls[0], parsed);"
+                        + "    if (verdicts.blocked.length === 0 && group.changed === true) {"
+                        + "      var parsed = parseFix(group.tool, toolCalls, group.content);"
+                        + "      if (parsed === null) {"
+                        + "        for (var fr = 0; fr < verdicts.fixers.length; fr++) verdicts.blocked.push(verdicts.fixers[fr]);"
+                        + "        if (verdicts.blocked.length === 0) verdicts.blocked.push('the fixed call could not be applied');"
+                        + "      } else {"
+                        + "        applyArgs(toolCalls[0], parsed);"
+                        + "        changedCalls[String(toolCalls[0].taskReferenceName || toolCalls[0].name)] = toolCalls[0].inputParameters || toolCalls[0].input;"
+                        + "      }"
                         + "    }"
                         + "    if (verdicts.blocked.length > 0) {"
                         + "      blockedTools[group.tool] = true;"
@@ -624,7 +670,11 @@ public class JavaScriptBuilder {
                         + "  for (var r = 0; r < calls.length; r++) {"
                         + "    if (calls[r] && !blockedTools[calls[r].name]) run.push(calls[r]);"
                         + "  }"
-                        + "  return {run: run.length > 0, toolCalls: run, blocked: reasons};");
+                        + "  var out = {run: run.length > 0, toolCalls: run, blocked: reasons};"
+                        + "  out['"
+                        + TOOL_CALL_OVERRIDES
+                        + "'] = changedCalls;"
+                        + "  return out;");
     }
 
     /**
@@ -676,15 +726,17 @@ public class JavaScriptBuilder {
      * Apply the result guardrails of a turn to the JOIN output.
      *
      * <p>Input: {@code $.joinOutput}, {@code $.toolCalls} (the calls that ran) and {@code
-     * $.groups}, one group for each tool with result guardrails: {@code {tool, guards, humans}}
-     * (see {@link #resolveToolCallsScript()}). A group counts only when its tool ran in this turn.
-     * For each such tool:
+     * $.groups}, one group for each tool with result guardrails: {@code {tool, guards, humans,
+     * content, changed}} (see {@link #resolveToolCallsScript()}). A group counts only when its tool
+     * ran in this turn. For each such tool:
      *
      * <ul>
-     *   <li>One {@code fix} replaces the result with the fixed content. The fix blocks the results
-     *       when the tool has more than one result in the turn.
-     *   <li>{@code retry}, a human edit, more than one {@code fix}, or any other failed verdict
-     *       replaces each result of the tool with a blocked message. The tool does not run again.
+     *   <li>When a {@code fix} or a human edit changed the content, the content after the last
+     *       guardrail replaces the result. The results are blocked when the tool has more than one
+     *       result in the turn.
+     *   <li>{@code retry}, or any failed verdict that is not a {@code fix}, a human approval or a
+     *       human edit, replaces each result of the tool with a blocked message. The tool does not
+     *       run again.
      *   <li>A human approval keeps the result. {@code raise} and a human reject ended the run
      *       before this script; the tool already ran.
      * </ul>
@@ -726,13 +778,13 @@ public class JavaScriptBuilder {
                         + "    var keys = keysOfTool(jo, calls, group.tool);"
                         + "    if (keys.length === 0) continue;"
                         + "    var verdicts = readVerdicts(group);"
-                        + "    if (verdicts.fixes.length === 1) {"
-                        + "      var fixed = verdicts.fixes[0].text;"
-                        + "      if (keys.length === 1 && fixed !== null && fixed !== undefined) {"
-                        + "        replace(keys[0], typeof fixed === 'string' ? fixed : JSON.stringify(fixed));"
+                        + "    if (verdicts.blocked.length === 0 && group.changed === true) {"
+                        + "      if (keys.length === 1 && group.content !== null && group.content !== undefined) {"
+                        + "        replace(keys[0], String(group.content));"
                         + "        continue;"
                         + "      }"
-                        + "      verdicts.blocked.push(verdicts.fixes[0].reason);"
+                        + "      for (var fr = 0; fr < verdicts.fixers.length; fr++) verdicts.blocked.push(verdicts.fixers[fr]);"
+                        + "      if (verdicts.blocked.length === 0) verdicts.blocked.push('the fixed result could not be applied');"
                         + "    }"
                         + "    if (verdicts.blocked.length > 0) {"
                         + "      var message = '[The result of ' + group.tool"
