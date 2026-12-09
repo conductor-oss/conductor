@@ -2656,4 +2656,82 @@ class MultiAgentCompilerTest {
         assertThat(continueCase1).hasSize(1);
         assertThat(continueCase1.get(0).getTaskReferenceName()).contains("c");
     }
+
+    /** A swarm agent's LLM must read why a tool guardrail blocked its tool calls. */
+    @Test
+    void swarmAgentLlmReadsTheBlockedToolCallMessage() {
+        ToolConfig guardedTool =
+                ToolConfig.builder()
+                        .name("db")
+                        .description("Query the database")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .guardrails(
+                                List.of(
+                                        GuardrailConfig.builder()
+                                                .name("no_sql")
+                                                .guardrailType("custom")
+                                                .taskName("no_sql_worker")
+                                                .position("input")
+                                                .onFail("retry")
+                                                .build()))
+                        .build();
+        AgentConfig withTool =
+                AgentConfig.builder()
+                        .name("agent_a")
+                        .model("openai/gpt-4o")
+                        .instructions("Handle A")
+                        .tools(List.of(guardedTool))
+                        .build();
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("swarm")
+                        .model("openai/gpt-4o")
+                        .instructions("Triage requests")
+                        .strategy(AgentConfig.Strategy.SWARM)
+                        .agents(List.of(withTool, simpleSubAgent("agent_b", "Handle B")))
+                        .build();
+
+        WorkflowDef wf = compiler.compile(config);
+
+        WorkflowTask agentA =
+                walk(wf.getTasks()).stream()
+                        .filter(t -> "SUB_WORKFLOW".equals(t.getType()))
+                        .filter(t -> t.getSubWorkflowParam().getWorkflowDef() != null)
+                        .filter(
+                                t ->
+                                        walk(t.getSubWorkflowParam().getWorkflowDef().getTasks())
+                                                .stream()
+                                                .anyMatch(
+                                                        x ->
+                                                                "agent_a_tool_calls_blocked"
+                                                                        .equals(
+                                                                                x
+                                                                                        .getTaskReferenceName())))
+                        .findFirst()
+                        .orElseThrow();
+        WorkflowTask llm =
+                walk(agentA.getSubWorkflowParam().getWorkflowDef().getTasks()).stream()
+                        .filter(t -> "LLM_CHAT_COMPLETE".equals(t.getType()))
+                        .filter(t -> "agent_a_llm".equals(t.getTaskReferenceName()))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(llm.getInputParameters().get("participants"))
+                .isEqualTo(Map.of("agent_a_tool_calls_blocked", "user"));
+    }
+
+    /** All tasks of a task list, with the tasks nested in SWITCH cases and loops. */
+    private static List<WorkflowTask> walk(List<WorkflowTask> tasks) {
+        List<WorkflowTask> all = new java.util.ArrayList<>();
+        if (tasks == null) return all;
+        for (WorkflowTask t : tasks) {
+            all.add(t);
+            if (t.getDecisionCases() != null) {
+                t.getDecisionCases().values().forEach(c -> all.addAll(walk(c)));
+            }
+            all.addAll(walk(t.getDefaultCase()));
+            all.addAll(walk(t.getLoopOver()));
+        }
+        return all;
+    }
 }

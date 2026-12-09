@@ -2110,4 +2110,78 @@ class AgentCompilerTest {
                 .hasSize(1);
         assertThat(wf.toString()).doesNotContain("ocg_agent").doesNotContain("_ocg_agent");
     }
+
+    // ── Tool guardrails in the agent loop ────────────────────────────────────
+
+    private static AgentConfig agentWithGuardedTool(CallbackConfig... callbacks) {
+        GuardrailConfig guard =
+                GuardrailConfig.builder()
+                        .name("no_sql")
+                        .guardrailType("custom")
+                        .taskName("no_sql_worker")
+                        .position("input")
+                        .onFail("retry")
+                        .build();
+        ToolConfig tool =
+                ToolConfig.builder()
+                        .name("db")
+                        .description("Query the database")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .guardrails(List.of(guard))
+                        .build();
+        return AgentConfig.builder()
+                .name("guarded_agent")
+                .model("openai/gpt-4o")
+                .instructions("You are helpful.")
+                .tools(List.of(tool))
+                .callbacks(List.of(callbacks))
+                .build();
+    }
+
+    @Test
+    void toolGuardrailResultsStayOutOfTheLoopCondition() {
+        WorkflowDef wf = compiler.compile(agentWithGuardedTool());
+        WorkflowTask loop =
+                walkAllTasks(wf).stream()
+                        .filter(t -> "DO_WHILE".equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow();
+
+        // A tool guardrail runs only in tool-call turns. In a later turn without tool calls the
+        // condition would read a stale verdict from an earlier turn.
+        assertThat(loop.getLoopCondition()).doesNotContain("no_sql");
+        assertThat(loop.getInputParameters().keySet()).noneMatch(k -> k.contains("no_sql"));
+    }
+
+    @Test
+    void blockedToolCallMessageReachesTheNextLlmCall() {
+        WorkflowDef wf = compiler.compile(agentWithGuardedTool());
+
+        assertThat(findLlmTask(wf).getInputParameters().get("participants"))
+                .isEqualTo(Map.of("guarded_agent_tool_calls_blocked", "user"));
+    }
+
+    @Test
+    void afterToolCallbackRunsOnlyWhenTheToolsRan() {
+        WorkflowDef wf =
+                compiler.compile(
+                        agentWithGuardedTool(
+                                CallbackConfig.builder()
+                                        .position("after_tool")
+                                        .taskName("audit_tool")
+                                        .build()));
+        WorkflowTask runSwitch =
+                walkAllTasks(wf).stream()
+                        .filter(
+                                t ->
+                                        "guarded_agent_run_tool_calls"
+                                                .equals(t.getTaskReferenceName()))
+                        .findFirst()
+                        .orElseThrow();
+
+        List<WorkflowTask> run = runSwitch.getDecisionCases().get("run");
+        assertThat(run.get(run.size() - 1).getName()).isEqualTo("audit_tool");
+        assertThat(runSwitch.getDefaultCase()).noneMatch(t -> "audit_tool".equals(t.getName()));
+    }
 }
