@@ -82,7 +82,7 @@ Each invariant has a real-engine test (see [Tests](#tests)).
 
 **T7 Final answer.** Tool guardrails never write `_fixed_output` or `_human_edited_output`. Only agent-level guardrails change the final answer of the agent.
 
-**T8 No stale verdicts.** No task acts on a guardrail output from an earlier turn (M9). A verdict is read only when its `iteration` is the current iteration of the loop.
+**T8 No stale verdicts.** No task acts on a guardrail output from an earlier turn (M9). The guardrails of a tool run only in a turn that calls the tool, so the resolve step reads the verdicts of a tool only when the turn calls that tool (#1990).
 
 **T9 Every compile path.** The LLM loop, the swarm compiler and plan-and-compile apply T1-T8. A path that cannot apply a rule fails closed and says so:
 
@@ -122,7 +122,7 @@ SWITCH tool_call
   for each tool X with call checks:
     SWITCH "X is called in this turn"
       yes: format the calls of X -> G1 -> carry -> G2 -> carry ... -> verdict X
-  resolve: read verdict X only when its iteration is the current iteration (T8);
+  resolve: read the verdicts of X only when this turn calls X (T8);
            build the effective calls: run, fixed or blocked
   approval step (tools with approval_required), on the effective calls
   enrich -> FORK_JOIN_DYNAMIC -> JOIN
@@ -165,7 +165,7 @@ Follow-up work in each SDK: accept `result` on tool guardrails only, send it, sk
 | #1987 | API key not logged when a provider fails to start. Not a guardrail change. | `main` |
 | this PR | This note. | `main` |
 | C1, #1989 | Call-side T4 (blocked calls do not run; fixes apply or block), T6 for blocked calls, T7, T8, the loop condition (M8), swarm retry feedback (M12). The `after_tool` callback runs only when the tools ran. | `main` |
-| S | T1 per-tool scope. | C1 |
+| S, #1990 | T1 per-tool scope. | C1 |
 | C2 | T2 `result`: result-side T4; deploy errors for `result` on agent level and in plan-and-compile; correct the user guide (M16). | S |
 | D | T3 pipeline, T6 for fixed calls, human edit as `fix`. | C2 |
 | F | T5 retry budget, for tool and agent-level guardrails. | `main` |
@@ -187,6 +187,7 @@ The tests run the real engine in `AgentSpanDeploymentContractEndToEndTest`: `./g
 | Two fixes on one call: the worker never gets content that a guardrail rejected. | D6 | C1 (by blocking) |
 | Two fixes on one call: the worker gets both fixes. | T3 | D |
 | The guardrail of tool A is not evaluated for a call to tool B, alone or in the same turn. | T1 | S |
+| A blocked call to one tool does not stop a call to another tool in the same turn. | T1 | S |
 | A `result` guardrail sees the result, and only the result of that tool changes. | T2 | C2 |
 | A result fix, then a failing result guardrail: the rejected content never reaches the next LLM call. | T3, D6 | C2 (by blocking), D |
 | Human approve, edit and reject on a tool guardrail. | T4, T7 | C1 (approve, reject), D (edit) |
