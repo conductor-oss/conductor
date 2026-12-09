@@ -1996,10 +1996,12 @@ public class ToolCompiler {
      * Build the {@code tool_call} case: the tool guardrails, if the tools have any, in front of the
      * chain that runs the calls (approval gate and fork).
      *
-     * <p>With guardrails, the case is: format the calls, run each guardrail and its routing, then
-     * resolve the calls to run (see {@link JavaScriptBuilder#resolveToolCallsScript()}). A run
-     * switch runs the resolved calls, or builds the message that tells the model which guardrail
-     * blocked them. That message is an LLM participant, so the model reads it in the next turn.
+     * <p>With guardrails, each tool with guardrails gets its own block. The block runs only in a
+     * turn that calls the tool, and its guardrails see only the calls of that tool (rule T1 of
+     * specs/agent-guardrails/tool-guardrails.md). A resolve step then decides which calls run (see
+     * {@link JavaScriptBuilder#resolveToolCallsScript()}): the verdicts of a tool decide only about
+     * the calls of that tool. If it blocked the calls of a tool, a message tells the model which
+     * ones and why; that message is an LLM participant. A run switch runs the calls that are left.
      *
      * <p>The execution chain is built for the resolved calls ({@code toolCallsRef}), so the
      * approval gate and the fork only see calls that the guardrails let through.
@@ -2016,60 +2018,29 @@ public class ToolCompiler {
             List<String> outRetryRefs,
             List<String[]> outGuardrailRefs,
             Function<String, List<WorkflowTask>> buildExecutionChain) {
-        List<GuardrailConfig> toolGuardrails = collectToolGuardrails(tools);
-        if (toolGuardrails.isEmpty()) {
+        List<ToolConfig> guardedTools =
+                tools == null
+                        ? List.of()
+                        : tools.stream()
+                                .filter(t -> t.getGuardrails() != null)
+                                .filter(t -> !t.getGuardrails().isEmpty())
+                                .toList();
+        if (guardedTools.isEmpty()) {
             // Mutable: callbacks are added to the case later.
             List<WorkflowTask> chain =
                     new ArrayList<>(buildExecutionChain.apply(toolCallsOf(llmRef)));
             return new GuardedToolCalls(chain, chain);
         }
 
+        // 1. One block for each tool with guardrails
         List<WorkflowTask> tasks = new ArrayList<>();
-
-        // 1. Format the tool calls into text for the guardrails
-        String formatRef = agentName + "_format_tool_calls";
-        WorkflowTask formatTask = new WorkflowTask();
-        formatTask.setTaskReferenceName(formatRef);
-        formatTask.setType("INLINE");
-        Map<String, Object> formatInputs = new LinkedHashMap<>();
-        formatInputs.put("evaluatorType", "graaljs");
-        formatInputs.put("expression", JavaScriptBuilder.formatToolCallsScript());
-        formatInputs.put("tool_calls", toolCallsOf(llmRef));
-        formatTask.setInputParameters(formatInputs);
-        tasks.add(formatTask);
-
-        // 2. The guardrails and their routing. raise and a human reject end the run here.
-        String contentRef = "${" + formatRef + ".output.result.formatted}";
+        List<Map<String, Object>> groups = new ArrayList<>();
         GuardrailCompiler gc = new GuardrailCompiler();
-        List<GuardrailCompiler.GuardrailTaskResult> guardrailResults =
-                gc.compileToolGuardrailTasks(toolGuardrails, agentName, contentRef);
-        List<String> verdicts = new ArrayList<>();
-        List<String> humanReviews = new ArrayList<>();
-        for (int idx = 0; idx < guardrailResults.size(); idx++) {
-            GuardrailCompiler.GuardrailTaskResult gr = guardrailResults.get(idx);
-            String suffix = guardrailResults.size() > 1 ? "_tg_" + idx : "_tg";
-            GuardrailCompiler.GuardrailRoutingResult routing =
-                    gc.compileToolGuardrailRouting(
-                            toolGuardrails.get(idx),
-                            gr.getRefName(),
-                            contentRef,
-                            agentName,
-                            suffix,
-                            gr.isInline());
-            tasks.addAll(gr.getTasks());
-            tasks.add(routing.getSwitchTask());
-            outGuardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
-            verdicts.add("${" + gr.getRefName() + (gr.isInline() ? ".output.result}" : ".output}"));
-            // Every guardrail of the gate runs in each tool-call turn, so its verdict is from this
-            // turn. The resolve script reads a human review only when this turn's verdict is
-            // "human", that is, when the review ran in this turn.
-            humanReviews.add(
-                    routing.getHumanOutputRef() != null
-                            ? "${" + routing.getHumanOutputRef() + "}"
-                            : "");
+        for (ToolConfig tool : guardedTools) {
+            tasks.add(guardOneTool(agentName, llmRef, tool, gc, groups, outGuardrailRefs));
         }
 
-        // 3. Resolve the calls to run
+        // 2. Resolve the calls to run
         String resolveRef = agentName + "_resolve_tool_calls";
         WorkflowTask resolveTask = new WorkflowTask();
         resolveTask.setTaskReferenceName(resolveRef);
@@ -2078,12 +2049,30 @@ public class ToolCompiler {
         resolveInputs.put("evaluatorType", "graaljs");
         resolveInputs.put("expression", JavaScriptBuilder.resolveToolCallsScript());
         resolveInputs.put("toolCalls", toolCallsOf(llmRef));
-        resolveInputs.put("guards", verdicts);
-        resolveInputs.put("humans", humanReviews);
+        resolveInputs.put("groups", groups);
         resolveTask.setInputParameters(resolveInputs);
         tasks.add(resolveTask);
 
-        // 4. Run the resolved calls, or tell the model why they were blocked
+        // 3. Run the calls that are left
+        List<WorkflowTask> executionTasks =
+                new ArrayList<>(
+                        buildExecutionChain.apply("${" + resolveRef + ".output.result.toolCalls}"));
+        WorkflowTask runSwitch = new WorkflowTask();
+        runSwitch.setName("SWITCH");
+        runSwitch.setType("SWITCH");
+        runSwitch.setTaskReferenceName(agentName + "_run_tool_calls");
+        runSwitch.setEvaluatorType("graaljs");
+        runSwitch.setExpression("$.run == true ? 'run' : 'skip'");
+        Map<String, Object> runInputs = new LinkedHashMap<>();
+        runInputs.put("run", "${" + resolveRef + ".output.result.run}");
+        runSwitch.setInputParameters(runInputs);
+        Map<String, List<WorkflowTask>> runCases = new LinkedHashMap<>();
+        runCases.put("run", executionTasks);
+        runSwitch.setDecisionCases(runCases);
+        runSwitch.setDefaultCase(new ArrayList<>());
+        tasks.add(runSwitch);
+
+        // 4. Tell the model which calls were blocked and why
         String blockedRef = agentName + "_tool_calls_blocked";
         WorkflowTask blockedTask = new WorkflowTask();
         blockedTask.setTaskReferenceName(blockedRef);
@@ -2093,40 +2082,116 @@ public class ToolCompiler {
         blockedInputs.put("expression", JavaScriptBuilder.blockedToolCallsScript());
         blockedInputs.put("blocked", "${" + resolveRef + ".output.result.blocked}");
         blockedTask.setInputParameters(blockedInputs);
-
-        List<WorkflowTask> executionTasks =
-                new ArrayList<>(
-                        buildExecutionChain.apply("${" + resolveRef + ".output.result.toolCalls}"));
-        WorkflowTask runSwitch = new WorkflowTask();
-        runSwitch.setName("SWITCH");
-        runSwitch.setType("SWITCH");
-        runSwitch.setTaskReferenceName(agentName + "_run_tool_calls");
-        runSwitch.setEvaluatorType("graaljs");
-        runSwitch.setExpression("$.run == true ? 'run' : 'blocked'");
-        Map<String, Object> runInputs = new LinkedHashMap<>();
-        runInputs.put("run", "${" + resolveRef + ".output.result.run}");
-        runSwitch.setInputParameters(runInputs);
-        Map<String, List<WorkflowTask>> runCases = new LinkedHashMap<>();
-        runCases.put("run", executionTasks);
-        runSwitch.setDecisionCases(runCases);
-        runSwitch.setDefaultCase(new ArrayList<>(List.of(blockedTask)));
-        tasks.add(runSwitch);
+        WorkflowTask blockedSwitch = new WorkflowTask();
+        blockedSwitch.setName("SWITCH");
+        blockedSwitch.setType("SWITCH");
+        blockedSwitch.setTaskReferenceName(agentName + "_tool_calls_blocked_check");
+        blockedSwitch.setEvaluatorType("graaljs");
+        blockedSwitch.setExpression(
+                "$.blocked != null && $.blocked.length > 0 ? 'blocked' : 'none'");
+        Map<String, Object> blockedSwitchInputs = new LinkedHashMap<>();
+        blockedSwitchInputs.put("blocked", "${" + resolveRef + ".output.result.blocked}");
+        blockedSwitch.setInputParameters(blockedSwitchInputs);
+        Map<String, List<WorkflowTask>> blockedCases = new LinkedHashMap<>();
+        blockedCases.put("blocked", new ArrayList<>(List.of(blockedTask)));
+        blockedSwitch.setDecisionCases(blockedCases);
+        blockedSwitch.setDefaultCase(new ArrayList<>());
+        tasks.add(blockedSwitch);
         outRetryRefs.add(blockedRef);
 
         logger.debug(
-                "Built tool guardrail gate for agent '{}' with {} guardrails",
+                "Built tool guardrail gate for agent '{}' with {} guarded tools",
                 agentName,
-                toolGuardrails.size());
+                guardedTools.size());
         return new GuardedToolCalls(tasks, executionTasks);
     }
 
-    /** Collect all guardrail configs from tools that have them. */
-    private List<GuardrailConfig> collectToolGuardrails(List<ToolConfig> tools) {
-        if (tools == null) return Collections.emptyList();
-        return tools.stream()
-                .filter(t -> t.getGuardrails() != null && !t.getGuardrails().isEmpty())
-                .flatMap(t -> t.getGuardrails().stream())
-                .toList();
+    /**
+     * Build the guardrail block of one tool: a switch that runs only in a turn that calls the tool,
+     * with the format task for the calls of the tool, and each guardrail with its routing. Adds the
+     * group of the tool ({@code tool}, {@code guards}, {@code humans}) for the resolve step.
+     */
+    private WorkflowTask guardOneTool(
+            String agentName,
+            String llmRef,
+            ToolConfig tool,
+            GuardrailCompiler gc,
+            List<Map<String, Object>> outGroups,
+            List<String[]> outGuardrailRefs) {
+        String toolRef = AgentCompiler.toRef(tool.getName());
+        String blockRef = agentName + "_" + toolRef;
+        List<WorkflowTask> block = new ArrayList<>();
+
+        // Format the calls of this tool for its guardrails
+        String formatRef = blockRef + "_format_calls";
+        WorkflowTask formatTask = new WorkflowTask();
+        formatTask.setTaskReferenceName(formatRef);
+        formatTask.setType("INLINE");
+        Map<String, Object> formatInputs = new LinkedHashMap<>();
+        formatInputs.put("evaluatorType", "graaljs");
+        formatInputs.put("expression", JavaScriptBuilder.formatToolCallsScript());
+        formatInputs.put("tool_calls", toolCallsOf(llmRef));
+        formatInputs.put("tool", tool.getName());
+        formatTask.setInputParameters(formatInputs);
+        block.add(formatTask);
+
+        // The guardrails of this tool and their routing. raise and a human reject end the run.
+        String contentRef = "${" + formatRef + ".output.result.formatted}";
+        List<GuardrailConfig> guardrails = tool.getGuardrails();
+        List<GuardrailCompiler.GuardrailTaskResult> results =
+                gc.compileToolGuardrailTasks(guardrails, agentName, contentRef, blockRef + "_tool");
+        List<String> verdicts = new ArrayList<>();
+        List<String> humanReviews = new ArrayList<>();
+        for (int idx = 0; idx < results.size(); idx++) {
+            GuardrailCompiler.GuardrailTaskResult gr = results.get(idx);
+            String suffix = "_tg_" + toolRef + (results.size() > 1 ? "_" + idx : "");
+            GuardrailCompiler.GuardrailRoutingResult routing =
+                    gc.compileToolGuardrailRouting(
+                            guardrails.get(idx),
+                            gr.getRefName(),
+                            contentRef,
+                            agentName,
+                            suffix,
+                            gr.isInline());
+            block.addAll(gr.getTasks());
+            block.add(routing.getSwitchTask());
+            outGuardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
+            verdicts.add("${" + gr.getRefName() + (gr.isInline() ? ".output.result}" : ".output}"));
+            // The resolve step reads a human review only when this turn's verdict is "human",
+            // that is, when the review ran in this turn.
+            humanReviews.add(
+                    routing.getHumanOutputRef() != null
+                            ? "${" + routing.getHumanOutputRef() + "}"
+                            : "");
+        }
+
+        Map<String, Object> group = new LinkedHashMap<>();
+        group.put("tool", tool.getName());
+        group.put("guards", verdicts);
+        group.put("humans", humanReviews);
+        outGroups.add(group);
+
+        // Run the block only in a turn that calls this tool
+        WorkflowTask calledSwitch = new WorkflowTask();
+        calledSwitch.setName("SWITCH");
+        calledSwitch.setType("SWITCH");
+        calledSwitch.setTaskReferenceName(blockRef + "_guard");
+        calledSwitch.setEvaluatorType("graaljs");
+        calledSwitch.setExpression(
+                "(function() { var tcs = $.toolCalls || [];"
+                        + " for (var i = 0; i < tcs.length; i++) {"
+                        + " if (tcs[i] && tcs[i].name == "
+                        + JavaScriptBuilder.toJson(tool.getName())
+                        + ") return 'called'; }"
+                        + " return 'not_called'; })()");
+        Map<String, Object> calledInputs = new LinkedHashMap<>();
+        calledInputs.put("toolCalls", toolCallsOf(llmRef));
+        calledSwitch.setInputParameters(calledInputs);
+        Map<String, List<WorkflowTask>> calledCases = new LinkedHashMap<>();
+        calledCases.put("called", block);
+        calledSwitch.setDecisionCases(calledCases);
+        calledSwitch.setDefaultCase(new ArrayList<>());
+        return calledSwitch;
     }
 
     /**

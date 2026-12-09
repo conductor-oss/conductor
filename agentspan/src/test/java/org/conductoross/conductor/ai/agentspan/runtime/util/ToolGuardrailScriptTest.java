@@ -25,18 +25,49 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Runs the tool guardrail scripts in the production evaluator, with Java collections as input (as
- * an INLINE task gives them). Most cases have two or more guardrails or tool calls: the rules for
+ * an INLINE task gives them). Most cases have two or more guardrails, tools or calls: the rules for
  * how verdicts combine only show there.
  */
 class ToolGuardrailScriptTest {
 
     private static final String DB_CALL = "Tool: db\nArguments: {\"q\":\"SELECT 1\"}\n---";
 
+    // ── formatToolCallsScript ──────────────────────────────────────────────────
+
+    @Test
+    void formatGivesOnlyTheCallsOfTheNamedTool() {
+        Map<String, Object> input = new HashMap<>();
+        input.put(
+                "tool_calls",
+                new ArrayList<>(List.of(call("db", "q", "SELECT 1"), call("mail", "to", "a@b.c"))));
+        input.put("tool", "db");
+
+        Map<String, Object> out = eval(JavaScriptBuilder.formatToolCallsScript(), input);
+
+        assertThat(out.get("formatted")).isEqualTo(DB_CALL);
+        assertThat(((Number) out.get("count")).intValue()).isEqualTo(1);
+    }
+
+    @Test
+    void formatWithoutAToolGivesAllCalls() {
+        Map<String, Object> input = new HashMap<>();
+        input.put(
+                "tool_calls",
+                new ArrayList<>(List.of(call("db", "q", "SELECT 1"), call("mail", "to", "a@b.c"))));
+
+        Map<String, Object> out = eval(JavaScriptBuilder.formatToolCallsScript(), input);
+
+        assertThat(String.valueOf(out.get("formatted")))
+                .contains("Tool: db")
+                .contains("Tool: mail");
+    }
+
     // ── resolveToolCallsScript ─────────────────────────────────────────────────
 
     @Test
     void passedGuardrailsRunTheOriginalCalls() {
-        Map<String, Object> out = resolve(List.of(call("db", "q", "SELECT 1")), passed(), passed());
+        Map<String, Object> out =
+                resolve(List.of(call("db", "q", "SELECT 1")), group("db", passed(), passed()));
 
         assertThat(out.get("run")).isEqualTo(true);
         assertThat(argsOf(out, 0)).containsEntry("q", "SELECT 1");
@@ -44,18 +75,57 @@ class ToolGuardrailScriptTest {
     }
 
     @Test
-    void retryBlocksAllCallsAndGivesTheReasonWithoutTheArguments() {
+    void retryBlocksTheCallsOfItsToolAndGivesTheReasonWithoutTheArguments() {
         Map<String, Object> out =
                 resolve(
-                        List.of(call("db", "q", "DROP TABLE x"), call("mail", "to", "a@b.c")),
-                        passed(),
-                        failed("no_sql", "retry", "no destructive SQL", null));
+                        List.of(call("db", "q", "DROP TABLE x"), call("db", "q", "SELECT 2")),
+                        group(
+                                "db",
+                                passed(),
+                                failed("no_sql", "retry", "no destructive SQL", null)));
 
         assertThat(out.get("run")).isEqualTo(false);
         assertThat((List<?>) out.get("toolCalls")).isEmpty();
         assertThat(String.valueOf(out.get("blocked")))
-                .contains("no_sql: no destructive SQL")
+                .contains("db (no_sql: no destructive SQL)")
                 .doesNotContain("DROP TABLE");
+    }
+
+    @Test
+    void verdictOfOneToolDoesNotBlockTheCallsOfAnotherTool() {
+        Map<String, Object> out =
+                resolve(
+                        List.of(call("db", "q", "DROP TABLE x"), call("mail", "to", "a@b.c")),
+                        group("db", failed("no_sql", "retry", "no SQL", null)),
+                        group("mail", passed()));
+
+        assertThat(out.get("run")).isEqualTo(true);
+        assertThat(namesOf(out)).containsExactly("mail");
+        assertThat(String.valueOf(out.get("blocked"))).contains("db (no_sql: no SQL)");
+    }
+
+    @Test
+    void callsOfAToolWithoutGuardrailsAlwaysRun() {
+        Map<String, Object> out =
+                resolve(
+                        List.of(call("db", "q", "DROP TABLE x"), call("search", "q", "news")),
+                        group("db", failed("no_sql", "retry", "no SQL", null)));
+
+        assertThat(namesOf(out)).containsExactly("search");
+    }
+
+    @Test
+    void verdictsOfAToolThatIsNotCalledInThisTurnAreIgnored() {
+        // The db guardrails did not run in this turn: their results are from an earlier turn.
+        Map<String, Object> out =
+                resolve(
+                        List.of(call("mail", "to", "a@b.c")),
+                        group("db", failed("no_sql", "retry", "no SQL", null)),
+                        group("mail", passed()));
+
+        assertThat(out.get("run")).isEqualTo(true);
+        assertThat(namesOf(out)).containsExactly("mail");
+        assertThat((List<?>) out.get("blocked")).isEmpty();
     }
 
     @Test
@@ -63,14 +133,37 @@ class ToolGuardrailScriptTest {
         Map<String, Object> out =
                 resolve(
                         List.of(call("proc", "data", "DANGER", "method", "proc")),
-                        failed(
-                                "cleaner",
-                                "fix",
-                                "fixed",
-                                "Tool: proc\nArguments: {\"data\":\"SAFE\"}\n---"));
+                        group(
+                                "proc",
+                                failed(
+                                        "cleaner",
+                                        "fix",
+                                        "fixed",
+                                        "Tool: proc\nArguments: {\"data\":\"SAFE\"}\n---")));
 
         assertThat(out.get("run")).isEqualTo(true);
         assertThat(argsOf(out, 0)).containsEntry("data", "SAFE").containsEntry("method", "proc");
+    }
+
+    @Test
+    void fixAppliesToTheCallOfItsToolOnly() {
+        Map<String, Object> out =
+                resolve(
+                        List.of(
+                                call("mail", "body", "ssn 123-45-6789"),
+                                call("db", "q", "SELECT 1")),
+                        group(
+                                "mail",
+                                failed(
+                                        "pii",
+                                        "fix",
+                                        "pii",
+                                        "Tool: mail\nArguments: {\"body\":\"ssn [SSN]\"}\n---")),
+                        group("db", passed()));
+
+        assertThat(out.get("run")).isEqualTo(true);
+        assertThat(argsOf(out, 0)).containsEntry("body", "ssn [SSN]");
+        assertThat(argsOf(out, 1)).containsEntry("q", "SELECT 1");
     }
 
     @Test
@@ -79,24 +172,32 @@ class ToolGuardrailScriptTest {
         Map<String, Object> out =
                 resolve(
                         List.of(call("send", "body", "ssn 123-45-6789 you idiot")),
-                        failed("pii", "fix", "pii", original.replace("123-45-6789", "[SSN]")),
-                        failed("polite", "fix", "rude", original.replace("idiot", "[CENSORED]")));
+                        group(
+                                "send",
+                                failed(
+                                        "pii",
+                                        "fix",
+                                        "pii",
+                                        original.replace("123-45-6789", "[SSN]")),
+                                failed(
+                                        "polite",
+                                        "fix",
+                                        "rude",
+                                        original.replace("idiot", "[CENSORED]"))));
 
         assertThat(out.get("run")).isEqualTo(false);
         assertThat(String.valueOf(out.get("blocked"))).contains("pii").contains("polite");
     }
 
     @Test
-    void fixBlocksWhenTheTurnHasMoreThanOneCall() {
+    void fixBlocksWhenTheToolHasMoreThanOneCall() {
         String fixed =
-                "Tool: transfer\nArguments: {\"user\":\"bob\"}\n---\n"
-                        + "Tool: delete_user\nArguments: {\"to\":\"alice\"}\n---";
+                "Tool: transfer\nArguments: {\"to\":\"bob\"}\n---\n"
+                        + "Tool: transfer\nArguments: {\"to\":\"alice\"}\n---";
         Map<String, Object> out =
                 resolve(
-                        List.of(
-                                call("transfer", "to", "alice"),
-                                call("delete_user", "user", "bob")),
-                        failed("cleaner", "fix", "fixed", fixed));
+                        List.of(call("transfer", "to", "alice"), call("transfer", "to", "bob")),
+                        group("transfer", failed("cleaner", "fix", "fixed", fixed)));
 
         assertThat(out.get("run")).isEqualTo(false);
     }
@@ -106,11 +207,13 @@ class ToolGuardrailScriptTest {
         Map<String, Object> out =
                 resolve(
                         List.of(call("transfer", "to", "alice")),
-                        failed(
-                                "cleaner",
-                                "fix",
-                                "fixed",
-                                "Tool: delete_user\nArguments: {\"to\":\"alice\"}\n---"));
+                        group(
+                                "transfer",
+                                failed(
+                                        "cleaner",
+                                        "fix",
+                                        "fixed",
+                                        "Tool: delete_user\nArguments: {\"to\":\"alice\"}\n---")));
 
         assertThat(out.get("run")).isEqualTo(false);
     }
@@ -126,7 +229,7 @@ class ToolGuardrailScriptTest {
             Map<String, Object> out =
                     resolve(
                             List.of(call("db", "q", "DROP TABLE x")),
-                            failed("cleaner", "fix", "fixed", fixed));
+                            group("db", failed("cleaner", "fix", "fixed", fixed)));
 
             assertThat(out.get("run")).as("fixed text: %s", fixed).isEqualTo(false);
         }
@@ -137,8 +240,10 @@ class ToolGuardrailScriptTest {
         Map<String, Object> out =
                 resolve(
                         List.of(call("db", "q", "SELECT 1")),
-                        failed("cleaner", "fix", "fixed", DB_CALL),
-                        failed("no_sql", "retry", "no SQL", null));
+                        group(
+                                "db",
+                                failed("cleaner", "fix", "fixed", DB_CALL),
+                                failed("no_sql", "retry", "no SQL", null)));
 
         assertThat(out.get("run")).isEqualTo(false);
         assertThat(String.valueOf(out.get("blocked"))).contains("no_sql: no SQL");
@@ -146,13 +251,13 @@ class ToolGuardrailScriptTest {
 
     @Test
     void humanApprovalRunsTheOriginalCalls() {
-        Map<String, Object> input =
-                input(
+        Map<String, Object> out =
+                resolve(
                         List.of(call("db", "q", "DROP TABLE x")),
-                        List.of(failed("review", "human", "needs review", null)),
-                        List.of(Map.of("action", "approve", "result", "", "reason", "")));
-
-        Map<String, Object> out = eval(JavaScriptBuilder.resolveToolCallsScript(), input);
+                        group(
+                                "db",
+                                List.of(failed("review", "human", "needs review", null)),
+                                List.of(Map.of("action", "approve", "result", "", "reason", ""))));
 
         assertThat(out.get("run")).isEqualTo(true);
         assertThat(argsOf(out, 0)).containsEntry("q", "DROP TABLE x");
@@ -160,13 +265,16 @@ class ToolGuardrailScriptTest {
 
     @Test
     void humanEditBlocksTheCalls() {
-        Map<String, Object> input =
-                input(
+        Map<String, Object> out =
+                resolve(
                         List.of(call("db", "q", "DROP TABLE x")),
-                        List.of(failed("review", "human", "needs review", null)),
-                        List.of(Map.of("action", "edit", "result", DB_CALL, "reason", "")));
-
-        Map<String, Object> out = eval(JavaScriptBuilder.resolveToolCallsScript(), input);
+                        group(
+                                "db",
+                                List.of(failed("review", "human", "needs review", null)),
+                                List.of(
+                                        Map.of(
+                                                "action", "edit", "result", DB_CALL, "reason",
+                                                ""))));
 
         assertThat(out.get("run")).isEqualTo(false);
         assertThat(String.valueOf(out.get("blocked"))).contains("review: needs review");
@@ -175,15 +283,17 @@ class ToolGuardrailScriptTest {
     @Test
     void humanReviewOfAnotherGuardrailDoesNotApproveThisOne() {
         // Only the second guardrail asked for a human; its review must not count for the first.
-        Map<String, Object> input =
-                input(
+        Map<String, Object> out =
+                resolve(
                         List.of(call("db", "q", "DROP TABLE x")),
-                        List.of(
-                                failed("no_sql", "retry", "no SQL", null),
-                                failed("review", "human", "needs review", null)),
-                        List.of("", Map.of("action", "approve", "result", "", "reason", "")));
-
-        Map<String, Object> out = eval(JavaScriptBuilder.resolveToolCallsScript(), input);
+                        group(
+                                "db",
+                                List.of(
+                                        failed("no_sql", "retry", "no SQL", null),
+                                        failed("review", "human", "needs review", null)),
+                                List.of(
+                                        "",
+                                        Map.of("action", "approve", "result", "", "reason", ""))));
 
         assertThat(out.get("run")).isEqualTo(false);
     }
@@ -193,7 +303,7 @@ class ToolGuardrailScriptTest {
         Map<String, Object> out =
                 resolve(
                         List.of(call("db", "q", "SELECT 1")),
-                        failed("odd", "something_new", "odd verdict", null));
+                        group("db", failed("odd", "something_new", "odd verdict", null)));
 
         assertThat(out.get("run")).isEqualTo(false);
     }
@@ -201,15 +311,17 @@ class ToolGuardrailScriptTest {
     // ── blockedToolCallsScript ─────────────────────────────────────────────────
 
     @Test
-    void blockedMessageListsEachReason() {
+    void blockedMessageListsEachBlockedTool() {
         Map<String, Object> input = new HashMap<>();
-        input.put("blocked", new ArrayList<>(List.of("no_sql: no SQL.", "pii: personal data")));
+        input.put(
+                "blocked",
+                new ArrayList<>(List.of("db (no_sql: no SQL.)", "mail (pii: personal data)")));
 
         Map<String, Object> out = eval(JavaScriptBuilder.blockedToolCallsScript(), input);
 
         assertThat(String.valueOf(out.get("result")))
-                .startsWith("[Your tool calls were blocked by a guardrail and did not run: ")
-                .contains("no_sql: no SQL; pii: personal data.")
+                .startsWith("[A guardrail blocked your calls to these tools, so they did not run: ")
+                .contains("db (no_sql: no SQL.); mail (pii: personal data).")
                 .endsWith("or answer without them.]");
     }
 
@@ -222,22 +334,30 @@ class ToolGuardrailScriptTest {
 
     @SafeVarargs
     private static Map<String, Object> resolve(
-            List<Map<String, Object>> calls, Map<String, Object>... guards) {
+            List<Map<String, Object>> calls, Map<String, Object>... groups) {
+        Map<String, Object> input = new HashMap<>();
+        input.put("toolCalls", new ArrayList<>(calls));
+        input.put("groups", new ArrayList<>(List.of(groups)));
+        return eval(JavaScriptBuilder.resolveToolCallsScript(), input);
+    }
+
+    /** The group of a tool, with no human reviews. */
+    @SafeVarargs
+    private static Map<String, Object> group(String tool, Map<String, Object>... guards) {
         List<Object> humans = new ArrayList<>();
         for (int i = 0; i < guards.length; i++) {
             humans.add("");
         }
-        return eval(
-                JavaScriptBuilder.resolveToolCallsScript(), input(calls, List.of(guards), humans));
+        return group(tool, List.of(guards), humans);
     }
 
-    private static Map<String, Object> input(
-            List<Map<String, Object>> calls, List<Map<String, Object>> guards, List<?> humans) {
-        Map<String, Object> input = new HashMap<>();
-        input.put("toolCalls", new ArrayList<>(calls));
-        input.put("guards", new ArrayList<>(guards));
-        input.put("humans", new ArrayList<>(humans));
-        return input;
+    private static Map<String, Object> group(
+            String tool, List<Map<String, Object>> guards, List<?> humans) {
+        Map<String, Object> group = new HashMap<>();
+        group.put("tool", tool);
+        group.put("guards", new ArrayList<>(guards));
+        group.put("humans", new ArrayList<>(humans));
+        return group;
     }
 
     /** A tool call as the LLM task returns it. {@code args} is key, value, key, value, ... */
@@ -274,5 +394,14 @@ class ToolGuardrailScriptTest {
         List<Object> calls = (List<Object>) out.get("toolCalls");
         return (Map<String, Object>)
                 ((Map<String, Object>) calls.get(index)).get("inputParameters");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> namesOf(Map<String, Object> out) {
+        List<Object> names = new ArrayList<>();
+        for (Object call : (List<Object>) out.get("toolCalls")) {
+            names.add(((Map<String, Object>) call).get("name"));
+        }
+        return names;
     }
 }

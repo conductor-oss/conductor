@@ -442,15 +442,19 @@ public class JavaScriptBuilder {
      * Build JavaScript that formats tool call inputs into a readable string for guardrail
      * evaluation.
      *
-     * <p>Input: {@code $.tool_calls} — array of {@code {name, input}} objects. Output: {@code
-     * {formatted: "Tool: name\nArguments: {...}\n---\n...", count: N}}
+     * <p>Input: {@code $.tool_calls} — array of {@code {name, input}} objects — and {@code $.tool},
+     * an optional tool name: when it is set, only the calls of that tool are formatted. Output:
+     * {@code {formatted: "Tool: name\nArguments: {...}\n---\n...", count: N}}
      */
     public static String formatToolCallsScript() {
         return iife(
                 "  var tcs = $.tool_calls || [];"
                         + "  var lines = [];"
+                        + "  var count = 0;"
                         + "  for (var i = 0; i < tcs.length; i++) {"
                         + "    var tc = tcs[i];"
+                        + "    if ($.tool && tc.name != $.tool) continue;"
+                        + "    count++;"
                         + "    var args = tc.inputParameters || tc.input || {};"
                         + "    var cleaned = {};"
                         + "    for (var k in args) { if (k !== 'method') cleaned[k] = args[k]; }"
@@ -458,7 +462,7 @@ public class JavaScriptBuilder {
                         + "    lines.push('Arguments: ' + JSON.stringify(cleaned));"
                         + "    lines.push('---');"
                         + "  }"
-                        + "  return {formatted: lines.join('\\n'), count: tcs.length};");
+                        + "  return {formatted: lines.join('\\n'), count: count};");
     }
 
     /** Build the guardrail retry feedback JavaScript. */
@@ -477,21 +481,27 @@ public class JavaScriptBuilder {
     /**
      * Decide which tool calls run after the tool guardrails of a turn.
      *
-     * <p>Input: {@code $.toolCalls} (the calls of the model), {@code $.guards} (the result of each
-     * guardrail, in order) and {@code $.humans} (for each guardrail, its human review result {@code
-     * {action, result, reason}}, or an empty value). Output: {@code {run, toolCalls, blocked}},
-     * where {@code blocked} lists one reason for each guardrail that blocked the calls.
+     * <p>Input: {@code $.toolCalls} (the calls of the model) and {@code $.groups}, one group for
+     * each tool with guardrails: {@code {tool, guards, humans}}. {@code guards} holds the result of
+     * each guardrail of the tool, in order. {@code humans} holds, for each guardrail, its human
+     * review result {@code {action, result, reason}}, or an empty value. Output: {@code {run,
+     * toolCalls, blocked}}: the calls that run, and one reason for each tool whose calls were
+     * blocked.
      *
-     * <p>The rules (specs/agent-guardrails/tool-guardrails.md, verdict table):
+     * <p>A group counts only when the model calls its tool in this turn. The guardrails of a tool
+     * run only in such a turn, so the results of a group whose tool is not called are from an
+     * earlier turn. A group decides only about the calls of its own tool (rules T1 and T8 of
+     * specs/agent-guardrails/tool-guardrails.md). For each called tool:
      *
      * <ul>
-     *   <li>{@code retry} blocks the calls: they do not run.
+     *   <li>{@code retry} blocks the calls of the tool: they do not run.
      *   <li>A human approval passes. A human edit blocks the calls: an edited call is not applied
      *       yet. A human reject or {@code raise} ended the run before this script.
      *   <li>One {@code fix} runs the call with the fixed arguments: the {@code Arguments:} line of
      *       the fixed text (see {@link #formatToolCallsScript()}). The fix blocks the calls when
-     *       the turn has more than one call, when the fixed text has not exactly one {@code
-     *       Arguments:} line with a JSON object, or when its {@code Tool:} line names another tool.
+     *       the tool has more than one call in the turn, when the fixed text has not exactly one
+     *       {@code Arguments:} line with a JSON object, or when its {@code Tool:} line names
+     *       another tool.
      *   <li>More than one {@code fix} blocks the calls: fixes made from the same original text can
      *       undo each other.
      *   <li>Any other failed verdict blocks the calls.
@@ -501,21 +511,11 @@ public class JavaScriptBuilder {
         return iife(
                 TO_PLAIN
                         + "  var calls = toPlain($.toolCalls) || [];"
-                        + "  var guards = toPlain($.guards) || [];"
-                        + "  var humans = toPlain($.humans) || [];"
-                        + "  var blocked = [];"
-                        + "  var fixes = [];"
-                        + "  for (var i = 0; i < guards.length; i++) {"
-                        + "    var g = guards[i];"
-                        + "    if (!g || g.passed !== false) continue;"
-                        + "    var reason = (g.guardrail_name || ('guardrail ' + (i + 1)))"
-                        + "      + (g.message ? ': ' + g.message : '');"
-                        + "    if (g.on_fail === 'fix') { fixes.push({reason: reason, text: g.fixed_output}); continue; }"
-                        + "    if (g.on_fail === 'human' && (humans[i] || {}).action === 'approve') continue;"
-                        + "    blocked.push(reason);"
-                        + "  }"
-                        + "  function applyFix(text) {"
-                        + "    if (calls.length !== 1 || typeof text !== 'string') return false;"
+                        + "  var groups = toPlain($.groups) || [];"
+                        + "  var blockedTools = {};"
+                        + "  var reasons = [];"
+                        + "  function parseFix(tool, toolCalls, text) {"
+                        + "    if (toolCalls.length !== 1 || typeof text !== 'string') return null;"
                         + "    var tools = [], args = [];"
                         + "    var lines = text.split('\\n');"
                         + "    for (var l = 0; l < lines.length; l++) {"
@@ -524,33 +524,65 @@ public class JavaScriptBuilder {
                         + "      var a = /^\\s*Arguments\\s*:\\s*(.*)$/.exec(lines[l]);"
                         + "      if (a) args.push(a[1]);"
                         + "    }"
-                        + "    if (args.length !== 1 || tools.length > 1) return false;"
-                        + "    if (tools.length === 1 && tools[0] !== calls[0].name) return false;"
+                        + "    if (args.length !== 1 || tools.length > 1) return null;"
+                        + "    if (tools.length === 1 && tools[0] !== tool) return null;"
                         + "    var parsed;"
-                        + "    try { parsed = JSON.parse(args[0]); } catch (e) { return false; }"
-                        + "    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false;"
-                        + "    var call = calls[0];"
+                        + "    try { parsed = JSON.parse(args[0]); } catch (e) { return null; }"
+                        + "    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;"
+                        + "    return parsed;"
+                        + "  }"
+                        + "  function applyArgs(call, parsed) {"
                         + "    var old = call.inputParameters || call.input || {};"
                         + "    if (old.method !== undefined) parsed.method = old.method;"
                         + "    if (call.inputParameters === undefined && call.input !== undefined) call.input = parsed;"
                         + "    else call.inputParameters = parsed;"
-                        + "    return true;"
                         + "  }"
-                        + "  if (blocked.length === 0 && fixes.length > 1) {"
-                        + "    for (var f = 0; f < fixes.length; f++) blocked.push(fixes[f].reason);"
+                        + "  for (var gi = 0; gi < groups.length; gi++) {"
+                        + "    var group = groups[gi] || {};"
+                        + "    var toolCalls = [];"
+                        + "    for (var c = 0; c < calls.length; c++) {"
+                        + "      if (calls[c] && calls[c].name === group.tool) toolCalls.push(calls[c]);"
+                        + "    }"
+                        + "    if (toolCalls.length === 0) continue;"
+                        + "    var guards = group.guards || [];"
+                        + "    var humans = group.humans || [];"
+                        + "    var blocked = [];"
+                        + "    var fixes = [];"
+                        + "    for (var i = 0; i < guards.length; i++) {"
+                        + "      var g = guards[i];"
+                        + "      if (!g || g.passed !== false) continue;"
+                        + "      var reason = (g.guardrail_name || ('guardrail ' + (i + 1)))"
+                        + "        + (g.message ? ': ' + g.message : '');"
+                        + "      if (g.on_fail === 'fix') { fixes.push({reason: reason, text: g.fixed_output}); continue; }"
+                        + "      if (g.on_fail === 'human' && (humans[i] || {}).action === 'approve') continue;"
+                        + "      blocked.push(reason);"
+                        + "    }"
+                        + "    if (blocked.length === 0 && fixes.length > 1) {"
+                        + "      for (var f = 0; f < fixes.length; f++) blocked.push(fixes[f].reason);"
+                        + "    }"
+                        + "    if (blocked.length === 0 && fixes.length === 1) {"
+                        + "      var parsed = parseFix(group.tool, toolCalls, fixes[0].text);"
+                        + "      if (parsed === null) blocked.push(fixes[0].reason);"
+                        + "      else applyArgs(toolCalls[0], parsed);"
+                        + "    }"
+                        + "    if (blocked.length > 0) {"
+                        + "      blockedTools[group.tool] = true;"
+                        + "      reasons.push(group.tool + ' (' + blocked.join('; ') + ')');"
+                        + "    }"
                         + "  }"
-                        + "  if (blocked.length === 0 && fixes.length === 1 && !applyFix(fixes[0].text)) {"
-                        + "    blocked.push(fixes[0].reason);"
+                        + "  var run = [];"
+                        + "  for (var r = 0; r < calls.length; r++) {"
+                        + "    if (calls[r] && !blockedTools[calls[r].name]) run.push(calls[r]);"
                         + "  }"
-                        + "  if (blocked.length > 0) return {run: false, toolCalls: [], blocked: blocked};"
-                        + "  return {run: true, toolCalls: calls, blocked: []};");
+                        + "  return {run: run.length > 0, toolCalls: run, blocked: reasons};");
     }
 
     /**
-     * Build the message that tells the model that its tool calls were blocked and why. It does not
-     * repeat the arguments, which can hold the content a guardrail rejected.
+     * Build the message that tells the model which of its tool calls were blocked and why. It does
+     * not repeat the arguments, which can hold the content a guardrail rejected.
      *
-     * <p>Input: {@code $.blocked}, the reasons from {@link #resolveToolCallsScript()}.
+     * <p>Input: {@code $.blocked}, the reasons from {@link #resolveToolCallsScript()}: one for each
+     * tool whose calls were blocked.
      */
     public static String blockedToolCallsScript() {
         return iife(
@@ -560,9 +592,9 @@ public class JavaScriptBuilder {
                         + "  for (var i = 0; i < reasons.length; i++) {"
                         + "    parts.push(String(reasons[i]).replace(/[\\s.]+$/, ''));"
                         + "  }"
-                        + "  return {result: '[Your tool calls were blocked by a guardrail and did not run: '"
+                        + "  return {result: '[A guardrail blocked your calls to these tools, so they did not run: '"
                         + "    + parts.join('; ')"
-                        + "    + '. Call the tools again with arguments that comply, or answer without them.]'};");
+                        + "    + '. Call them again with arguments that comply, or answer without them.]'};");
     }
 
     /**
