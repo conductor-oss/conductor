@@ -8,65 +8,9 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"content\":[{\"parsed\":{\"result\":\"dlrow olleh\"},\"text\":\"{\\\"result\\\": \\\"dlrow olleh\\\"}\",\"type\":\"text\"}],\"isError\":false}},{\"name\":\"call_1\",\"output\":{\"content\":[{\"parsed\":{\"result\":54.0},\"text\":\"{\\\"result\\\": 54.0}\",\"type\":\"text\"}],\"isError\":false}}]\n[/TOOL RESULTS]\n\nReverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
+      "text" : "Reverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
-    }, {
-      "role" : "assistant",
-      "text" : "{}",
-      "toolCalls" : [ {
-        "reference" : "call_0",
-        "name" : "string_reverse",
-        "arguments" : {
-          "method" : "string_reverse",
-          "text" : "hello world"
-        }
-      }, {
-        "reference" : "call_1",
-        "name" : "math_add",
-        "arguments" : {
-          "a" : 33,
-          "b" : 21,
-          "method" : "math_add"
-        }
-      } ],
-      "toolResults" : [ ]
-    }, {
-      "role" : "tool",
-      "text" : "",
-      "toolCalls" : [ ],
-      "toolResults" : [ {
-        "reference" : "call_0",
-        "name" : "string_reverse",
-        "value" : {
-          "content" : [ {
-            "parsed" : {
-              "result" : "dlrow olleh"
-            },
-            "text" : "{\"result\": \"dlrow olleh\"}",
-            "type" : "text"
-          } ],
-          "isError" : false
-        }
-      } ]
-    }, {
-      "role" : "tool",
-      "text" : "",
-      "toolCalls" : [ ],
-      "toolResults" : [ {
-        "reference" : "call_1",
-        "name" : "math_add",
-        "value" : {
-          "content" : [ {
-            "parsed" : {
-              "result" : 54.0
-            },
-            "text" : "{\"result\": 54.0}",
-            "type" : "text"
-          } ],
-          "isError" : false
-        }
-      } ]
     } ],
     "tools" : [ {
       "name" : "format_report",
@@ -113,6 +57,26 @@
         },
         "required" : [ "text" ]
       }
+    }, {
+      "name" : "string_join",
+      "description" : "Join a list of strings with a delimiter.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "delimiter" : {
+            "title" : "Delimiter",
+            "type" : "string"
+          },
+          "items" : {
+            "title" : "Items",
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        },
+        "required" : [ "items", "delimiter" ]
+      }
     } ],
     "jsonOutput" : false,
     "outputSchema" : null,
@@ -123,12 +87,12 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_0382421606739824006b1ae8e10e3c87d1b0e9a0905900f4bd",
+      "id" : "resp_09347e0d450c618a006b1af3ef495487d08b975ab2bf7eaffb",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 445,
-        "completionTokens" : 81,
-        "totalTokens" : 526,
+        "promptTokens" : 195,
+        "completionTokens" : 86,
+        "totalTokens" : 281,
         "nativeUsage" : null
       },
       "rateLimit" : {
@@ -141,8 +105,8 @@
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_0382421606739824006b1ae8e10e3c87d1b0e9a0905900f4bd",
-        "reasoning_tokens" : 25
+        "response_id" : "resp_09347e0d450c618a006b1af3ef495487d08b975ab2bf7eaffb",
+        "reasoning_tokens" : 65
       }
     },
     "results" : [ {
@@ -152,10 +116,10 @@
           "messageType" : "ASSISTANT"
         },
         "toolCalls" : [ {
-          "id" : "call_fcbca2eaea874e05a97b179fd9a9dc4d",
+          "id" : "call_f6de16bd93a74fc1ad33f70b602f4b6a",
           "type" : "function",
-          "name" : "format_report",
-          "arguments" : "{\"title\":\"String Reversal and Addition Result\",\"body\":\"Reversed string: dlrow olleh\\nSum of 33 and 21: 54\\nCombined result: dlrow olleh54\"}"
+          "name" : "string_reverse",
+          "arguments" : "{\"text\":\"hello world\"}"
         } ],
         "media" : [ ]
       },

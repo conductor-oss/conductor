@@ -22,12 +22,12 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_07fa3237ed545824006b1ae96421a087d08a032a8ad7d3b902",
+      "id" : "resp_058daf6713772b06006b1af6a09d5c87d082607eac108105cf",
       "model" : "gpt-5.6-luna",
       "usage" : {
         "promptTokens" : 28,
-        "completionTokens" : 45,
-        "totalTokens" : 73,
+        "completionTokens" : 38,
+        "totalTokens" : 66,
         "nativeUsage" : null
       },
       "rateLimit" : {
@@ -40,13 +40,13 @@
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_07fa3237ed545824006b1ae96421a087d08a032a8ad7d3b902",
+        "response_id" : "resp_058daf6713772b06006b1af6a09d5c87d082607eac108105cf",
         "reasoning_tokens" : 13
       }
     },
     "results" : [ {
       "output" : {
-        "text" : "Which company are you referring to? Please provide its name or an employee handbook/organization chart, and I can list the departments.",
+        "text" : "Which company are you referring to? Please provide its name, and I can list its departments.",
         "metadata" : {
           "messageType" : "ASSISTANT"
         },

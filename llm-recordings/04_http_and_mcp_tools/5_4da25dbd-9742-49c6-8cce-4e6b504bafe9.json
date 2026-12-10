@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"content\":[{\"parsed\":{\"result\":\"dlrow olleh\"},\"text\":\"{\\\"result\\\": \\\"dlrow olleh\\\"}\",\"type\":\"text\"}],\"isError\":false}},{\"name\":\"call_1\",\"output\":{\"content\":[{\"parsed\":{\"result\":54.0},\"text\":\"{\\\"result\\\": 54.0}\",\"type\":\"text\"}],\"isError\":false}},{\"name\":\"call_2\",\"output\":{\"report\":\"=== String Reversal and Addition Result ===\\nReversed string: dlrow olleh\\nSum of 33 and 21: 54\\nCombined result: dlrow olleh54\\n===========================================\"}}]\n[/TOOL RESULTS]\n\nReverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
+      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"content\":[{\"parsed\":{\"result\":\"dlrow olleh\"},\"text\":\"{\\\"result\\\": \\\"dlrow olleh\\\"}\",\"type\":\"text\"}],\"isError\":false}},{\"name\":\"call_1\",\"output\":{\"content\":[{\"parsed\":{\"result\":54.0},\"text\":\"{\\\"result\\\": 54.0}\",\"type\":\"text\"}],\"isError\":false}},{\"name\":\"call_2\",\"output\":{\"report\":\"=== Reversed String and Sum ===\\ndlrow olleh54\\n===============================\"}}]\n[/TOOL RESULTS]\n\nReverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -20,14 +20,6 @@
         "arguments" : {
           "method" : "string_reverse",
           "text" : "hello world"
-        }
-      }, {
-        "reference" : "call_1",
-        "name" : "math_add",
-        "arguments" : {
-          "a" : 33,
-          "b" : 21,
-          "method" : "math_add"
         }
       } ],
       "toolResults" : [ ]
@@ -49,6 +41,19 @@
           "isError" : false
         }
       } ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_1",
+        "name" : "math_add",
+        "arguments" : {
+          "a" : 33,
+          "b" : 21,
+          "method" : "math_add"
+        }
+      } ],
+      "toolResults" : [ ]
     }, {
       "role" : "tool",
       "text" : "",
@@ -75,8 +80,8 @@
         "name" : "format_report",
         "arguments" : {
           "method" : "format_report",
-          "title" : "String Reversal and Addition Result",
-          "body" : "Reversed string: dlrow olleh\nSum of 33 and 21: 54\nCombined result: dlrow olleh54"
+          "title" : "Reversed String and Sum",
+          "body" : "dlrow olleh54"
         }
       } ],
       "toolResults" : [ ]
@@ -88,7 +93,7 @@
         "reference" : "call_2",
         "name" : "format_report",
         "value" : {
-          "report" : "=== String Reversal and Addition Result ===\nReversed string: dlrow olleh\nSum of 33 and 21: 54\nCombined result: dlrow olleh54\n==========================================="
+          "report" : "=== Reversed String and Sum ===\ndlrow olleh54\n==============================="
         }
       } ]
     } ],
@@ -137,6 +142,26 @@
         },
         "required" : [ "text" ]
       }
+    }, {
+      "name" : "string_join",
+      "description" : "Join a list of strings with a delimiter.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "delimiter" : {
+            "title" : "Delimiter",
+            "type" : "string"
+          },
+          "items" : {
+            "title" : "Items",
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        },
+        "required" : [ "items", "delimiter" ]
+      }
     } ],
     "jsonOutput" : false,
     "outputSchema" : null,
@@ -147,12 +172,12 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_099b148fb447b476006b1ae8e22e7487d0b4b1d92d923f1396",
+      "id" : "resp_0ef893b56e14c3d4006b1af3f3270087d0bc1e3af9aa8cb5ec",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 633,
-        "completionTokens" : 44,
-        "totalTokens" : 677,
+        "promptTokens" : 586,
+        "completionTokens" : 20,
+        "totalTokens" : 606,
         "nativeUsage" : null
       },
       "rateLimit" : {
@@ -165,13 +190,13 @@
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_099b148fb447b476006b1ae8e22e7487d0b4b1d92d923f1396",
+        "response_id" : "resp_0ef893b56e14c3d4006b1af3f3270087d0bc1e3af9aa8cb5ec",
         "reasoning_tokens" : 0
       }
     },
     "results" : [ {
       "output" : {
-        "text" : "=== String Reversal and Addition Result ===\nReversed string: dlrow olleh\nSum of 33 and 21: 54\nCombined result: dlrow olleh54\n===========================================",
+        "text" : "=== Reversed String and Sum ===\ndlrow olleh54\n===============================",
         "metadata" : {
           "messageType" : "ASSISTANT"
         },

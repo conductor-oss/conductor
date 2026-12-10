@@ -8,63 +8,9 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"customer_id\":\"C-1234\",\"name\":\"Example Customer\",\"orders\":[{\"customer_id\":\"C-1234\",\"order_id\":\"ORD-5678\",\"product_id\":\"PROD-001\",\"status\":\"pending\",\"warehouse\":\"default\"}]}},{\"name\":\"call_1\",\"output\":{\"customer_id\":\"C-1234\",\"order_id\":\"ORD-5678\",\"product_id\":\"PROD-001\",\"status\":\"cancelled\",\"warehouse\":\"default\"}}]\n[/TOOL RESULTS]\n\nCustomer C-1234 wants to cancel order ORD-5678. Look up the customer, check if we have the product in stock, and process the cancellation.",
+      "text" : "Customer C-1234 wants to cancel order ORD-5678. Look up the customer, check if we have the product in stock, and process the cancellation.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
-    }, {
-      "role" : "assistant",
-      "text" : "{}",
-      "toolCalls" : [ {
-        "reference" : "call_0",
-        "name" : "get_customer",
-        "arguments" : {
-          "method" : "get_customer",
-          "customer_id" : "C-1234"
-        }
-      }, {
-        "reference" : "call_1",
-        "name" : "process_order",
-        "arguments" : {
-          "method" : "process_order",
-          "action" : "cancel",
-          "order_id" : "ORD-5678"
-        }
-      } ],
-      "toolResults" : [ ]
-    }, {
-      "role" : "tool",
-      "text" : "",
-      "toolCalls" : [ ],
-      "toolResults" : [ {
-        "reference" : "call_0",
-        "name" : "get_customer",
-        "value" : {
-          "customer_id" : "C-1234",
-          "name" : "Example Customer",
-          "orders" : [ {
-            "customer_id" : "C-1234",
-            "order_id" : "ORD-5678",
-            "product_id" : "PROD-001",
-            "status" : "pending",
-            "warehouse" : "default"
-          } ]
-        }
-      } ]
-    }, {
-      "role" : "tool",
-      "text" : "",
-      "toolCalls" : [ ],
-      "toolResults" : [ {
-        "reference" : "call_1",
-        "name" : "process_order",
-        "value" : {
-          "customer_id" : "C-1234",
-          "order_id" : "ORD-5678",
-          "product_id" : "PROD-001",
-          "status" : "cancelled",
-          "warehouse" : "default"
-        }
-      } ]
     } ],
     "tools" : [ {
       "name" : "format_response",
@@ -132,12 +78,12 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_028d0d5853b3348a006b1ae977a69887d09e15668315cb2d32",
+      "id" : "resp_0286a77444184b8b006b1afb3aa91487d2ab52207a8372a381",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 486,
-        "completionTokens" : 50,
-        "totalTokens" : 536,
+        "promptTokens" : 201,
+        "completionTokens" : 126,
+        "totalTokens" : 327,
         "nativeUsage" : null
       },
       "rateLimit" : {
@@ -150,8 +96,8 @@
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_028d0d5853b3348a006b1ae977a69887d09e15668315cb2d32",
-        "reasoning_tokens" : 22
+        "response_id" : "resp_0286a77444184b8b006b1afb3aa91487d2ab52207a8372a381",
+        "reasoning_tokens" : 102
       }
     },
     "results" : [ {
@@ -161,10 +107,10 @@
           "messageType" : "ASSISTANT"
         },
         "toolCalls" : [ {
-          "id" : "call_0f267777a65c439f979de67b188ff408",
+          "id" : "call_add60a1765d74e869e74aff3678afab9",
           "type" : "function",
-          "name" : "check_inventory",
-          "arguments" : "{\"product_id\":\"PROD-001\",\"warehouse\":\"default\"}"
+          "name" : "get_customer",
+          "arguments" : "{\"customer_id\":\"C-1234\"}"
         } ],
         "media" : [ ]
       },

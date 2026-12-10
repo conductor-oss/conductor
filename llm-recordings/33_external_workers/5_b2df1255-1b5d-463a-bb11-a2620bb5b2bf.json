@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"customer_id\":\"C-1234\",\"name\":\"Example Customer\",\"orders\":[{\"customer_id\":\"C-1234\",\"order_id\":\"ORD-5678\",\"product_id\":\"PROD-001\",\"status\":\"pending\",\"warehouse\":\"default\"}]}},{\"name\":\"call_1\",\"output\":{\"customer_id\":\"C-1234\",\"order_id\":\"ORD-5678\",\"product_id\":\"PROD-001\",\"status\":\"cancelled\",\"warehouse\":\"default\"}},{\"name\":\"call_2\",\"output\":{\"in_stock\":true,\"product_id\":\"PROD-001\",\"quantity\":12,\"warehouse\":\"default\"}}]\n[/TOOL RESULTS]\n\nCustomer C-1234 wants to cancel order ORD-5678. Look up the customer, check if we have the product in stock, and process the cancellation.",
+      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"customer_id\":\"C-1234\",\"name\":\"Example Customer\",\"orders\":[{\"customer_id\":\"C-1234\",\"order_id\":\"ORD-5678\",\"product_id\":\"PROD-001\",\"status\":\"pending\",\"warehouse\":\"default\"}]}},{\"name\":\"call_1\",\"output\":{\"in_stock\":true,\"product_id\":\"PROD-001\",\"quantity\":12,\"warehouse\":\"default\"}},{\"name\":\"call_2\",\"output\":{\"customer_id\":\"C-1234\",\"order_id\":\"ORD-5678\",\"product_id\":\"PROD-001\",\"status\":\"cancelled\",\"warehouse\":\"default\"}},{\"name\":\"call_3\",\"output\":{\"result\":\"  product_id: PROD-001\\n  cancellation_status: Cancelled successfully\\n  order_id: ORD-5678\\n  inventory_status: In stock (12 available)\\n  customer: Example Customer (C-1234)\"}}]\n[/TOOL RESULTS]\n\nCustomer C-1234 wants to cancel order ORD-5678. Look up the customer, check if we have the product in stock, and process the cancellation.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -20,14 +20,6 @@
         "arguments" : {
           "method" : "get_customer",
           "customer_id" : "C-1234"
-        }
-      }, {
-        "reference" : "call_1",
-        "name" : "process_order",
-        "arguments" : {
-          "method" : "process_order",
-          "action" : "cancel",
-          "order_id" : "ORD-5678"
         }
       } ],
       "toolResults" : [ ]
@@ -51,25 +43,10 @@
         }
       } ]
     }, {
-      "role" : "tool",
-      "text" : "",
-      "toolCalls" : [ ],
-      "toolResults" : [ {
-        "reference" : "call_1",
-        "name" : "process_order",
-        "value" : {
-          "customer_id" : "C-1234",
-          "order_id" : "ORD-5678",
-          "product_id" : "PROD-001",
-          "status" : "cancelled",
-          "warehouse" : "default"
-        }
-      } ]
-    }, {
       "role" : "assistant",
       "text" : "{}",
       "toolCalls" : [ {
-        "reference" : "call_2",
+        "reference" : "call_1",
         "name" : "check_inventory",
         "arguments" : {
           "method" : "check_inventory",
@@ -83,13 +60,70 @@
       "text" : "",
       "toolCalls" : [ ],
       "toolResults" : [ {
-        "reference" : "call_2",
+        "reference" : "call_1",
         "name" : "check_inventory",
         "value" : {
           "in_stock" : true,
           "product_id" : "PROD-001",
           "quantity" : 12,
           "warehouse" : "default"
+        }
+      } ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_2",
+        "name" : "process_order",
+        "arguments" : {
+          "method" : "process_order",
+          "action" : "cancel",
+          "order_id" : "ORD-5678"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_2",
+        "name" : "process_order",
+        "value" : {
+          "customer_id" : "C-1234",
+          "order_id" : "ORD-5678",
+          "product_id" : "PROD-001",
+          "status" : "cancelled",
+          "warehouse" : "default"
+        }
+      } ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_3",
+        "name" : "format_response",
+        "arguments" : {
+          "data" : {
+            "product_id" : "PROD-001",
+            "cancellation_status" : "Cancelled successfully",
+            "order_id" : "ORD-5678",
+            "inventory_status" : "In stock (12 available)",
+            "customer" : "Example Customer (C-1234)"
+          },
+          "method" : "format_response"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_3",
+        "name" : "format_response",
+        "value" : {
+          "result" : "  product_id: PROD-001\n  cancellation_status: Cancelled successfully\n  order_id: ORD-5678\n  inventory_status: In stock (12 available)\n  customer: Example Customer (C-1234)"
         }
       } ]
     } ],
@@ -159,12 +193,12 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_0be8a9c27ce0af26006b1ae979877087d0afac1bf615ae3d89",
+      "id" : "resp_038bb0d0cfed34d4006b1afb3f7b1887d2bac368765b5768ac",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 579,
-        "completionTokens" : 106,
-        "totalTokens" : 685,
+        "promptTokens" : 755,
+        "completionTokens" : 50,
+        "totalTokens" : 805,
         "nativeUsage" : null
       },
       "rateLimit" : {
@@ -177,26 +211,21 @@
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_0be8a9c27ce0af26006b1ae979877087d0afac1bf615ae3d89",
-        "reasoning_tokens" : 39
+        "response_id" : "resp_038bb0d0cfed34d4006b1afb3f7b1887d2bac368765b5768ac",
+        "reasoning_tokens" : 0
       }
     },
     "results" : [ {
       "output" : {
-        "text" : "",
+        "text" : "  product_id: PROD-001\n  cancellation_status: Cancelled successfully\n  order_id: ORD-5678\n  inventory_status: In stock (12 available)\n  customer: Example Customer (C-1234)",
         "metadata" : {
           "messageType" : "ASSISTANT"
         },
-        "toolCalls" : [ {
-          "id" : "call_08830b08f2b441df941d09030c5512ae",
-          "type" : "function",
-          "name" : "format_response",
-          "arguments" : "{\"data\":{\"customer\":\"Example Customer (C-1234)\",\"order_id\":\"ORD-5678\",\"product_id\":\"PROD-001\",\"inventory\":{\"warehouse\":\"default\",\"in_stock\":true,\"quantity\":12},\"cancellation_status\":\"cancelled\"}}"
-        } ],
+        "toolCalls" : [ ],
         "media" : [ ]
       },
       "metadata" : {
-        "finishReason" : "TOOL_CALLS",
+        "finishReason" : "STOP",
         "contentFilters" : [ ],
         "properties" : { }
       }

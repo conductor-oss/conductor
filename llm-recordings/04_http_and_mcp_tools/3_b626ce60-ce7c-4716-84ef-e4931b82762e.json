@@ -8,9 +8,39 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "Reverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
+      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"content\":[{\"parsed\":{\"result\":\"dlrow olleh\"},\"text\":\"{\\\"result\\\": \\\"dlrow olleh\\\"}\",\"type\":\"text\"}],\"isError\":false}}]\n[/TOOL RESULTS]\n\nReverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_0",
+        "name" : "string_reverse",
+        "arguments" : {
+          "method" : "string_reverse",
+          "text" : "hello world"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_0",
+        "name" : "string_reverse",
+        "value" : {
+          "content" : [ {
+            "parsed" : {
+              "result" : "dlrow olleh"
+            },
+            "text" : "{\"result\": \"dlrow olleh\"}",
+            "type" : "text"
+          } ],
+          "isError" : false
+        }
+      } ]
     } ],
     "tools" : [ {
       "name" : "format_report",
@@ -57,6 +87,26 @@
         },
         "required" : [ "text" ]
       }
+    }, {
+      "name" : "string_join",
+      "description" : "Join a list of strings with a delimiter.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "delimiter" : {
+            "title" : "Delimiter",
+            "type" : "string"
+          },
+          "items" : {
+            "title" : "Items",
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        },
+        "required" : [ "items", "delimiter" ]
+      }
     } ],
     "jsonOutput" : false,
     "outputSchema" : null,
@@ -67,12 +117,12 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_0dd032ff58925a4f006b1ae8df578487d1bb0f61ce4a0603ea",
+      "id" : "resp_015c7499fc37612c006b1af3f0dc0c87d18f8d1c090d56b7d5",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 162,
-        "completionTokens" : 121,
-        "totalTokens" : 283,
+        "promptTokens" : 345,
+        "completionTokens" : 22,
+        "totalTokens" : 367,
         "nativeUsage" : null
       },
       "rateLimit" : {
@@ -85,8 +135,8 @@
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_0dd032ff58925a4f006b1ae8df578487d1bb0f61ce4a0603ea",
-        "reasoning_tokens" : 66
+        "response_id" : "resp_015c7499fc37612c006b1af3f0dc0c87d18f8d1c090d56b7d5",
+        "reasoning_tokens" : 0
       }
     },
     "results" : [ {
@@ -96,15 +146,10 @@
           "messageType" : "ASSISTANT"
         },
         "toolCalls" : [ {
-          "id" : "call_488e1e94343b442b94e29c7bbc6aac19",
-          "type" : "function",
-          "name" : "string_reverse",
-          "arguments" : "{\"text\": \"hello world\"}"
-        }, {
-          "id" : "call_5e53a594507a406995522192d5021032",
+          "id" : "call_3d81ab65962841ebb2a59c7295336711",
           "type" : "function",
           "name" : "math_add",
-          "arguments" : "{\"a\": 33, \"b\": 21}"
+          "arguments" : "{\"a\":33,\"b\":21}"
         } ],
         "media" : [ ]
       },
