@@ -64,7 +64,7 @@ These facts come from the code. Each one is a reason for an invariant below.
 | D6 | A verdict the server cannot apply correctly | Block. | A guardrail must never let content it rejected through. |
 | D7 | Name of the result position | `result`. | It is short, and it does not look like `output`. `after` does not say what is checked. Was open question 1. |
 | D8 | Check the content again after a fix | No. Guardrails that change content go first in the list. | Only custom guardrails and human edits change content (M11), so the order of the list closes most of the gap. A re-check costs one more evaluation of each guardrail for each fix, and it needs a rule for a re-check that fails. Was open question 3. |
-| D9 | How the model learns about a blocked call | Candidate (a): a tool result for each blocked call. | Candidate (b) removes the model's own call from its history (M20) and gives the guardrail text the authority of the user. (a) also works with response chaining (M20). C1 ships (b); G moves to (a). |
+| D9 | How the model learns about a blocked call | Candidate (a): a tool result for each blocked call. | Candidate (b) removes the model's own call from its history (M20) and gives the guardrail text the authority of the user. (a) also works with response chaining (M20). C1 ships (b); #2003 (G) moves to (a). |
 | D10 | A custom guardrail output without a verdict (M17) | Fail closed: `raise`, with the message "guardrail returned no verdict". | A broken worker, or a worker that returns another shape, must not let content through. A retry gets the same answer. Before the change, check what each SDK sends for a pass. |
 | D11 | The client-side checks of the Python and Go tool workers (M15) | Remove them in an SDK follow-up, after the SDK can send `result`. | See [Client-side checks in the SDKs](#client-side-checks-in-the-sdks). Was open question 4. |
 
@@ -116,9 +116,9 @@ The approval step of a tool with `approval_required` comes after the call checks
 
 ## What the model sees
 
-T6 needs a tool result for each call, also for a blocked call. There are two candidates. The decision is (a) (D9). C1 (#1989) ships (b), because (b) needs no change to the history mapper. G, on top of D, moves to (a).
+T6 needs a tool result for each call, also for a blocked call. There are two candidates. The decision is (a) (D9). C1 (#1989) ships (b), because (b) needs no change to the history mapper. #2003 (G), on top of D, moves to (a).
 
-- **(a) Blocked result in the fork.** The resolve step replaces each blocked call with an `INLINE` task in the fork. The task returns the blocked message. The history mapper then finds a result for every call. The mapper must also show the arguments that ran, not the arguments the model sent: today it takes them from the LLM output.
+- **(a) Tool result.** The resolve step records a message for each blocked call (`_blocked_calls`). The history mapper adds the blocked call, without its arguments, and that message as its result. #2003 does this. An `INLINE` task in the fork for each blocked call would also work, but the approval step, the result checks and the state merge would have to skip it.
 - **(b) User message (#1977).** The server drops the blocked calls from the history (M20) and adds the guardrail message as a `user` message. The provider gets a valid history, but the model's own call leaves it, and the text has the voice and the authority of the user. For an LLM guardrail, the judge model writes that text, and it can quote the blocked arguments. A model can read it as a new request, as it did with "Please continue where you left off.". With response chaining (M20), (b) fails, because the provider then requires a result for each call.
 
 ## Compiled shape
@@ -200,7 +200,7 @@ Migration: an agent that uses `output` to check tool results moves to `result`, 
 | F, #1993 | T5 retry budget, for tool and agent-level guardrails. | `main` |
 | B | No "Please continue where you left off." after a tool result; re-recorded playback recordings. Not a guardrail change. | `main` |
 | E | A retried LLM task keeps its conversation and JSON instruction. Earlier attempts: #1480, #1523. Not a guardrail change. | `main` |
-| G | D9: a blocked call gets a tool result in the fork (candidate (a)). | D |
+| G, #2003 | D9: a blocked call gets a tool result (candidate (a)). The history mapper adds it from the output of the resolve step. | D |
 | H | D10: a custom guardrail output without a verdict ends the run. | `main` |
 | SDKs | Send and accept `result`, skip it in the client-side checks, then remove those checks (D11). State the minimum server version. | SDK repositories |
 
@@ -228,7 +228,7 @@ The tests run the real engine in `AgentSpanDeploymentContractEndToEndTest`: `./g
 | A verdict from an earlier turn does not act in a later turn. | T8 | C1 |
 | The retry budget counts failures, not turns, for a tool guardrail and for an agent-level guardrail. | T5 | F |
 | The next LLM call shows what ran. | T6 | C1 (blocked), D (fixed) |
-| A blocked call has a tool result in the next LLM call. | T6, D9 | G |
+| A blocked call has a tool result in the next LLM call. | T6, D9 | #2003 |
 | A custom guardrail output without a verdict ends the run. | D10 | H |
 
 ## Alternatives considered
