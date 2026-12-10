@@ -81,6 +81,7 @@ ext {
     revElasticSearch8 = '8.19.11'
     revCodec = '1.15'
     revAzureStorageBlobSdk = '12.25.1'
+    revAzureIdentitySdk = '1.15.4'
     revNatsStreaming = '2.6.5'
     // Security: jnats 2.16.14 pulls net.i2p.crypto:eddsa 0.3.0, which carries CVE-2020-36843
     // (EdDSA-Java signature malleability) with no fixed eddsa release. jnats 2.27.0 no longer
