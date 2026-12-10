@@ -14,6 +14,7 @@ package com.netflix.conductor.core.execution;
 
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 
 import org.apache.commons.lang3.StringUtils;
@@ -29,8 +30,6 @@ import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
-import com.netflix.conductor.common.utils.ExternalPayloadStorage.Operation;
-import com.netflix.conductor.common.utils.ExternalPayloadStorage.PayloadType;
 import com.netflix.conductor.common.utils.TaskUtils;
 import com.netflix.conductor.core.exception.TerminateWorkflowException;
 import com.netflix.conductor.core.execution.mapper.TaskMapper;
@@ -61,12 +60,12 @@ public class DeciderService {
 
     private final IDGenerator idGenerator;
     private final ParametersUtils parametersUtils;
-    private final ExternalPayloadStorageUtils externalPayloadStorageUtils;
     private final MetadataDAO metadataDAO;
     private final SystemTaskRegistry systemTaskRegistry;
     private final long taskPendingTimeThresholdMins;
 
     private final Map<String, TaskMapper> taskMappers;
+    private final WorkflowDrivers drivers;
 
     public DeciderService(
             IDGenerator idGenerator,
@@ -74,15 +73,16 @@ public class DeciderService {
             MetadataDAO metadataDAO,
             ExternalPayloadStorageUtils externalPayloadStorageUtils,
             SystemTaskRegistry systemTaskRegistry,
+            WorkflowDrivers drivers,
             @Qualifier("taskMappersByTaskType") Map<String, TaskMapper> taskMappers,
             @Qualifier("annotatedTaskSystems") Map<String, TaskMapper> annotatedTaskSystems,
             @Value("${conductor.app.taskPendingTimeThreshold:60m}")
                     Duration taskPendingTimeThreshold) {
         this.idGenerator = idGenerator;
+        this.drivers = drivers;
         this.metadataDAO = metadataDAO;
         this.parametersUtils = parametersUtils;
         this.taskMappers = taskMappers;
-        this.externalPayloadStorageUtils = externalPayloadStorageUtils;
         this.taskPendingTimeThresholdMins = taskPendingTimeThreshold.toMinutes();
         this.systemTaskRegistry = systemTaskRegistry;
         LOGGER.info("taskMappers: {}", taskMappers.keySet());
@@ -180,6 +180,13 @@ public class DeciderService {
                             preScheduledTask.getReferenceTaskName(), preScheduledTask);
                 });
 
+        // A TERMINATE that ran ends the workflow as it says, whatever else failed: a retry
+        // reopens the cancelled tasks, and judging them first ended the workflow TERMINATED
+        // instead.
+        if (hasSuccessfulTerminateTask) {
+            pendingTasks.clear();
+        }
+
         // A new workflow does not enter this code branch
         for (TaskModel pendingTask : pendingTasks) {
 
@@ -200,6 +207,9 @@ public class DeciderService {
             }
 
             if (taskDefinition.isPresent()) {
+                // Total timeout is checked first: if the overall budget is exhausted any
+                // per-attempt timeout check is moot.
+                checkTotalTimeout(taskDefinition.get(), pendingTask);
                 checkTaskTimeout(taskDefinition.get(), pendingTask);
                 checkTaskPollTimeout(taskDefinition.get(), pendingTask);
                 // If the task has not been updated for "responseTimeoutSeconds" then mark task
@@ -210,7 +220,7 @@ public class DeciderService {
                 }
             }
 
-            if (!pendingTask.getStatus().isSuccessful()) {
+            if (pendingTask.getStatus().isTerminal() && !pendingTask.getStatus().isSuccessful()) {
                 WorkflowTask workflowTask = pendingTask.getWorkflowTask();
                 if (workflowTask == null) {
                     workflowTask =
@@ -227,7 +237,7 @@ public class DeciderService {
                 } else if (!(pendingTask.getWorkflowTask() != null
                         && pendingTask.getWorkflowTask().isPermissive()
                         && !pendingTask.getWorkflowTask().isOptional())) {
-                    pendingTask.setStatus(COMPLETED_WITH_ERRORS);
+                    drivers.of(workflow).completeWithErrors(pendingTask);
                 }
             }
 
@@ -353,18 +363,14 @@ public class DeciderService {
         if (workflow.getReRunFromWorkflowId() == null || tasks.isEmpty()) {
 
             if (workflowDef.getTasks().isEmpty()) {
-                throw new TerminateWorkflowException(
-                        "No tasks found to be executed", WorkflowModel.Status.COMPLETED);
+                return drivers.of(workflow).startWithNoTasks();
             }
 
             WorkflowTask taskToSchedule =
                     workflowDef
                             .getTasks()
                             .get(0); // Nothing is running yet - so schedule the first task
-            // Loop until a non-skipped task is found
-            while (isTaskSkipped(taskToSchedule, workflow)) {
-                taskToSchedule = workflowDef.getNextTask(taskToSchedule.getTaskReferenceName());
-            }
+            taskToSchedule = passOverSkipped(workflow, taskToSchedule);
 
             // In case of a new workflow, the first non-skippable task will be scheduled
             return getTasksToBeScheduled(workflow, taskToSchedule, 0);
@@ -404,57 +410,16 @@ public class DeciderService {
      *     specified in the workflow definition
      */
     void updateWorkflowOutput(final WorkflowModel workflow, TaskModel task) {
-        List<TaskModel> allTasks = workflow.getTasks();
-        if (allTasks.isEmpty()) {
-            return;
-        }
-
-        Map<String, Object> output = new HashMap<>();
-        Optional<TaskModel> optionalTask =
-                allTasks.stream()
-                        .filter(
-                                t ->
-                                        TaskType.TERMINATE.name().equals(t.getTaskType())
-                                                && t.getStatus().isTerminal()
-                                                && t.getStatus().isSuccessful())
-                        .findFirst();
-        if (optionalTask.isPresent()) {
-            TaskModel terminateTask = optionalTask.get();
-            if (StringUtils.isNotBlank(terminateTask.getExternalOutputPayloadStoragePath())) {
-                output =
-                        externalPayloadStorageUtils.downloadPayload(
-                                terminateTask.getExternalOutputPayloadStoragePath());
-                Monitors.recordExternalPayloadStorageUsage(
-                        terminateTask.getTaskDefName(),
-                        Operation.READ.toString(),
-                        PayloadType.TASK_OUTPUT.toString());
-            } else if (!terminateTask.getOutputData().isEmpty()) {
-                output = terminateTask.getOutputData();
-            }
-        } else {
-            TaskModel last = Optional.ofNullable(task).orElse(allTasks.get(allTasks.size() - 1));
-            WorkflowDef workflowDef = workflow.getWorkflowDefinition();
-            if (workflowDef.getOutputParameters() != null
-                    && !workflowDef.getOutputParameters().isEmpty()) {
-                output =
-                        parametersUtils.getTaskInput(
-                                workflowDef.getOutputParameters(), workflow, null, null);
-            } else if (StringUtils.isNotBlank(last.getExternalOutputPayloadStoragePath())) {
-                output =
-                        externalPayloadStorageUtils.downloadPayload(
-                                last.getExternalOutputPayloadStoragePath());
-                Monitors.recordExternalPayloadStorageUsage(
-                        last.getTaskDefName(),
-                        Operation.READ.toString(),
-                        PayloadType.TASK_OUTPUT.toString());
-            } else {
-                output = last.getOutputData();
-            }
-        }
-        workflow.setOutput(output);
+        drivers.of(workflow).updateOutput(workflow, task);
     }
 
     public boolean checkForWorkflowCompletion(final WorkflowModel workflow)
+            throws TerminateWorkflowException {
+        return drivers.of(workflow)
+                .isComplete(workflow, () -> checkTasksForWorkflowCompletion(workflow));
+    }
+
+    private boolean checkTasksForWorkflowCompletion(final WorkflowModel workflow)
             throws TerminateWorkflowException {
 
         Map<String, TaskModel.Status> taskStatusMap = new HashMap<>();
@@ -520,10 +485,8 @@ public class DeciderService {
                 task.isLoopOverTask()
                         ? TaskUtils.removeIterationFromTaskRefName(task.getReferenceTaskName())
                         : task.getReferenceTaskName();
-        WorkflowTask taskToSchedule = workflowDef.getNextTask(taskReferenceName);
-        while (isTaskSkipped(taskToSchedule, workflow)) {
-            taskToSchedule = workflowDef.getNextTask(taskToSchedule.getTaskReferenceName());
-        }
+        WorkflowTask taskToSchedule =
+                passOverSkipped(workflow, workflowDef.getNextTask(taskReferenceName));
         if (taskToSchedule != null && TaskType.DO_WHILE.name().equals(taskToSchedule.getType())) {
             // check if already has this DO_WHILE task, ignore it if it already exists
             String nextTaskReferenceName = taskToSchedule.getTaskReferenceName();
@@ -547,10 +510,7 @@ public class DeciderService {
         final WorkflowDef def = workflow.getWorkflowDefinition();
 
         String taskReferenceName = task.getReferenceTaskName();
-        WorkflowTask taskToSchedule = def.getNextTask(taskReferenceName);
-        while (isTaskSkipped(taskToSchedule, workflow)) {
-            taskToSchedule = def.getNextTask(taskToSchedule.getTaskReferenceName());
-        }
+        WorkflowTask taskToSchedule = passOverSkipped(workflow, def.getNextTask(taskReferenceName));
         return taskToSchedule == null ? null : taskToSchedule.getTaskReferenceName();
     }
 
@@ -601,11 +561,37 @@ public class DeciderService {
             throw new TerminateWorkflowException(errMsg, status, task);
         }
 
+        // Guard: stop retrying if the total time budget across all attempts is exhausted.
+        // This is checked here (not only in checkTotalTimeout) so that a task timed out by a
+        // per-attempt policy with RETRY does not get re-queued once the total budget is gone.
+        if (taskDefinition.getTotalTimeoutSeconds() > 0 && task.getFirstScheduledTime() > 0) {
+            long totalElapsedSeconds =
+                    (System.currentTimeMillis() - task.getFirstScheduledTime()) / 1000;
+            if (totalElapsedSeconds >= taskDefinition.getTotalTimeoutSeconds()) {
+                final String errMsg =
+                        String.format(
+                                "Task %s/%s exceeded total timeout of %d seconds "
+                                        + "(elapsed %d seconds across all attempts). "
+                                        + "No further retries will be attempted.",
+                                task.getTaskId(),
+                                task.getTaskDefName(),
+                                taskDefinition.getTotalTimeoutSeconds(),
+                                totalElapsedSeconds);
+                WorkflowModel.Status totalTimeoutStatus =
+                        task.getStatus() == TaskModel.Status.TIMED_OUT
+                                ? WorkflowModel.Status.TIMED_OUT
+                                : WorkflowModel.Status.FAILED;
+                updateWorkflowOutput(workflow, task);
+                throw new TerminateWorkflowException(errMsg, totalTimeoutStatus, task);
+            }
+        }
+
         // retry... - but not immediately - put a delay...
         int startDelay = taskDefinition.getRetryDelaySeconds();
         switch (taskDefinition.getRetryLogic()) {
             case FIXED:
                 startDelay = taskDefinition.getRetryDelaySeconds();
+                startDelay = applyMaxRetryDelayCap(startDelay, taskDefinition);
                 break;
             case LINEAR_BACKOFF:
                 int linearRetryDelaySeconds =
@@ -615,6 +601,7 @@ public class DeciderService {
                 // Reset integer overflow to max value
                 startDelay =
                         linearRetryDelaySeconds < 0 ? Integer.MAX_VALUE : linearRetryDelaySeconds;
+                startDelay = applyMaxRetryDelayCap(startDelay, taskDefinition);
                 break;
             case EXPONENTIAL_BACKOFF:
                 int exponentialRetryDelaySeconds =
@@ -625,14 +612,27 @@ public class DeciderService {
                         exponentialRetryDelaySeconds < 0
                                 ? Integer.MAX_VALUE
                                 : exponentialRetryDelaySeconds;
+                startDelay = applyMaxRetryDelayCap(startDelay, taskDefinition);
                 break;
         }
 
         task.setRetried(true);
 
+        // Compute ms-precision total delay: base delay in seconds + random jitter in [0,
+        // maxJitterMs]
+        long jitterMs = 0;
+        if (taskDefinition.getBackoffJitterMs() > 0) {
+            jitterMs =
+                    ThreadLocalRandom.current()
+                            .nextLong(0, taskDefinition.getBackoffJitterMs() + 1);
+        }
+        long totalDelayMs = (long) startDelay * 1000 + jitterMs;
+
         TaskModel rescheduled = task.copy();
+        resetRetriedTaskRuntimeState(rescheduled);
         rescheduled.setStartDelayInSeconds(startDelay);
         rescheduled.setCallbackAfterSeconds(startDelay);
+        rescheduled.setCallbackAfterMs(totalDelayMs);
         rescheduled.setRetryCount(task.getRetryCount() + 1);
         rescheduled.setRetried(false);
         rescheduled.setTaskId(idGenerator.generate());
@@ -665,6 +665,19 @@ public class DeciderService {
         }
         // for the schema version 1, we do not have to recompute the inputs
         return Optional.of(rescheduled);
+    }
+
+    private void resetRetriedTaskRuntimeState(TaskModel task) {
+        task.setUpdateTime(0);
+        task.setScheduledTime(0);
+        task.setStartTime(0);
+        task.setEndTime(0);
+        task.setWorkerId(null);
+        task.setCallbackAfterMs(0);
+        task.setOutputData(new HashMap<>());
+        task.setExternalOutputPayloadStoragePath(null);
+        task.setOutputMessage(null);
+        task.getInputData().remove("subWorkflowId");
     }
 
     @VisibleForTesting
@@ -710,7 +723,44 @@ public class DeciderService {
         }
     }
 
+    /**
+     * Enforces {@link TaskDef#getTotalTimeoutSeconds()} — a hard wall-clock budget that spans the
+     * entire lifetime of the task including all retry delays, not just a single attempt.
+     *
+     * <p>When the budget is exceeded the task is timed out via the same {@link
+     * #timeoutTaskWithTimeoutPolicy} path used for per-attempt timeouts, so the configured {@link
+     * TaskDef.TimeoutPolicy} still applies (ALERT_ONLY logs, RETRY sets TIMED_OUT which then fails
+     * permanently in {@link #retry}, TIME_OUT_WF terminates the workflow).
+     *
+     * <p>Tasks created before {@code firstScheduledTime} was introduced (value == 0) are skipped to
+     * preserve backward compatibility.
+     */
     @VisibleForTesting
+    void checkTotalTimeout(TaskDef taskDef, TaskModel task) {
+        if (taskDef == null
+                || taskDef.getTotalTimeoutSeconds() <= 0
+                || task.getStatus().isTerminal()
+                || task.getFirstScheduledTime() <= 0) {
+            return;
+        }
+        long totalElapsedSeconds =
+                (System.currentTimeMillis() - task.getFirstScheduledTime()) / 1000;
+        if (totalElapsedSeconds < taskDef.getTotalTimeoutSeconds()) {
+            return;
+        }
+        String reason =
+                String.format(
+                        "Task %s/%s exceeded total timeout of %d seconds "
+                                + "(elapsed %d seconds across all attempts including retry delays). "
+                                + "Timeout policy: %s",
+                        task.getTaskDefName(),
+                        task.getTaskId(),
+                        taskDef.getTotalTimeoutSeconds(),
+                        totalElapsedSeconds,
+                        taskDef.getTimeoutPolicy().name());
+        timeoutTaskWithTimeoutPolicy(reason, taskDef, task);
+    }
+
     void checkTaskTimeout(TaskDef taskDef, TaskModel task) {
 
         if (taskDef == null) {
@@ -881,6 +931,16 @@ public class DeciderService {
             WorkflowTask taskToSchedule,
             int retryCount,
             String retriedTaskId) {
+        // A skipped task counts as finished when the flow reaches it, wherever that is: the
+        // first task, the next one in a list, a fork's branch or a switch's case. Schedule what
+        // follows it instead.
+        WorkflowTask reached = passOverSkipped(workflow, taskToSchedule);
+        if (reached == null) {
+            return new LinkedList<>();
+        }
+        if (reached != taskToSchedule) {
+            return getTasksToBeScheduled(workflow, reached, retryCount, retriedTaskId);
+        }
         Map<String, Object> input =
                 parametersUtils.getTaskInput(
                         taskToSchedule.getInputParameters(), workflow, null, null);
@@ -924,6 +984,21 @@ public class DeciderService {
                 .stream()
                 .filter(task -> !tasksInWorkflow.contains(task.getReferenceTaskName()))
                 .collect(Collectors.toList());
+    }
+
+    private int applyMaxRetryDelayCap(int delaySeconds, TaskDef taskDef) {
+        int cap = taskDef.getMaxRetryDelaySeconds();
+        return (cap > 0 && delaySeconds > cap) ? cap : delaySeconds;
+    }
+
+    /** The given task, or the first one after it that an operator has not skipped. */
+    private WorkflowTask passOverSkipped(WorkflowModel workflow, WorkflowTask task) {
+        while (task != null
+                && task.getTaskReferenceName() != null
+                && isTaskSkipped(task, workflow)) {
+            task = workflow.getWorkflowDefinition().getNextTask(task.getTaskReferenceName());
+        }
+        return task;
     }
 
     private boolean isTaskSkipped(WorkflowTask taskToSchedule, WorkflowModel workflow) {

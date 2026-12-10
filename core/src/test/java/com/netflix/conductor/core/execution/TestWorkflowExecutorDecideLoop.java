@@ -17,12 +17,15 @@ import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedList;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.conductoross.conductor.service.SchemaService;
 import org.junit.Before;
 import org.junit.Test;
 
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
+import com.netflix.conductor.common.utils.ExternalPayloadStorage;
 import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
@@ -99,7 +102,12 @@ public class TestWorkflowExecutorDecideLoop {
                         executionLockService,
                         systemTaskRegistry,
                         mock(ParametersUtils.class),
-                        mock(IDGenerator.class));
+                        mock(IDGenerator.class),
+                        Optional.empty(),
+                        mock(SchemaService.class),
+                        mock(NativeContinuationService.class),
+                        WorkflowDriversFixture.standardOnly(executionDAOFacade, queueDAO),
+                        mock(ExternalPayloadStorage.class));
     }
 
     /**

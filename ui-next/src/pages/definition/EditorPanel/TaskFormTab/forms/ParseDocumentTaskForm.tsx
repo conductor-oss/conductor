@@ -9,8 +9,8 @@ import {
   Stack,
   Typography,
 } from "@mui/material";
-import ConductorInput from "components/v1/ConductorInput";
-import { ConductorAutocompleteVariables } from "components/v1/FlatMapForm/ConductorAutocompleteVariables";
+import ConductorInput from "components/ui/inputs/ConductorInput";
+import { ConductorAutocompleteVariables } from "components/FlatMapForm/ConductorAutocompleteVariables";
 import { useCallback, useState } from "react";
 import { updateField } from "utils/fieldHelpers";
 import { useGetIntegration } from "utils/hooks";
@@ -405,8 +405,8 @@ export const ParseDocumentTaskForm = ({ task, onChange }: TaskFormProps) => {
                 PARSE_DOCUMENT_MEDIA_TYPES.find((opt) => opt.value === option)
                   ?.label ?? option.toString()
               }
-              renderOption={(props, option) => (
-                <Box component="li" {...props}>
+              renderOption={({ key, ...props }, option) => (
+                <Box component="li" key={key} {...props}>
                   <Typography>
                     {PARSE_DOCUMENT_MEDIA_TYPES.find(
                       (opt) => opt.value === option,

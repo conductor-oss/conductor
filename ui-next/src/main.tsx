@@ -1,6 +1,6 @@
 import CssBaseline from "@mui/material/CssBaseline";
 import { inspect } from "@xstate/inspect";
-import { MessageProvider } from "components/v1/layout/MessageContext";
+import { MessageProvider } from "components/providers/messageContext";
 import "highlight.js/styles/agate.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -17,6 +17,7 @@ import {
 // OSS build - no enterprise plugins are registered
 // Enterprise builds import and register plugins in their own main.tsx
 
+import "./monacoLoader";
 import { router } from "./routes/router";
 import "./index.css";
 import { queryClient } from "./queryClient";

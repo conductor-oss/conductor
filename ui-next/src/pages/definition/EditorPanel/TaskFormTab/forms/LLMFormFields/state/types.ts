@@ -60,9 +60,11 @@ export type LLMFormFieldsEvents =
 export interface LLMFormFieldsMachineContext {
   fields: UiIntegrationsFieldType[];
   selectedPromptName?: Record<string, unknown>;
+  selectedPrompt?: PromptDef | null;
   authHeaders?: AuthHeaders;
   llmProviderOptions: [];
   promptNameOptions: PromptDef[];
+  promptNamesFetched: boolean;
   modelOptions: [];
   vectorDbOptions: [];
   indexOptions: [];

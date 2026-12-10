@@ -10,14 +10,23 @@ The Inline task (`INLINE`) executes lightweight scripting logic inside the Condu
 
 The Inline task is best for small, deterministic logic like simple validation or calculation. For heavy, custom logic, it is best to use a Worker task (`SIMPLE`) instead.
 
+!!! warning "Java host access is changing in Conductor 3.35"
+    Inline scripts run on the shared GraalJS evaluator. Through Conductor 3.34, that evaluator
+    allows unrestricted Java host access by default, so a script can reach Java methods on the
+    objects bound to `$` -- treat `INLINE` expressions as trusted code and only let trusted authors
+    define them. Conductor 3.35 will restrict host access by default: scripts keep collection/array
+    data access and `console.log`/`info`/`error`, but can no longer call arbitrary Java methods. To
+    opt into the restricted policy now, set `conductor.app.graaljs.restricted-host-access=true` (see
+    [GraalJS Java host access](../../appconf.md#graaljs-java-host-access)). (GHSA-77c4-x563-ccgr)
+
 ## Task parameters
 
 Use these parameters inside `inputParameters` in the Inline task configuration.
 
 | Parameter          | Type                | Description                                       | Required / Optional  |
 | ------------------ | ------------------- | ------------------------------------------------- | -------------------- |
-| evaluatorType | String | The type of evaluator used. Supported types: `javascript`                             | Required. |
-| expression    | String | The expression to be evaluated by the evaluator. The expression must return a value. <br/><br/> The JavaScript evaluator accepts code written to the ECMAScript 5.1(ES5) standard. <br/><br/>  **Note:** To use ES6 instead, set the environment variable `CONDUCTOR_NASHORN_ES6_ENABLED` to `true`. | Required. |
+| evaluatorType | String | The type of evaluator used. Supported types: `graaljs` (recommended), `javascript`, `python`, `value-param`. | Required. |
+| expression    | String | The expression to be evaluated by the evaluator. The expression must return a value. <br/><br/> The `graaljs` evaluator uses GraalVM JavaScript and supports modern ECMAScript. The `python` evaluator runs Python via GraalVM polyglot. The `javascript` evaluator is a legacy option. The `value-param` evaluator returns a parameter value directly. | Required. |
 | inputParameters    | Map[String, Any] | Any other input parameters for the Inline task. You can include any other input values required for evaluation here, which can be referenced in `expression` as `$.value`. | Optional. |
 
 ## JSON configuration

@@ -24,13 +24,14 @@ import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.events.EventQueues;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.core.execution.tasks.*;
+import com.netflix.conductor.core.utils.IDGenerator;
 import com.netflix.conductor.core.utils.ParametersUtils;
 import com.netflix.conductor.dao.ExecutionDAO;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 
 import static com.netflix.conductor.common.metadata.tasks.TaskType.*;
 
@@ -202,7 +203,8 @@ public class TestWorkflowRepairService {
         task.setTaskId("abcd");
         task.setCallbackAfterSeconds(60);
 
-        WorkflowSystemTask workflowSystemTask = new SubWorkflow(new ObjectMapper());
+        WorkflowSystemTask workflowSystemTask =
+                new SubWorkflow(new ObjectMapper(), new IDGenerator());
         when(systemTaskRegistry.get(TASK_TYPE_SUB_WORKFLOW)).thenReturn(workflowSystemTask);
         when(queueDAO.containsMessage(anyString(), anyString())).thenReturn(false);
 

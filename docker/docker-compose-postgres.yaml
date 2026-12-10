@@ -4,20 +4,29 @@ services:
   conductor-server:
     environment:
       - CONFIG_PROP=config-postgres.properties
+      # Forwarded from the host shell when set. Empty/absent ⇒ the matching AI provider
+      # stays unconfigured and the LLM e2e tests that depend on it self-skip.
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - COHERE_API_KEY=${COHERE_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
     image: conductor:server
     container_name: conductor-server
     build:
       context: ../
       dockerfile: docker/server/Dockerfile
       args:
-        YARN_OPTS: ${YARN_OPTS}
+        # CI builds the elasticsearch8 server jar once and sets PREBUILT=true, so the image
+        # build copies it instead of building it again.
+        PREBUILT: "${PREBUILT:-false}"
+        SKIP_UI: "${SKIP_UI:-false}"
     networks:
       - internal
     ports:
-      - 8080:8080
+      - 8000:8080
       - 8127:5000
     healthcheck:
-      test: [ "CMD", "curl","-I" ,"-XGET", "http://localhost:8080/health" ]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
       interval: 60s
       timeout: 30s
       retries: 12
@@ -33,7 +42,7 @@ services:
         max-file: "3"
 
   conductor-postgres:
-    image: postgres
+    image: postgres:16
     environment:
       - POSTGRES_USER=conductor
       - POSTGRES_PASSWORD=conductor
@@ -41,8 +50,6 @@ services:
       - pgdata-conductor:/var/lib/postgresql/data
     networks:
       - internal
-    ports:
-      - 6432:5432
     healthcheck:
       test: timeout 5 bash -c 'cat < /dev/null > /dev/tcp/localhost/5432'
       interval: 5s

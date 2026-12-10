@@ -1,22 +1,22 @@
-import {
-  Box,
-  FormControl,
-  Grid,
-  InputLabel,
-  useMediaQuery,
-} from "@mui/material";
-import { Theme } from "@mui/material/styles";
+import { Box, FormControlLabel, Grid, Switch } from "@mui/material";
 import { Button, Paper } from "components";
-import { DEFAULT_ROWS_PER_PAGE } from "components/DataTable/DataTable";
+import { DEFAULT_ROWS_PER_PAGE } from "components/ui/DataTable/DataTable";
 import StatusBadge from "components/StatusBadge";
 import { renderStatusTagChip } from "components/StatusTagChip";
-import { ConductorAutoComplete } from "components/v1";
-import ConductorInput from "components/v1/ConductorInput";
-import SplitButton from "components/v1/ConductorSplitButton";
-import ResetIcon from "components/v1/icons/ResetIcon";
-import SearchIcon from "components/v1/icons/SearchIcon";
+import { ConductorAutoComplete } from "components/ui/inputs";
+import ConductorInput from "components/ui/inputs/ConductorInput";
+import SplitButton from "components/ui/buttons/ConductorSplitButton";
+import ResetIcon from "components/icons/ResetIcon";
+import SearchIcon from "components/icons/SearchIcon";
 import _isEmpty from "lodash/isEmpty";
-import { ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { Navigate } from "react-router";
 import { useQueryState } from "react-router-use-location-state";
@@ -76,6 +76,15 @@ export interface BasicSearchProps {
   openEndDatePicker: boolean;
   setEndOpenDatePicker: (val: boolean) => void;
   recentSearches: { start: string; end: string };
+  /** Classifier filter passed to /workflow/search (e.g. "workflow" or "agent"). */
+  classifier?: string;
+  /** When set, results are scoped to this agent (adds a workflowType clause). */
+  agentName?: string;
+  /**
+   * When set, renders a toggle with this label that excludes sub-executions
+   * (those with a parentWorkflowId) — e.g. "Exclude sub-agents".
+   */
+  excludeSubLabel?: string;
 }
 
 export default function BasicSearch({
@@ -109,6 +118,9 @@ export default function BasicSearch({
   openEndDatePicker,
   setEndOpenDatePicker,
   recentSearches,
+  classifier = "workflow",
+  agentName,
+  excludeSubLabel,
 }: BasicSearchProps) {
   const [page, setPage] = useQueryState("page", 1);
   const [workflowType, setWorkflowType] = useQueryState<string[]>(
@@ -123,6 +135,10 @@ export default function BasicSearch({
   const [idempotencyKey, setIdempotencyKey] = useQueryState<string[]>(
     "idempotencyKey",
     [],
+  );
+  const [excludeSubExecutions, setExcludeSubExecutions] = useQueryState(
+    "excludeSubExecutions",
+    false,
   );
 
   const [modifiedFrom, setModifiedFrom] = useQueryState("modifiedFrom", "");
@@ -146,10 +162,6 @@ export default function BasicSearch({
     setFocused: setIdempotencyKeyFieldFocus,
     hasError: idempotencyKeyHasError,
   } = useAutoCompleteInputValidation();
-
-  const isMobile = useMediaQuery((theme: Theme) =>
-    theme.breakpoints.down("sm"),
-  );
 
   // For dropdown
   const workflowNames: string[] = useWorkflowNames();
@@ -180,6 +192,7 @@ export default function BasicSearch({
     setModifiedTo("");
     setEndTimeFrom("");
     setEndTimeTo("");
+    setExcludeSubExecutions(false);
     setToDisplayTime("Now");
     setFromDisplayTime("Last 72 Hours");
   };
@@ -246,6 +259,14 @@ export default function BasicSearch({
       clauses.push(`idempotencyKey IN (${idempotencyKey.join(",")})`);
     }
 
+    if (!_isEmpty(agentName)) {
+      clauses.push(`workflowType='${agentName}'`);
+    }
+
+    if (excludeSubLabel && excludeSubExecutions) {
+      clauses.push(`parentWorkflowId=""`);
+    }
+
     return {
       query: clauses.join(" AND "),
       freeText: _isEmpty(freeText) ? "*" : freeText,
@@ -263,6 +284,9 @@ export default function BasicSearch({
     idempotencyKey,
     endTimeFrom,
     endTimeTo,
+    agentName,
+    excludeSubLabel,
+    excludeSubExecutions,
   ]);
 
   const [queryFT, setQueryFT] = useState(buildQuery);
@@ -278,6 +302,9 @@ export default function BasicSearch({
       sort,
       query: queryFT.query,
       freeText: queryFT.freeText,
+      // Scope results to a single classifier: "workflow" for plain workflow
+      // executions, "agent" for Conductor-Agents runs on the Agents pages.
+      classifier,
     },
     {},
     {
@@ -316,9 +343,7 @@ export default function BasicSearch({
   );
 
   const handleSort = (changedColumn: string, direction: string) => {
-    const sortColumn =
-      changedColumn === "workflowType" ? "workflowName" : changedColumn;
-    const newSort = `${sortColumn}:${direction.toUpperCase()}`;
+    const newSort = `${changedColumn}:${direction.toUpperCase()}`;
 
     // Only refetch if sort actually changed
     if (sort !== newSort) {
@@ -359,6 +384,21 @@ export default function BasicSearch({
     }
     // eslint-disable-next-line
   }, []);
+
+  // The exclude-sub toggle reads as an instant filter (unlike the text inputs,
+  // which are applied on Search). Re-run the search as soon as it flips so the
+  // results reflect it without a separate Search click. Skip the initial mount.
+  const excludeSubInitialized = useRef(false);
+  useEffect(() => {
+    if (!excludeSubLabel) return;
+    if (!excludeSubInitialized.current) {
+      excludeSubInitialized.current = true;
+      return;
+    }
+    setPage(1);
+    setQueryFT(buildQuery());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [excludeSubExecutions]);
 
   // @ts-ignore
   if (error?.status === 401) {
@@ -416,7 +456,7 @@ export default function BasicSearch({
             sx={{ width: "100%" }}
             spacing={3}
             pt={2}
-            justifyContent="flex-end"
+            justifyContent="flex-start"
           >
             <Grid
               size={{
@@ -560,11 +600,27 @@ export default function BasicSearch({
                 onChange={(__, val: string[]) => setStatus(val)}
                 value={status}
                 renderTags={renderStatusTagChip}
-                renderOption={(props, option) => (
-                  <Box component="li" {...props}>
+                renderOption={({ key, ...props }, option) => (
+                  <Box component="li" key={key} {...props}>
                     <StatusBadge status={option} />
                   </Box>
                 )}
+              />
+            </Grid>
+            <Grid
+              size={{
+                xs: 12,
+                md: 6,
+                lg: 3,
+              }}
+              sx={{ order: { xs: 0, lg: 2 } }}
+            >
+              <ConductorInput
+                fullWidth
+                label="Free text search"
+                value={freeText}
+                onTextInputChange={setFreeText}
+                showClearButton
               />
             </Grid>
             <Grid
@@ -576,6 +632,7 @@ export default function BasicSearch({
                 md: 6,
                 lg: 6,
               }}
+              sx={{ order: { xs: 0, lg: 1 } }}
             >
               <DateControlComponent
                 startTime={startTimeFrom}
@@ -605,75 +662,78 @@ export default function BasicSearch({
                 endTimeLabel="Execution End Time"
               />
             </Grid>
-            <Grid
-              size={{
-                xs: 12,
-                sm: 6,
-                md: 6,
-                lg: 3,
-              }}
-            >
-              <ConductorInput
-                fullWidth
-                label="Free text search"
-                value={freeText}
-                onTextInputChange={setFreeText}
-                showClearButton
-              />
-            </Grid>
+            {excludeSubLabel && (
+              <Grid
+                display="flex"
+                alignItems="center"
+                size={{
+                  xs: 12,
+                  sm: 6,
+                  md: 3,
+                  lg: 3,
+                }}
+                sx={{
+                  order: { xs: 0, lg: 3 },
+                }}
+              >
+                <FormControlLabel
+                  sx={{ whiteSpace: "nowrap", mb: 0.5 }}
+                  control={
+                    <Switch
+                      color="primary"
+                      checked={excludeSubExecutions}
+                      onChange={(e) =>
+                        setExcludeSubExecutions(e.target.checked)
+                      }
+                      size="small"
+                    />
+                  }
+                  label={excludeSubLabel}
+                  slotProps={{
+                    typography: { variant: "body2" },
+                  }}
+                />
+              </Grid>
+            )}
             <Grid
               display="flex"
               justifyContent="end"
-              size={{
-                xs: 12,
-                sm: 6,
-                md: 6,
-                lg: 3,
-              }}
+              alignItems="center"
+              gap={1}
+              size={{ xs: 12 }}
+              sx={{ flexWrap: "nowrap", order: { xs: 0, lg: 4 } }}
             >
-              <Grid size={5}>
-                <FormControl>
-                  {!isMobile && <InputLabel>&nbsp;</InputLabel>}
-                  <Button
-                    id="reset-workflow-btn"
-                    variant="text"
-                    onClick={handleReset}
-                    style={{ width: "100%" }}
-                    startIcon={<ResetIcon />}
-                  >
-                    Reset
-                  </Button>
-                </FormControl>
-              </Grid>
-              <Grid>
-                <FormControl>
-                  {!isMobile && <InputLabel>&nbsp;</InputLabel>}
-
-                  <SplitButton
-                    id="search-workflow-btn"
-                    startIcon={<SearchIcon />}
-                    options={[
-                      {
-                        label: "Show as code",
-                        onClick: () => setShowCodeDialog("active"),
-                      },
-                    ]}
-                    primaryOnClick={() =>
-                      doSearch({
-                        resultObj,
-                        queryFT,
-                        buildQuery,
-                        setQueryFT,
-                        refetch,
-                        setPage,
-                        setRecentTaskSearch,
-                      })
-                    }
-                  >
-                    Search
-                  </SplitButton>
-                </FormControl>
-              </Grid>
+              <Button
+                id="reset-workflow-btn"
+                variant="text"
+                onClick={handleReset}
+                startIcon={<ResetIcon />}
+              >
+                Reset
+              </Button>
+              <SplitButton
+                id="search-workflow-btn"
+                startIcon={<SearchIcon />}
+                options={[
+                  {
+                    label: "Show as code",
+                    onClick: () => setShowCodeDialog("active"),
+                  },
+                ]}
+                primaryOnClick={() =>
+                  doSearch({
+                    resultObj,
+                    queryFT,
+                    buildQuery,
+                    setQueryFT,
+                    refetch,
+                    setPage,
+                    setRecentTaskSearch,
+                  })
+                }
+              >
+                Search
+              </SplitButton>
             </Grid>
           </Grid>
         </Box>

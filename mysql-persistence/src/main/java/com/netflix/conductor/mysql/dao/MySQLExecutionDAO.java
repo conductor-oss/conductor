@@ -20,32 +20,43 @@ import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
 
-import org.springframework.retry.support.RetryTemplate;
+import org.springframework.core.retry.RetryTemplate;
 
 import com.netflix.conductor.common.metadata.events.EventExecution;
 import com.netflix.conductor.common.metadata.tasks.PollData;
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.core.exception.NonTransientException;
+import com.netflix.conductor.core.utils.QueueUtils;
 import com.netflix.conductor.dao.ConcurrentExecutionLimitDAO;
 import com.netflix.conductor.dao.ExecutionDAO;
 import com.netflix.conductor.dao.PollDataDAO;
+import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.dao.RateLimitingDAO;
 import com.netflix.conductor.metrics.Monitors;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 import com.netflix.conductor.mysql.util.Query;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Lists;
+import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.ObjectMapper;
 
+@Slf4j
 public class MySQLExecutionDAO extends MySQLBaseDAO
         implements ExecutionDAO, RateLimitingDAO, PollDataDAO, ConcurrentExecutionLimitDAO {
 
+    private final QueueDAO queueDAO;
+
     public MySQLExecutionDAO(
-            RetryTemplate retryTemplate, ObjectMapper objectMapper, DataSource dataSource) {
+            RetryTemplate retryTemplate,
+            ObjectMapper objectMapper,
+            DataSource dataSource,
+            QueueDAO queueDAO) {
         super(retryTemplate, objectMapper, dataSource);
+        this.queueDAO = queueDAO;
+        log.info("MySQL ExecutionDAO initialized {}", queueDAO);
     }
 
     private static String dateStr(Long timeInMs) {
@@ -146,6 +157,67 @@ public class MySQLExecutionDAO extends MySQLBaseDAO
     @Override
     public void updateTask(TaskModel task) {
         withTransaction(connection -> updateTask(connection, task));
+        releaseConcurrencySlot(task);
+    }
+
+    /** The stored task's status must not be one of these for a conditional update to write. */
+    private static final String TERMINAL_TASK_STATUSES =
+            Arrays.stream(TaskModel.Status.values())
+                    .filter(TaskModel.Status::isTerminal)
+                    .map(status -> "'" + status.name() + "'")
+                    .collect(Collectors.joining(", "));
+
+    /**
+     * The task is written in one statement that requires the stored task not to have finished, so
+     * two updates of the same task need no lock: the first terminal write wins.
+     */
+    @Override
+    public boolean updateTaskIfNotTerminal(TaskModel task) {
+        String UPDATE_TASK_IF_NOT_TERMINAL =
+                "UPDATE task SET json_data=?, modified_on=CURRENT_TIMESTAMP WHERE task_id=? AND "
+                        + "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(json_data, '$.status')), '') NOT IN ("
+                        + TERMINAL_TASK_STATUSES
+                        + ")";
+        boolean written =
+                getWithRetriedTransactions(
+                        connection -> {
+                            int rows =
+                                    query(
+                                            connection,
+                                            UPDATE_TASK_IF_NOT_TERMINAL,
+                                            q ->
+                                                    q.addJsonParameter(task)
+                                                            .addParameter(task.getTaskId())
+                                                            .executeUpdate());
+                            if (rows == 0) {
+                                return false; // already finished, or gone: nothing written
+                            }
+                            updateTaskBookkeeping(connection, task);
+                            return true;
+                        });
+        if (written) {
+            releaseConcurrencySlot(task);
+        }
+        return written;
+    }
+
+    /** A finished task frees its concurrency slot: the next postponed task becomes due. */
+    private void releaseConcurrencySlot(TaskModel task) {
+        Optional<TaskDef> taskDefinition = task.getTaskDefinition();
+        if (taskDefinition.isPresent()
+                && taskDefinition.get().concurrencyLimit() > 0
+                && task.getStatus() != null
+                && task.getStatus().isTerminal()) {
+            String queueName = QueueUtils.getQueueName(task);
+            List<String> nextIds = queueDAO.peekFirstIds(queueName, 1);
+            if (nextIds != null && !nextIds.isEmpty()) {
+                logger.debug(
+                        "Concurrency slot freed for {}, releasing postponed task {}",
+                        task.getTaskDefName(),
+                        nextIds.get(0));
+                queueDAO.resetOffsetTime(queueName, nextIds.get(0));
+            }
+        }
     }
 
     /**
@@ -623,6 +695,21 @@ public class MySQLExecutionDAO extends MySQLBaseDAO
             removeTaskInProgress(connection, task);
         }
 
+        addWorkflowToTaskMapping(connection, task);
+    }
+
+    /** What a task's update records besides the task itself, once the task is written. */
+    private void updateTaskBookkeeping(Connection connection, TaskModel task) {
+        Optional<TaskDef> taskDefinition = task.getTaskDefinition();
+        if (taskDefinition.isPresent() && taskDefinition.get().concurrencyLimit() > 0) {
+            boolean inProgress =
+                    task.getStatus() != null
+                            && task.getStatus().equals(TaskModel.Status.IN_PROGRESS);
+            updateInProgressStatus(connection, task, inProgress);
+        }
+        if (task.getStatus() != null && task.getStatus().isTerminal()) {
+            removeTaskInProgress(connection, task);
+        }
         addWorkflowToTaskMapping(connection, task);
     }
 

@@ -1,109 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// Mock HTMLCanvasElement.getContext for tests
-// This needs to be set up before any modules that use canvas are imported
-Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
-  value: vi.fn(function (this: HTMLCanvasElement) {
-    // Ensure this canvas has backingStorePixelRatio
-    if (!("backingStorePixelRatio" in this)) {
-      Object.defineProperty(this, "backingStorePixelRatio", {
-        get: () => 1,
-        configurable: true,
-      });
-    }
+// -----------------------------------------------------------------------------
+// Mocks: only modules pulled in by `routes.tsx` / `router.tsx` (OSS). Host apps
+// register extra routes via `pluginRegistry`; no `enterprise/*` imports here.
+// -----------------------------------------------------------------------------
 
-    const context = {
-      fillRect: vi.fn(),
-      clearRect: vi.fn(),
-      getImageData: vi.fn(() => ({ data: new Array(4) })),
-      putImageData: vi.fn(),
-      createImageData: vi.fn(() => []),
-      setTransform: vi.fn(),
-      drawImage: vi.fn(),
-      save: vi.fn(),
-      fillText: vi.fn(),
-      restore: vi.fn(),
-      beginPath: vi.fn(),
-      moveTo: vi.fn(),
-      lineTo: vi.fn(),
-      closePath: vi.fn(),
-      stroke: vi.fn(),
-      translate: vi.fn(),
-      scale: vi.fn(),
-      rotate: vi.fn(),
-      arc: vi.fn(),
-      fill: vi.fn(),
-      measureText: vi.fn(() => ({ width: 0 })),
-      transform: vi.fn(),
-      rect: vi.fn(),
-      clip: vi.fn(),
-      canvas: this, // Reference to the canvas element - ensure it's not null
-    };
-    return context;
-  }),
-  configurable: true,
-});
-
-// Mock canvas element properties that might be accessed
-// backingStorePixelRatio is a deprecated property but still used by some libraries
-Object.defineProperty(HTMLCanvasElement.prototype, "backingStorePixelRatio", {
-  get: function () {
-    return 1;
-  },
-  configurable: true,
-});
-
-// Ensure width and height properties exist
-Object.defineProperty(HTMLCanvasElement.prototype, "width", {
-  get: function () {
-    return parseInt(this.getAttribute("width") || "0", 10) || 0;
-  },
-  set: function (value) {
-    this.setAttribute("width", String(value));
-  },
-  configurable: true,
-});
-
-Object.defineProperty(HTMLCanvasElement.prototype, "height", {
-  get: function () {
-    return parseInt(this.getAttribute("height") || "0", 10) || 0;
-  },
-  set: function (value) {
-    this.setAttribute("height", String(value));
-  },
-  configurable: true,
-});
-
-// Mock window.devicePixelRatio if not already set
-if (typeof window !== "undefined" && !window.devicePixelRatio) {
-  Object.defineProperty(window, "devicePixelRatio", {
-    get: () => 1,
-    configurable: true,
-  });
-}
-
-// Also ensure that when a canvas is created, it has these properties
-const originalCreateElement = document.createElement.bind(document);
-document.createElement = function (tagName: string, options?: any) {
-  const element = originalCreateElement(tagName, options);
-  if (tagName.toLowerCase() === "canvas") {
-    // Ensure the canvas has backingStorePixelRatio
-    if (!("backingStorePixelRatio" in element)) {
-      Object.defineProperty(element, "backingStorePixelRatio", {
-        get: () => 1,
-        configurable: true,
-      });
-    }
-  }
-  return element;
-};
-
-// Mock @okta/okta-signin-widget to prevent canvas issues
-vi.mock("@okta/okta-signin-widget", () => ({
-  default: vi.fn(),
-}));
-
-// Mock all dependencies first - use factory function to avoid hoisting issues
 vi.mock("utils", async (importOriginal) => {
   const actual = await importOriginal<typeof import("utils")>();
   return {
@@ -117,11 +18,11 @@ vi.mock("utils", async (importOriginal) => {
       PLAYGROUND: "PLAYGROUND",
       SHOW_GET_STARTED_PAGE: "SHOW_GET_STARTED_PAGE",
       TASK_INDEXING: "TASK_INDEXING",
+      CONDUCTOR_INTEGRATIONS_AI_ENABLED: "CONDUCTOR_INTEGRATIONS_AI_ENABLED",
     },
   };
 });
 
-// Mock route constants (must include all used by conductor-ui routes.tsx)
 vi.mock("utils/constants/route", () => ({
   API_REFERENCE_URL: { BASE: "/api-reference" },
   AI_PROMPTS_MANAGEMENT_URL: { BASE: "/ai_prompts" },
@@ -134,7 +35,9 @@ vi.mock("utils/constants/route", () => ({
     NEW: "/eventHandlers/new",
   },
   EVENT_MONITOR_URL: { BASE: "/event-monitor", NAME: "/event-monitor/:name" },
+  GET_STARTED_URL: "/get-started",
   GROUP_MANAGEMENT_URL: { BASE: "/groups" },
+  HUB_URL: "/hub",
   ROLE_MANAGEMENT_URL: {
     BASE: "/roleManagement",
     TYPE_ID: "/roleManagement/:type?/:id?",
@@ -156,13 +59,30 @@ vi.mock("utils/constants/route", () => ({
     EDIT: "/remote-services/:id/edit",
   },
   RUN_WORKFLOW_URL: "/runWorkflow",
+  RUN_AGENT_URL: "/runAgent",
   SCHEDULER_DEFINITION_URL: {
     BASE: "/scheduleDef",
     NAME: "/scheduleDef/:name",
     NEW: "/scheduleDef/new",
   },
-  SCHEMAS_URL: { BASE: "/schemas", EDIT: "/schemas/:id/edit" },
+  SCHEDULER_EXECUTION_URL: "/schedulerExecs",
+  SCHEMAS_URL: {
+    BASE: "/schemas",
+    EDIT: "/schemas/:schemaName/:version?",
+    DEF: "/schemas/schemaDef",
+  },
   SECRETS_URL: { BASE: "/secrets" },
+  AGENT_DEFINITION_URL: {
+    BASE: "/agents",
+    NEW: "/agents/new",
+    NAME_VERSION: "/agents/:name/:version?",
+  },
+  AGENT_EXECUTIONS_URL: {
+    BASE: "/agentExecutions",
+    ID_TASK_ID: "/agentExecutions/:id/:taskId?",
+  },
+  AGENT_SECRETS_URL: "/agentSecrets",
+  SKILLS_URL: { BASE: "/skills" },
   SERVICE_URL: {
     LIST: "/services",
     SERVICE_ID: "/services/:serviceId",
@@ -186,35 +106,27 @@ vi.mock("utils/constants/route", () => ({
     NAME_VERSION: "/workflowDef/:name/:version",
     NEW: "/workflowDef/new",
   },
-  WORKFLOW_EXPLORER_URL: "/workflow-explorer",
+  WORKFLOW_EXECUTION_URL: {
+    BASE: "/execution",
+    WF_ID_TASK_ID: "/execution/:id/:taskId?",
+  },
   WORKERS_URL: {
     BASE: "/workers",
   },
   TAGS_DASHBOARD_URL: { BASE: "/tags-dashboard" },
 }));
 
-// Mock all page components with factory functions
-vi.mock("@okta/okta-react", () => ({
-  LoginCallback: () => ({ type: "LoginCallback" }),
+vi.mock("utils/resolveDefaultHomePath", () => ({
+  resolveDefaultHomePath: () => "/executions",
+  findFirstNavigableSidebarPath: () => "/executions",
 }));
-vi.mock("components/auth/AuthGuard", () => ({
+
+vi.mock("components/features/auth/AuthGuard", () => ({
   default: () => ({ type: "AuthGuard" }),
 }));
 vi.mock("components/App", () => ({ App: () => ({ type: "App" }) }));
-vi.mock("enterprise/pages/access/ApplicationManagement", () => ({
-  default: () => ({ type: "ApplicationManagement" }),
-}));
-vi.mock("enterprise/pages/access/GroupManagement", () => ({
-  default: () => ({ type: "GroupManagement" }),
-}));
-vi.mock("enterprise/pages/access/users/UserManagement", () => ({
-  default: () => ({ type: "UserManagement" }),
-}));
-vi.mock("enterprise/pages/aiPrompts/AiPromptsManagement", () => ({
-  default: () => ({ type: "AiPromptsManagement" }),
-}));
-vi.mock("enterprise/pages/Authentication/AuthListing", () => ({
-  default: () => ({ type: "AuthListing" }),
+vi.mock("pages/apiDocs/ApiReferencePage", () => ({
+  default: () => ({ type: "ApiReferencePage" }),
 }));
 vi.mock("pages/creatorFlags/CreatorFlags", () => ({
   CreatorFlags: () => ({ type: "CreatorFlags" }),
@@ -231,9 +143,6 @@ vi.mock("pages/definitions", () => ({
   Task: () => ({ type: "Task" }),
   Workflow: () => ({ type: "Workflow" }),
 }));
-vi.mock("enterprise/pages/envVariables/EnvVariables", () => ({
-  EnvVariables: () => ({ type: "EnvVariables" }),
-}));
 vi.mock("pages/error/ErrorPage", () => ({
   default: () => ({ type: "ErrorPage" }),
 }));
@@ -248,102 +157,23 @@ vi.mock("pages/executions", () => ({
   TaskSearch: () => ({ type: "TaskSearch" }),
   WorkflowSearch: () => ({ type: "WorkflowSearch" }),
 }));
-vi.mock("enterprise/pages/getStarted/GetStarted", () => ({
-  default: () => ({ type: "GetStarted" }),
+vi.mock("pages/tags/TagsDashboard", () => ({
+  default: () => ({ type: "TagsDashboard" }),
 }));
-vi.mock("enterprise/pages/hub/hub", () => ({
-  HubMain: () => ({ type: "HubMain" }),
-  HubPage: () => ({ type: "HubPage" }),
-  HubTemplateDetail: () => ({ type: "HubTemplateDetail" }),
-  HubTemplateImport: () => ({ type: "HubTemplateImport" }),
-}));
-vi.mock("enterprise/pages/human", () => ({
-  SearchPage: () => ({ type: "SearchPage" }),
-}));
-vi.mock("enterprise/pages/human/humanTask", () => ({
-  TaskPage: () => ({ type: "TaskPage" }),
-}));
-vi.mock("enterprise/pages/human/search/TaskInboxPage", () => ({
-  TaskInboxPage: () => ({ type: "TaskInboxPage" }),
-}));
-vi.mock("enterprise/pages/human/templates", () => ({
-  TemplateEditorPage: () => ({ type: "TemplateEditorPage" }),
-  TemplatePage: () => ({ type: "TemplatePage" }),
-}));
-vi.mock("enterprise/pages/integrations/IntegrationsManagement", () => ({
-  default: () => ({ type: "IntegrationsManagement" }),
-}));
-vi.mock("enterprise/pages/metrics", () => ({
-  default: () => ({ type: "MetricsPage" }),
-}));
-vi.mock("enterprise/pages/remoteServices/edit/ServiceEdit", () => ({
-  default: () => ({ type: "ServiceEdit" }),
-}));
-vi.mock("enterprise/pages/remoteServices/Services", () => ({
-  Services: () => ({ type: "Services" }),
-}));
-vi.mock("enterprise/pages/schema/edit/SchemaEditPage", () => ({
-  SchemaEditPage: () => ({ type: "SchemaEditPage" }),
-}));
-vi.mock("enterprise/pages/schema/list/SchemaList", () => ({
-  SchemaList: () => ({ type: "SchemaList" }),
-}));
-vi.mock("enterprise/pages/secrets/Secrets", () => ({
-  default: () => ({ type: "Secrets" }),
-}));
-vi.mock("enterprise/pages/services/EditService", () => ({
-  default: () => ({ type: "EditService" }),
-}));
-vi.mock("enterprise/pages/services/NewService", () => ({
-  default: () => ({ type: "NewService" }),
-}));
-vi.mock("enterprise/pages/services/routes/EditRoute", () => ({
-  default: () => ({ type: "EditRoute" }),
-}));
-vi.mock("enterprise/pages/services/routes/NewRoute", () => ({
-  default: () => ({ type: "NewRoute" }),
-}));
-vi.mock("enterprise/pages/services/routes/RouteDetails", () => ({
-  default: () => ({ type: "RouteDetails" }),
-}));
-vi.mock("enterprise/pages/services/Service", () => ({
-  default: () => ({ type: "Service" }),
-}));
-vi.mock("enterprise/pages/services/Services", () => ({
-  default: () => ({ type: "Services" }),
-}));
-vi.mock("enterprise/pages/webhooks", () => ({
-  Webhooks: () => ({ type: "Webhooks" }),
-}));
-vi.mock("enterprise/pages/webhooks/edit/WebhookEdit", () => ({
-  WebhookEditPage: () => ({ type: "WebhookEditPage" }),
-}));
-vi.mock("enterprise/pages/workflowExplorer/Explorer", () => ({
-  default: () => ({ type: "Explorer" }),
-}));
-vi.mock("shared/auth/oidc/OidcRedirectEndpoint", () => ({
-  OidcRedirectEndpoint: () => ({ type: "OidcRedirectEndpoint" }),
-}));
-vi.mock("enterprise/pages/auth/Login", () => ({
-  default: () => ({ type: "Login" }),
+vi.mock("pages/agent", () => ({
+  AgentDefinition: () => ({ type: "AgentDefinition" }),
+  AgentDefinitions: () => ({ type: "AgentDefinitions" }),
+  CreateAgentGuide: () => ({ type: "CreateAgentGuide" }),
+  AgentExecutions: () => ({ type: "AgentExecutions" }),
+  RunAgent: () => ({ type: "RunAgent" }),
+  Skills: () => ({ type: "Skills" }),
+  Secrets: () => ({ type: "Secrets" }),
 }));
 vi.mock("../pages/definition/EventHandler/EventHandler", () => ({
   default: () => ({ type: "EventHandlerDefinition" }),
 }));
 vi.mock("../pages/execution/Execution", () => ({
   default: () => ({ type: "Execution" }),
-}));
-vi.mock("../pages/kitchensink/Examples", () => ({
-  default: () => ({ type: "Examples" }),
-}));
-vi.mock("../pages/kitchensink/Gantt", () => ({
-  default: () => ({ type: "Gantt" }),
-}));
-vi.mock("../pages/kitchensink/KitchenSink", () => ({
-  default: () => ({ type: "KitchenSink" }),
-}));
-vi.mock("../pages/kitchensink/ThemeSampler", () => ({
-  default: () => ({ type: "ThemeSampler" }),
 }));
 vi.mock("../pages/queueMonitor/TaskQueue", () => ({
   default: () => ({ type: "TaskQueue" }),
@@ -352,7 +182,6 @@ vi.mock("../pages/scheduler", () => ({
   Schedule: () => ({ type: "Schedule" }),
 }));
 
-// Mock react-router
 vi.mock("react-router", () => ({
   createBrowserRouter: vi.fn(() => ({ type: "BrowserRouter" })),
   Link: ({ to, children, ...props }: any) => ({
@@ -361,28 +190,53 @@ vi.mock("react-router", () => ({
   }),
 }));
 
-// Mock react-vis-timeline to avoid ES module issues
 vi.mock("react-vis-timeline", () => ({
   default: () => ({ type: "Timeline" }),
 }));
 
-// Import after mocks
 import { router } from "../router";
-import { getRoutes } from "../routes";
+import { getRoutes, getSchemaRoutes, getTaskExecutionRoutes } from "../routes";
+
+function flattenRoutes(routeList: any[]): any[] {
+  const out: any[] = [];
+  const walk = (routes: any[]) => {
+    routes.forEach((route) => {
+      out.push(route);
+      if (route.children) {
+        walk(route.children);
+      }
+    });
+  };
+  walk(routeList);
+  return out;
+}
+
+function collectPaths(routeList: any[]): string[] {
+  const paths: string[] = [];
+  const walk = (routes: any[]) => {
+    routes.forEach((route) => {
+      if (route.path) {
+        paths.push(route.path);
+      }
+      if (route.children) {
+        walk(route.children);
+      }
+    });
+  };
+  walk(routeList);
+  return paths;
+}
 
 /**
- * Tests conductor-ui's getRoutes() in isolation: OSS core routes only, with no
- * plugins registered. orkes-conductor-ui adds routes (login, callbacks, hub,
- * get-started, task execution, etc.) by registering plugins; those are not
- * covered here.
+ * OSS `getRoutes()` + `router`: core Conductor UI routes only. Extra routes
+ * (login, hub, human tasks, etc.) come from host apps via `registerPlugin()`.
  */
-describe("router", () => {
-  let mockFeatureFlags: any;
+describe("router (OSS)", () => {
+  let mockFeatureFlags: { isEnabled: ReturnType<typeof vi.fn> };
 
   beforeEach(async () => {
-    // Get the mocked feature flags
     const utils = await import("utils");
-    mockFeatureFlags = utils.featureFlags;
+    mockFeatureFlags = utils.featureFlags as any;
     vi.clearAllMocks();
   });
 
@@ -394,7 +248,44 @@ describe("router", () => {
     expect(router).toBeDefined();
   });
 
-  describe("Route Structure Analysis", () => {
+  describe("Conductor AI integration gating", () => {
+    const AGENT_PATHS = [
+      "/agents",
+      "/agents/new",
+      "/agents/:name/:version?",
+      "/agentExecutions",
+      "/runAgent",
+      "/skills",
+      "/agentSecrets",
+    ];
+
+    it("omits agent routes when the AI integration is off", () => {
+      mockFeatureFlags.isEnabled.mockReturnValue(false);
+      const paths = collectPaths(getRoutes());
+      AGENT_PATHS.forEach((p) => expect(paths).not.toContain(p));
+    });
+
+    it("includes agent routes when the AI integration is on", () => {
+      mockFeatureFlags.isEnabled.mockImplementation(
+        (feature: string) => feature === "CONDUCTOR_INTEGRATIONS_AI_ENABLED",
+      );
+      const paths = collectPaths(getRoutes());
+      AGENT_PATHS.forEach((p) => expect(paths).toContain(p));
+    });
+
+    it("registers the create-agent route before the agent detail route", () => {
+      mockFeatureFlags.isEnabled.mockImplementation(
+        (feature: string) => feature === "CONDUCTOR_INTEGRATIONS_AI_ENABLED",
+      );
+      const paths = collectPaths(getRoutes());
+
+      expect(paths.indexOf("/agents/new")).toBeLessThan(
+        paths.indexOf("/agents/:name/:version?"),
+      );
+    });
+  });
+
+  describe("Route structure", () => {
     it("should have a single root route with App element", () => {
       const routes = getRoutes();
 
@@ -408,7 +299,6 @@ describe("router", () => {
       const routes = getRoutes();
       const children = routes[0].children;
 
-      // OSS core: error catch-all and runWorkflow; login/callbacks come from plugins
       const errorRoute = children?.find((child: any) => child.path === "*");
       const runWorkflowRoute = children?.find(
         (child: any) => child.path === "/runWorkflow",
@@ -420,43 +310,21 @@ describe("router", () => {
       expect(runWorkflowRoute?.element).toBeDefined();
     });
 
-    it("should have AuthGuard protected routes", () => {
+    it("should include runWorkflow and catch-all among top-level children", () => {
       const routes = getRoutes();
       const children = routes[0].children;
 
-      // Find AuthGuard routes (routes with AuthGuard element)
-      const authGuardRoutes = children?.filter(
-        (child: any) => child.element && child.element.type === "AuthGuard",
-      );
-
-      expect(authGuardRoutes).toBeDefined();
-
-      // The routes structure might have AuthGuard routes or the routes might be structured differently
-      // Let's check if we have the expected authentication-related routes instead
       const runWorkflowRoute = children?.find(
         (child: any) => child.path === "/runWorkflow",
       );
       expect(runWorkflowRoute).toBeDefined();
 
-      // OSS: children are AuthGuard group, runWorkflow, catch-all (*)
       expect(children?.length).toBeGreaterThanOrEqual(3);
     });
 
     it("should have routes with dynamic parameters and correct elements", () => {
       const routes = getRoutes();
-
-      // Flatten all routes to find dynamic ones
-      const allRoutes: any[] = [];
-      const flattenRoutes = (routeList: any[]) => {
-        routeList.forEach((route) => {
-          allRoutes.push(route);
-          if (route.children) {
-            flattenRoutes(route.children);
-          }
-        });
-      };
-
-      flattenRoutes(routes);
+      const allRoutes = flattenRoutes(routes);
 
       const dynamicRoutes = allRoutes.filter(
         (route) => route.path && route.path.includes(":"),
@@ -464,14 +332,12 @@ describe("router", () => {
 
       expect(dynamicRoutes.length).toBeGreaterThan(0);
 
-      // Check for specific dynamic routes with their expected elements
       const executionRoute = allRoutes.find(
         (route) => route.path === "/execution/:id/:taskId?",
       );
       expect(executionRoute).toBeDefined();
       expect(executionRoute?.element).toBeDefined();
 
-      // Check workflow definition route
       const workflowDefRoute = allRoutes.find(
         (route) =>
           route.path && route.path.includes("/workflowDef/:name/:version"),
@@ -479,14 +345,12 @@ describe("router", () => {
       expect(workflowDefRoute).toBeDefined();
       expect(workflowDefRoute?.element).toBeDefined();
 
-      // Check task definition route
       const taskDefRoute = allRoutes.find(
         (route) => route.path && route.path.includes("/taskDef/:name"),
       );
       expect(taskDefRoute).toBeDefined();
       expect(taskDefRoute?.element).toBeDefined();
 
-      // Verify dynamic routes have proper parameter patterns
       const parameterRoutes = dynamicRoutes.filter((route) => {
         const path = route.path;
         return (
@@ -500,19 +364,7 @@ describe("router", () => {
 
     it("should have wildcard routes for nested routing", () => {
       const routes = getRoutes();
-
-      // Flatten all routes to find wildcard ones
-      const allRoutes: any[] = [];
-      const flattenRoutes = (routeList: any[]) => {
-        routeList.forEach((route) => {
-          allRoutes.push(route);
-          if (route.children) {
-            flattenRoutes(route.children);
-          }
-        });
-      };
-
-      flattenRoutes(routes);
+      const allRoutes = flattenRoutes(routes);
 
       const wildcardRoutes = allRoutes.filter(
         (route) =>
@@ -522,65 +374,9 @@ describe("router", () => {
       expect(wildcardRoutes.length).toBeGreaterThan(0);
     });
 
-    it("should have kitchen sink development routes with correct elements", () => {
-      const routes = getRoutes();
-
-      // Flatten all routes
-      const allRoutes: any[] = [];
-      const flattenRoutes = (routeList: any[]) => {
-        routeList.forEach((route) => {
-          allRoutes.push(route);
-          if (route.children) {
-            flattenRoutes(route.children);
-          }
-        });
-      };
-
-      flattenRoutes(routes);
-
-      const kitchenRoutes = allRoutes.filter(
-        (route) => route.path && route.path.includes("/kitchen"),
-      );
-
-      expect(kitchenRoutes.length).toBeGreaterThan(0);
-
-      // Check for specific kitchen routes with their elements
-      const kitchenSinkRoute = allRoutes.find(
-        (route) => route.path === "/kitchen",
-      );
-      const examplesRoute = allRoutes.find(
-        (route) => route.path === "/kitchen/examples",
-      );
-      const ganttRoute = allRoutes.find(
-        (route) => route.path === "/kitchen/gantt",
-      );
-      const themeRoute = allRoutes.find(
-        (route) => route.path === "/kitchen/theme",
-      );
-
-      expect(kitchenSinkRoute).toBeDefined();
-      expect(kitchenSinkRoute?.element).toBeDefined();
-
-      expect(examplesRoute).toBeDefined();
-      expect(examplesRoute?.element).toBeDefined();
-
-      expect(ganttRoute).toBeDefined();
-      expect(ganttRoute?.element).toBeDefined();
-
-      expect(themeRoute).toBeDefined();
-      expect(themeRoute?.element).toBeDefined();
-
-      // Verify all kitchen routes have elements
-      kitchenRoutes.forEach((route) => {
-        expect(route.element).toBeDefined();
-        expect(route.path).toContain("/kitchen");
-      });
-    });
-
     it("should have a substantial number of routes", () => {
       const routes = getRoutes();
 
-      // Count all routes
       let totalRoutes = 0;
       const countRoutes = (routeList: any[]) => {
         routeList.forEach((route) => {
@@ -593,14 +389,13 @@ describe("router", () => {
 
       countRoutes(routes);
 
-      // OSS core only (no plugins): still a substantial set of routes
       expect(totalRoutes).toBeGreaterThan(25);
     });
 
     it("should have valid route structure with no duplicate paths at same level", () => {
       const routes = getRoutes();
 
-      const checkDuplicates = (routeList: any[], level = 0) => {
+      const checkDuplicates = (routeList: any[]) => {
         const paths = routeList
           .filter((route) => route.path)
           .map((route) => route.path);
@@ -608,10 +403,9 @@ describe("router", () => {
         const uniquePaths = new Set(paths);
         expect(paths.length).toBe(uniquePaths.size);
 
-        // Check children recursively
         routeList.forEach((route) => {
           if (route.children) {
-            checkDuplicates(route.children, level + 1);
+            checkDuplicates(route.children);
           }
         });
       };
@@ -635,8 +429,7 @@ describe("router", () => {
     });
   });
 
-  describe("Feature Flag Conditional Routes", () => {
-    // Shared helper function to count all routes recursively
+  describe("Feature flags (OSS)", () => {
     const countAllRoutes = (routes: any[]): number => {
       let count = 0;
       routes.forEach((route) => {
@@ -648,16 +441,15 @@ describe("router", () => {
       return count;
     };
 
-    // Calculate baseline route count (all feature flags disabled)
     let BASELINE_ROUTE_COUNT: number;
-    beforeAll(() => {
-      mockFeatureFlags.isEnabled.mockImplementation(() => false);
+    beforeAll(async () => {
+      const utils = await import("utils");
+      (utils.featureFlags as any).isEnabled.mockImplementation(() => false);
       const baselineRoutes = getRoutes();
       BASELINE_ROUTE_COUNT = countAllRoutes(baselineRoutes);
     });
 
-    it("should toggle PLAYGROUND feature flag and compare route counts", () => {
-      // In OSS-only, PLAYGROUND only affects getIndexRoute: when true, no index route is added (hub comes from plugins).
+    it("should toggle PLAYGROUND and change route count by one", () => {
       mockFeatureFlags.isEnabled.mockImplementation(() => false);
       const routesPlaygroundDisabled = getRoutes();
       const countPlaygroundDisabled = countAllRoutes(routesPlaygroundDisabled);
@@ -668,60 +460,95 @@ describe("router", () => {
       const routesPlaygroundEnabled = getRoutes();
       const countPlaygroundEnabled = countAllRoutes(routesPlaygroundEnabled);
 
-      // PLAYGROUND true => one fewer route (no index route in OSS)
       expect(countPlaygroundEnabled).toBe(countPlaygroundDisabled - 1);
       expect(countPlaygroundDisabled).toBe(BASELINE_ROUTE_COUNT);
       expect(countPlaygroundEnabled).toBe(BASELINE_ROUTE_COUNT - 1);
     });
 
-    it("should call feature flags when getRoutes runs (not at module load)", () => {
-      // Feature flags are read inside getRoutes(), not at routes module load
+    it("should call feature flags when getRoutes runs", () => {
       vi.clearAllMocks();
       getRoutes();
       expect(mockFeatureFlags.isEnabled).toHaveBeenCalled();
     });
 
-    it("should show what routes are actually generated with current feature flag settings", () => {
+    it("should not include plugin-only paths when no plugins are registered", () => {
       const routes = getRoutes();
+      const allPaths = collectPaths(routes);
 
-      // Flatten all routes to see what we actually get
-      const getAllPaths = (routes: any[]): string[] => {
-        const paths: string[] = [];
-        routes.forEach((route) => {
-          if (route.path) {
-            paths.push(route.path);
-          }
-          if (route.children) {
-            paths.push(...getAllPaths(route.children));
-          }
-        });
-        return paths;
-      };
+      const hubPaths = allPaths.filter((path) => path.includes("/hub"));
+      const getStartedPaths = allPaths.filter((path) =>
+        path.includes("/get-started"),
+      );
 
-      const allPaths = getAllPaths(routes);
+      expect(hubPaths.length).toBe(0);
+      expect(getStartedPaths.length).toBe(0);
 
-      // Check for conditional paths that should/shouldn't be there
-      const conditionalPaths = {
-        hub: allPaths.filter((path) => path.includes("/hub")),
-        getStarted: allPaths.filter((path) => path.includes("/get-started")),
-        taskExecution: allPaths.filter((path) =>
-          path.includes("/taskExecution"),
-        ),
-      };
-
-      // OSS-only: no hub, get-started, or taskExecution (those come from plugins)
-      expect(conditionalPaths.hub.length).toBe(0);
-      expect(conditionalPaths.getStarted.length).toBe(0);
-      expect(conditionalPaths.taskExecution.length).toBe(0);
-
-      // OSS core routes
       expect(allPaths).toContain("*");
       expect(allPaths).toContain("/executions");
       expect(allPaths).toContain("/runWorkflow");
     });
 
-    it("should not change route count for SHOW_GET_STARTED_PAGE in OSS", () => {
-      // get-started route is added by orkes plugins, not by conductor-ui getRoutes()
+    describe("Schema registry routes", () => {
+      it("registers the schema screens as core OSS routes", () => {
+        const allPaths = collectPaths(getRoutes());
+
+        expect(allPaths).toContain("/schemas");
+        // The editor's route also serves SCHEMAS_URL.DEF ("/schemas/schemaDef"),
+        // which is how a new schema is reached: there is no separate route.
+        expect(allPaths).toContain("/schemas/:schemaName/:version?");
+      });
+
+      it("is withheld when a plugin has claimed either schema path", () => {
+        // Core routes are matched ahead of plugin routes, so registering these
+        // anyway would displace a plugin's own schema screen.
+        expect(getSchemaRoutes([{ path: "/schemas" }])).toEqual([]);
+        expect(
+          getSchemaRoutes([{ path: "/schemas/:schemaName/:version?" }]),
+        ).toEqual([]);
+      });
+
+      it("is registered when a plugin claims unrelated paths", () => {
+        const routes = getSchemaRoutes([{ path: "/secrets" }]);
+
+        expect(routes.map((route) => route.path)).toEqual([
+          "/schemas",
+          "/schemas/:schemaName/:version?",
+        ]);
+      });
+    });
+
+    describe("Task execution routes", () => {
+      it("is registered as a core route when no plugin claims it", () => {
+        expect(collectPaths(getRoutes())).toContain("/taskExecution");
+      });
+
+      it("is withheld when a plugin claims the task execution path", () => {
+        expect(getTaskExecutionRoutes([{ path: "/taskExecution" }])).toEqual(
+          [],
+        );
+      });
+
+      it("is registered when a plugin claims unrelated paths", () => {
+        const routes = getTaskExecutionRoutes([{ path: "/secrets" }]);
+
+        expect(routes.map((route) => route.path)).toEqual(["/taskExecution"]);
+      });
+    });
+
+    it("should include all scheduler routes as core OSS routes", () => {
+      const routes = getRoutes();
+      const allPaths = collectPaths(routes);
+
+      // Scheduler definitions (list, edit by name, create new)
+      expect(allPaths).toContain("/scheduleDef");
+      expect(allPaths).toContain("/scheduleDef/:name");
+      expect(allPaths).toContain("/scheduleDef/new");
+
+      // Scheduler executions search
+      expect(allPaths).toContain("/schedulerExecs");
+    });
+
+    it("should not change route count for SHOW_GET_STARTED_PAGE without plugins", () => {
       mockFeatureFlags.isEnabled.mockImplementation(() => false);
       const countDisabled = countAllRoutes(getRoutes());
       mockFeatureFlags.isEnabled.mockImplementation(
@@ -732,8 +559,7 @@ describe("router", () => {
       expect(countDisabled).toBe(BASELINE_ROUTE_COUNT);
     });
 
-    it("should not change route count for TASK_INDEXING in OSS", () => {
-      // taskExecution route is added by orkes plugins, not by conductor-ui getRoutes()
+    it("should not change route count for TASK_INDEXING without plugins", () => {
       mockFeatureFlags.isEnabled.mockImplementation(() => false);
       const countDisabled = countAllRoutes(getRoutes());
       mockFeatureFlags.isEnabled.mockImplementation(
@@ -744,8 +570,7 @@ describe("router", () => {
       expect(countDisabled).toBe(BASELINE_ROUTE_COUNT);
     });
 
-    it("should only change count for PLAYGROUND when multiple flags toggled in OSS", () => {
-      // In OSS, only PLAYGROUND affects getRoutes() (drops index route). Others are plugin-driven.
+    it("should only change count for PLAYGROUND when multiple flags are enabled", () => {
       mockFeatureFlags.isEnabled.mockImplementation(() => false);
       const countAllDisabled = countAllRoutes(getRoutes());
       mockFeatureFlags.isEnabled.mockImplementation((feature: string) =>
@@ -754,12 +579,12 @@ describe("router", () => {
         ),
       );
       const countAllEnabled = countAllRoutes(getRoutes());
-      expect(countAllEnabled).toBe(countAllDisabled - 1); // PLAYGROUND removes index route
+      expect(countAllEnabled).toBe(countAllDisabled - 1);
       expect(countAllDisabled).toBe(BASELINE_ROUTE_COUNT);
       expect(countAllEnabled).toBe(BASELINE_ROUTE_COUNT - 1);
     });
 
-    it("should reflect OSS behavior: only PLAYGROUND changes count", () => {
+    it("should only change count when PLAYGROUND is enabled among these flags", () => {
       mockFeatureFlags.isEnabled.mockImplementation(() => false);
       const countAllDisabled = countAllRoutes(getRoutes());
 
@@ -778,7 +603,6 @@ describe("router", () => {
       );
       const countTaskIndexingOnly = countAllRoutes(getRoutes());
 
-      // Only PLAYGROUND changes count in conductor-ui (-1 for no index route)
       expect(countPlaygroundOnly).toBe(countAllDisabled - 1);
       expect(countGetStartedOnly).toBe(countAllDisabled);
       expect(countTaskIndexingOnly).toBe(countAllDisabled);

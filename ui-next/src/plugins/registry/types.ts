@@ -13,11 +13,12 @@
  * - Task documentation URLs
  */
 
-import { ComponentType, ReactNode } from "react";
+import { ComponentType, ReactElement, ReactNode } from "react";
 import { RouteObject } from "react-router-dom";
 import { CSSObject } from "@mui/material/styles";
+import type { CommonTaskDef, TaskDef } from "types";
+import type { ValidationError } from "pages/definition/errorInspector/state/types";
 import { AuthHeaders } from "types/common";
-import { BaseIntegration, IntegrationDef } from "types/Integrations";
 
 // ============================================================================
 // Task Form Types
@@ -96,6 +97,7 @@ export interface TaskMenuItemRegistration {
 export type SidebarMenuTarget =
   | "executionsSubMenu"
   | "definitionsSubMenu"
+  | "integrationsSubMenu"
   | "apiSubMenu"
   | "adminSubMenu"
   | "helpMenu"
@@ -120,6 +122,8 @@ export interface SidebarItemRegistration {
   linkTo: string;
   /** Additional routes that should mark this item as active */
   activeRoutes?: string[];
+  /** When set, an activeRoutes match also requires these search params to be present. */
+  activeSearchParams?: Record<string, string>;
   /** Keyboard shortcuts */
   shortcuts?: string[];
   /** Hotkey string */
@@ -266,20 +270,59 @@ export interface TaskDocUrlRegistration {
 }
 
 // ============================================================================
-// New Integration Modal Types
+// Add Task Menu Tab Types
 // ============================================================================
 
 /**
- * Props for the "Create New Integration" modal component registered by
- * the enterprise integrations plugin.
+ * An entry a plugin tab contributes to the Quick Add grid and to search
+ * results in both Add Task menus. Picking it opens the tab with `selection`.
  */
-export interface NewIntegrationModalProps {
-  integrationDefList: IntegrationDef[];
-  integrationToEdit: Partial<BaseIntegration>;
-  onClose: () => void;
-  onAfterSave?: (savedIntegration: BaseIntegration) => void;
-  nameEditable?: boolean;
-  isNewIntegration?: boolean;
+export interface AddTaskMenuTabItem {
+  /** Unique within the tab; used for React keys and keyboard navigation. */
+  key: string;
+  name: string;
+  description?: string;
+  /** Extra text the search box matches, besides the name. */
+  searchTerms?: string[];
+  icon: ReactElement<any>;
+  /** Handed to the tab's content when this entry is picked. */
+  selection: unknown;
+}
+
+/**
+ * Props for the body of a plugin tab in the Add Task side panel.
+ */
+export interface AddTaskMenuTabContentProps {
+  /** Text in the side panel's search box. */
+  searchQuery: string;
+  setSearchQuery: (query: string) => void;
+  /** What the tab is showing, set by picking one of its entries or by the tab itself. */
+  selection: unknown;
+  setSelection: (selection: unknown) => void;
+  /**
+   * Adds a task below the spot the menu was opened from. The reference name
+   * gets a numeric suffix if the workflow already uses it.
+   */
+  addTask: (task: CommonTaskDef) => void;
+}
+
+/**
+ * A tab in the Add Task side panel whose content a plugin renders, with
+ * entries that also appear in Quick Add and search results.
+ */
+export interface AddTaskMenuTabRegistration {
+  /** Tab id; also the category of the tab's entries. */
+  id: string;
+  label: string;
+  icon: ComponentType<any>;
+  /** Heading of the tab's section in the Quick Add grid. */
+  quickAddTitle: string;
+  /**
+   * Hook returning the tab's entries. Both Add Task menus call it on every
+   * render, so it must follow the rules of hooks.
+   */
+  useItems: () => AddTaskMenuTabItem[];
+  content: ComponentType<AddTaskMenuTabContentProps>;
 }
 
 // ============================================================================
@@ -364,6 +407,48 @@ export interface DependencySectionRegistration {
 }
 
 // ============================================================================
+// Task Execution Panel Types
+// ============================================================================
+
+/**
+ * Props passed to a task execution panel component (rendered as an extra tab in
+ * the execution view's right panel for a selected task).
+ */
+export interface TaskExecutionPanelProps {
+  /** The selected task execution. */
+  taskResult: any;
+}
+
+/**
+ * Registration for an extra tab in the execution view's task detail (right) panel.
+ * Plugins use this to surface task-type-specific views (e.g. guardrail executions)
+ * without modifying the core execution page.
+ */
+export interface TaskExecutionPanelRegistration {
+  /** Unique identifier for this panel. */
+  id: string;
+  /** Tab label. */
+  label: string;
+  /** Task types this panel applies to (e.g. ["LLM_CHAT_COMPLETE"]). */
+  taskTypes: string[];
+  /** Component rendered in the tab; receives the selected task. */
+  component: ComponentType<TaskExecutionPanelProps>;
+  /**
+   * Optional predicate to show the tab only for certain task executions (e.g.
+   * only when the task was configured with the relevant feature). When omitted,
+   * the tab shows for every matching task type.
+   */
+  shouldShow?: (taskResult: TaskExecutionPanelProps["taskResult"]) => boolean;
+}
+
+// ============================================================================
+// Task Form Validator Types
+// ============================================================================
+
+/** Optional per-task validation contributed by enterprise plugins. */
+export type TaskValidatorFn = (task: TaskDef) => ValidationError[];
+
+// ============================================================================
 // Main Plugin Interface
 // ============================================================================
 
@@ -439,17 +524,14 @@ export interface ConductorPlugin {
   globalComponents?: ComponentType[];
 
   /**
-   * A component that renders the "Create New Integration" modal used in the
-   * RichAddTaskMenu Integrations tab. The component receives the base
-   * integration template and callbacks via props injected by AddTaskSidebar.
-   * Enterprise plugins use this to supply the IntegrationEditModel.
+   * Extra tabs in the workflow editor's Add Task side panel.
    */
-  newIntegrationModal?: ComponentType<NewIntegrationModalProps>;
+  addTaskMenuTabs?: AddTaskMenuTabRegistration[];
 
   /**
    * The page component rendered at the root path "/" in playground mode.
    * Enterprise plugins (e.g. the hub/playground plugin) register this to
-   * show the template showcase. When not registered, the normal app is shown.
+   * show the playground. When not registered, the normal app is shown.
    */
   playgroundHomePage?: ComponentType;
 
@@ -465,6 +547,23 @@ export interface ConductorPlugin {
    * Enterprise plugins register sections for integrations, prompts, secrets, etc.
    */
   dependencySections?: DependencySectionRegistration[];
+
+  /**
+   * Extra tabs in the execution view's task detail panel, shown for matching task
+   * types. Enterprise plugins use this to add task-specific views (e.g. guardrails).
+   */
+  taskExecutionPanels?: TaskExecutionPanelRegistration[];
+
+  /**
+   * Optional validators run by the workflow error inspector for each task.
+   */
+  taskValidators?: TaskValidatorFn[];
+
+  /**
+   * Called immediately before the user initiates a workflow save, so forms can
+   * surface field-level validation (e.g. touch required inputs).
+   */
+  onPreSaveValidation?: () => void;
 
   /**
    * Schema edit dialog component for inline schema editing in task forms.
@@ -585,10 +684,9 @@ export interface PluginRegistry {
   getGlobalComponents(): ComponentType[];
 
   /**
-   * Get the "Create New Integration" modal component from the integrations plugin.
-   * Returns null in OSS builds (no integrations plugin registered).
+   * Get the plugin tabs for the Add Task side panel, in registration order.
    */
-  getNewIntegrationModal(): ComponentType<NewIntegrationModalProps> | null;
+  getAddTaskMenuTabs(): AddTaskMenuTabRegistration[];
 
   /**
    * Get the playground home page component.
@@ -607,6 +705,15 @@ export interface PluginRegistry {
    * Returns sections sorted by order.
    */
   getDependencySections(): DependencySectionRegistration[];
+
+  /** Get task execution panels registered for the given task type. */
+  getTaskExecutionPanels(taskType: string): TaskExecutionPanelRegistration[];
+
+  /** Aggregate task validation errors from all registered plugins. */
+  getTaskValidationErrors(task: TaskDef): ValidationError[];
+
+  /** Notify plugins to run pre-save form validation. */
+  runPreSaveValidation(): void;
 
   /**
    * Get the schema edit dialog component.

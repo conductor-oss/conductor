@@ -1,6 +1,6 @@
 # Conductor AI Module
 
-The Conductor AI module provides built-in integration with 12 popular LLM providers and vector databases, enabling AI-powered workflows through simple task definitions -- including chat, embeddings, image generation, audio synthesis, video generation, document generation, and tool calling.
+The Conductor AI module provides built-in integration with 13 popular LLM providers and vector databases, enabling AI-powered workflows through simple task definitions -- including chat, embeddings, image generation, audio synthesis, video generation, document generation, and tool calling.
 
 ## Table of Contents
 - [Supported Providers](#supported-providers)
@@ -18,10 +18,10 @@ The Conductor AI module provides built-in integration with 12 popular LLM provid
 
 | Provider | Chat | Embeddings | Image Gen | Audio Gen | Video Gen | Models |
 |----------|:----:|:----------:|:---------:|:---------:|:---------:|--------|
-| **OpenAI** | ✅ | ✅ | ✅ | ✅ | ✅ | GPT-4o, GPT-4o-mini, DALL-E-3, Sora-2, text-embedding-3-small/large |
+| **OpenAI** | ✅ | ✅ | ✅ | ✅ | ✅ | GPT-4o, GPT-4o-mini, gpt-image-1, Sora-2, text-embedding-3-small/large |
 | **Anthropic** | ✅ | ❌ | ❌ | ❌ | ❌ | Claude 3.5 Sonnet, Claude 3 Opus/Sonnet/Haiku, Claude 4 Sonnet |
-| **Google Gemini** | ✅ | ✅ | ✅ | ❌ | ✅ | Gemini 1.5/2.0, Veo 2/3, Imagen, text-embedding-004 |
-| **Azure OpenAI** | ✅ | ✅ | ✅ | ❌ | ❌ | GPT-4o, GPT-4, GPT-3.5-turbo, text-embedding-ada-002, DALL-E-3 |
+| **Google Gemini** | ✅ | ✅ | ✅ | ✅ | ✅ | Gemini 2.5 Flash/Pro, Veo 2/3, Imagen, text-embedding-004 |
+| **Azure OpenAI** | ✅ | ✅ | ✅ | ❌ | ❌ | GPT-4o, GPT-4, GPT-3.5-turbo, text-embedding-ada-002, gpt-image-1 |
 | **AWS Bedrock** | ✅ | ✅ | ❌ | ❌ | ❌ | Claude 3.x, Titan, Llama 3.x, amazon.titan-embed-text-v2:0 |
 | **Mistral AI** | ✅ | ✅ | ❌ | ❌ | ❌ | Mistral Small/Medium/Large, Mixtral 8x7B, mistral-embed |
 | **Cohere** | ✅ | ✅ | ❌ | ❌ | ❌ | Command, Command-R, Command-R+, embed-english-v3.0 |
@@ -29,6 +29,7 @@ The Conductor AI module provides built-in integration with 12 popular LLM provid
 | **Perplexity AI** | ✅ | ❌ | ❌ | ❌ | ❌ | Sonar, Sonar Pro |
 | **HuggingFace** | ✅ | ❌ | ❌ | ❌ | ❌ | Llama 3.x, Mistral 7B, Zephyr |
 | **Ollama** | ✅ | ✅ | ❌ | ❌ | ❌ | Llama 3.x, Mistral, Phi, nomic-embed-text (local deployment) |
+| **LiteLLM** | ✅ | ❌ | ❌ | ❌ | ❌ | 100+ models via [LiteLLM proxy](https://docs.litellm.ai/) (OpenAI, Anthropic, Azure, Bedrock, Vertex, etc.) |
 | **Stability AI** | ❌ | ❌ | ✅ | ❌ | ❌ | SD3.5 Large/Medium, Stable Image Core, Stable Image Ultra |
 
 ### Vector Database Providers
@@ -61,6 +62,7 @@ The Conductor AI module provides built-in integration with 12 popular LLM provid
 | **List MCP Tools** | `LIST_MCP_TOOLS` | List tools from MCP server |
 | **Generate PDF** | `GENERATE_PDF` | Convert markdown to PDF document |
 | **Call MCP Tool** | `CALL_MCP_TOOL` | Call a tool on MCP server |
+| **AI Decision** | `SWITCH` with `evaluatorType: decision` | One structured choice question and its matching branch |
 
 ---
 
@@ -80,6 +82,13 @@ Multi-turn conversational AI with support for tool calling.
 | `topP` | Number | ❌ | Nucleus sampling parameter |
 | `stopSequences` | Array | ❌ | Sequences that stop generation |
 | `tools` | Array | ❌ | Tool definitions for function calling |
+| `webSearch` | Boolean | ❌ | Enable provider-native web search (OpenAI, Anthropic, Gemini) |
+| `codeInterpreter` | Boolean | ❌ | Enable sandboxed code execution (OpenAI, Anthropic, Gemini) |
+| `fileSearchVectorStoreIds` | Array | ❌ | Vector store IDs for OpenAI file search |
+| `thinkingTokenLimit` | Integer | ❌ | Token budget for extended thinking (Anthropic, Gemini) |
+| `reasoningEffort` | String | ❌ | Reasoning effort: `low`, `medium`, `high` (OpenAI, Gemini; Anthropic also `xhigh`, `max`); `none` turns thinking off or minimizes it on Anthropic, Gemini, OpenAI, Bedrock (Claude) and Ollama (see [THINKING_OFF_PROOF.md](THINKING_OFF_PROOF.md)) |
+| `googleSearchRetrieval` | Boolean | ❌ | Enable Google Search grounding (Gemini only) |
+| `previousResponseId` | String | ❌ | Chain multi-turn conversations without resending history (OpenAI/Azure) |
 
 **Outputs:**
 
@@ -146,7 +155,7 @@ Generate images from text prompts.
 | Parameter | Type | Required | Description |
 |-----------|------|:--------:|-------------|
 | `llmProvider` | String | ✅ | Provider name (e.g., `openai`) |
-| `model` | String | ✅ | Image model (e.g., `dall-e-3`) |
+| `model` | String | ✅ | Image model (e.g., `gpt-image-1`) |
 | `prompt` | String | ✅ | Image description |
 | `width` | Integer | ❌ | Image width in pixels |
 | `height` | Integer | ❌ | Image height in pixels |
@@ -223,7 +232,7 @@ Generate videos from text or image prompts. This is an **async task** -- it subm
 
 **Provider-Specific Notes:**
 
-- **OpenAI Sora**: Supports `sora-2` and `sora-2-pro` models. Valid durations are 4, 8, or 12 seconds. Valid sizes: `1280x720`, `720x1280`, `1792x1024`, `1024x1792`. Returns video + webp thumbnail.
+- **OpenAI Sora**: Supports `sora-2` and `sora-2-pro` models. Valid durations are 4, 8, or 12 seconds. Valid sizes: `1280x720`, `720x1280`, `1536x1024`, `1024x1792`. Returns video + webp thumbnail.
 - **Google Gemini Veo**: Supports `veo-2.0-generate-001`, `veo-3.0`, `veo-3.1`. Use `llmProvider` as `google_gemini` or `vertex_ai`. When using API key, no GCP credentials needed. Veo 3+ supports audio generation.
 
 ---
@@ -408,6 +417,28 @@ Call a specific tool on an MCP server.
 | `content` | Array | Result content items with `type` and `text` |
 | `isError` | Boolean | Whether the call resulted in an error |
 
+### Decision-backed SWITCH
+
+Route on a `choice` question in the same `SWITCH`. Other questions can be included in the request; `expression` names the choice question when there is more than one. See [DECISION_SWITCH.md](DECISION_SWITCH.md).
+
+**Inputs:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|:--------:|-------------|
+| `model` | String | ✅ | Decision model, e.g. `jev-1.13` |
+| `state` | String | ✅ | Observed state the question is asked about |
+| `questions` | Object | ✅ | Questions to ask; the routing question must have `type: choice`, `instructions`, and named `choices` |
+| `provider` | String | ❌ | Overrides `conductor.ai.decision.provider` |
+
+**Outputs:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `selectedCase` | String | Chosen choice name used by the task to select a branch |
+| `answers` | Object | Per-question answer with optional `confidence` |
+| `usage` | Object | `inputTokens`, `outputTokens`, `cost`, `currency` when reported |
+| `latencyMs` | Long | Provider round-trip time |
+
 
 ## Configuration
 
@@ -423,7 +454,7 @@ conductor.integrations.ai.enabled=true
 conductor.ai.payload-store-location=/tmp/conductor-ai
 ```
 
-> **Note**: AI workers are disabled by default. You must set `conductor.integrations.ai.enabled=true` to enable them.
+> **Note**: AI workers are enabled by default. Set `conductor.integrations.ai.enabled=false` to disable them.
 
 ### Vector Database Configuration
 
@@ -470,11 +501,21 @@ conductor.ai.anthropic.beta-version=prompt-caching-2024-07-31
 
 Use `llmProvider` as either `google_gemini` or `vertex_ai` (both resolve to the same provider).
 
-```properties
-# Option 1: API key (simplest — works for image/video/audio gen)
-conductor.ai.gemini.api-key=${GEMINI_API_KEY}
+Two authentication paths are supported:
 
-# Option 2: Vertex AI credentials (required for chat completions and embeddings)
+**Option 1: API key (recommended for most users)**
+
+Just set `GEMINI_API_KEY` — works for chat, tool calling, image gen, audio gen, and video gen. No GCP project or service account needed.
+
+```properties
+conductor.ai.gemini.api-key=${GEMINI_API_KEY}
+```
+
+**Option 2: Vertex AI with GCP credentials (enterprise)**
+
+For users who need Vertex AI features (VPC-SC, CMEK, private endpoints), use GCP IAM credentials.
+
+```properties
 conductor.ai.gemini.project-id=${GOOGLE_CLOUD_PROJECT}
 conductor.ai.gemini.location=us-central1
 conductor.ai.gemini.publisher=google
@@ -482,13 +523,13 @@ conductor.ai.gemini.publisher=google
 
 | Property | Required | Default | Description |
 |----------|:--------:|---------|-------------|
-| `api-key` | ❌ | - | Gemini API key from [Google AI Studio](https://aistudio.google.com/) |
-| `project-id` | ❌ | - | GCP project ID (required for chat/embeddings via Vertex AI) |
-| `location` | ❌ | - | GCP region (e.g., us-central1) |
-| `base-url` | ❌ | `{location}-aiplatform.googleapis.com:443` | API endpoint |
+| `api-key` | ❌ | - | Gemini API key from [Google AI Studio](https://aistudio.google.com/). Enables all features (chat, tools, image, audio, video) via REST. |
+| `project-id` | ❌ | - | GCP project ID (for Vertex AI gRPC path) |
+| `location` | ❌ | `us-central1` | GCP region |
+| `base-url` | ❌ | `{location}-aiplatform.googleapis.com:443` | API endpoint (Vertex AI path only) |
 | `publisher` | ❌ | - | Model publisher |
 
-> **Note**: When `api-key` is set, image/video/audio generation uses the Google AI API directly. Chat completions and embeddings require Vertex AI credentials (`project-id` + Application Default Credentials or service account). Both can be configured simultaneously.
+> **How it works**: When only `api-key` is set (no GCP credentials), Conductor uses Spring AI's `GoogleGenAiChatModel` which calls the Google AI Studio REST API directly. When GCP credentials are available (`GOOGLE_APPLICATION_CREDENTIALS` or Workload Identity), it uses `VertexAiGeminiChatModel` with gRPC. Both paths support chat completion with tool calling.
 
 #### Azure OpenAI
 
@@ -573,6 +614,34 @@ conductor.ai.perplexity.base-url=https://api.perplexity.ai
 | `api-key` | ✅ | - | Perplexity API key |
 | `base-url` | ❌ | `https://api.perplexity.ai` | API base URL |
 
+#### LiteLLM (AI Gateway)
+
+[LiteLLM](https://docs.litellm.ai/) is an AI gateway/proxy that provides a unified OpenAI-compatible interface to 100+ LLM providers including OpenAI, Anthropic, Azure, AWS Bedrock, Google Vertex AI, Mistral, Cohere, and more. Run the LiteLLM proxy and point Conductor at it to access any supported model through a single configuration.
+
+```properties
+conductor.ai.litellm.base-url=${LITELLM_BASE_URL}
+conductor.ai.litellm.api-key=${LITELLM_API_KEY}
+```
+
+| Property | Required | Default | Description |
+|----------|:--------:|---------|-------------|
+| `base-url` | ✅ | - | LiteLLM proxy URL (e.g., `http://litellm-proxy:4000`, `https://my-gateway.example.com`) |
+| `api-key` | ❌ | - | LiteLLM proxy API key (master key or virtual key). Required only if your proxy has auth enabled |
+
+**Usage:**
+
+Set `llmProvider` to `litellm` in your workflow tasks and use any model supported by your LiteLLM proxy configuration:
+
+```json
+{
+  "llmProvider": "litellm",
+  "model": "gpt-4o",
+  "messages": [...]
+}
+```
+
+> **Note**: Set `drop_params: true` in your LiteLLM proxy config (`litellm_settings`) so provider-unsupported parameters (e.g. `frequency_penalty` for Anthropic) are silently dropped instead of causing 400 errors.
+
 #### HuggingFace
 
 ```properties
@@ -610,6 +679,20 @@ conductor.ai.stabilityai.api-key=${STABILITY_API_KEY}
 | `api-key` | Yes | - | Stability AI API key |
 
 Supported models: `sd3.5-large`, `sd3.5-large-turbo`, `sd3.5-medium`, `sd3-large`, `sd3-medium`, `core` (Stable Image Core), `ultra` (Stable Image Ultra). The endpoint is selected automatically based on the model name.
+#### Decision evaluator
+
+```properties
+conductor.ai.decision.api-key=${DECISION_API_KEY}
+conductor.ai.decision.provider=openrouter
+conductor.ai.decision.api-shape=system-one
+```
+
+| Property | Required | Default | Description |
+|----------|:--------:|---------|-------------|
+| `api-key` | ✅ | - | Decision provider API key |
+| `provider` | ❌ | `openrouter` | Default provider; per-provider overrides under `providers.<name>` |
+| `api-shape` | ❌ | `system-one` | Wire format adapter |
+
 
 ## Environment Variables
 
@@ -627,6 +710,8 @@ The AI module reads from standard environment variables automatically. Set the e
 | Grok / xAI | `XAI_API_KEY` | API key from [x.ai](https://x.ai/) |
 | Perplexity | `PERPLEXITY_API_KEY` | API key from [perplexity.ai](https://www.perplexity.ai/) |
 | HuggingFace | `HUGGINGFACE_API_KEY` | Token from [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) |
+| LiteLLM | `LITELLM_BASE_URL` | LiteLLM proxy URL (required - e.g., `http://litellm-proxy:4000`) |
+| LiteLLM | `LITELLM_API_KEY` | LiteLLM proxy API key (optional - only if proxy has auth enabled) |
 | Stability AI | `STABILITY_API_KEY` | API key from [platform.stability.ai](https://platform.stability.ai/) |
 | Azure OpenAI | `AZURE_OPENAI_API_KEY` | API key from Azure portal |
 | Azure OpenAI | `AZURE_OPENAI_ENDPOINT` | Endpoint URL (e.g., `https://your-resource.openai.azure.com`) |
@@ -634,11 +719,14 @@ The AI module reads from standard environment variables automatically. Set the e
 | AWS Bedrock | `AWS_ACCESS_KEY_ID` | AWS access key |
 | AWS Bedrock | `AWS_SECRET_ACCESS_KEY` | AWS secret key |
 | AWS Bedrock | `AWS_REGION` | AWS region (default: `us-east-1`) |
-| Google Gemini | `GEMINI_API_KEY` | Gemini API key from [Google AI Studio](https://aistudio.google.com/) |
-| Google Gemini | `GOOGLE_CLOUD_PROJECT` | GCP project ID (for Vertex AI chat/embeddings) |
-| Google Gemini | `GOOGLE_CLOUD_LOCATION` | GCP region (default: `us-central1`) |
-| Google Gemini | `GOOGLE_APPLICATION_CREDENTIALS` | Path to service account JSON file |
-| Ollama | `OLLAMA_HOST` | Ollama server URL (default: `http://localhost:11434`) |
+| Google Gemini | `GEMINI_API_KEY` | API key from [Google AI Studio](https://aistudio.google.com/) — enables all features (chat, tools, image, audio, video) |
+| Google Gemini | `GOOGLE_CLOUD_PROJECT` | GCP project ID (only needed for Vertex AI path) |
+| Google Gemini | `GOOGLE_CLOUD_LOCATION` | GCP region (default: `us-central1`, Vertex AI path only) |
+| Google Gemini | `GOOGLE_APPLICATION_CREDENTIALS` | Path to service account JSON (Vertex AI path only) |
+| Ollama | `OLLAMA_BASE_URL` | Ollama server URL, e.g. `http://10.0.0.105:11434` (default: `http://localhost:11434`). `OLLAMA_HOST` is honored as a fallback. |
+| Decision | `DECISION_API_KEY` | API key for the decision evaluator |
+| Decision | `DECISION_PROVIDER` | Default decision provider (default: `openrouter`) |
+| Decision | `DECISION_API_SHAPE` | Wire format adapter (default: `system-one`) |
 
 ### Usage
 
@@ -708,7 +796,7 @@ docker-compose up -d
 
 ### Google Gemini with Docker
 
-**Using API key (simplest):**
+**Using API key (recommended — enables all features):**
 
 ```bash
 docker run -d \
@@ -717,7 +805,9 @@ docker run -d \
   conductor:server
 ```
 
-**Using Vertex AI credentials (for chat/embeddings):**
+This enables chat, tool calling, image gen, audio gen, and video gen — no GCP project needed.
+
+**Using Vertex AI credentials (enterprise):**
 
 ```bash
 docker run -d \
@@ -844,7 +934,7 @@ docker run -d \
       "type": "GENERATE_IMAGE",
       "inputParameters": {
         "llmProvider": "openai",
-        "model": "dall-e-3",
+        "model": "gpt-image-1",
         "prompt": "A futuristic cityscape at sunset",
         "width": 1024,
         "height": 1024,
@@ -1387,9 +1477,9 @@ A workflow that generates an image and a video in sequence:
       "type": "GENERATE_IMAGE",
       "inputParameters": {
         "llmProvider": "openai",
-        "model": "dall-e-3",
+        "model": "gpt-image-1",
         "prompt": "A serene mountain lake at dawn with mist rising from the water",
-        "width": 1792,
+        "width": 1536,
         "height": 1024,
         "n": 1
       }
@@ -1578,7 +1668,7 @@ conductor.integrations.ai.enabled=true
 To disable:
 
 ```properties
-# Disable all AI workers (or simply omit the property)
+# Disable all AI workers
 conductor.integrations.ai.enabled=false
 ```
 

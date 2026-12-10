@@ -11,15 +11,15 @@
 #   One-liner:    curl -sSL https://raw.githubusercontent.com/conductor-oss/conductor/main/conductor_server.sh | sh
 #   With args:    curl ... | sh -s -- 9090 3.22.0
 
-# Check for Java and version 21+
+# Check for Java and version 25+
 if ! command -v java >/dev/null 2>&1; then
   echo "Error: Java is not installed or not in PATH"
   exit 1
 fi
 
 JAVA_VERSION=$(java -version 2>&1 | head -n 1 | sed -E 's/.*"([0-9]+).*/\1/')
-if [ -z "$JAVA_VERSION" ] || [ "$JAVA_VERSION" -lt 21 ] 2>/dev/null; then
-  echo "Error: JDK 21 or higher is required. Current version: $(java -version 2>&1 | head -n 1)"
+if [ -z "$JAVA_VERSION" ] || [ "$JAVA_VERSION" -lt 25 ] 2>/dev/null; then
+  echo "Error: JDK 25 or higher is required. Current version: $(java -version 2>&1 | head -n 1)"
   exit 1
 fi
 
@@ -57,18 +57,18 @@ fi
 JAR_NAME="conductor-server-${CONDUCTOR_VERSION}.jar"
 JAR_URL="${REPO_URL}/${JAR_NAME}"
 
-# Use CONDUCTOR_HOME if set, otherwise use current directory
+# Use CONDUCTOR_HOME if set, otherwise use ~/.conductor-cli (avoids polluting the project directory)
 if [ -z "$CONDUCTOR_HOME" ]; then
-  CONDUCTOR_HOME="."
+  CONDUCTOR_HOME="${HOME}/.conductor-cli"
 fi
 
 JAR_PATH="$CONDUCTOR_HOME/$JAR_NAME"
 
 # Download JAR if not present
 if [ ! -f "$JAR_PATH" ]; then
-  echo "Downloading Conductor Server ${CONDUCTOR_VERSION}..."
+  echo "First run: downloading Conductor Server JAR to $CONDUCTOR_HOME (large file, may take a few minutes)"
   mkdir -p "$CONDUCTOR_HOME"
-  curl -L -o "$JAR_PATH" "$JAR_URL"
+  curl -L --progress-bar -o "$JAR_PATH" "$JAR_URL"
   if [ $? -ne 0 ]; then
     echo "Failed to download Conductor Server JAR from $JAR_URL"
     exit 1

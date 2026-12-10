@@ -1,8 +1,9 @@
-import { ApiSearchModal } from "components/v1/ApiSearchModal/ApiSearchModal";
+import { ApiSearchModal } from "components/ApiSearchModal";
 import { curlHeaders } from "shared/CodeModal/curlHeader";
 import { toCodeT, useParamsToSdk } from "shared/CodeModal/hook";
 import { SupportedDisplayTypes } from "shared/CodeModal/types";
 import { BuildQueryOutput } from "./ApiSearchModalIntegration";
+import { buildSchedulerSearchCli } from "./cliSearch";
 
 interface SchedulerApiSearchModalProps {
   buildQueryOutput: BuildQueryOutput;
@@ -70,6 +71,7 @@ searchSchedule();
 
 const toCodeMap: toCodeT<BuildQueryOutput> = {
   curl: buildCurlCode,
+  cli: buildSchedulerSearchCli,
   javascript: buildJsCode,
 };
 

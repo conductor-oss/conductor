@@ -18,37 +18,63 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
 
-import org.springframework.retry.support.RetryTemplate;
+import org.springframework.core.retry.RetryTemplate;
 
 import com.netflix.conductor.core.events.queue.Message;
 import com.netflix.conductor.dao.QueueDAO;
+import com.netflix.conductor.mysql.util.ExecutorsUtil;
 import com.netflix.conductor.mysql.util.Query;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import com.google.common.util.concurrent.Uninterruptibles;
+import jakarta.annotation.PreDestroy;
+import tools.jackson.databind.ObjectMapper;
 
 public class MySQLQueueDAO extends MySQLBaseDAO implements QueueDAO {
 
     private static final Long UNACK_SCHEDULE_MS = 60_000L;
 
+    private final ScheduledExecutorService scheduledExecutorService;
+
     public MySQLQueueDAO(
             RetryTemplate retryTemplate, ObjectMapper objectMapper, DataSource dataSource) {
         super(retryTemplate, objectMapper, dataSource);
 
-        Executors.newSingleThreadScheduledExecutor()
-                .scheduleAtFixedRate(
-                        this::processAllUnacks,
-                        UNACK_SCHEDULE_MS,
-                        UNACK_SCHEDULE_MS,
-                        TimeUnit.MILLISECONDS);
+        this.scheduledExecutorService =
+                Executors.newSingleThreadScheduledExecutor(
+                        ExecutorsUtil.newNamedThreadFactory("mysql-queue-"));
+        this.scheduledExecutorService.scheduleAtFixedRate(
+                this::runScheduledProcessAllUnacks,
+                UNACK_SCHEDULE_MS,
+                UNACK_SCHEDULE_MS,
+                TimeUnit.MILLISECONDS);
         logger.debug(MySQLQueueDAO.class.getName() + " is ready to serve");
+    }
+
+    @PreDestroy
+    public void destroy() {
+        try {
+            this.scheduledExecutorService.shutdown();
+            if (scheduledExecutorService.awaitTermination(30, TimeUnit.SECONDS)) {
+                logger.debug("tasks completed, shutting down");
+            } else {
+                logger.warn("Forcing shutdown after waiting for 30 seconds");
+                scheduledExecutorService.shutdownNow();
+            }
+        } catch (InterruptedException ie) {
+            logger.warn(
+                    "Shutdown interrupted, invoking shutdownNow on scheduledExecutorService for processAllUnacks",
+                    ie);
+            scheduledExecutorService.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
     }
 
     @Override
@@ -96,6 +122,17 @@ public class MySQLQueueDAO extends MySQLBaseDAO implements QueueDAO {
     }
 
     @Override
+    public List<String> peekFirstIds(String queueName, int count) {
+        final String SQL =
+                "SELECT message_id FROM queue_message "
+                        + "WHERE queue_name = ? AND popped = false "
+                        + "ORDER BY deliver_on, priority DESC, created_on LIMIT ?";
+        return queryWithTransaction(
+                SQL,
+                q -> q.addParameter(queueName).addParameter(count).executeScalarList(String.class));
+    }
+
+    @Override
     public List<String> pop(String queueName, int count, int timeout) {
         List<Message> messages =
                 getWithTransactionWithOutErrorPropagation(
@@ -108,6 +145,13 @@ public class MySQLQueueDAO extends MySQLBaseDAO implements QueueDAO {
 
     @Override
     public List<Message> pollMessages(String queueName, int count, int timeout) {
+        // A zero- (or negative-) count poll can never pop a message, so return immediately.
+        // Otherwise the long-poll retry in popMessages would block for the full timeout waiting on
+        // a message it would never accept. This preserves the immediate empty return that callers
+        // relied on before issue #142 moved the loop guard onto what was actually popped.
+        if (count <= 0) {
+            return new ArrayList<>();
+        }
         List<Message> messages =
                 getWithTransactionWithOutErrorPropagation(
                         tx -> popMessages(tx, queueName, count, timeout));
@@ -138,8 +182,10 @@ public class MySQLQueueDAO extends MySQLBaseDAO implements QueueDAO {
     public boolean setUnackTimeout(String queueName, String messageId, long unackTimeout) {
         long updatedOffsetTimeInSecond = unackTimeout / 1000;
 
+        // popped = false: the message is due again at exactly the new time, through the normal
+        // pop, rather than when processAllUnacks next finds it more than 60 s past due.
         final String UPDATE_UNACK_TIMEOUT =
-                "UPDATE queue_message SET offset_time_seconds = ?, deliver_on = TIMESTAMPADD(SECOND, ?, CURRENT_TIMESTAMP) WHERE queue_name = ? AND message_id = ?";
+                "UPDATE queue_message SET popped = false, offset_time_seconds = ?, deliver_on = TIMESTAMPADD(SECOND, ?, CURRENT_TIMESTAMP) WHERE queue_name = ? AND message_id = ?";
 
         return queryWithTransaction(
                         UPDATE_UNACK_TIMEOUT,
@@ -148,6 +194,30 @@ public class MySQLQueueDAO extends MySQLBaseDAO implements QueueDAO {
                                         .addParameter(updatedOffsetTimeInSecond)
                                         .addParameter(queueName)
                                         .addParameter(messageId)
+                                        .executeUpdate())
+                == 1;
+    }
+
+    @Override
+    public boolean setUnackTimeoutIfShorter(String queueName, String messageId, long unackTimeout) {
+        long updatedOffsetTimeInSecond = unackTimeout / 1000;
+
+        // Only update when the proposed deliver_on is earlier than what is already set,
+        // mirroring the ZADD LT semantics used by the Redis implementation.
+        // popped = false: the message is due again at exactly the new time, through the normal
+        // pop, rather than when processAllUnacks next finds it more than 60 s past due.
+        final String UPDATE_UNACK_TIMEOUT_IF_SHORTER =
+                "UPDATE queue_message SET popped = false, offset_time_seconds = ?, deliver_on = TIMESTAMPADD(SECOND, ?, CURRENT_TIMESTAMP)"
+                        + " WHERE queue_name = ? AND message_id = ? AND deliver_on > TIMESTAMPADD(SECOND, ?, CURRENT_TIMESTAMP)";
+
+        return queryWithTransaction(
+                        UPDATE_UNACK_TIMEOUT_IF_SHORTER,
+                        q ->
+                                q.addParameter(updatedOffsetTimeInSecond)
+                                        .addParameter(updatedOffsetTimeInSecond)
+                                        .addParameter(queueName)
+                                        .addParameter(messageId)
+                                        .addParameter(updatedOffsetTimeInSecond)
                                         .executeUpdate())
                 == 1;
     }
@@ -217,6 +287,30 @@ public class MySQLQueueDAO extends MySQLBaseDAO implements QueueDAO {
     }
 
     /**
+     * Scheduled entry point for {@link #processAllUnacks()}.
+     *
+     * <p>An exception that escapes a {@code scheduleAtFixedRate} task cancels every later run of
+     * it, and the executor keeps that exception in the task's future instead of logging it. One
+     * failed run, for example a dropped connection (the retry template only retries deadlocks),
+     * would therefore stop un-popping messages for the life of the process, silently. The sweeper
+     * leaves a workflow's decider message popped after a sweep that does not re-arm it, so a
+     * workflow that only the sweeper can move (such as one whose worker polled a task and died)
+     * would then never be decided again: its task stays IN_PROGRESS past both
+     * responseTimeoutSeconds and timeoutSeconds. Logging the failure here keeps the schedule alive,
+     * so the next run picks the work up once the database is reachable again.
+     */
+    void runScheduledProcessAllUnacks() {
+        try {
+            processAllUnacks();
+        } catch (Exception e) {
+            logger.error(
+                    "processAllUnacks failed; popped messages are re-checked in {} ms",
+                    UNACK_SCHEDULE_MS,
+                    e);
+        }
+    }
+
+    /**
      * Un-pop all un-acknowledged messages for all queues.
      *
      * @since 1.11.6
@@ -275,7 +369,7 @@ public class MySQLQueueDAO extends MySQLBaseDAO implements QueueDAO {
         createQueueIfNotExists(connection, queueName);
 
         String UPDATE_MESSAGE =
-                "UPDATE queue_message SET payload=?, deliver_on=TIMESTAMPADD(SECOND,?,CURRENT_TIMESTAMP) WHERE queue_name = ? AND message_id = ?";
+                "UPDATE queue_message SET payload=?, deliver_on=TIMESTAMPADD(SECOND,?,CURRENT_TIMESTAMP), popped = false WHERE queue_name = ? AND message_id = ?";
         int rowsUpdated =
                 query(
                         connection,
@@ -289,7 +383,7 @@ public class MySQLQueueDAO extends MySQLBaseDAO implements QueueDAO {
 
         if (rowsUpdated == 0) {
             String PUSH_MESSAGE =
-                    "INSERT INTO queue_message (deliver_on, queue_name, message_id, priority, offset_time_seconds, payload) VALUES (TIMESTAMPADD(SECOND,?,CURRENT_TIMESTAMP), ?, ?,?,?,?) ON DUPLICATE KEY UPDATE payload=VALUES(payload), deliver_on=VALUES(deliver_on)";
+                    "INSERT INTO queue_message (deliver_on, queue_name, message_id, priority, offset_time_seconds, payload) VALUES (TIMESTAMPADD(SECOND,?,CURRENT_TIMESTAMP), ?, ?,?,?,?) ON DUPLICATE KEY UPDATE payload=VALUES(payload), deliver_on=VALUES(deliver_on), popped = false";
             execute(
                     connection,
                     PUSH_MESSAGE,
@@ -344,21 +438,36 @@ public class MySQLQueueDAO extends MySQLBaseDAO implements QueueDAO {
     private List<Message> popMessages(
             Connection connection, String queueName, int count, int timeout) {
         long start = System.currentTimeMillis();
-        List<Message> messages = peekMessages(connection, queueName, count);
+        List<Message> poppedMessages = peekAndPop(connection, queueName, count);
 
-        while (messages.size() < count && ((System.currentTimeMillis() - start) < timeout)) {
+        // Long-poll semantics: return as soon as at least one message is successfully popped (up
+        // to count), rather than blocking for the full timeout waiting to fill the whole batch.
+        // Retry while nothing has been popped and the timeout hasn't elapsed. The loop guards on
+        // what was actually popped, not on what the peek saw: an empty peek -- or a race where
+        // another consumer claims the rows between our peek and our pop -- must not short-circuit
+        // the long poll into an immediate empty return, which would busy-poll the DB instead of
+        // waiting. This matches the Redis queue behavior and keeps tail latency low under low
+        // activity.
+        while (poppedMessages.isEmpty() && ((System.currentTimeMillis() - start) < timeout)) {
             Uninterruptibles.sleepUninterruptibly(200, TimeUnit.MILLISECONDS);
-            messages = peekMessages(connection, queueName, count);
+            poppedMessages = peekAndPop(connection, queueName, count);
         }
+        return poppedMessages;
+    }
 
+    private List<Message> peekAndPop(Connection connection, String queueName, int count) {
+        List<Message> messages = peekMessages(connection, queueName, count);
         if (messages.isEmpty()) {
             return messages;
         }
 
         List<Message> poppedMessages = new ArrayList<>();
         for (Message message : messages) {
+            // deliver_on is the time the row was taken. Reset it with the take,
+            // or the unack sweep hands the message out again when it had already
+            // been waiting for more than 60 seconds.
             final String POP_MESSAGE =
-                    "UPDATE queue_message SET popped = true WHERE queue_name = ? AND message_id = ? AND popped = false";
+                    "UPDATE queue_message SET popped = true, deliver_on = CURRENT_TIMESTAMP WHERE queue_name = ? AND message_id = ? AND popped = false";
             int result =
                     query(
                             connection,

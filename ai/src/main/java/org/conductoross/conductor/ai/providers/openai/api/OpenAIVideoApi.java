@@ -20,7 +20,6 @@ import com.netflix.conductor.common.config.ObjectMapperProvider;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.MediaType;
 import okhttp3.MultipartBody;
@@ -29,6 +28,7 @@ import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Low-level REST client for the OpenAI Video (Sora) API using OkHttp.
@@ -53,15 +53,18 @@ public class OpenAIVideoApi {
     private final OkHttpClient httpClient;
     private final ObjectMapper objectMapper;
 
-    public OpenAIVideoApi(String apiKey, String baseUrl) {
+    public OpenAIVideoApi(OkHttpClient httpClient, String apiKey, String baseUrl) {
         this.apiKey = apiKey;
         this.baseUrl = baseUrl != null ? baseUrl : "https://api.openai.com";
+        // Video downloads take several minutes; override timeouts while sharing pool/dispatcher.
         this.httpClient =
-                new OkHttpClient.Builder()
+                httpClient
+                        .newBuilder()
                         .connectTimeout(120, TimeUnit.SECONDS)
                         .readTimeout(5, TimeUnit.MINUTES)
-                        .writeTimeout(60, TimeUnit.SECONDS)
                         .followRedirects(true)
+                        // writeTimeout inherited from shared client (default 60s is sufficient for
+                        // form upload)
                         .build();
         this.objectMapper = new ObjectMapperProvider().getObjectMapper();
     }
@@ -265,10 +268,10 @@ public class OpenAIVideoApi {
     public record VideoStatusResponse(
             String id,
             String object,
-            @JsonProperty("created_at") long createdAt,
+            @JsonProperty("created_at") Long createdAt,
             String status,
             String model,
-            int progress,
+            Integer progress,
             String seconds,
             String size) {}
 }

@@ -8,6 +8,7 @@ import com.netflix.conductor.common.metadata.events.EventHandler;
 import com.netflix.conductor.common.metadata.tasks.ExecutionMetadata;
 import com.netflix.conductor.common.metadata.tasks.PollData;
 import com.netflix.conductor.common.metadata.tasks.Task;
+import com.netflix.conductor.common.metadata.tasks.TaskContinuation;
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.tasks.TaskExecLog;
 import com.netflix.conductor.common.metadata.tasks.TaskResult;
@@ -24,6 +25,7 @@ import com.netflix.conductor.common.metadata.workflow.UpgradeWorkflowRequest;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDefSummary;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.common.run.NativeState;
 import com.netflix.conductor.common.run.TaskSummary;
 import com.netflix.conductor.common.run.Workflow;
 import com.netflix.conductor.common.run.WorkflowSummary;
@@ -33,6 +35,7 @@ import com.netflix.conductor.proto.DynamicForkJoinTaskPb;
 import com.netflix.conductor.proto.EventExecutionPb;
 import com.netflix.conductor.proto.EventHandlerPb;
 import com.netflix.conductor.proto.ExecutionMetadataPb;
+import com.netflix.conductor.proto.NativeStatePb;
 import com.netflix.conductor.proto.PollDataPb;
 import com.netflix.conductor.proto.RateLimitConfigPb;
 import com.netflix.conductor.proto.RerunWorkflowRequestPb;
@@ -41,6 +44,7 @@ import com.netflix.conductor.proto.SkipTaskRequestPb;
 import com.netflix.conductor.proto.StartWorkflowRequestPb;
 import com.netflix.conductor.proto.StateChangeEventPb;
 import com.netflix.conductor.proto.SubWorkflowParamsPb;
+import com.netflix.conductor.proto.TaskContinuationPb;
 import com.netflix.conductor.proto.TaskDefPb;
 import com.netflix.conductor.proto.TaskExecLogPb;
 import com.netflix.conductor.proto.TaskPb;
@@ -278,6 +282,46 @@ public abstract class AbstractProtoMapper {
         return to;
     }
 
+    public EventHandlerPb.EventHandler.StartAgent toProto(EventHandler.StartAgent from) {
+        EventHandlerPb.EventHandler.StartAgent.Builder to = EventHandlerPb.EventHandler.StartAgent.newBuilder();
+        if (from.getName() != null) {
+            to.setName( from.getName() );
+        }
+        if (from.getVersion() != null) {
+            to.setVersion( from.getVersion() );
+        }
+        if (from.getPrompt() != null) {
+            to.setPrompt( from.getPrompt() );
+        }
+        if (from.getSessionId() != null) {
+            to.setSessionId( from.getSessionId() );
+        }
+        to.addAllMedia( from.getMedia() );
+        for (Map.Entry<String, Object> pair : from.getContext().entrySet()) {
+            to.putContext( pair.getKey(), toProto( pair.getValue() ) );
+        }
+        if (from.getIdempotencyKey() != null) {
+            to.setIdempotencyKey( from.getIdempotencyKey() );
+        }
+        return to.build();
+    }
+
+    public EventHandler.StartAgent fromProto(EventHandlerPb.EventHandler.StartAgent from) {
+        EventHandler.StartAgent to = new EventHandler.StartAgent();
+        to.setName( from.getName() );
+        to.setVersion( from.getVersion() );
+        to.setPrompt( from.getPrompt() );
+        to.setSessionId( from.getSessionId() );
+        to.setMedia( from.getMediaList().stream().collect(Collectors.toCollection(ArrayList::new)) );
+        Map<String, Object> contextMap = new HashMap<String, Object>();
+        for (Map.Entry<String, Value> pair : from.getContextMap().entrySet()) {
+            contextMap.put( pair.getKey(), fromProto( pair.getValue() ) );
+        }
+        to.setContext(contextMap);
+        to.setIdempotencyKey( from.getIdempotencyKey() );
+        return to;
+    }
+
     public EventHandlerPb.EventHandler.StartWorkflow toProto(EventHandler.StartWorkflow from) {
         EventHandlerPb.EventHandler.StartWorkflow.Builder to = EventHandlerPb.EventHandler.StartWorkflow.newBuilder();
         if (from.getName() != null) {
@@ -333,6 +377,9 @@ public abstract class AbstractProtoMapper {
         if (from.getTaskId() != null) {
             to.setTaskId( from.getTaskId() );
         }
+        if (from.getReasonForIncompletion() != null) {
+            to.setReasonForIncompletion( from.getReasonForIncompletion() );
+        }
         return to.build();
     }
 
@@ -349,6 +396,7 @@ public abstract class AbstractProtoMapper {
             to.setOutputMessage( fromProto( from.getOutputMessage() ) );
         }
         to.setTaskId( from.getTaskId() );
+        to.setReasonForIncompletion( from.getReasonForIncompletion() );
         return to;
     }
 
@@ -373,6 +421,9 @@ public abstract class AbstractProtoMapper {
         if (from.getUpdate_workflow_variables() != null) {
             to.setUpdateWorkflowVariables( toProto( from.getUpdate_workflow_variables() ) );
         }
+        if (from.getStart_agent() != null) {
+            to.setStartAgent( toProto( from.getStart_agent() ) );
+        }
         return to.build();
     }
 
@@ -395,6 +446,9 @@ public abstract class AbstractProtoMapper {
         if (from.hasUpdateWorkflowVariables()) {
             to.setUpdate_workflow_variables( fromProto( from.getUpdateWorkflowVariables() ) );
         }
+        if (from.hasStartAgent()) {
+            to.setStart_agent( fromProto( from.getStartAgent() ) );
+        }
         return to;
     }
 
@@ -406,6 +460,7 @@ public abstract class AbstractProtoMapper {
             case fail_task: to = EventHandlerPb.EventHandler.Action.Type.FAIL_TASK; break;
             case terminate_workflow: to = EventHandlerPb.EventHandler.Action.Type.TERMINATE_WORKFLOW; break;
             case update_workflow_variables: to = EventHandlerPb.EventHandler.Action.Type.UPDATE_WORKFLOW_VARIABLES; break;
+            case start_agent: to = EventHandlerPb.EventHandler.Action.Type.START_AGENT; break;
             default: throw new IllegalArgumentException("Unexpected enum constant: " + from);
         }
         return to;
@@ -419,6 +474,7 @@ public abstract class AbstractProtoMapper {
             case FAIL_TASK: to = EventHandler.Action.Type.fail_task; break;
             case TERMINATE_WORKFLOW: to = EventHandler.Action.Type.terminate_workflow; break;
             case UPDATE_WORKFLOW_VARIABLES: to = EventHandler.Action.Type.update_workflow_variables; break;
+            case START_AGENT: to = EventHandler.Action.Type.start_agent; break;
             default: throw new IllegalArgumentException("Unexpected enum constant: " + from);
         }
         return to;
@@ -467,6 +523,36 @@ public abstract class AbstractProtoMapper {
             additionalContextMap.put( pair.getKey(), fromProto( pair.getValue() ) );
         }
         to.setAdditionalContext(additionalContextMap);
+        return to;
+    }
+
+    public NativeStatePb.NativeState toProto(NativeState from) {
+        NativeStatePb.NativeState.Builder to = NativeStatePb.NativeState.newBuilder();
+        if (from.getBootstrap() != null) {
+            to.setBootstrap( toProto( from.getBootstrap() ) );
+        }
+        if (from.getHandlers() != null) {
+            to.setHandlers( toProto( from.getHandlers() ) );
+        }
+        for (Map.Entry<String, Object> pair : from.getReplies().entrySet()) {
+            to.putReplies( pair.getKey(), toProto( pair.getValue() ) );
+        }
+        return to.build();
+    }
+
+    public NativeState fromProto(NativeStatePb.NativeState from) {
+        NativeState to = new NativeState();
+        if (from.hasBootstrap()) {
+            to.setBootstrap( fromProto( from.getBootstrap() ) );
+        }
+        if (from.hasHandlers()) {
+            to.setHandlers( fromProto( from.getHandlers() ) );
+        }
+        Map<String, Object> repliesMap = new HashMap<String, Object>();
+        for (Map.Entry<String, Value> pair : from.getRepliesMap().entrySet()) {
+            repliesMap.put( pair.getKey(), fromProto( pair.getValue() ) );
+        }
+        to.setReplies(repliesMap);
         return to;
     }
 
@@ -828,6 +914,13 @@ public abstract class AbstractProtoMapper {
         if (from.getParentTaskId() != null) {
             to.setParentTaskId( from.getParentTaskId() );
         }
+        if (from.getParentTaskReferenceName() != null) {
+            to.setParentTaskReferenceName( from.getParentTaskReferenceName() );
+        }
+        to.putAllRuntimeMetadata( from.getRuntimeMetadata() );
+        if (from.getContinuation() != null) {
+            to.setContinuation( toProto( from.getContinuation() ) );
+        }
         return to.build();
     }
 
@@ -892,6 +985,11 @@ public abstract class AbstractProtoMapper {
             to.setExecutionMetadata( fromProto( from.getExecutionMetadata() ) );
         }
         to.setParentTaskId( from.getParentTaskId() );
+        to.setParentTaskReferenceName( from.getParentTaskReferenceName() );
+        to.setRuntimeMetadata( from.getRuntimeMetadataMap() );
+        if (from.hasContinuation()) {
+            to.setContinuation( fromProto( from.getContinuation() ) );
+        }
         return to;
     }
 
@@ -926,6 +1024,42 @@ public abstract class AbstractProtoMapper {
             case SKIPPED: to = Task.Status.SKIPPED; break;
             default: throw new IllegalArgumentException("Unexpected enum constant: " + from);
         }
+        return to;
+    }
+
+    public TaskContinuationPb.TaskContinuation toProto(TaskContinuation from) {
+        TaskContinuationPb.TaskContinuation.Builder to = TaskContinuationPb.TaskContinuation.newBuilder();
+        to.setLeased( from.isLeased() );
+        to.setRetryCount( from.getRetryCount() );
+        to.setEndTime( from.getEndTime() );
+        to.setDone( from.isDone() );
+        for (Map.Entry<String, Object> pair : from.getRecorded().entrySet()) {
+            to.putRecorded( pair.getKey(), toProto( pair.getValue() ) );
+        }
+        for (Map.Entry<String, Object> pair : from.getResumedWith().entrySet()) {
+            to.putResumedWith( pair.getKey(), toProto( pair.getValue() ) );
+        }
+        to.setN( from.getN() );
+        return to.build();
+    }
+
+    public TaskContinuation fromProto(TaskContinuationPb.TaskContinuation from) {
+        TaskContinuation to = new TaskContinuation();
+        to.setLeased( from.getLeased() );
+        to.setRetryCount( from.getRetryCount() );
+        to.setEndTime( from.getEndTime() );
+        to.setDone( from.getDone() );
+        Map<String, Object> recordedMap = new HashMap<String, Object>();
+        for (Map.Entry<String, Value> pair : from.getRecordedMap().entrySet()) {
+            recordedMap.put( pair.getKey(), fromProto( pair.getValue() ) );
+        }
+        to.setRecorded(recordedMap);
+        Map<String, Object> resumedWithMap = new HashMap<String, Object>();
+        for (Map.Entry<String, Value> pair : from.getResumedWithMap().entrySet()) {
+            resumedWithMap.put( pair.getKey(), fromProto( pair.getValue() ) );
+        }
+        to.setResumedWith(resumedWithMap);
+        to.setN( from.getN() );
         return to;
     }
 
@@ -976,10 +1110,13 @@ public abstract class AbstractProtoMapper {
         if (from.getBackoffScaleFactor() != null) {
             to.setBackoffScaleFactor( from.getBackoffScaleFactor() );
         }
+        to.setMaxRetryDelaySeconds( from.getMaxRetryDelaySeconds() );
+        to.setBackoffJitterMs( from.getBackoffJitterMs() );
         if (from.getBaseType() != null) {
             to.setBaseType( from.getBaseType() );
         }
         to.setTotalTimeoutSeconds( from.getTotalTimeoutSeconds() );
+        to.setTaskStatusListenerEnabled( from.isTaskStatusListenerEnabled() );
         return to.build();
     }
 
@@ -1008,8 +1145,11 @@ public abstract class AbstractProtoMapper {
         to.setOwnerEmail( from.getOwnerEmail() );
         to.setPollTimeoutSeconds( from.getPollTimeoutSeconds() );
         to.setBackoffScaleFactor( from.getBackoffScaleFactor() );
+        to.setMaxRetryDelaySeconds( from.getMaxRetryDelaySeconds() );
+        to.setBackoffJitterMs( from.getBackoffJitterMs() );
         to.setBaseType( from.getBaseType() );
         to.setTotalTimeoutSeconds( from.getTotalTimeoutSeconds() );
+        to.setTaskStatusListenerEnabled( from.getTaskStatusListenerEnabled() );
         return to;
     }
 
@@ -1104,6 +1244,17 @@ public abstract class AbstractProtoMapper {
         if (from.getExecutionMetadata() != null) {
             to.setExecutionMetadata( toProto( from.getExecutionMetadata() ) );
         }
+        for (TaskExecLog elem : from.getLogs()) {
+            to.addLogs( toProto(elem) );
+        }
+        if (from.getExternalOutputPayloadStoragePath() != null) {
+            to.setExternalOutputPayloadStoragePath( from.getExternalOutputPayloadStoragePath() );
+        }
+        if (from.getSubWorkflowId() != null) {
+            to.setSubWorkflowId( from.getSubWorkflowId() );
+        }
+        to.setExtendLease( from.isExtendLease() );
+        to.setSupportsCancellation( from.isSupportsCancellation() );
         return to.build();
     }
 
@@ -1126,6 +1277,11 @@ public abstract class AbstractProtoMapper {
         if (from.hasExecutionMetadata()) {
             to.setExecutionMetadata( fromProto( from.getExecutionMetadata() ) );
         }
+        to.setLogs( from.getLogsList().stream().map(this::fromProto).collect(Collectors.toCollection(ArrayList::new)) );
+        to.setExternalOutputPayloadStoragePath( from.getExternalOutputPayloadStoragePath() );
+        to.setSubWorkflowId( from.getSubWorkflowId() );
+        to.setExtendLease( from.getExtendLease() );
+        to.setSupportsCancellation( from.getSupportsCancellation() );
         return to;
     }
 
@@ -1136,6 +1292,7 @@ public abstract class AbstractProtoMapper {
             case FAILED: to = TaskResultPb.TaskResult.Status.FAILED; break;
             case FAILED_WITH_TERMINAL_ERROR: to = TaskResultPb.TaskResult.Status.FAILED_WITH_TERMINAL_ERROR; break;
             case COMPLETED: to = TaskResultPb.TaskResult.Status.COMPLETED; break;
+            case CANCELED: to = TaskResultPb.TaskResult.Status.CANCELED; break;
             default: throw new IllegalArgumentException("Unexpected enum constant: " + from);
         }
         return to;
@@ -1148,6 +1305,7 @@ public abstract class AbstractProtoMapper {
             case FAILED: to = TaskResult.Status.FAILED; break;
             case FAILED_WITH_TERMINAL_ERROR: to = TaskResult.Status.FAILED_WITH_TERMINAL_ERROR; break;
             case COMPLETED: to = TaskResult.Status.COMPLETED; break;
+            case CANCELED: to = TaskResult.Status.CANCELED; break;
             default: throw new IllegalArgumentException("Unexpected enum constant: " + from);
         }
         return to;
@@ -1327,6 +1485,9 @@ public abstract class AbstractProtoMapper {
         for (Workflow elem : from.getHistory()) {
             to.addHistory( toProto(elem) );
         }
+        if (from.getNativeState() != null) {
+            to.setNativeState( toProto( from.getNativeState() ) );
+        }
         return to.build();
     }
 
@@ -1368,6 +1529,9 @@ public abstract class AbstractProtoMapper {
         to.setLastRetriedTime( from.getLastRetriedTime() );
         to.setFailedTaskNames( from.getFailedTaskNamesList().stream().collect(Collectors.toCollection(HashSet::new)) );
         to.setHistory( from.getHistoryList().stream().map(this::fromProto).collect(Collectors.toCollection(ArrayList::new)) );
+        if (from.hasNativeState()) {
+            to.setNativeState( fromProto( from.getNativeState() ) );
+        }
         return to;
     }
 
@@ -1434,6 +1598,9 @@ public abstract class AbstractProtoMapper {
         for (Map.Entry<String, Object> pair : from.getInputTemplate().entrySet()) {
             to.putInputTemplate( pair.getKey(), toProto( pair.getValue() ) );
         }
+        if (from.getFailureWorkflowVersion() != null) {
+            to.setFailureWorkflowVersion( from.getFailureWorkflowVersion() );
+        }
         if (from.getWorkflowStatusListenerSink() != null) {
             to.setWorkflowStatusListenerSink( from.getWorkflowStatusListenerSink() );
         }
@@ -1486,6 +1653,7 @@ public abstract class AbstractProtoMapper {
             inputTemplateMap.put( pair.getKey(), fromProto( pair.getValue() ) );
         }
         to.setInputTemplate(inputTemplateMap);
+        to.setFailureWorkflowVersion( from.getFailureWorkflowVersion() );
         to.setWorkflowStatusListenerSink( from.getWorkflowStatusListenerSink() );
         if (from.hasRateLimitConfig()) {
             to.setRateLimitConfig( fromProto( from.getRateLimitConfig() ) );
@@ -1538,6 +1706,9 @@ public abstract class AbstractProtoMapper {
         if (from.getCreateTime() != null) {
             to.setCreateTime( from.getCreateTime() );
         }
+        if (from.getUpdateTime() != null) {
+            to.setUpdateTime( from.getUpdateTime() );
+        }
         return to.build();
     }
 
@@ -1546,6 +1717,7 @@ public abstract class AbstractProtoMapper {
         to.setName( from.getName() );
         to.setVersion( from.getVersion() );
         to.setCreateTime( from.getCreateTime() );
+        to.setUpdateTime( from.getUpdateTime() );
         return to;
     }
 
@@ -1604,6 +1776,12 @@ public abstract class AbstractProtoMapper {
         if (from.getIdempotencyKey() != null) {
             to.setIdempotencyKey( from.getIdempotencyKey() );
         }
+        if (from.getParentWorkflowId() != null) {
+            to.setParentWorkflowId( from.getParentWorkflowId() );
+        }
+        if (from.getClassifier() != null) {
+            to.setClassifier( from.getClassifier() );
+        }
         return to.build();
     }
 
@@ -1630,6 +1808,8 @@ public abstract class AbstractProtoMapper {
         to.setCreatedBy( from.getCreatedBy() );
         to.setTaskToDomain( from.getTaskToDomainMap() );
         to.setIdempotencyKey( from.getIdempotencyKey() );
+        to.setParentWorkflowId( from.getParentWorkflowId() );
+        to.setClassifier( from.getClassifier() );
         return to;
     }
 
@@ -1724,6 +1904,9 @@ public abstract class AbstractProtoMapper {
         if (from.getJoinMode() != null) {
             to.setJoinMode( toProto( from.getJoinMode() ) );
         }
+        for (Map.Entry<String, Object> pair : from.getMetadata().entrySet()) {
+            to.putMetadata( pair.getKey(), toProto( pair.getValue() ) );
+        }
         return to.build();
     }
 
@@ -1776,6 +1959,11 @@ public abstract class AbstractProtoMapper {
         }
         to.setPermissive( from.getPermissive() );
         to.setJoinMode( fromProto( from.getJoinMode() ) );
+        Map<String, Object> metadataMap = new HashMap<String, Object>();
+        for (Map.Entry<String, Value> pair : from.getMetadataMap().entrySet()) {
+            metadataMap.put( pair.getKey(), fromProto( pair.getValue() ) );
+        }
+        to.setMetadata(metadataMap);
         return to;
     }
 

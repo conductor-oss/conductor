@@ -1,8 +1,8 @@
 import { Box, Grid } from "@mui/material";
-import RadioButtonGroup from "components/RadioButtonGroup";
-import { ConductorArrayField } from "components/v1/ConductorArrayField";
-import { ConductorCodeBlockInput } from "components/v1/ConductorCodeBlockInput";
-import { ConductorAutocompleteVariables } from "components/v1/FlatMapForm/ConductorAutocompleteVariables";
+import RadioButtonGroup from "components/ui/inputs/RadioButtonGroup";
+import { ConductorArrayField } from "components/ui/inputs/ConductorArrayField";
+import { ConductorCodeBlockInput } from "components/ui/inputs/ConductorCodeBlockInput";
+import { ConductorAutocompleteVariables } from "components/FlatMapForm/ConductorAutocompleteVariables";
 import { assoc as _assoc, path as _path } from "lodash/fp";
 import { ChangeEvent } from "react";
 import { UseQueryResult } from "react-query";
@@ -17,6 +17,7 @@ import { TaskFormProps } from "./types";
 
 const connectionIdPath = "inputParameters.connectionId";
 const integrationNamePath = "inputParameters.integrationName";
+const schemaNamePath = "inputParameters.schemaName";
 const expectedUpdateCountPath = "inputParameters.expectedUpdateCount";
 const jdbcTypePath = "inputParameters.type";
 const queryParametersPath = "inputParameters.parameters";
@@ -75,6 +76,21 @@ export const JDBCTaskForm = ({ task, onChange }: TaskFormProps) => {
               }
               value={_path(integrationNamePath, task)}
               label="Integration name"
+            />
+          </Grid>
+          <Grid
+            size={{
+              xs: 12,
+              sm: 12,
+              md: 6,
+            }}
+          >
+            <ConductorAutocompleteVariables
+              onChange={(changes) =>
+                onChange(updateField(schemaNamePath, changes, task))
+              }
+              value={_path(schemaNamePath, task)}
+              label="Schema name"
             />
           </Grid>
         </Grid>

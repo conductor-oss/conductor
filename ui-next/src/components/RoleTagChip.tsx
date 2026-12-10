@@ -1,8 +1,7 @@
 import { ChipProps } from "@mui/material";
-import { userRoleColorGenerator } from "utils/roles";
+import { displayRoleName, userRoleColorGenerator } from "utils/roles";
 import { forwardRef } from "react";
-import { toUpperFirst } from "utils";
-import TagChip from "./TagChip";
+import TagChip from "./ui/TagChip";
 
 const RoleTagChip = forwardRef<HTMLDivElement, ChipProps>(
   ({ style = {}, label = "", ...props }, ref) => {
@@ -17,7 +16,7 @@ const RoleTagChip = forwardRef<HTMLDivElement, ChipProps>(
     }
     const formattedLabel = () => {
       if (typeof label === "string") {
-        return toUpperFirst(label);
+        return displayRoleName(label);
       }
 
       return label;

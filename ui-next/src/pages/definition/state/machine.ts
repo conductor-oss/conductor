@@ -1,6 +1,7 @@
-import { crumbsToTaskSteps } from "components/flow/nodes";
-import { FlowActionTypes } from "components/flow/state";
-import { flowMachine } from "components/flow/state/machine";
+import { crumbsToTaskSteps } from "components/features/flow/nodes";
+import { definitionAsDrawn } from "pages/execution/state/codeLoops";
+import { FlowActionTypes } from "components/features/flow/state";
+import { flowMachine } from "components/features/flow/state/machine";
 import _flow from "lodash/flow";
 import _isEmpty from "lodash/isEmpty";
 import _last from "lodash/last";
@@ -68,6 +69,8 @@ export const workflowDefinitionMachine = createMachine<
         severity: undefined,
       },
       localCopyMessage: undefined,
+      localBackupFailed: false,
+      localBackupWarningDismissed: false,
       openedTab: WORKFLOW_TAB,
       previousTab: WORKFLOW_TAB,
       lastPerformedOperation: undefined,
@@ -205,10 +208,17 @@ export const workflowDefinitionMachine = createMachine<
             actions: ["updateWf"],
             target: "fetchForInputSchema",
           },
-          onError: {
-            actions: ["processErrorFetching"],
-            target: "errorFetchingWorkflow",
-          },
+          onError: [
+            {
+              cond: "isWorkflowNotFound",
+              actions: ["processErrorFetching"],
+              target: "notFound",
+            },
+            {
+              actions: ["processErrorFetching"],
+              target: "errorFetchingWorkflow",
+            },
+          ],
         },
       },
       fetchForInputSchema: {
@@ -254,6 +264,7 @@ export const workflowDefinitionMachine = createMachine<
                 cond: "isAddOperation",
               },
               [FlowActionTypes.SELECT_NODE_EVT]: {
+                actions: ["collapseAgent"],
                 target:
                   "#workflowDefinitionMachine.ready.rightPanel.opened.tabFocus",
                 cond: "isValidSelection",
@@ -391,7 +402,7 @@ export const workflowDefinitionMachine = createMachine<
                       [DefinitionMachineEventTypes.CHANGE_TAB_EVT]: [
                         {
                           cond: "comesFromCodeAimsTaskTabHasSelectedTask",
-                          actions: ["reSelectTaskIfSelected"],
+                          actions: ["collapseAgent", "reSelectTaskIfSelected"],
                           target: "tabFocus",
                         },
                         {
@@ -399,12 +410,19 @@ export const workflowDefinitionMachine = createMachine<
                           cond: "isDifferentTab",
                           target: "tabFocus",
                         },
+                        // Same tab — still minimize assistant
+                        {
+                          actions: ["collapseAgent"],
+                        },
                       ],
                       [CodeMachineEventTypes.HIGHLIGHT_TEXT_REFERENCE]: {
-                        actions: "forwardToCodeMachine",
+                        actions: ["forwardToCodeMachine", "collapseAgent"],
                       },
                       [CodeMachineEventTypes.JUMP_TO_FIRST_ERROR]: {
-                        actions: "forwardToCodeMachine",
+                        actions: ["forwardToCodeMachine", "collapseAgent"],
+                      },
+                      [DefinitionMachineEventTypes.WORKFLOW_FROM_AGENT]: {
+                        actions: "forwardWorkflowToCodeMachine",
                       },
                     },
                   },
@@ -419,9 +437,11 @@ export const workflowDefinitionMachine = createMachine<
                       }: DefinitionMachineContext) => {
                         const tasksBranch = _isEmpty(selectedTaskCrumbs)
                           ? []
-                          : crumbsToTaskSteps(
+                          : // looked up in the definition as drawn: a native one has loop nodes
+                            crumbsToTaskSteps(
                               selectedTaskCrumbs,
-                              workflowChanges?.tasks || [],
+                              definitionAsDrawn(workflowChanges ?? {})?.tasks ||
+                                [],
                             );
                         const crumbs = selectedTaskCrumbs;
                         const workflowInputParameters =
@@ -454,12 +474,18 @@ export const workflowDefinitionMachine = createMachine<
                           "gtagEventLogger",
                         ],
                       },
-                      [DefinitionMachineEventTypes.CHANGE_TAB_EVT]: {
-                        actions: ["changeTab", "gtagEventLogger"],
-                        cond: "isDifferentTab",
-                        target: "tabFocus",
-                      },
+                      [DefinitionMachineEventTypes.CHANGE_TAB_EVT]: [
+                        {
+                          actions: ["changeTab", "gtagEventLogger"],
+                          cond: "isDifferentTab",
+                          target: "tabFocus",
+                        },
+                        {
+                          actions: ["collapseAgent"],
+                        },
+                      ],
                       [FlowActionTypes.SELECT_NODE_EVT]: {
+                        actions: ["collapseAgent"],
                         target: "tabFocusAfter",
                         cond: "isValidSelection",
                       },
@@ -500,6 +526,9 @@ export const workflowDefinitionMachine = createMachine<
                         workflowDefaultRunParam: ({
                           workflowDefaultRunParam,
                         }: DefinitionMachineContext) => workflowDefaultRunParam,
+                        focusInput: ({
+                          runWithInputs,
+                        }: DefinitionMachineContext) => Boolean(runWithInputs),
                         correlationId: ({
                           runTabFormState,
                         }: DefinitionMachineContext) =>
@@ -520,10 +549,15 @@ export const workflowDefinitionMachine = createMachine<
                       },
                     },
                     on: {
-                      [DefinitionMachineEventTypes.CHANGE_TAB_EVT]: {
-                        actions: ["forwardToRunWorkflowMachine"],
-                        cond: "isDifferentTab",
-                      },
+                      [DefinitionMachineEventTypes.CHANGE_TAB_EVT]: [
+                        {
+                          actions: ["forwardToRunWorkflowMachine"],
+                          cond: "isDifferentTab",
+                        },
+                        {
+                          actions: ["collapseAgent"],
+                        },
+                      ],
                       [DefinitionMachineEventTypes.REDIRECT_TO_EXECUTION_PAGE]:
                         {
                           actions: ["redirectToExecutionPage"],
@@ -534,11 +568,16 @@ export const workflowDefinitionMachine = createMachine<
                     tags: ["dependenciesTab"],
 
                     on: {
-                      [DefinitionMachineEventTypes.CHANGE_TAB_EVT]: {
-                        actions: ["changeTab", "gtagEventLogger"],
-                        cond: "isDifferentTab",
-                        target: "tabFocus",
-                      },
+                      [DefinitionMachineEventTypes.CHANGE_TAB_EVT]: [
+                        {
+                          actions: ["changeTab", "gtagEventLogger"],
+                          cond: "isDifferentTab",
+                          target: "tabFocus",
+                        },
+                        {
+                          actions: ["collapseAgent"],
+                        },
+                      ],
                       [DefinitionMachineEventTypes.REDIRECT_TO_EXECUTION_PAGE]:
                         {
                           actions: ["redirectToExecutionPage"],
@@ -583,11 +622,16 @@ export const workflowDefinitionMachine = createMachine<
                       },
                     },
                     on: {
-                      [DefinitionMachineEventTypes.CHANGE_TAB_EVT]: {
-                        actions: ["changeTab", "gtagEventLogger"],
-                        cond: "isDifferentTab",
-                        target: "tabFocus",
-                      },
+                      [DefinitionMachineEventTypes.CHANGE_TAB_EVT]: [
+                        {
+                          actions: ["changeTab", "gtagEventLogger"],
+                          cond: "isDifferentTab",
+                          target: "tabFocus",
+                        },
+                        {
+                          actions: ["collapseAgent"],
+                        },
+                      ],
                       [LocalCopyMachineEventTypes.USE_LOCAL_COPY_WORKFLOW]: {
                         actions: [
                           "forwardWorkflowToTabMetadataEditorMachine",
@@ -715,7 +759,7 @@ export const workflowDefinitionMachine = createMachine<
                               "persistWorkflowNameAndVersion",
                               "cleanLocalCopyMessage", // Note push to history has a callback event since the url will change.
                               "cleanInitialSelectedTaskReferenceName",
-                              "justExecute",
+                              "runOrOpenRunTab",
                             ],
                           },
                         },
@@ -823,19 +867,33 @@ export const workflowDefinitionMachine = createMachine<
                       actions: ["fireChangeToWorkflowTab"],
                     },
                     {
+                      // Internal transition: staying in the run state keeps the run
+                      // actor, and the inputs the user just edited, alive.
+                      cond: "isSaveAndRunFromRunTab",
+                      actions: ["justExecute"],
+                    },
+                    {
+                      cond: "isSaveAndRunWithInputParams",
+                      target: ".runWorkflow",
+                      actions: ["setRunWithInputs", "changeToRunTab"],
+                    },
+                    {
                       cond: "isSaveAndRunWithNoChanges",
                       target: ".runWorkflow",
                       actions: ["justExecute"],
-                      // actions: ["fireChangeToRunTab"],
                     },
                     {
                       cond: "isSaveAndRunRequest",
                       target: ".saveRunRequest",
-                      actions: ["changeToCodeTab"],
+                      actions: ["changeToCodeTab", "validateWorkflow"],
                     },
                     {
                       target: ".saveRequest",
-                      actions: ["changeToCodeTab", "gtagEventLogger"],
+                      actions: [
+                        "changeToCodeTab",
+                        "validateWorkflow",
+                        "gtagEventLogger",
+                      ],
                     },
                   ],
                   [DefinitionMachineEventTypes.HANDLE_SAVE_AND_RUN]: {
@@ -876,7 +934,11 @@ export const workflowDefinitionMachine = createMachine<
                     target: ".tabFocus",
                   },
                   [CodeMachineEventTypes.HIGHLIGHT_TEXT_REFERENCE]: {
-                    actions: ["persistCodeReference", "fireChangeToCodeTab"],
+                    actions: [
+                      "persistCodeReference",
+                      "fireChangeToCodeTab",
+                      "collapseAgent",
+                    ],
                   },
                   [DefinitionMachineEventTypes.HANDLE_LEFT_PANEL_EXPANDED]: {
                     target: "closed",
@@ -974,8 +1036,12 @@ export const workflowDefinitionMachine = createMachine<
                     actions: ["moveTaskFromLocation", "selectMovedTask"],
                     target: "validateAndNotifyUpdates",
                   },
+                  [DefinitionMachineEventTypes.WORKFLOW_FROM_AGENT]: {
+                    target: "validateAndNotifyUpdates",
+                  },
                   [FlowActionTypes.SELECT_NODE_EVT]: {
                     actions: [
+                      "collapseAgent",
                       "persistSelectedTabCrumbs",
                       "changeToTaskTab",
                       "handleLeftPanelExpanded",
@@ -1060,6 +1126,9 @@ export const workflowDefinitionMachine = createMachine<
               [LocalCopyMachineEventTypes.REMOVE_LOCAL_COPY]: {
                 target: ".removeWorkflowFromStorage",
               },
+              [DefinitionMachineEventTypes.DISMISS_LOCAL_BACKUP_WARNING_EVT]: {
+                actions: ["dismissLocalBackupWarning"],
+              },
             },
             initial: "cleanLocalCopyMessage",
             states: {
@@ -1068,6 +1137,11 @@ export const workflowDefinitionMachine = createMachine<
                 invoke: {
                   src: "persistCopyInLocalStorage",
                   onDone: {
+                    actions: ["clearLocalBackupFailed"],
+                    target: "idle",
+                  },
+                  onError: {
+                    actions: ["setLocalBackupFailed"],
                     target: "idle",
                   },
                 },
@@ -1230,7 +1304,13 @@ export const workflowDefinitionMachine = createMachine<
                   [DefinitionMachineEventTypes.WORKFLOW_FROM_AGENT]: {
                     actions: [
                       "persistWorkflowChanges",
-                      "notifyFlowUpdatesFromEvent",
+                      // syncTaskFormWithAgentWorkflow must run before
+                      // sendWorkflowChangesToMetadataMachineFromEvent: the metadata
+                      // machine send throws when the user is on the task tab (the
+                      // workflowTabMetaEditor child actor is not running), which would
+                      // prevent the task form from receiving the updated workflow.
+                      "syncTaskFormWithAgentWorkflow",
+                      "sendWorkflowChangesToMetadataMachineFromEvent",
                     ],
                     target: "idle",
                   },
@@ -1249,7 +1329,13 @@ export const workflowDefinitionMachine = createMachine<
         on: {
           [DefinitionMachineEventTypes.MESSAGE_RESET_EVT]: {
             actions: ["resetMessage"],
-            target: "backToList",
+          },
+        },
+      },
+      notFound: {
+        on: {
+          [DefinitionMachineEventTypes.MESSAGE_RESET_EVT]: {
+            actions: ["resetMessage"],
           },
         },
       },

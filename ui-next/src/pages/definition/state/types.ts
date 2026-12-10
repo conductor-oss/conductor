@@ -12,7 +12,7 @@ import {
   WorkflowMetadataI,
   User,
 } from "types";
-import { FlowEvents } from "components/flow/state";
+import { FlowEvents } from "components/features/flow/state";
 import { CodeTextReference } from "../EditorPanel/CodeEditorTab/state";
 import {
   SavedCancelledEvent,
@@ -55,6 +55,7 @@ export enum DefinitionMachineEventTypes {
   CHANGE_VERSION_EVT = "changeVersion",
   ASSIGN_MESSAGE_EVT = "assignMessage",
   MESSAGE_RESET_EVT = "messageReset",
+  DISMISS_LOCAL_BACKUP_WARNING_EVT = "dismissLocalBackupWarning",
   RESET_CONFIRM_EVT = "resetConfirm",
   CANCEL_EVENT_EVT = "cancel",
   DELETE_CONFIRM_EVT = "deleteConfirm",
@@ -103,6 +104,10 @@ export type UpdateAttributesEvent = {
   workflowVersions?: number[];
   currentVersion?: string;
   workflowTemplateId?: string;
+  /** When true, keep the existing workflowChanges rather than clearing to {}. Used
+   * internally after a successful save to avoid a blank-workflow window during
+   * the async version-refetch that follows. */
+  preserveWorkflowChanges?: boolean;
 };
 
 export type ChangeVersionEvent = {
@@ -161,6 +166,9 @@ export type DownloadFileEvent = {
 
 export type SaveRequestEvent = {
   type: DefinitionMachineEventTypes.SAVE_EVT;
+  /** When true, skip the isDescriptionEmpty guard. Used by agent-triggered saves
+   * so a workflow without a description is never silently swallowed. */
+  skipDescriptionCheck?: boolean;
 };
 
 export type SaveAndCreateNewRequestEvent = {
@@ -237,6 +245,10 @@ export type MessageResetEvent = {
   type: DefinitionMachineEventTypes.MESSAGE_RESET_EVT;
 };
 
+export type DismissLocalBackupWarningEvent = {
+  type: DefinitionMachineEventTypes.DISMISS_LOCAL_BACKUP_WARNING_EVT;
+};
+
 export type RedirectToExecutionPageEvent = {
   type: DefinitionMachineEventTypes.REDIRECT_TO_EXECUTION_PAGE;
   executionId: string;
@@ -273,6 +285,7 @@ export type ToggleAgentExpandedEvent = {
 };
 
 export type WorkflowDefinitionEvents =
+  | DismissLocalBackupWarningEvent
   | ConfirmLastForkTaskRemoval
   | UpdateAttributesEvent
   | ErrorOnInvokeEvent
@@ -336,6 +349,10 @@ export interface DefinitionMachineContext {
   flowMachine?: ActorRef<FlowEvents>;
   workflowTemplateId?: string;
   localCopyMessage?: string;
+  /** Last attempt to back up the draft to localStorage failed (e.g. quota). */
+  localBackupFailed?: boolean;
+  /** User closed the backup-failed warning; don't re-show it for this session. */
+  localBackupWarningDismissed?: boolean;
   collapseWorkflowList?: string[];
   codeTextReference?: CodeTextReference;
   isNewVersion?: boolean;
@@ -348,4 +365,7 @@ export interface DefinitionMachineContext {
   importSummary?: ImportSummary;
   runTabFormState?: RunWorkflowFields;
   isAgentExpanded?: boolean;
+  // Set while the user is heading to the run tab to edit inputs before executing,
+  // so the run tab knows to focus its input editor.
+  runWithInputs?: boolean;
 }

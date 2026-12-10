@@ -2,27 +2,186 @@ name: CI
 
 on:
   push:
+    branches:
+      - main
     paths-ignore:
       - "conductor-clients/**"
   pull_request:
+    # Draft PRs skip CI; ready_for_review triggers the run when the draft is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - "conductor-clients/**"
+  workflow_dispatch:
+    inputs:
+      e2e_profiles:
+        description: 'E2E profiles to run in addition to redis-es8, postgres and mysql (which always run): "all", "none", or a comma separated subset of postgres-es8, mysql-es8, redis-os3'
+        required: false
+        default: all
+        type: string
+  # GitHub Actions cron expressions are UTC.
+  schedule:
+    - cron: "0 2 * * *"
+
+# Least-privilege default for the GITHUB_TOKEN. Every job inherits contents: read;
+# jobs that need more (e.g. checks: write to publish test-result checks) elevate
+# their own permissions block below.
+permissions:
+  contents: read
+
+# A new push to a pull request cancels that pull request's previous run. Every other run
+# (push to main, nightly, manual) gets a group of its own, so it is never cancelled or held.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  detect-changes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    outputs:
+      persistence: ${{ steps.filter.outputs.persistence }}
+      ui: ${{ steps.filter.outputs.ui }}
+      spec: ${{ steps.filter.outputs.spec }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-      - name: Gradle wrapper validation
-        uses: gradle/wrapper-validation-action@v3
-      - name: Set up Zulu JDK 21
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            persistence:
+              - 'cassandra-persistence/**'
+              - 'common-persistence/**'
+              - 'es6-persistence/**'
+              - 'es7-persistence/**'
+              - 'es8-persistence/**'
+              - 'mysql-persistence/**'
+              - 'os-persistence/**'
+              - 'os-persistence-v2/**'
+              - 'os-persistence-v3/**'
+              - 'postgres-persistence/**'
+              - 'redis-persistence/**'
+              - 'scheduler/cassandra-persistence/**'
+              - 'scheduler/mysql-persistence/**'
+              - 'scheduler/postgres-persistence/**'
+              - 'scheduler/redis-persistence/**'
+              - 'scheduler/sqlite-persistence/**'
+              - 'sqlite-persistence/**'
+            ui:
+              - 'ui-next/**'
+            spec:
+              - 'specs/workflow-semantics/**'
+              - 'core/src/main/**'
+              - 'common/src/main/**'
+
+  # Checks specs/workflow-semantics: the TLA+ spec against itself, and a server built from
+  # this commit against the spec. Runs in parallel with build; NOTHING may depend on this
+  # job. See specs/workflow-semantics/README.md. (Folded in from the former standalone
+  # workflow-semantics-spec.yml workflow.)
+  spec-check:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.spec == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # A release whose files do not change. The 1.8.0 pre-release is built again each day,
+      # so its checksum cannot be pinned.
+      TLA_TOOLS_URL: https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+      TLA_TOOLS_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+      # The sample of generated programs and tests. A fixed seed gives the same sample on
+      # each run.
+      SPEC_SEED: "255"
+    steps:
+      - uses: useblacksmith/checkout@v1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Set up JDK 25
         uses: actions/setup-java@v5
         with:
-          distribution: "zulu"
-          java-version: "21"
+          distribution: "temurin"
+          java-version: "25"
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+      - name: Download the TLA+ tools
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/tla2tools.jar" "$TLA_TOOLS_URL"
+          echo "$TLA_TOOLS_SHA256  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
+          echo "TLA2TOOLS=$RUNNER_TEMP/tla2tools.jar" >> "$GITHUB_ENV"
+      - name: Check the spec against itself
+        working-directory: specs/workflow-semantics
+        run: SEED="$SPEC_SEED" ./verify.sh
+      - name: Build the server
+        run: ./gradlew :conductor-server:bootJar -x test
+      - name: Start the server
+        run: |
+          mkdir -p "$RUNNER_TEMP/server"
+          cp server/build/libs/conductor-server-*-boot.jar "$RUNNER_TEMP/server/server.jar"
+          cd "$RUNNER_TEMP/server"
+          nohup java -jar server.jar --server.port=8099 > server.log 2>&1 &
+          for i in $(seq 1 90); do
+            if curl -sf -o /dev/null http://localhost:8099/health; then
+              echo "server is up after about $((i * 2)) seconds"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "the server did not start"
+          tail -n 100 server.log
+          exit 1
+      - name: Check the server against the spec
+        working-directory: specs/workflow-semantics
+        run: |
+          python3 server_check.py --server http://localhost:8099/api \
+            --tests 60 --size 4 --seed "$SPEC_SEED" --jobs 4 --deadline 90 \
+            --keep "$RUNNER_TEMP/spec-mismatches"
+      - name: Upload the server log and the models that did not match
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: workflow-semantics-spec-failure
+          path: |
+            ${{ runner.temp }}/server/server.log
+            ${{ runner.temp }}/spec-mismatches
+          if-no-files-found: ignore
+
+  build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    # checks: write is required for the "Publish Test Report" step below; without
+    # it the default read-only token fails with "Resource not accessible by integration".
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Free disk space
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+      - name: Gradle wrapper validation
+        uses: gradle/wrapper-validation-action@v3
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "25"
       - name: Cache SonarCloud packages
         uses: actions/cache@v5
         with:
@@ -40,72 +199,527 @@ jobs:
       - name: Force Docker API Version
         run: echo 'api.version=1.44' > ~/.docker-java.properties
       - name: Build with Gradle
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: |
-          ./gradlew build --scan
+          # Compile + spotless + unit tests in one job. Only test-harness is split
+          # out (it has its own job); everything else, including persistence tests,
+          # runs here.
+          ./gradlew build -x :conductor-test-harness:test
       - name: Build and Publish snapshot
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           echo "Running build for commit ${{ github.sha }}"
-          ./gradlew build
+          ./gradlew build -x :conductor-test-harness:test
+      - name: Generate aggregated coverage report
+        if: always()
+        run: ./gradlew jacocoAggregatedReport -x test || true
+      - name: Failed tests summary
+        if: always()
+        shell: python3 {0}
+        run: |
+          import glob, os, xml.etree.ElementTree as ET
+          rows, total, failed, skipped = [], 0, 0, 0
+          for f in sorted(glob.glob("**/build/test-results/test/TEST-*.xml", recursive=True)):
+              mod = f.split("/build/")[0]
+              try: root = ET.parse(f).getroot()
+              except ET.ParseError: continue
+              for tc in root.iter("testcase"):
+                  total += 1
+                  if tc.find("skipped") is not None: skipped += 1; continue
+                  node = tc.find("failure") if tc.find("failure") is not None else tc.find("error")
+                  if node is None: continue
+                  failed += 1
+                  msg = (node.get("message") or (node.text or "")).strip().replace("|", "\\|").replace("\n", " ")[:160]
+                  rows.append((mod, tc.get("classname","").split(".")[-1], tc.get("name","")[:70],
+                               f"{float(tc.get('time',0)):.1f}s", msg))
+          lines = []
+          if rows:
+              lines += [f"## ❌ Failed tests — {failed} failed · {total-failed-skipped} passed · {skipped} skipped", "",
+                        "| Module | Class | Test | Duration | Message |", "|---|---|---|---|---|"]
+              lines += [f"| {m} | {c} | {n} | {d} | `{msg}` |" for m,c,n,d,msg in rows]
+          else:
+              lines.append(f"## ✅ All tests passed — {total-skipped} executed · {skipped} skipped")
+          with open(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a") as fh:
+              fh.write("\n".join(lines) + "\n")
+      - name: Coverage summary
+        if: always()
+        shell: python3 {0}
+        run: |
+          import glob, os, xml.etree.ElementTree as ET
+          xmls = glob.glob("build/reports/jacoco/**/jacocoAggregatedReport.xml", recursive=True) \
+               + glob.glob("build/reports/jacoco/aggregated/**/*.xml", recursive=True)
+          out = open(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a")
+          if not xmls:
+              out.write("## 📊 JaCoCo Coverage\n_No aggregated coverage report found._\n"); raise SystemExit(0)
+          root = ET.parse(xmls[0]).getroot()
+          def pct(node, kind):
+              for c in node.findall("counter"):
+                  if c.get("type") == kind:
+                      m, cv = int(c.get("missed")), int(c.get("covered"))
+                      return (100.0*cv/(m+cv) if m+cv else 0.0, cv, m+cv)
+              return (0.0, 0, 0)
+          ins = pct(root, "INSTRUCTION"); br = pct(root, "BRANCH")
+          lines = ["## 📊 JaCoCo Coverage", "",
+                   f"**Instructions: {ins[0]:.1f}%** ({ins[1]}/{ins[2]}) · **Branches: {br[0]:.1f}%** ({br[1]}/{br[2]})", "",
+                   "<details><summary>Lowest-coverage packages</summary>", "",
+                   "| Package | Instructions | Branches |", "|---|---|---|"]
+          pk = sorted(((pct(p,"INSTRUCTION"), pct(p,"BRANCH"), p.get("name","").replace("/", "."))
+                       for p in root.findall("package")), key=lambda r: r[0][0])
+          for i,b,name in pk[:15]:
+              lines.append(f"| {name} | {i[0]:.1f}% | {b[0]:.1f}% |")
+          lines += ["", "</details>"]
+          out.write("\n".join(lines) + "\n")
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
         if: always()
         with:
           report_paths: "**/build/test-results/test/TEST-*.xml"
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: build-artifacts
           path: "**/build/reports"
-      - name: Store Buildscan URL
-        uses: actions/upload-artifact@v6
-        with:
-          name: build-scan
-          path: "buildscan.log"
-  build-ui:
-    runs-on: ubuntu-latest
-    container: cypress/browsers:node-22.11.0-chrome-130.0.6723.116-1-ff-132.0.1-edge-130.0.2849.68-1
-    defaults:
-      run:
-        working-directory: ui
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install Dependencies
-        run: yarn install
-
-      - name: Build UI
-        run: yarn run build
-
-      - name: Run E2E Tests
-        uses: cypress-io/github-action@v7
-        with:
-          working-directory: ui
-          install: false
-          start: yarn run serve-build
-          wait-on: "http://localhost:5000"
-
-      - name: Run Component Tests
-        uses: cypress-io/github-action@v7
-        with:
-          working-directory: ui
-          install: false
-          component: true
-
-      - name: Archive test screenshots
-        uses: actions/upload-artifact@v6
-        if: failure()
-        with:
-          name: cypress-screenshots
-          path: ui/cypress/screenshots
-
-      - name: Archive test videos
-        uses: actions/upload-artifact@v6
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: cypress-videos
-          path: ui/cypress/videos
+          name: coverage-report
+          path: build/reports/jacoco/aggregated
+  # Builds only the server jar (no tests) so the e2e flavors can start while the unit
+  # tests in `build` are still running. Every flavor tests this one jar.
+  server-jar:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "25"
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+      - name: Build the server jar
+        run: ./gradlew :conductor-server:bootJar -x test
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-boot-jar
+          path: server/build/libs/*-boot.jar
+          retention-days: 1
+          if-no-files-found: error
+
+  test-harness:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    # checks: write is required for the test-result check below; without it the
+    # default read-only token fails with "Resource not accessible by integration".
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Free disk space
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "25"
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+      - name: Force Docker API Version
+        run: echo 'api.version=1.44' > ~/.docker-java.properties
+      - name: Cache Docker images
+        uses: actions/cache@v5
+        id: docker-cache
+        with:
+          path: /tmp/docker-images-test-harness.tar
+          key: docker-test-harness-v2
+      - name: Load cached Docker images
+        if: steps.docker-cache.outputs.cache-hit == 'true'
+        run: docker load -i /tmp/docker-images-test-harness.tar || true
+      - name: Run test-harness tests
+        run: |
+          ./gradlew :conductor-test-harness:test
+      - name: Failed tests summary
+        if: always()
+        shell: python3 {0}
+        run: |
+          import glob, os, xml.etree.ElementTree as ET
+          rows, total, failed, skipped = [], 0, 0, 0
+          for f in sorted(glob.glob("**/build/test-results/test/TEST-*.xml", recursive=True)):
+              mod = f.split("/build/")[0]
+              try: root = ET.parse(f).getroot()
+              except ET.ParseError: continue
+              for tc in root.iter("testcase"):
+                  total += 1
+                  if tc.find("skipped") is not None: skipped += 1; continue
+                  node = tc.find("failure") if tc.find("failure") is not None else tc.find("error")
+                  if node is None: continue
+                  failed += 1
+                  msg = (node.get("message") or (node.text or "")).strip().replace("|", "\\|").replace("\n", " ")[:160]
+                  rows.append((mod, tc.get("classname","").split(".")[-1], tc.get("name","")[:70],
+                               f"{float(tc.get('time',0)):.1f}s", msg))
+          lines = []
+          if rows:
+              lines += [f"## ❌ Failed tests — {failed} failed · {total-failed-skipped} passed · {skipped} skipped", "",
+                        "| Module | Class | Test | Duration | Message |", "|---|---|---|---|---|"]
+              lines += [f"| {m} | {c} | {n} | {d} | `{msg}` |" for m,c,n,d,msg in rows]
+          else:
+              lines.append(f"## ✅ All tests passed — {total-skipped} executed · {skipped} skipped")
+          with open(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a") as fh:
+              fh.write("\n".join(lines) + "\n")
+      - name: Save Docker images for cache
+        if: steps.docker-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          docker image prune -f
+          mapfile -t images < <((docker images --format '{{.Repository}}:{{.Tag}}' \
+            | grep -v '<none>' \
+            | grep -E '(^|/)(elasticsearch|redis|postgres|mysql|mongo|cassandra)(:|/)|mockserver/mockserver|opensearchproject/opensearch|testcontainers/|orkesio/') || true)
+          if [ "${#images[@]}" -eq 0 ]; then
+            echo "No Testcontainers-related images to cache; writing empty tar for cache action."
+            tar -cf /tmp/docker-images-test-harness.tar --files-from /dev/null
+            exit 0
+          fi
+          printf '%s\n' "${images[@]}"
+          docker save -o /tmp/docker-images-test-harness.tar "${images[@]}"
+      - name: Publish Test Report
+        uses: mikepenz/action-junit-report@v6
+        if: always()
+        with:
+          check_name: "Test-Harness results"
+          check_title_template: "{{SUITE_NAME}} | {{TEST_NAME}} | {{CLASS_NAME}}"
+          report_paths: "test-harness/build/test-results/test/TEST-*.xml"
+          check_retries: true
+          detailed_summary: true
+          include_passed: false
+          flaky_summary: true
+      - name: Upload test-harness reports
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-harness-reports
+          path: "test-harness/build/reports"
+      - name: Upload test-harness coverage report
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-harness-coverage-report
+          path: "test-harness/build/reports/jacoco"
+  agentspan-e2e:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    # checks: write is required for the test-result check below; without it the
+    # default read-only token fails with "Resource not accessible by integration".
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Free disk space
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "25"
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+      - name: Force Docker API Version
+        run: echo 'api.version=1.44' > ~/.docker-java.properties
+      - name: Run deterministic AgentSpan E2E tests
+        run: ./gradlew :conductor-test-harness:agentspanDeterministicE2E
+      - name: Run live-provider AgentSpan E2E coverage
+        if: github.ref == 'refs/heads/main'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+        run: ./gradlew :conductor-agentspan:agentspanEndToEndCoverage
+      - name: Publish AgentSpan E2E test report
+        uses: mikepenz/action-junit-report@v6
+        if: always()
+        with:
+          report_paths: |
+            test-harness/build/test-results/agentspanDeterministicE2E/TEST-*.xml
+            test-harness/build/test-results/agentspanRealE2E/TEST-*.xml
+          check_name: AgentSpan E2E Test Report
+      - name: Upload AgentSpan E2E reports
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: agentspan-e2e-reports
+          path: |
+            test-harness/build/reports/tests/agentspanDeterministicE2E
+            test-harness/build/reports/tests/agentspanRealE2E
+          if-no-files-found: warn
+      - name: Upload AgentSpan coverage report
+        uses: actions/upload-artifact@v7
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: agentspan-e2e-coverage-report
+          path: agentspan/build/reports/jacoco/agentspanEndToEndCoverage
+          if-no-files-found: error
+  generate-e2e-matrix:
+    needs: server-jar
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - id: set-matrix
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          E2E_PROFILES: ${{ inputs.e2e_profiles }}
+        run: |
+          set -euo pipefail
+
+          # redis-es8, postgres and mysql run on every trigger, so every push and pull
+          # request covers the three primary backend stacks end-to-end. The remaining
+          # flavors run nightly (schedule) and on workflow_dispatch.
+          # redis-es7 and cassandra-es7 are disabled: ES7 coverage is superseded by the
+          # redis-es8 flavor and cassandra support is partial. Re-enable by adding them back
+          # to the optional list (scripts remain in e2e/).
+          always='[{"name":"redis-es8","script":"./e2e/run_tests-es8.sh"},
+                   {"name":"postgres","script":"./e2e/run_tests-postgres.sh"},
+                   {"name":"mysql","script":"./e2e/run_tests-mysql.sh"}]'
+          optional='[{"name":"postgres-es8","script":"./e2e/run_tests-postgres-es8.sh"},
+                     {"name":"mysql-es8","script":"./e2e/run_tests-mysql-es8.sh"},
+                     {"name":"redis-os3","script":"./e2e/run_tests-redis-os3.sh"}]'
+
+          case "$EVENT_NAME" in
+            workflow_dispatch) selection="${E2E_PROFILES:-all}" ;;
+            schedule)          selection="all" ;;
+            *)                 selection="none" ;;
+          esac
+
+          case "$selection" in
+            all)  extra="$optional" ;;
+            none) extra='[]' ;;
+            *)
+              # Comma separated subset, e.g. "mysql,postgres". redis-es8 is always added.
+              unknown=$(jq -rn --argjson optional "$optional" --argjson always "$always" --arg sel "$selection" '
+                ($sel | split(",") | map(gsub("^\\s+|\\s+$";"")) | map(select(length > 0))) as $want
+                | (($optional + $always) | map(.name)) as $known
+                | [$want[] | select(. as $n | ($known | any(. == $n)) | not)] | join(", ")')
+              if [ -n "$unknown" ]; then
+                echo "::error::Unknown e2e profile(s): $unknown. Valid values: all, none, $(jq -r --argjson a "$always" --argjson o "$optional" -n '($a + $o) | map(.name) | join(", ")')"
+                exit 1
+              fi
+              extra=$(jq -c --arg sel "$selection" '
+                ($sel | split(",") | map(gsub("^\\s+|\\s+$";""))) as $want
+                | map(select(.name as $n | $want | any(. == $n)))' <<< "$optional")
+              ;;
+          esac
+
+          include=$(jq -cn --argjson always "$always" --argjson extra "$extra" '$always + $extra')
+          echo "Selected e2e profiles: $(jq -r 'map(.name) | join(", ")' <<< "$include")"
+          echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
+
+  e2e:
+    needs: generate-e2e-matrix
+    if: ${{ needs.generate-e2e-matrix.outputs.matrix != '{"include":[]}' }}
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      checks: write
+    strategy:
+      fail-fast: false
+      # All backends in parallel — each matrix job gets its own runner VM, so a full
+      # 6-flavor matrix completes in ~15 minutes instead of ~90 sequential.
+      matrix: ${{ fromJson(needs.generate-e2e-matrix.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Free disk space
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "25"
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+      - name: Set up Node (MCP conformance)
+        if: matrix.name == 'redis-es8'
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Download server boot jar (built once in the server-jar job)
+        uses: actions/download-artifact@v7
+        with:
+          name: server-boot-jar
+          path: docker/server/libs
+      - name: Stage server jar for the PREBUILT image path
+        run: |
+          # One jar, built once in the server-jar job: every flavor that uses it tests a byte-identical
+          # server, and no flavor re-runs Gradle to produce it.
+          mv docker/server/libs/*-boot.jar docker/server/libs/conductor-server.jar
+      - name: Run E2E tests (${{ matrix.name }})
+        run: ${{ matrix.script }}
+        env:
+          RUN_MCP_CONFORMANCE: ${{ matrix.name == 'redis-es8' && '1' || '0' }}
+          PREBUILT: "true"
+          SKIP_UI: "true"
+      - name: Publish Test Report
+        uses: mikepenz/action-junit-report@v6
+        if: always()
+        with:
+          check_name: "E2E results (${{ matrix.name }})"
+          check_title_template: "{{SUITE_NAME}} | {{TEST_NAME}} | {{CLASS_NAME}}"
+          report_paths: "e2e/build/test-results/test/TEST-*.xml"
+          check_retries: true
+          detailed_summary: true
+          include_passed: false
+          flaky_summary: true
+      - name: Generate test summary table
+        if: always()
+        shell: python3 {0}
+        run: |
+          import os, glob, xml.etree.ElementTree as ET
+
+          xml_files = glob.glob("e2e/build/test-results/test/TEST-*.xml")
+          rows = []
+          totals = {"passed": 0, "failed": 0, "skipped": 0}
+
+          for f in sorted(xml_files):
+              try:
+                  root = ET.parse(f).getroot()
+              except ET.ParseError:
+                  continue
+              for tc in root.iter("testcase"):
+                  name = tc.get("name", "?")
+                  classname = tc.get("classname", "").split(".")[-1]
+                  duration = float(tc.get("time", 0))
+                  if tc.find("skipped") is not None:
+                      status, totals["skipped"] = "⏭ skip", totals["skipped"] + 1
+                  elif tc.find("failure") is not None or tc.find("error") is not None:
+                      node = tc.find("failure") if tc.find("failure") is not None else tc.find("error")
+                      msg = (node.get("message") or "")[:120]
+                      status, totals["failed"] = f"❌ `{msg}`", totals["failed"] + 1
+                  else:
+                      status, totals["passed"] = "✅", totals["passed"] + 1
+                  rows.append((classname, name, f"{duration:.1f}s", status))
+
+          backend = "${{ matrix.name }}"
+          lines = [
+              f"## E2E results — {backend}",
+              f"**✅ {totals['passed']} passed · ❌ {totals['failed']} failed · ⏭ {totals['skipped']} skipped**",
+              "",
+              "| Class | Test | Duration | Result |",
+              "|-------|------|----------|--------|",
+          ]
+          for cls, name, dur, status in rows:
+              lines.append(f"| {cls} | {name} | {dur} | {status} |")
+
+          summary = os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null")
+          with open(summary, "a") as fh:
+              fh.write("\n".join(lines) + "\n")
+      - name: Upload E2E reports
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: e2e-reports-${{ matrix.name }}
+          path: "e2e/build/reports"
+
+  # Plays back the Go, Ruby and Rust SDK agent examples against the server jar from server-jar.
+  sdk-agents-playback:
+    needs: server-jar
+    uses: ./.github/workflows/sdk-agents-playback.yml
+
+  build-ui:
+    # ui-next is the default UI: it is what docker/server/Dockerfile bundles
+    # into the conductor:server image, so it is what CI builds and tests.
+    needs: [detect-changes, build]
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'schedule' ||
+      needs.detect-changes.outputs.ui == 'true'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ui-next
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: ui-next/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: ui-next/pnpm-lock.yaml
+
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Unit tests (vitest)
+        run: pnpm test
+
+      - name: Build UI
+        run: NODE_OPTIONS=--max-old-space-size=4096 pnpm build

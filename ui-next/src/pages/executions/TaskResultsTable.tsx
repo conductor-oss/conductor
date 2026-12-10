@@ -2,17 +2,17 @@ import { LinearProgress } from "@mui/material";
 import { ReactNode, useEffect, useState } from "react";
 
 import { DataTable, NavLink, Paper, Text } from "components";
-import { ColumnCustomType, LegacyColumn } from "components/DataTable/types";
+import { ColumnCustomType, LegacyColumn } from "components/ui/DataTable/types";
 import { usePushHistory } from "utils/hooks/usePushHistory";
-import NoDataComponent from "components/NoDataComponent";
-import { SnackbarMessage } from "components/SnackbarMessage";
+import NoDataComponent from "components/ui/NoDataComponent";
+import { SnackbarMessage } from "components/ui/SnackbarMessage";
 import StatusBadge from "components/StatusBadge";
 import { colors } from "theme/tokens/variables";
 import {
   WORKFLOW_DEFINITION_URL,
   WORKFLOW_EXECUTION_URL,
-  WORKFLOW_EXPLORER_URL,
 } from "utils/constants/route";
+import { FEATURES, featureFlags } from "utils";
 import { calculateTimeFromMillis, totalPages } from "utils/utils";
 import BulkActionModule from "./BulkActionModule";
 import executionsStyles from "./executionsStyles";
@@ -227,6 +227,9 @@ export default function ResultsTable({
   filterOn,
   handleReset,
 }: ResultsTableProps) {
+  const showTaskReferenceName = featureFlags.isEnabled(
+    FEATURES.SHOW_TASK_REFERENCE_NAME,
+  );
   const [selectedRows, setSelectedRows] = useState<string[]>([]);
   const [toggleCleared, setToggleCleared] = useState(false);
   const pushHistory = usePushHistory();
@@ -240,8 +243,8 @@ export default function ResultsTable({
     setToggleCleared((t) => !t);
   }, [resultObj]);
 
-  const handleClickBrowseTemplates = () => {
-    pushHistory(WORKFLOW_EXPLORER_URL);
+  const handleClickDefineWorkflow = () => {
+    pushHistory(WORKFLOW_DEFINITION_URL.NEW);
   };
   const handleClickClearSearch = () => {
     handleReset();
@@ -279,7 +282,13 @@ export default function ResultsTable({
           )}`
         }
         data={resultObj?.results ? resultObj?.results : []}
-        columns={executionFields}
+        columns={
+          showTaskReferenceName
+            ? executionFields
+            : executionFields.filter(
+                (column) => column.id !== "taskReferenceName",
+              )
+        }
         defaultShowColumns={[
           "startTime",
           "endTime",
@@ -348,8 +357,8 @@ export default function ResultsTable({
               titleBg={colors.warningTag}
               description="Here you’ll see any executed tasks, regardless
               of its status. Let’s define a new task!"
-              buttonText="BROWSE TEMPLATES"
-              buttonHandler={handleClickBrowseTemplates}
+              buttonText="DEFINE WORKFLOW"
+              buttonHandler={handleClickDefineWorkflow}
             />
           )
         }

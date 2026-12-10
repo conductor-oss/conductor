@@ -1,9 +1,9 @@
 import { Box, Link } from "@mui/material";
 import { WarningIcon } from "@phosphor-icons/react";
 import { useActor, useSelector } from "@xstate/react";
-import ConductorTooltip from "components/conductorTooltip/ConductorTooltip";
-import theme from "components/flow/theme";
-import DocsIcon from "components/v1/icons/DocsIcon";
+import ConductorTooltip from "components/ui/ConductorTooltip";
+import theme from "components/features/flow/theme";
+import DocsIcon from "components/icons/DocsIcon";
 import {
   BusinessRuleForm,
   DoWhileForm,
@@ -31,6 +31,26 @@ import {
   UnknownTaskForm,
   WaitTaskForm,
   YieldTaskForm,
+  // AI / LLM
+  LLMChatCompleteTaskForm,
+  LLMTextCompleteTaskForm,
+  LLMGenerateEmbeddingsTaskForm,
+  LLMGetEmbeddingsTaskForm,
+  LLMStoreEmbeddingsTaskForm,
+  LLMSearchIndexTaskForm,
+  LLMSearchEmbeddingsTaskForm,
+  LLMIndexTextTaskForm,
+  LLMIndexDocumentTaskForm,
+  GetDocumentTaskForm,
+  AgentTaskForm,
+  GetAgentCardTaskForm,
+  CancelAgentTaskForm,
+  ListMcpToolsTaskForm,
+  CallMcpToolTaskForm,
+  GenerateImageTaskForm,
+  GenerateAudioTaskForm,
+  GenerateVideoTaskForm,
+  GeneratePdfTaskForm,
 } from "pages/definition/EditorPanel/TaskFormTab/forms";
 import TaskFormHeader from "pages/definition/EditorPanel/TaskFormTab/forms/TaskFormHeader/TaskFormHeader";
 import { FormMachineActionTypes } from "pages/definition/EditorPanel/TaskFormTab/state";
@@ -44,14 +64,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { useAuth } from "shared/auth";
+import { useAuth } from "components/features/auth";
 import { colors } from "theme/tokens/variables";
 import { FormTaskType, TaskDef, TaskType } from "types";
 import { updateField } from "utils/fieldHelpers";
 import { FEATURES, featureFlags } from "utils/flags";
 import { TaskStats } from "./TaskStats/TaskStats";
 import { ConductorCacheOutput } from "./forms/ConductorCacheOutputForm";
-import { MCPTaskForm } from "./forms/MCPTaskForm";
 import { MaybeVariable } from "./forms/MaybeVariable";
 import { Optional } from "./forms/OptionalFieldForm";
 import TaskFormSection from "./forms/TaskFormSection";
@@ -98,8 +117,6 @@ const getTaskForm = (type: string) => {
       return GetSignedJwtForm;
     case TaskType.UPDATE_TASK:
       return UpdateTaskForm;
-    case TaskType.MCP:
-      return MCPTaskForm;
 
     // Operators
     case TaskType.DECISION:
@@ -139,6 +156,52 @@ const getTaskForm = (type: string) => {
       return SimpleTaskForm;
     case TaskType.JDBC:
       return JDBCTaskForm;
+
+    // AI / LLM
+    case TaskType.LLM_CHAT_COMPLETE:
+      return LLMChatCompleteTaskForm;
+    case TaskType.LLM_TEXT_COMPLETE:
+      return LLMTextCompleteTaskForm;
+    case TaskType.LLM_GENERATE_EMBEDDINGS:
+      return LLMGenerateEmbeddingsTaskForm;
+    case TaskType.LLM_GET_EMBEDDINGS:
+      return LLMGetEmbeddingsTaskForm;
+    case TaskType.LLM_STORE_EMBEDDINGS:
+      return LLMStoreEmbeddingsTaskForm;
+    case TaskType.LLM_SEARCH_INDEX:
+      return LLMSearchIndexTaskForm;
+    case TaskType.LLM_SEARCH_EMBEDDINGS:
+      return LLMSearchEmbeddingsTaskForm;
+    case TaskType.LLM_INDEX_TEXT:
+      return LLMIndexTextTaskForm;
+    case TaskType.LLM_INDEX_DOCUMENT:
+      return LLMIndexDocumentTaskForm;
+    case TaskType.GET_DOCUMENT:
+      return GetDocumentTaskForm;
+
+    // Agent / A2A
+    case TaskType.AGENT:
+      return AgentTaskForm;
+    case TaskType.GET_AGENT_CARD:
+      return GetAgentCardTaskForm;
+    case TaskType.CANCEL_AGENT:
+      return CancelAgentTaskForm;
+
+    // MCP
+    case TaskType.LIST_MCP_TOOLS:
+      return ListMcpToolsTaskForm;
+    case TaskType.CALL_MCP_TOOL:
+      return CallMcpToolTaskForm;
+
+    // Media / document generation
+    case TaskType.GENERATE_IMAGE:
+      return GenerateImageTaskForm;
+    case TaskType.GENERATE_AUDIO:
+      return GenerateAudioTaskForm;
+    case TaskType.GENERATE_VIDEO:
+      return GenerateVideoTaskForm;
+    case TaskType.GENERATE_PDF:
+      return GeneratePdfTaskForm;
 
     // Unknown task type - show generic JSON form
     default:
@@ -341,6 +404,19 @@ const TaskFormContent: FunctionComponent = () => {
     });
   };
 
+  const mcpIntegrationType =
+    taskType === TaskType.INTEGRATION
+      ? (task?.inputParameters?.integrationType as string | undefined)
+      : undefined;
+  const taskTypeLabelForDoc = mcpIntegrationType
+    ? mcpIntegrationType.replace(/-mcp$/i, "").replace(/-/g, " ").toUpperCase()
+    : taskType === TaskType.INTEGRATION
+      ? "INTEGRATION"
+      : taskType;
+  const taskTypeLabel =
+    taskType === TaskType.INTEGRATION ? "INTEGRATION" : taskType;
+  const taskDocUrl = getTaskDocUrl(mcpIntegrationType ?? taskType);
+
   return (
     <Box
       ref={panelRef}
@@ -376,7 +452,7 @@ const TaskFormContent: FunctionComponent = () => {
                 color: "black",
               }}
             >
-              {taskType}
+              {taskTypeLabel}
             </Box>
             {taskType === TaskType.DECISION && (
               <Box
@@ -418,64 +494,64 @@ const TaskFormContent: FunctionComponent = () => {
                 pointerEvents: "auto",
               }}
             >
-              {taskDescription ? (
-                <ConductorTooltip
-                  title={`${taskType} Task`}
-                  content={taskDescription}
-                  placement="left"
-                  children={
-                    <Link
-                      href={
-                        getTaskDocUrl(taskType) || getTaskDocUrl(TaskType.HTTP)
-                      }
-                      tabIndex={-1}
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        fontSize: "9pt",
-                        fontWeight: 500,
-                        textDecoration: "none",
-                      }}
-                    >
-                      <DocsIcon color={colors.blueLightMode} />
-                      <div
+              {taskDocUrl &&
+                (taskDescription ? (
+                  <ConductorTooltip
+                    title={`${taskType} Task`}
+                    content={taskDescription}
+                    placement="left"
+                    children={
+                      <Link
+                        href={taskDocUrl}
+                        tabIndex={-1}
+                        target="_blank"
+                        rel="noreferrer"
                         style={{
-                          marginLeft: "4px",
-                          color: colors.blueLightMode,
+                          display: "flex",
+                          alignItems: "center",
+                          fontSize: "9pt",
+                          fontWeight: 500,
+                          textDecoration: "none",
                         }}
                       >
-                        {truncate(taskType)} Docs
-                      </div>
-                    </Link>
-                  }
-                />
-              ) : (
-                <Link
-                  href={getTaskDocUrl(taskType) || getTaskDocUrl(TaskType.HTTP)}
-                  tabIndex={-1}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    fontSize: "9pt",
-                    fontWeight: 500,
-                    textDecoration: "none",
-                  }}
-                >
-                  <DocsIcon color={colors.blueLightMode} />
-                  <div
+                        <DocsIcon color={colors.blueLightMode} />
+                        <div
+                          style={{
+                            marginLeft: "4px",
+                            color: colors.blueLightMode,
+                          }}
+                        >
+                          {truncate(taskType)} Docs
+                        </div>
+                      </Link>
+                    }
+                  />
+                ) : (
+                  <Link
+                    href={taskDocUrl}
+                    tabIndex={-1}
+                    target="_blank"
+                    rel="noreferrer"
                     style={{
-                      marginLeft: "4px",
-                      color: colors.blueLightMode,
+                      display: "flex",
+                      alignItems: "center",
+                      fontSize: "9pt",
+                      fontWeight: 500,
+                      textDecoration: "none",
                     }}
                   >
-                    {taskType} Docs
-                  </div>
-                </Link>
-              )}
+                    <DocsIcon color={colors.blueLightMode} />
+                    <div
+                      style={{
+                        marginLeft: "4px",
+                        color: colors.blueLightMode,
+                      }}
+                    >
+                      {taskTypeLabelForDoc}
+                      {" Docs"}
+                    </div>
+                  </Link>
+                ))}
               {taskType !== TaskType.JOIN && (
                 <Box pl={3}>
                   <OpenTestTaskButton

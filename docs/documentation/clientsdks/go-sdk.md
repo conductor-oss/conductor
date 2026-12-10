@@ -1,11 +1,10 @@
 ---
 description: "Build Conductor workers in Go with type-safe task definitions and workflow management."
+source_repo: "https://github.com/conductor-oss/go-sdk"
+sdk_page: go
 ---
 
 # Go SDK
-
-!!! info "Source"
-    GitHub: [conductor-oss/go-sdk](https://github.com/conductor-oss/go-sdk) | Report issues and contribute on GitHub.
 
 ## Installation
 
@@ -33,7 +32,7 @@ Let's analyze the app in 3 steps.
 > [!note]
 > You will need an up & running Conductor Server. 
 >
-> For details on how to run Conductor take a look at [our guide](https://conductor-oss.github.io/conductor/devguide/running/deploy.html).
+> For details on how to run Conductor take a look at [our guide](https://docs.conductor-oss.org/devguide/running/deploy.html).
 >
 > The examples expect the server to be listening on http://localhost:8080.
 

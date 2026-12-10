@@ -13,10 +13,18 @@
 package com.netflix.conductor.postgres.dao;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
@@ -31,7 +39,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration;
+import org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit4.SpringRunner;
@@ -41,12 +49,14 @@ import com.netflix.conductor.core.events.queue.Message;
 import com.netflix.conductor.postgres.config.PostgresConfiguration;
 import com.netflix.conductor.postgres.util.Query;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
+import tools.jackson.databind.ObjectMapper;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -228,6 +238,63 @@ public class PostgresQueueDAOTest {
     }
 
     /**
+     * Test fix for https://github.com/conductor-oss/conductor/issues/142
+     *
+     * <p>When fewer than {@code count} messages are available, pollMessages should return as soon
+     * as at least one message is available rather than blocking for the full timeout waiting to
+     * fill the whole batch.
+     */
+    @Test
+    public void pollMessagesReturnsPromptlyWhenFewerThanCountAvailable() {
+        final String queueName = "issue142_testQueue";
+        // Only one message in the queue...
+        queueDAO.push(queueName, "issue142-msg-0", 0);
+        assertEquals("Queue size mismatch", 1, queueDAO.getSize(queueName));
+
+        // ...but poll asking for a much larger batch with a long timeout.
+        final int requestedCount = 5;
+        final int timeoutMs = 10_000;
+
+        long start = System.currentTimeMillis();
+        List<Message> polled = queueDAO.pollMessages(queueName, requestedCount, timeoutMs);
+        long elapsed = System.currentTimeMillis() - start;
+
+        assertNotNull("Poll was null", polled);
+        assertEquals("Should return the one available message", 1, polled.size());
+        assertTrue(
+                "pollMessages blocked for " + elapsed + "ms; should have returned promptly",
+                elapsed < timeoutMs / 2);
+    }
+
+    /**
+     * Companion to {@link #pollMessagesReturnsPromptlyWhenFewerThanCountAvailable()} for
+     * https://github.com/conductor-oss/conductor/issues/142
+     *
+     * <p>A poll for zero messages must return immediately with an empty result rather than blocking
+     * for the full timeout. The long-poll loop only waits while nothing has been popped, so a
+     * {@code count == 0} request (which can never pop anything) has to short-circuit up front --
+     * even when the queue has messages waiting.
+     */
+    @Test
+    public void pollMessagesReturnsImmediatelyWhenCountIsZero() {
+        final String queueName = "issue142_zeroCountQueue";
+        queueDAO.push(queueName, "issue142-msg-0", 0);
+        assertEquals("Queue size mismatch", 1, queueDAO.getSize(queueName));
+
+        final int timeoutMs = 10_000;
+
+        long start = System.currentTimeMillis();
+        List<Message> polled = queueDAO.pollMessages(queueName, 0, timeoutMs);
+        long elapsed = System.currentTimeMillis() - start;
+
+        assertNotNull("Poll was null", polled);
+        assertTrue("Zero-count poll should return no messages", polled.isEmpty());
+        assertTrue(
+                "pollMessages blocked for " + elapsed + "ms; should have returned immediately",
+                elapsed < timeoutMs / 2);
+    }
+
+    /**
      * Test fix for https://github.com/conductor-oss/conductor/issues/369
      *
      * <p>Confirms that the queue is taken into account when popping messages from the queue.
@@ -336,7 +403,7 @@ public class PostgresQueueDAOTest {
      * @since 1.8.2-rc5
      */
     @Test
-    public void pollDeferredMessagesTest() throws InterruptedException {
+    public void pollDeferredMessagesTest() {
         final List<Message> messages = new ArrayList<>();
         final String queueName = "issue448_testQueue";
         final int totalSize = 10;
@@ -384,9 +451,20 @@ public class PostgresQueueDAOTest {
 
         final int secondPollSize = 3;
 
-        // Sleep a bit to get the next batch of messages
-        LOGGER.info("Sleeping for second poll...");
-        Thread.sleep(5_000);
+        // Wait for delayed messages to become available for polling
+        final String COUNT_READY =
+                "SELECT COUNT(*) FROM queue_message WHERE queue_name = ? AND popped = false AND deliver_on <= current_timestamp";
+        await().atMost(10, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
+                .until(
+                        () -> {
+                            try (Connection c = dataSource.getConnection()) {
+                                try (Query q = new Query(objectMapper, c, COUNT_READY)) {
+                                    return q.addParameter(queueName).executeCount()
+                                            >= secondPollSize;
+                                }
+                            }
+                        });
 
         // Poll for many more messages than expected
         List<Message> secondPoll = queueDAO.pollMessages(queueName, secondPollSize + 10, 100);
@@ -420,6 +498,217 @@ public class PostgresQueueDAOTest {
         }
     }
 
+    /**
+     * An unack timeout of N on a popped message makes it due again after N seconds, as on the Redis
+     * queue, not when processAllUnacks next finds it more than 60 s past due.
+     */
+    @Test
+    public void aPoppedMessageIsDueAgainWhenItsUnackTimeoutRunsOut() {
+        queueDAO.push("unack_timeout", "msg-1", 0);
+        assertEquals(List.of("msg-1"), queueDAO.pop("unack_timeout", 1, 100));
+
+        // two seconds: a deliver_on stored to the whole second (MySQL) is at least one ahead
+        assertTrue(queueDAO.setUnackTimeout("unack_timeout", "msg-1", 2_000));
+        assertEquals(List.of(), queueDAO.pop("unack_timeout", 1, 100));
+
+        await().atMost(6, TimeUnit.SECONDS)
+                .until(() -> queueDAO.pop("unack_timeout", 1, 100).equals(List.of("msg-1")));
+    }
+
+    @Test
+    public void setUnackTimeoutIfShorterShortensDueTime() {
+        String queueName = "setUnackIfShorter_shorten";
+        String messageId = "msg-shorten";
+
+        // Push with a 1-hour delay so it is not immediately poppable
+        queueDAO.push(queueName, messageId, 3600L);
+        assertEquals(0, queueDAO.pop(queueName, 1, 100).size());
+
+        // Shorten delivery to now (0 s) — should succeed and return true
+        boolean shortened = queueDAO.setUnackTimeoutIfShorter(queueName, messageId, 0L);
+        assertTrue(
+                "setUnackTimeoutIfShorter should return true when it actually shortens", shortened);
+
+        // Message must now be immediately poppable
+        List<String> popped = queueDAO.pop(queueName, 1, 100);
+        assertEquals(1, popped.size());
+        assertEquals(messageId, popped.get(0));
+    }
+
+    @Test
+    public void setUnackTimeoutIfShorterDoesNotExtend() {
+        String queueName = "setUnackIfShorter_noextend";
+        String messageId = "msg-noextend";
+
+        // Push with offset 0 so it is immediately available
+        queueDAO.push(queueName, messageId, 0L);
+
+        // Try to push deliver_on far into the future — must be rejected
+        boolean extended = queueDAO.setUnackTimeoutIfShorter(queueName, messageId, 3_600_000L);
+        assertFalse(
+                "setUnackTimeoutIfShorter must not extend an already-closer delivery time",
+                extended);
+
+        // Message must still be immediately poppable
+        List<String> popped = queueDAO.pop(queueName, 1, 100);
+        assertEquals(1, popped.size());
+        assertEquals(messageId, popped.get(0));
+    }
+
+    @Test
+    public void setUnackTimeoutIfShorterReturnsFalseForNonExistent() {
+        String queueName = "setUnackIfShorter_nonexistent";
+        boolean updated = queueDAO.setUnackTimeoutIfShorter(queueName, "no-such-message", 0L);
+        assertFalse(
+                "setUnackTimeoutIfShorter must return false for a non-existent message", updated);
+    }
+
+    /**
+     * Boundary: when the new timeout would result in the same delivery time as the current one, the
+     * message is NOT shorter — method must return false and leave deliver_on unchanged.
+     */
+    @Test
+    public void setUnackTimeoutIfShorterReturnsFalseWhenEqualTimeout() {
+        String queueName = "setUnackIfShorter_equal";
+        String messageId = "msg-equal";
+
+        // Push with offset 0 so deliver_on ≈ now
+        queueDAO.push(queueName, messageId, 0L);
+
+        // Try to set unack timeout to 0 again — deliver_on = LEAST(≈now, ≈now+0) = no change
+        // The WHERE condition `deliver_on > now + 0` is false, so returns false
+        boolean result = queueDAO.setUnackTimeoutIfShorter(queueName, messageId, 0L);
+        assertFalse("Equal timeout must not update deliver_on — returns false", result);
+
+        // Message remains immediately poppable (deliver_on unchanged)
+        List<String> popped = queueDAO.pop(queueName, 1, 100);
+        assertEquals(1, popped.size());
+        assertEquals(messageId, popped.get(0));
+    }
+
+    /**
+     * Boundary: a very large timeout (1 hour) is correctly rejected when message is already
+     * overdue, and a subsequent shortened call (0 ms) is accepted.
+     */
+    @Test
+    public void setUnackTimeoutIfShorterRejectsExtensionThenAcceptsShortening() {
+        String queueName = "setUnackIfShorter_reject_then_accept";
+        String messageId = "msg-reject-accept";
+
+        queueDAO.push(queueName, messageId, 3600L); // 1 hour delay
+
+        // Try to extend to 2 hours — must be rejected
+        boolean extended = queueDAO.setUnackTimeoutIfShorter(queueName, messageId, 7_200_000L);
+        assertFalse("Extending an already-future deliver_on must return false", extended);
+
+        // Shorten to immediate — must be accepted
+        boolean shortened = queueDAO.setUnackTimeoutIfShorter(queueName, messageId, 0L);
+        assertTrue("Shortening to now must return true", shortened);
+
+        List<String> popped = queueDAO.pop(queueName, 1, 100);
+        assertEquals(1, popped.size());
+        assertEquals(messageId, popped.get(0));
+    }
+
+    @Test
+    public void popOfAnAlreadyDueMessageIsNotReleasedByTheUnackSweep() throws Exception {
+        String queueName = "pop_resets_ready_time";
+        String messageId = "already-due";
+
+        queueDAO.push(queueName, messageId, 0);
+        setDeliverOnMinutesAgo(queueName, messageId);
+
+        List<String> taken = queueDAO.pop(queueName, 1, 0);
+        assertEquals(1, taken.size());
+        assertEquals(messageId, taken.get(0));
+
+        queueDAO.processAllUnacks();
+
+        List<String> again = queueDAO.pop(queueName, 1, 0);
+        assertTrue(
+                "a take of a message that had already been waiting must not be handed out again",
+                again.isEmpty());
+    }
+
+    @Test
+    public void unackSweepReleasesATakeOlderThanSixtySeconds() throws Exception {
+        String queueName = "stale_take_is_released";
+        String messageId = "stale-take";
+
+        queueDAO.push(queueName, messageId, 0);
+        List<String> taken = queueDAO.pop(queueName, 1, 0);
+        assertEquals(1, taken.size());
+
+        setDeliverOnMinutesAgo(queueName, messageId);
+        queueDAO.processAllUnacks();
+
+        List<String> again = queueDAO.pop(queueName, 1, 0);
+        assertEquals(1, again.size());
+        assertEquals(messageId, again.get(0));
+    }
+
+    private void setDeliverOnMinutesAgo(String queueName, String messageId) throws Exception {
+        try (Connection conn = dataSource.getConnection()) {
+            conn.setAutoCommit(false);
+            try (PreparedStatement statement =
+                    conn.prepareStatement(
+                            "UPDATE queue_message SET deliver_on = current_timestamp - interval '2 minutes' WHERE queue_name = ? AND message_id = ?")) {
+                statement.setString(1, queueName);
+                statement.setString(2, messageId);
+                assertEquals(1, statement.executeUpdate());
+            }
+            conn.commit();
+        }
+    }
+
+    @Test
+    public void pushPoppedMessageResetsPoppedStateAndMakesImmediatelyAvailable() {
+        String queueName = "requeue_popped_test";
+        String messageId = "requeue-msg-1";
+
+        // Push a message 'requeue-msg-1' with offset 0
+        queueDAO.push(queueName, messageId, 0L);
+
+        // Pop the message
+        List<String> popped = queueDAO.pop(queueName, 1, 100);
+        assertEquals(1, popped.size());
+        assertEquals(messageId, popped.get(0));
+
+        // Assert directly via query on table queue_message that popped = true
+        assertTrue(
+                "popped column in queue_message should be true after message was popped",
+                getPoppedState(queueName, messageId));
+
+        // Re-push the message
+        queueDAO.push(queueName, messageId, 0L);
+
+        // Assert directly via query on table queue_message that popped = false
+        assertFalse(
+                "popped column in queue_message should be reset to false after re-push",
+                getPoppedState(queueName, messageId));
+
+        // Pop again: assert message is returned immediately
+        List<String> repopped = queueDAO.pop(queueName, 1, 100);
+        assertEquals(1, repopped.size());
+        assertEquals(messageId, repopped.get(0));
+    }
+
+    private boolean getPoppedState(String queueName, String messageId) {
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement stmt =
+                        conn.prepareStatement(
+                                "SELECT popped FROM queue_message WHERE queue_name = ? AND message_id = ?")) {
+            stmt.setString(1, queueName);
+            stmt.setString(2, messageId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                assertTrue("Message record must exist in queue_message", rs.next());
+                return rs.getBoolean("popped");
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
     // @Test
     public void processUnacksTest() {
         processUnacks(
@@ -428,6 +717,81 @@ public class PostgresQueueDAOTest {
                     queueDAO.processUnacks("process_unacks_test");
                 },
                 "process_unacks_test");
+    }
+
+    /**
+     * One failed processAllUnacks run must not stop later runs. The database is made to fail for
+     * real by hiding queue_message, and the same work is scheduled twice the way the DAO schedules
+     * it: once raw, once through runScheduledProcessAllUnacks. The raw schedule is cancelled by its
+     * first failure; the guarded one keeps running and un-pops the message once the table is back.
+     */
+    @Test
+    public void scheduledProcessAllUnacksSurvivesAFailedRun() throws Exception {
+        String queueName = "unack_survives_failed_run";
+        queueDAO.push(queueName, "m1", 0);
+        assertEquals(1, queueDAO.pollMessages(queueName, 1, 1_000).size());
+        // processAllUnacks only un-pops messages whose deliver_on is more than 60 s in the past.
+        executeSql(
+                "UPDATE queue_message SET deliver_on = current_timestamp - interval '2 minutes'"
+                        + " WHERE queue_name = '"
+                        + queueName
+                        + "'");
+        assertEquals(1L, poppedCount(queueName));
+
+        ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
+        try {
+            ScheduledFuture<?> unguarded;
+            ScheduledFuture<?> guarded;
+            executeSql("ALTER TABLE queue_message RENAME TO queue_message_hidden");
+            try {
+                unguarded =
+                        scheduler.scheduleAtFixedRate(
+                                queueDAO::processAllUnacks, 0, 50, TimeUnit.MILLISECONDS);
+                guarded =
+                        scheduler.scheduleAtFixedRate(
+                                queueDAO::runScheduledProcessAllUnacks,
+                                0,
+                                50,
+                                TimeUnit.MILLISECONDS);
+                await().atMost(10, TimeUnit.SECONDS).until(unguarded::isDone);
+            } finally {
+                executeSql("ALTER TABLE queue_message_hidden RENAME TO queue_message");
+            }
+
+            // Without the guard, the first failure ends the schedule for good.
+            assertThrows(ExecutionException.class, unguarded::get);
+
+            // With it, a later run un-pops the message once the database is back.
+            await().atMost(10, TimeUnit.SECONDS).until(() -> poppedCount(queueName) == 0L);
+            assertFalse(guarded.isDone());
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
+
+    private void executeSql(String sql) {
+        try (Connection conn = dataSource.getConnection()) {
+            conn.setAutoCommit(false);
+            conn.prepareStatement(sql).executeUpdate();
+            conn.commit();
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private long poppedCount(String queueName) {
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps =
+                        conn.prepareStatement(
+                                "SELECT count(*) FROM queue_message WHERE queue_name = ? AND popped")) {
+            ps.setString(1, queueName);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     // @Test

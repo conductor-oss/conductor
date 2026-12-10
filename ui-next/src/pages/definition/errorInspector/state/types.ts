@@ -1,4 +1,4 @@
-import { NodeTaskData } from "components/flow/nodes/mapper";
+import { NodeTaskData } from "components/features/flow/nodes/mapper";
 import { NodeData } from "reaflow";
 import { TaskDef, WorkflowDef, Crumb, CrumbMap, AuthHeaders } from "types";
 import { ImportSummary } from "utils/cloudTemplates";
@@ -22,6 +22,7 @@ export enum ErrorIds {
   TASK_REQUIRED_INPUT_PARAMETERS_MISSING = "task-required-input-parameters",
   ALLOWED_VALUES = "non-allowed-values",
   TYPE_ERROR = "type-error",
+  GUARDRAIL_CONFIG_INVALID = "guardrail-config-invalid",
   GENERIC_ERROR = "generic-error",
   FLOW_ERROR = "flow-error",
   REFERENCE_PROBLEMS = "reference-problems",

@@ -16,14 +16,14 @@ import { useCallback, useContext, useMemo, useState } from "react";
 import ClearIcon from "@mui/icons-material/Clear";
 import ContentPasteIcon from "@mui/icons-material/ContentPaste";
 
-import { ConductorAutocompleteVariables } from "components/v1/FlatMapForm/ConductorAutocompleteVariables";
+import { ConductorAutocompleteVariables } from "components/FlatMapForm/ConductorAutocompleteVariables";
 import { ConductorCacheOutput } from "./ConductorCacheOutputForm";
 import { Optional } from "./OptionalFieldForm";
 import TaskFormSection from "./TaskFormSection";
 import { TaskFormProps } from "./types";
 import { updateField } from "utils/fieldHelpers";
-import ConductorInput from "components/v1/ConductorInput";
-import { ConductorCodeBlockInput } from "components/v1/ConductorCodeBlockInput";
+import ConductorInput from "components/ui/inputs/ConductorInput";
+import { ConductorCodeBlockInput } from "components/ui/inputs/ConductorCodeBlockInput";
 import { ColorModeContext } from "theme/material/ColorModeContext";
 
 // Comprehensive media type options with auto-detect
@@ -536,8 +536,8 @@ export const ChunkTextTaskForm = ({ task, onChange }: TaskFormProps) => {
                 CHUNK_TEXT_MEDIA_TYPES.find((opt) => opt.value === option)
                   ?.label ?? option.toString()
               }
-              renderOption={(props, option) => (
-                <Box component="li" {...props}>
+              renderOption={({ key, ...props }, option) => (
+                <Box component="li" key={key} {...props}>
                   <Typography>
                     {CHUNK_TEXT_MEDIA_TYPES.find((opt) => opt.value === option)
                       ?.label ?? option}

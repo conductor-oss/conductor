@@ -19,13 +19,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
-import org.conductoross.conductor.ai.models.AudioGenRequest;
-import org.conductoross.conductor.ai.models.ChatCompletion;
-import org.conductoross.conductor.ai.models.EmbeddingGenRequest;
-import org.conductoross.conductor.ai.models.ImageGenRequest;
-import org.conductoross.conductor.ai.models.LLMResponse;
-import org.conductoross.conductor.ai.models.ToolSpec;
-import org.conductoross.conductor.ai.models.VideoGenRequest;
+import org.conductoross.conductor.ai.model.AudioGenRequest;
+import org.conductoross.conductor.ai.model.ChatCompletion;
+import org.conductoross.conductor.ai.model.EmbeddingGenRequest;
+import org.conductoross.conductor.ai.model.ImageGenRequest;
+import org.conductoross.conductor.ai.model.LLMResponse;
+import org.conductoross.conductor.ai.model.ToolSpec;
+import org.conductoross.conductor.ai.model.VideoGenRequest;
 import org.conductoross.conductor.ai.video.VideoModel;
 import org.conductoross.conductor.ai.video.VideoOptions;
 import org.conductoross.conductor.ai.video.VideoOptionsBuilder;
@@ -40,8 +40,8 @@ import org.springframework.ai.tool.function.FunctionToolCallback;
 
 import com.netflix.conductor.common.config.ObjectMapperProvider;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 /** Interface for LLM implementations. */
 public interface AIModel {
@@ -68,6 +68,27 @@ public interface AIModel {
     }
 
     /**
+     * Whether this provider accepts a chat-completion request whose last message has the {@code
+     * assistant} role — i.e. assistant-message prefill, used to nudge the model's response to start
+     * a certain way (and, in this codebase, the format in which {@link
+     * org.conductoross.conductor.ai.tasks.mapper.ChatCompleteTaskMapper}'s loop-history injection
+     * carries prior DO_WHILE iteration outputs back into the next iteration).
+     *
+     * <p>When this returns {@code false}, the mapper suppresses the same-refName loop-iteration
+     * assistant injection: those auto-attached assistant messages would either be rejected outright
+     * by the provider's API (e.g. Anthropic Claude Sonnet 4.6+ returns {@code 400 "This model does
+     * not support assistant message prefill. The conversation must end with a user message."}) or
+     * be silently mis-handled. Participants, tool calls, and sub-workflow context are unaffected by
+     * this flag.
+     *
+     * <p>Default is {@code true} to preserve historical behavior for providers (OpenAI Responses
+     * API with {@code previousResponseId}, Gemini, etc.) that accept trailing assistant messages.
+     */
+    default boolean supportsAssistantPrefill() {
+        return true;
+    }
+
+    /**
      * Embedding generation
      *
      * @param embeddingGenRequest request
@@ -79,6 +100,11 @@ public interface AIModel {
      * @return Chat Completion model
      */
     ChatModel getChatModel();
+
+    /** Request-scoped model selection, used by playback to capture output constraints. */
+    default ChatModel getChatModel(ChatCompletion input) {
+        return getChatModel();
+    }
 
     /**
      * @param input request to do chat completion
@@ -94,7 +120,6 @@ public interface AIModel {
                 .stopSequences(input.getStopWords())
                 .frequencyPenalty(input.getFrequencyPenalty())
                 .topK(input.getTopK())
-                .internalToolExecutionEnabled(false)
                 .presencePenalty(input.getPresencePenalty())
                 .build();
     }
@@ -108,7 +133,7 @@ public interface AIModel {
                 .model(input.getModel())
                 .height(input.getHeight())
                 .width(input.getWidth())
-                .N(input.getN())
+                .n(input.getN())
                 .responseFormat("b64_json")
                 .style(input.getStyle())
                 .build();
@@ -195,7 +220,7 @@ public interface AIModel {
                                 .build();
                 functions.add(function);
             }
-        } catch (JsonProcessingException jpe) {
+        } catch (JacksonException jpe) {
             throw new RuntimeException(jpe);
         }
         return functions;

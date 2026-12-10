@@ -27,6 +27,7 @@ import jakarta.validation.Validator;
 import jakarta.validation.ValidatorFactory;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 public class TaskDefTest {
@@ -70,8 +71,47 @@ public class TaskDefTest {
         assertTrue(
                 validationErrors.contains(
                         "TaskDef: task1 responseTimeoutSeconds: 1001 must be less than timeoutSeconds: 1000"));
-        assertTrue(validationErrors.contains("TaskDef retryCount: 0 must be >= 0"));
+        assertTrue(validationErrors.contains("TaskDef retryCount: -1 must be >= 0"));
         assertTrue(validationErrors.contains("ownerEmail cannot be empty"));
+    }
+
+    @Test
+    public void testTaskDefMinConstraintMessagesInterpolateValidatedValue() {
+        TaskDef taskDef = new TaskDef();
+        taskDef.setName("test-task");
+        taskDef.setOwnerEmail("owner@test.com");
+        taskDef.setTimeoutSeconds(100);
+        taskDef.setResponseTimeoutSeconds(0);
+        taskDef.setPollTimeoutSeconds(-2);
+        taskDef.setBackoffScaleFactor(0);
+        taskDef.setMaxRetryDelaySeconds(-3);
+        taskDef.setBackoffJitterMs(-4);
+        taskDef.setTotalTimeoutSeconds(-5);
+
+        Set<ConstraintViolation<Object>> result = validator.validate(taskDef);
+        List<String> validationErrors = new ArrayList<>();
+        result.forEach(e -> validationErrors.add(e.getMessage()));
+
+        assertTrue(
+                validationErrors.toString(),
+                validationErrors.contains(
+                        "TaskDef responseTimeoutSeconds: 0 should be minimum 1 second"));
+        assertTrue(
+                validationErrors.toString(),
+                validationErrors.contains("TaskDef pollTimeoutSeconds: -2 must be >= 0"));
+        assertTrue(
+                validationErrors.toString(),
+                validationErrors.contains(
+                        "TaskDef backoffScaleFactor: 0 must be >= 1. Applicable for LINEAR_BACKOFF"));
+        assertTrue(
+                validationErrors.toString(),
+                validationErrors.contains("TaskDef maxRetryDelaySeconds: -3 must be >= 0"));
+        assertTrue(
+                validationErrors.toString(),
+                validationErrors.contains("TaskDef backoffJitterMs: -4 must be >= 0"));
+        assertTrue(
+                validationErrors.toString(),
+                validationErrors.contains("TaskDef totalTimeoutSeconds: -5 must be >= 0"));
     }
 
     @Test
@@ -126,5 +166,32 @@ public class TaskDefTest {
 
         Set<ConstraintViolation<Object>> result = validator.validate(taskDef);
         assertEquals(0, result.size());
+    }
+
+    @Test
+    public void testRuntimeMetadataGetterSetterRoundTrip() {
+        TaskDef taskDef = new TaskDef();
+        assertTrue(taskDef.getRuntimeMetadata().isEmpty());
+
+        List<String> runtimeMetadata = List.of("OPENAI_API_KEY", "REGION");
+        taskDef.setRuntimeMetadata(runtimeMetadata);
+
+        assertEquals(runtimeMetadata, taskDef.getRuntimeMetadata());
+    }
+
+    @Test
+    public void testTaskDefsDifferingOnlyByRuntimeMetadataAreNotEqual() {
+        TaskDef taskDef1 = new TaskDef("task1");
+        taskDef1.setRuntimeMetadata(List.of("OPENAI_API_KEY"));
+
+        TaskDef taskDef2 = new TaskDef("task1");
+        taskDef2.setRuntimeMetadata(List.of("REGION"));
+
+        assertNotEquals(taskDef1, taskDef2);
+        assertNotEquals(taskDef1.hashCode(), taskDef2.hashCode());
+
+        taskDef2.setRuntimeMetadata(List.of("OPENAI_API_KEY"));
+        assertEquals(taskDef1, taskDef2);
+        assertEquals(taskDef1.hashCode(), taskDef2.hashCode());
     }
 }

@@ -12,6 +12,7 @@
  */
 package com.netflix.conductor.core.config;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -21,14 +22,19 @@ import java.util.concurrent.ThreadFactory;
 import java.util.stream.Collectors;
 
 import org.apache.commons.lang3.concurrent.BasicThreadFactory;
+import org.conductoross.conductor.core.listener.MetadataChangeListener;
+import org.conductoross.conductor.core.listener.MetadataChangeListenerStub;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.retry.support.RetryTemplate;
+import org.springframework.context.annotation.Import;
+import org.springframework.core.retry.RetryPolicy;
+import org.springframework.core.retry.RetryTemplate;
 
 import com.netflix.conductor.common.utils.ExternalPayloadStorage;
 import com.netflix.conductor.core.events.EventQueueProvider;
@@ -42,6 +48,7 @@ import com.netflix.conductor.core.listener.WorkflowStatusListenerStub;
 import com.netflix.conductor.core.storage.DummyPayloadStorage;
 import com.netflix.conductor.core.sync.Lock;
 import com.netflix.conductor.core.sync.noop.NoopLock;
+import com.netflix.conductor.core.utils.IDGenerator;
 
 import static com.netflix.conductor.core.events.EventQueues.EVENT_QUEUE_PROVIDERS_QUALIFIER;
 import static com.netflix.conductor.core.execution.tasks.SystemTaskRegistry.ASYNC_SYSTEM_TASKS_QUALIFIER;
@@ -50,6 +57,7 @@ import static java.util.function.Function.identity;
 
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(ConductorProperties.class)
+@Import(GraalJSConfiguration.class)
 public class ConductorCoreConfiguration {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ConductorCoreConfiguration.class);
@@ -89,6 +97,15 @@ public class ConductorCoreConfiguration {
     @Bean
     public TaskStatusListener taskStatusListener() {
         return new TaskStatusListenerStub();
+    }
+
+    @ConditionalOnProperty(
+            name = "conductor.metadata-change-listener.type",
+            havingValue = "stub",
+            matchIfMissing = true)
+    @Bean
+    public MetadataChangeListener metadataChangeListener() {
+        return new MetadataChangeListenerStub();
     }
 
     @Bean
@@ -133,11 +150,19 @@ public class ConductorCoreConfiguration {
     }
 
     @Bean
+    @ConditionalOnMissingBean(IDGenerator.class)
+    public IDGenerator idGenerator() {
+        return new IDGenerator();
+    }
+
+    @Bean
     public RetryTemplate onTransientErrorRetryTemplate() {
-        return RetryTemplate.builder()
-                .retryOn(TransientException.class)
-                .maxAttempts(3)
-                .noBackoff()
-                .build();
+        // Three attempts in total, so two retries, with no delay between them.
+        return new RetryTemplate(
+                RetryPolicy.builder()
+                        .includes(TransientException.class)
+                        .maxRetries(2)
+                        .delay(Duration.ZERO)
+                        .build());
     }
 }

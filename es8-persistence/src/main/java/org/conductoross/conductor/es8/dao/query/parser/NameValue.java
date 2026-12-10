@@ -25,6 +25,8 @@ import org.conductoross.conductor.es8.dao.query.parser.internal.Name;
 import org.conductoross.conductor.es8.dao.query.parser.internal.ParserException;
 import org.conductoross.conductor.es8.dao.query.parser.internal.Range;
 
+import com.netflix.conductor.common.metadata.workflow.WorkflowClassifier;
+
 import co.elastic.clients.elasticsearch._types.FieldValue;
 import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 import co.elastic.clients.json.JsonData;
@@ -101,12 +103,20 @@ public class NameValue extends AbstractNode implements FilterProvider {
             if (value.isSysConstant()) {
                 return systemConstantQuery(value.getSysConstant(), true);
             }
-            return Query.of(
-                    q ->
-                            q.term(
-                                    t ->
-                                            t.field(name.getName())
-                                                    .value(toFieldValue(value.toString()))));
+            String unquoted = value.getUnquotedValue();
+            if (unquoted.contains("*")) {
+                return Query.of(q -> q.wildcard(w -> w.field(name.getName()).value(unquoted)));
+            }
+            Query query =
+                    Query.of(
+                            q ->
+                                    q.term(
+                                            t ->
+                                                    t.field(name.getName())
+                                                            .value(
+                                                                    toFieldValue(
+                                                                            value.toString()))));
+            return includeLegacyUntaggedWorkflows(query, List.of(toFieldValue(value.toString())));
         } else if (op.getOperator().equals(Operators.BETWEEN.value())) {
             return Query.of(
                     q ->
@@ -127,8 +137,14 @@ public class NameValue extends AbstractNode implements FilterProvider {
                     valueList.getList().stream()
                             .map(value -> toFieldValue(String.valueOf(value)))
                             .toList();
-            return Query.of(
-                    q -> q.terms(t -> t.field(name.getName()).terms(tf -> tf.value(values))));
+            Query query =
+                    Query.of(
+                            q ->
+                                    q.terms(
+                                            t ->
+                                                    t.field(name.getName())
+                                                            .terms(tf -> tf.value(values))));
+            return includeLegacyUntaggedWorkflows(query, values);
         } else if (op.getOperator().equals(Operators.NOT_EQUALS.value())) {
             if (value.isSysConstant()) {
                 return systemConstantQuery(value.getSysConstant(), false);
@@ -195,6 +211,24 @@ public class NameValue extends AbstractNode implements FilterProvider {
         return Query.of(q -> q.bool(b -> b.mustNot(existsFieldQuery())));
     }
 
+    private Query includeLegacyUntaggedWorkflows(Query classifierQuery, List<FieldValue> values) {
+        if (!"classifier".equals(name.getName())
+                || values.stream()
+                        .noneMatch(
+                                value ->
+                                        value.isString()
+                                                && WorkflowClassifier.WORKFLOW.equalsIgnoreCase(
+                                                        value.stringValue()))) {
+            return classifierQuery;
+        }
+        return Query.of(
+                q ->
+                        q.bool(
+                                b ->
+                                        b.should(classifierQuery, missingFieldQuery())
+                                                .minimumShouldMatch("1")));
+    }
+
     private FieldValue toFieldValue(String rawValue) {
         String token = rawValue == null ? "" : rawValue.trim();
         if (token.isEmpty()) {
@@ -211,7 +245,7 @@ public class NameValue extends AbstractNode implements FilterProvider {
         }
 
         try {
-            if (token.contains(".") || token.contains("e") || token.contains("E")) {
+            if (token.contains(".")) {
                 return FieldValue.of(Double.parseDouble(token));
             }
             return FieldValue.of(Long.parseLong(token));

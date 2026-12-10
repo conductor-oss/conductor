@@ -8,8 +8,8 @@ import {
 import {
   START_TASK_FAKE_TASK_REFERENCE_NAME,
   END_TASK_FAKE_TASK_REFERENCE_NAME,
-} from "components/flow/nodes";
-import { SelectNodeEvent } from "components/flow/state";
+} from "components/features/flow/nodes";
+import { SelectNodeEvent } from "components/features/flow/state";
 
 import _isNil from "lodash/isNil";
 import _last from "lodash/last";
@@ -18,6 +18,7 @@ import {
   ChangeTabEvent,
   PerformOperationEvent,
   SaveAndRunRequestEvent,
+  SaveRequestEvent,
   DONT_SHOW_IMPORT_SUCCESSFUL_DIALOG_TUTORIAL_AGAIN,
 } from "./types";
 import { WorkflowWithNoErrorsEvent } from "../errorInspector/state";
@@ -33,6 +34,11 @@ const fetchContext = fetchContextNonHook();
 
 export const isNewWorkflow = (context: DefinitionMachineContext) =>
   context.isNewWorkflow;
+
+export const isWorkflowNotFound = (
+  _context: DefinitionMachineContext,
+  event: DoneInvokeEvent<{ message?: string; status?: number }>,
+) => event?.data?.status === 404;
 
 export const isEditorTab = ({ openedTab }: DefinitionMachineContext) =>
   openedTab === CODE_TAB;
@@ -145,7 +151,11 @@ export const selectedTaskIsInSwitchBranch = ({
   return false;
 };
 
-export const isDescriptionEmpty = (context: DefinitionMachineContext) =>
+export const isDescriptionEmpty = (
+  context: DefinitionMachineContext,
+  event: SaveRequestEvent,
+) =>
+  !event?.skipDescriptionCheck &&
   (context.workflowChanges?.description ?? "").trim() === "";
 
 export const isSaveAndRunRequest = (
@@ -163,6 +173,35 @@ export const isSaveAndRunWithNoChanges = (
   event: SaveAndRunRequestEvent,
 ) => {
   return isSaveAndRunRequest(context, event) && hasNoChanges(context);
+};
+
+export const hasWorkflowInputParams = (context: DefinitionMachineContext) => {
+  const params =
+    context.workflowChanges?.inputParameters ??
+    context.currentWf?.inputParameters;
+  return Array.isArray(params) && params.length > 0;
+};
+
+// Executing from the run tab has to run the config the user is looking at, which
+// means the run actor must not be torn down and re-created first.
+export const isSaveAndRunFromRunTab = (
+  context: DefinitionMachineContext,
+  event: SaveAndRunRequestEvent,
+) => {
+  return isSaveAndRunWithNoChanges(context, event) && isRunTab(context);
+};
+
+// Execute should open the run tab first when the workflow declares input
+// parameters, unless the user is already reviewing them.
+export const isSaveAndRunWithInputParams = (
+  context: DefinitionMachineContext,
+  event: SaveAndRunRequestEvent,
+) => {
+  return (
+    isSaveAndRunWithNoChanges(context, event) &&
+    hasWorkflowInputParams(context) &&
+    !isRunTab(context)
+  );
 };
 
 export const isFirstTimeFlow = (context: DefinitionMachineContext) => {

@@ -1,5 +1,5 @@
-import React from "react";
 import { useInterpret } from "@xstate/react";
+import React from "react";
 import { TaskDef } from "types";
 import { UiIntegrationsFieldType } from "types/FormFieldTypes";
 import { FieldComponentType, updateField } from "utils/fieldHelpers";
@@ -61,10 +61,53 @@ const LLMFormFieldsWrapper = ({
             event.task,
           );
 
-          const taskWithSelectedPromptName = updateField(
+          let taskWithSelectedPromptName = updateField(
             `inputParameters.${UiIntegrationsFieldType.PROMPT_NAME}`,
             maybeAvailablePromptName?.name,
             taskWithVariables,
+          );
+
+          // Auto-populate sampling params when defined on the prompt.
+          // Claude rejects temperature + top_p together — prefer temperature and clear the other.
+          if (maybeAvailablePromptName.temperature != null) {
+            taskWithSelectedPromptName = updateField(
+              `inputParameters.${UiIntegrationsFieldType.TEMPERATURE}`,
+              maybeAvailablePromptName.temperature,
+              taskWithSelectedPromptName,
+            );
+            taskWithSelectedPromptName = updateField(
+              `inputParameters.${UiIntegrationsFieldType.TOP_P}`,
+              null,
+              taskWithSelectedPromptName,
+            );
+          } else if (maybeAvailablePromptName.topP != null) {
+            taskWithSelectedPromptName = updateField(
+              `inputParameters.${UiIntegrationsFieldType.TOP_P}`,
+              maybeAvailablePromptName.topP,
+              taskWithSelectedPromptName,
+            );
+            taskWithSelectedPromptName = updateField(
+              `inputParameters.${UiIntegrationsFieldType.TEMPERATURE}`,
+              null,
+              taskWithSelectedPromptName,
+            );
+          }
+
+          // Auto-populate stopWords if available in the prompt
+          if (maybeAvailablePromptName.stopWords != null) {
+            taskWithSelectedPromptName = updateField(
+              `inputParameters.stopWords`,
+              maybeAvailablePromptName.stopWords,
+              taskWithSelectedPromptName,
+            );
+          }
+
+          // A known registered template is selected — Orkes' prompt-association
+          // check (checkPromptAccess) will find it, so raw-prompt bypass isn't needed.
+          taskWithSelectedPromptName = updateField(
+            `inputParameters.allowRawPrompts`,
+            false,
+            taskWithSelectedPromptName,
           );
 
           onChange(taskWithSelectedPromptName);
@@ -75,7 +118,16 @@ const LLMFormFieldsWrapper = ({
             event.task,
           );
 
-          onChange(updatedTask);
+          // Free text (or OSS, which has no prompt registry at all) — without this,
+          // Orkes' checkPromptAccess terminates the workflow at runtime because the
+          // value isn't an associated prompt name.
+          const updatedTaskWithRawFlag = updateField(
+            `inputParameters.allowRawPrompts`,
+            true,
+            updatedTask,
+          );
+
+          onChange(updatedTaskWithRawFlag);
         }
       },
       selectInstructions: (
@@ -103,10 +155,53 @@ const LLMFormFieldsWrapper = ({
             event.task,
           );
 
-          const taskWithSelectedPromptName = updateField(
+          let taskWithSelectedPromptName = updateField(
             `inputParameters.${UiIntegrationsFieldType.INSTRUCTIONS}`,
             maybeAvailablePromptName?.name,
             taskWithVariables,
+          );
+
+          // Auto-populate sampling params when defined on the prompt.
+          // Claude rejects temperature + top_p together — prefer temperature and clear the other.
+          if (maybeAvailablePromptName.temperature != null) {
+            taskWithSelectedPromptName = updateField(
+              `inputParameters.${UiIntegrationsFieldType.TEMPERATURE}`,
+              maybeAvailablePromptName.temperature,
+              taskWithSelectedPromptName,
+            );
+            taskWithSelectedPromptName = updateField(
+              `inputParameters.${UiIntegrationsFieldType.TOP_P}`,
+              null,
+              taskWithSelectedPromptName,
+            );
+          } else if (maybeAvailablePromptName.topP != null) {
+            taskWithSelectedPromptName = updateField(
+              `inputParameters.${UiIntegrationsFieldType.TOP_P}`,
+              maybeAvailablePromptName.topP,
+              taskWithSelectedPromptName,
+            );
+            taskWithSelectedPromptName = updateField(
+              `inputParameters.${UiIntegrationsFieldType.TEMPERATURE}`,
+              null,
+              taskWithSelectedPromptName,
+            );
+          }
+
+          // Auto-populate stopWords if available in the prompt
+          if (maybeAvailablePromptName.stopWords != null) {
+            taskWithSelectedPromptName = updateField(
+              `inputParameters.stopWords`,
+              maybeAvailablePromptName.stopWords,
+              taskWithSelectedPromptName,
+            );
+          }
+
+          // A known registered template is selected — Orkes' prompt-association
+          // check (checkPromptAccess) will find it, so raw-prompt bypass isn't needed.
+          taskWithSelectedPromptName = updateField(
+            `inputParameters.allowRawPrompts`,
+            false,
+            taskWithSelectedPromptName,
           );
 
           onChange(taskWithSelectedPromptName);
@@ -117,7 +212,17 @@ const LLMFormFieldsWrapper = ({
             event.task,
           );
 
-          onChange(updatedTask);
+          // Free text (or OSS, which has no prompt registry at all) — without this,
+          // Orkes' checkPromptAccess terminates the workflow at runtime because the
+          // value isn't an associated prompt name (ChatCompletion.getPrompt() reads
+          // instructions server-side).
+          const updatedTaskWithRawFlag = updateField(
+            `inputParameters.allowRawPrompts`,
+            true,
+            updatedTask,
+          );
+
+          onChange(updatedTaskWithRawFlag);
         }
       },
     },

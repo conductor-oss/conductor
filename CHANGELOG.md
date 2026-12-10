@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 ### Breaking Changes
+- **`GET /api/scheduler/schedules/{name}` now returns 404 for an unknown schedule**
+  - Previously returned `200 OK` with an empty body when the schedule did not exist
+  - Now returns `404 Not Found` with the standard error body, matching every other not-found
+    response in the API (including this same resource's `pause`/`resume` of a missing schedule)
+  - If your integration checks for an empty body to detect a missing schedule, switch to
+    handling the `404` status instead
 - **JavaScript Evaluator Migration from Nashorn to GraalJS**
   - Minimum Java version is now **Java 17** (previously Java 11+)
   - Nashorn JavaScript engine (deprecated in Java 11, removed in Java 15) replaced with GraalJS
@@ -26,6 +32,10 @@
   - Enhanced debugging capabilities from Enterprise
 - **Deep copy protection** to prevent PolyglotMap issues in workflow task data
   - Enterprise stability improvement
+
+### Added
+- **`GET /api/files/{workflowId}/search` searches a workflow's files**: returns the uploaded files the workflow
+  owns, oldest first. Paged with `start` and `size` (default `100`, at most `5000`)
 
 ### Fixed
 - JavaScript evaluation now works on Java 17, 21, and future LTS versions

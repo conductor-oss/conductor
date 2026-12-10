@@ -14,14 +14,15 @@ import { ChangeEvent, Fragment } from "react";
 import { ActorRef } from "xstate";
 
 import { Button } from "components";
-import { ConductorAutoComplete } from "components/v1";
-import { ConductorCodeBlockInput } from "components/v1/ConductorCodeBlockInput";
-import ConductorInput from "components/v1/ConductorInput";
-import ConductorSelect from "components/v1/ConductorSelect";
+import { ConductorAutoComplete } from "components/ui/inputs";
+import { ConductorCodeBlockInput } from "components/ui/inputs/ConductorCodeBlockInput";
+import ConductorInput from "components/ui/inputs/ConductorInput";
+import ConductorSelect from "components/ui/inputs/ConductorSelect";
 import { colors } from "theme/tokens/variables";
 import { useEventNameSuggestions } from "utils/hooks/useEventNameSuggestions";
 import { CompleteTask } from "./ActionForms/CompleteTask";
 import { FailTask } from "./ActionForms/FailTask";
+import { StartAgentActionForm } from "./ActionForms/StartAgentTask";
 import { StartWorkflowActionForm } from "./ActionForms/StartWorkflowTask";
 import { TerminateWorkflowForm } from "./ActionForms/TerminateWorkflowTask";
 import { UpdateWorkflowForm } from "./ActionForms/UpdateWorkflowTask";
@@ -209,6 +210,11 @@ const EventHandlerForm = ({
                           return renderFormComponent(
                             StartWorkflowActionForm,
                             `startWorkflow`,
+                          );
+                        case Action.START_AGENT:
+                          return renderFormComponent(
+                            StartAgentActionForm,
+                            `startAgent`,
                           );
                         case Action.TERMINATE_WORKFLOW:
                           return renderFormComponent(

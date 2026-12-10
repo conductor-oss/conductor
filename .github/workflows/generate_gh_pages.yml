@@ -4,18 +4,22 @@ permissions:
   contents: write
 
 on:
-  push:
-    branches:
-      - main
+  # Docs publish only as part of release creation, not on every push to main.
+  # This is the only workflow that pushes to the gh-pages branch, so gating it
+  # here also keeps the managed "pages-build-deployment" run to release time.
+  release:
+    types:
+      - released
+      - prereleased
   workflow_dispatch:
 
 jobs:
   build:
     name: Deploy docs
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: Checkout main
-        uses: actions/checkout@v6
+        uses: useblacksmith/checkout@v1
 
       - name: Deploy docs
         uses: mhausenblas/mkdocs-deploy-gh-pages@master
@@ -23,3 +27,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CONFIG_FILE: mkdocs.yml
           REQUIREMENTS: requirements.txt
+          # mkdocs.yml resolves `!!python/name:main.mermaid_fence` at config-parse
+          # time, so main.py must be importable.  This action runs the `mkdocs`
+          # console script inside a container, where sys.path[0] is the script's
+          # bin dir rather than the checkout, and the repo is mounted here.
+          PYTHONPATH: /github/workspace
