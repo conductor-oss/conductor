@@ -181,12 +181,7 @@ Migration: an agent that uses `output` to check tool results moves to `result`, 
 - **Agent-level output guardrails do not form a pipeline (M18).** A second fix drops the first, and no guardrail checks a fix. Deferred: a follow-up can use the pipeline of D. The JavaScript SDK e2e suite 17 has one guardrail in each agent-level case, so this does not affect it.
 - **Agent-level `input` guardrails run only in the client-side check of the Python SDK (M19).** Proposed: an issue to check them on the server before the first LLM call; until then, correct the user guide. They cannot become a deploy error like `result` on an agent, because the Python SDK sends them for its own check.
 - **A custom guardrail output without a verdict passes (M17).** Decided: fail closed (D10), in #2006.
-- **Anthropic agents do not see their own earlier tool calls (M21).** They see earlier tool results only as JSON in the `[TOOL RESULTS]` block, without the calls that produced them.
-  - Live evidence: in #2003, `claude-fable-5-2` repeated a blocked call until `maxTurns`. In #2007, `claude-sonnet-5-5` called the tool again in `modelAnswersRightAfterAToolResult` until the test server's 2 KB variable limit failed the run. The other models tested did not repeat calls.
-  - The note on a fixed call (#1992) never reaches Anthropic. #2003 lists blocked calls in the `[TOOL RESULTS]` block, so their reason reaches Anthropic.
-  - Deferred fix: keep the tool-call turns for providers without assistant prefill, and only make sure that the request does not end with an assistant message. This changes the request of every Anthropic agent. Check extended thinking first: Anthropic then requires the thinking blocks of a tool-use turn when that turn is sent back.
-  - Smaller step: name the call of each entry in the `[TOOL RESULTS]` block (the tool, and the arguments of a call that ran), so the model can see that it already made the call.
-  - Retest with `modelAnswersRightAfterAToolResult` (#2007) and `blockedToolCallReachesTheLiveModelAsAToolResult` (#2003) on several Anthropic models.
+- **Anthropic agents do not see their own earlier tool calls (M21).** Moved into this split: see [PR I](#pr-i-anthropic-agents-keep-their-tool-calls-m21).
 
 ## SDK follow-up work
 
@@ -224,11 +219,31 @@ Every SDK wrapper of a custom guardrail sends `passed` and `on_fail: "pass"` for
 | E | A retried LLM task keeps its conversation and JSON instruction. Earlier attempts: #1480, #1523. Not a guardrail change. | `main` |
 | G, #2003 | D9: a blocked call gets a tool result (candidate (a)). The history mapper adds it from the output of the resolve step. For a provider without assistant prefill, the `[TOOL RESULTS]` block lists it too (M21). | D |
 | H, #2006 | D10: a custom guardrail output without a verdict ends the run. | `main` |
+| I | M21: a provider without assistant prefill keeps the agent's tool-call turns. Not a guardrail change. | B |
 | SDKs | See [SDK follow-up work](#sdk-follow-up-work). | SDK repositories |
 
 The agent-level items in [Known issues](#known-issues-outside-this-split) are outside this split.
 
 PR #1978 holds the tests below until the PR that fixes each defect takes them over.
+
+### PR I: Anthropic agents keep their tool calls (M21)
+
+Today an Anthropic agent sees its earlier tool results only as JSON in the `[TOOL RESULTS]` block, without the calls that produced them. It cannot see that it already made a call.
+
+- **Cause.** `supportsAssistantPrefill()` is `false` for Anthropic, because Claude Sonnet 4.6 and later reject a request that ends with an assistant message (`Anthropic.java:62`). The history mapper uses the flag to drop every earlier turn of the agent, not only a last assistant message. The Javadoc of the flag says that tool calls are unaffected (`AIModel.java:81`). In the history mapper they are not.
+- **Evidence.**
+  - #2003: `claude-fable-5-2` repeated a blocked call until `maxTurns`.
+  - #2007: `claude-sonnet-5-5` called the tool again in `modelAnswersRightAfterAToolResult` until the test server's 2 KB variable limit failed the run. It passed 3 of 10 runs with #2007 and 4 of 5 without it. Both send the same request (about 716 prompt tokens), so #2007 does not cause it.
+  - The note on a fixed call (#1992) never reaches Anthropic. #2003 lists blocked calls in the `[TOOL RESULTS]` block, so their reason reaches Anthropic.
+- **Fix.** For a provider without assistant prefill, keep the tool-call turns: the assistant message with the calls, then the tool results. Anthropic sends tool results in a user turn. Make sure only that the request does not end with an assistant message.
+  - OpenAI requests do not change, so no playback recording changes.
+  - It stacks on B: without B, a continuation prompt follows every tool result.
+  - Keep the `[TOOL RESULTS]` block for Anthropic, as OpenAI gets it today. The block is part of the workflow definition (`AgentCompiler.injectContextIntoUserMessage`), so it survives a retry of the LLM task. The kept turns come from the history mapper, which a retry skips (E). Without the block, a retried Anthropic call would lose every earlier result.
+- **Check before the change.**
+  - Extended thinking: Anthropic then requires the thinking blocks of a tool-use turn when that turn is sent back. Find out if the server keeps them.
+- **Live check** (`RECORD_MOCKS.md`, section 6): at least 3 runs on each model of the list, with `modelAnswersRightAfterAToolResult` (#2007) and `blockedToolCallReachesTheLiveModelAsAToolResult` (#2003). Open the PR only when every run passes.
+- **Relation to E.** I and E fix different defects and do not depend on each other. I changes what the history mapper builds. E makes a retried LLM task keep what the mapper built. Both change the same mapper, so one PR at a time.
+- **Replaces the smaller step.** That step named the call of each entry in the `[TOOL RESULTS]` block. In one run per model, `claude-sonnet-5-5` passed 10 of 10, and five other models passed. `claude-haiku-5-5` failed: it called the tool again until the variable limit.
 
 ## Tests
 
