@@ -2129,7 +2129,24 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                         throw new NonTransientException(errorMsg, e);
                     }
                     startedSystemTasks = true;
+                    // Synchronous system tasks (e.g. HUMAN) transition their own status inside
+                    // start(...) here in the decide loop, and never reach the
+                    // updateTask(TaskResult) hand-off path that notifies the listener. Notify
+                    // explicitly below so status changes such as IN_PROGRESS are not silently
+                    // dropped. See issue #1176.
                     executionDAOFacade.updateTask(task);
+                    // notifyTaskStatusListener dispatches by the task's current status, so this
+                    // fires IN_PROGRESS for a HUMAN task, the terminal event for a sync task that
+                    // completes inside start(), and stays a no-op while still SCHEDULED.
+                    try {
+                        notifyTaskStatusListener(task);
+                    } catch (Exception e) {
+                        String errorMsg =
+                                String.format(
+                                        "Error while notifying TaskStatusListener: %s for workflow: %s",
+                                        task.getTaskId(), workflow.getWorkflowId());
+                        LOGGER.error(errorMsg, e);
+                    }
                 } else {
                     tasksToBeQueued.add(task);
                 }
