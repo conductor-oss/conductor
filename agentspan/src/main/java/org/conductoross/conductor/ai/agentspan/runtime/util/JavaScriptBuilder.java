@@ -463,6 +463,11 @@ public class JavaScriptBuilder {
     /**
      * Normalize a framework/custom guardrail worker result into Conductor-Agents' internal
      * guardrail contract.
+     *
+     * <p>An output without a verdict fails closed with {@code on_fail: raise}: an empty output, an
+     * output that is not an object, or an object without {@code passed}, a non-null {@code on_fail}
+     * or the tripwire fields (decision D10 of specs/agent-guardrails/tool-guardrails.md). A retry
+     * would get the same answer.
      */
     public static String customGuardrailNormalizeScript() {
         return iife(
@@ -487,13 +492,15 @@ public class JavaScriptBuilder {
                         + "  }"
                         + "  function didPass(raw, onFail) {"
                         + "    if (raw.passed !== undefined) return raw.passed === true;"
-                        + "    return onFail == null || onFail === 'pass';"
+                        + "    return onFail === 'pass';"
                         + "  }"
-                        + "  if (raw == null) {"
-                        + "    return {passed: true, message: '', on_fail: null,"
-                        + "            fixed_output: null, guardrail_name: guardrailName,"
+                        + "  function noVerdict() {"
+                        + "    return {passed: false,"
+                        + "            message: guardrailName + ' returned no verdict: its output has no passed or on_fail field',"
+                        + "            on_fail: 'raise', fixed_output: null, guardrail_name: guardrailName,"
                         + "            should_continue: false};"
                         + "  }"
+                        + "  if (raw == null) return noVerdict();"
                         + "  if (typeof raw === 'object' && raw.result !== undefined"
                         + "      && raw.on_fail === undefined && raw.onFail === undefined"
                         + "      && raw.tripwire_triggered === undefined && raw.tripwireTriggered === undefined"
@@ -506,6 +513,7 @@ public class JavaScriptBuilder {
                         + "          || raw.fixedOutput !== undefined)) {"
                         + "    var existingOnFail = raw.on_fail !== undefined ? raw.on_fail : raw.onFail;"
                         + "    var fixedOutput = raw.fixed_output !== undefined ? raw.fixed_output : raw.fixedOutput;"
+                        + "    if (raw.passed === undefined && existingOnFail == null) return noVerdict();"
                         + "    var passed = didPass(raw, existingOnFail);"
                         + "    var actualOnFail = passed ? (existingOnFail === 'pass' ? 'pass' : null) : escalate(existingOnFail || defaultOnFail, fixedOutput);"
                         + "    return {passed: passed, message: raw.message || '', on_fail: actualOnFail,"
@@ -533,9 +541,7 @@ public class JavaScriptBuilder {
                         + "            on_fail: tripwireOnFail, fixed_output: null,"
                         + "            guardrail_name: guardrailName, should_continue: tripwireOnFail === 'retry'};"
                         + "  }"
-                        + "  return {passed: true, message: '', on_fail: null,"
-                        + "          fixed_output: null, guardrail_name: guardrailName,"
-                        + "          should_continue: false};");
+                        + "  return noVerdict();");
     }
 
     /** Normalize a framework callable's instruction result to a plain string. */
