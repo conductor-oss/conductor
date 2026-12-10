@@ -38,8 +38,10 @@ export type {
   SearchResultMapper,
   // Task docs
   TaskDocUrlRegistration,
-  // Integration modal
-  NewIntegrationModalProps,
+  // Add Task menu tabs
+  AddTaskMenuTabContentProps,
+  AddTaskMenuTabItem,
+  AddTaskMenuTabRegistration,
   // Playground
   // PlaygroundHomeRegistration - not a type, handled differently
   // App layout
@@ -94,6 +96,9 @@ export { TaskDefinition } from "./pages/definition/task";
 export { EventMonitor } from "./pages/eventMonitor/EventMonitor";
 export { default as TaskQueue } from "./pages/queueMonitor/TaskQueue";
 export { default as ErrorPage } from "./pages/error/ErrorPage";
+
+// Schema registry pages
+export { SchemaList, SchemaEditPage } from "./pages/schema";
 
 // Definition pages
 export {

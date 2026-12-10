@@ -17,9 +17,13 @@ import { FunctionComponent, useMemo } from "react";
 import { useContainerQuery } from "react-container-query";
 import { colors } from "theme/tokens/variables";
 import { TaskType } from "types/common";
+import { WorkflowDef } from "types/WorkflowDef";
+import { isSideTaskOf } from "pages/execution/state/detachedTasks";
+import { heldAt } from "pages/execution/held";
 import {
   DoWhileSelection,
   ExecutionTask,
+  WorkflowExecution,
   WorkflowExecutionStatus,
 } from "types/Execution";
 import { TaskStatus } from "types/TaskStatus";
@@ -46,6 +50,7 @@ import TaskSummary from "../TaskSummary";
 import { pluginRegistry } from "plugins/registry";
 import { RightPanelContextEventTypes, RightPanelEvents } from "./state";
 import { useRightPanelActor } from "./state/hook";
+import { HeldStepPanel } from "./HeldStepPanel";
 import { SummaryTask } from "./SummaryTask";
 import { dropdownIcon } from "./dropdownIcon";
 import { SecondaryActions } from "./SecondaryActions";
@@ -65,6 +70,10 @@ export interface RightPanelProps {
   workflowName: string;
   workflowStatus: string;
   doWhileSelection?: DoWhileSelection[];
+  /** Needed to tell a task the engine attached to a node from a step of the workflow. */
+  workflowDefinition?: Partial<WorkflowDef>;
+  /** The latest execution, for explaining a held step while it refreshes. */
+  execution?: WorkflowExecution;
 }
 
 export const RightPanel: FunctionComponent<RightPanelProps> = ({
@@ -72,6 +81,8 @@ export const RightPanel: FunctionComponent<RightPanelProps> = ({
   workflowName,
   workflowStatus,
   doWhileSelection,
+  workflowDefinition,
+  execution,
 }) => {
   const [containerQueryState, containerRef] = useContainerQuery(
     executionTaskHeaderContainerQuery,
@@ -124,6 +135,17 @@ export const RightPanel: FunctionComponent<RightPanelProps> = ({
     [selectedTask, onChangeTaskStatus],
   );
 
+  /**
+   * A task the engine attached to a node — a guardrail detector — is not a step of the workflow,
+   * so there is nothing to rerun from it. The server refuses this, and offering a button that
+   * always fails is worse than not offering it. Changing its status stays available: that is how a
+   * stuck detector gets unstuck, and it destroys nothing.
+   */
+  const isSideTask = useMemo(
+    () => isSideTaskOf(selectedTask, workflowDefinition),
+    [selectedTask, workflowDefinition],
+  );
+
   const maybeRerunTask = useMemo(() => {
     if (workflowStatus !== WorkflowExecutionStatus.PAUSED) {
       return (
@@ -159,6 +181,15 @@ export const RightPanel: FunctionComponent<RightPanelProps> = ({
   // If the summary task is selected just show a small summary
   if (selectedTask?.taskType === "TASK_SUMMARY")
     return <SummaryTask selectedTask={selectedTask} onClose={onClosePanel!} />;
+
+  if (selectedTask?.workflowTask?.type === TaskType.HELD_STEP)
+    return (
+      <HeldStepPanel
+        pausedOn={(selectedTask as any).pausedOn}
+        execution={execution}
+        onClose={onClosePanel!}
+      />
+    );
 
   const isKeptLastNPruned = (selectedTask as any)?._summarized === true;
 
@@ -277,11 +308,12 @@ export const RightPanel: FunctionComponent<RightPanelProps> = ({
                   />
                 </Box>
               )}
-              {((selectedTask?.workflowTask?.type !== TaskType.DO_WHILE &&
-                selectedTask?.workflowTask?.type !== TaskType.FORK_JOIN) ||
-                rerunFromForkAndDowhileTasksEnabled) && (
-                <Box>{maybeRerunTask}</Box>
-              )}
+              {!isSideTask &&
+                ((selectedTask?.workflowTask?.type !== TaskType.DO_WHILE &&
+                  selectedTask?.workflowTask?.type !== TaskType.FORK_JOIN) ||
+                  rerunFromForkAndDowhileTasksEnabled) && (
+                  <Box>{maybeRerunTask}</Box>
+                )}
             </Box>
             <Box
               sx={{
@@ -393,7 +425,10 @@ export const RightPanel: FunctionComponent<RightPanelProps> = ({
                 maxHeight: "calc(100vh - 100px)",
               }}
             >
-              <TaskSummary taskResult={selectedTask} />
+              <TaskSummary
+                taskResult={selectedTask}
+                held={heldAt(execution, selectedTask)}
+              />
               {maybeStatusForm}
             </Box>
           )}

@@ -23,9 +23,9 @@ import com.netflix.conductor.common.metadata.workflow.StartWorkflowRequest;
 import com.netflix.conductor.common.run.SearchResult;
 
 import com.datastax.driver.core.Session;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.orkes.conductor.scheduler.model.WorkflowScheduleExecutionModel;
 import io.orkes.conductor.scheduler.model.WorkflowScheduleModel;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.Assert.*;
 
@@ -35,7 +35,9 @@ public class CassandraSchedulerDAOTest {
 
     @ClassRule
     public static final CassandraContainer<?> cassandra =
-            new CassandraContainer<>("cassandra:3.11.2");
+            new CassandraContainer<>("cassandra:3.11.2")
+                    // Deadline, not a sleep: survives CPU-starved boots under parallel CI.
+                    .withStartupTimeout(java.time.Duration.ofMinutes(5));
 
     private static Session session;
     private static ObjectMapper objectMapper;

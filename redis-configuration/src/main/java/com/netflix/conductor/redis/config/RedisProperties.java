@@ -64,6 +64,13 @@ public class RedisProperties {
      */
     private String sentinelMasterName = "mymaster";
 
+    /**
+     * Password used when connecting to the Sentinel nodes themselves. When empty (default), no AUTH
+     * command is sent to Sentinels — matching Spring/Lettuce sentinel.password semantics. The data
+     * node (master) password is still taken from the 4th segment of conductor.redis.hosts.
+     */
+    private String sentinelPassword;
+
     /** The time to live in seconds for which the event execution will be persisted */
     @DurationUnit(ChronoUnit.SECONDS)
     private Duration eventExecutionPersistenceTTL = Duration.ofSeconds(60);
@@ -148,6 +155,15 @@ public class RedisProperties {
     private long queueCacheMaxSize = 4000;
 
     private ExecutionDAOProperties executionProperties = new ExecutionDAOProperties();
+
+    /**
+     * Load the tasks of a workflow with one batched read instead of one {@code GET} per task, one
+     * after another. In standalone mode that is a real {@code MGET}; in cluster mode it is one
+     * pipeline of {@code GET}s per cluster node (the task keys have no hash tag, so {@code MGET}
+     * would fail with CROSSSLOT). Disabled by default: set to true to enable. Switching it changes
+     * no stored data and can be done per instance.
+     */
+    private boolean batchedTaskReadsEnabled = false;
 
     public int getReplicasToSync() {
         return replicasToSync;
@@ -418,6 +434,22 @@ public class RedisProperties {
 
     public void setSentinelMasterName(String sentinelMasterName) {
         this.sentinelMasterName = sentinelMasterName;
+    }
+
+    public String getSentinelPassword() {
+        return sentinelPassword;
+    }
+
+    public void setSentinelPassword(String sentinelPassword) {
+        this.sentinelPassword = sentinelPassword;
+    }
+
+    public boolean isBatchedTaskReadsEnabled() {
+        return batchedTaskReadsEnabled;
+    }
+
+    public void setBatchedTaskReadsEnabled(boolean batchedTaskReadsEnabled) {
+        this.batchedTaskReadsEnabled = batchedTaskReadsEnabled;
     }
 
     public Duration getEventExecutionPersistenceTTL() {

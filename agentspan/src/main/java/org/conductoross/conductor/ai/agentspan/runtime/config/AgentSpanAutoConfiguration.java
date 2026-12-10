@@ -36,7 +36,10 @@ import org.springframework.context.annotation.FilterType;
  * rather than as a component-scanned candidate.
  */
 @AutoConfiguration
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 @ComponentScan(
         basePackages = "org.conductoross.conductor.ai.agentspan.runtime",
         excludeFilters = {

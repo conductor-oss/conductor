@@ -25,7 +25,7 @@ import org.conductoross.conductor.es8.utils.TestUtils;
 import org.elasticsearch.client.Request;
 import org.elasticsearch.client.Response;
 import org.junit.Test;
-import org.springframework.retry.support.RetryTemplate;
+import org.springframework.core.retry.RetryTemplate;
 
 import com.netflix.conductor.common.metadata.events.EventExecution;
 import com.netflix.conductor.common.metadata.events.EventHandler;
@@ -39,8 +39,8 @@ import com.netflix.conductor.core.events.queue.Message;
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.json.jackson.JacksonJsonpMapper;
 import co.elastic.clients.transport.rest_client.RestClientTransport;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.collect.ImmutableMap;
+import tools.jackson.databind.JsonNode;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -162,7 +162,8 @@ public class TestElasticSearchRestDAOV8 extends ElasticSearchRestDaoBaseTest {
 
         ElasticsearchClient client =
                 new ElasticsearchClient(
-                        new RestClientTransport(restClient, new JacksonJsonpMapper(objectMapper)));
+                        new RestClientTransport(
+                                restClient, new JacksonJsonpMapper(transportObjectMapper())));
         Es8IndexManagementSupport indexManagementSupport =
                 new Es8IndexManagementSupport(
                         client,
@@ -325,7 +326,6 @@ public class TestElasticSearchRestDAOV8 extends ElasticSearchRestDaoBaseTest {
         WorkflowSummary workflowSummary =
                 TestUtils.loadWorkflowSnapshot(objectMapper, "workflow_summary");
         indexDAO.indexWorkflow(workflowSummary);
-
         indexDAO.asyncUpdateWorkflow(
                         workflowSummary.getWorkflowId(),
                         new String[] {"status"},
@@ -503,7 +503,8 @@ public class TestElasticSearchRestDAOV8 extends ElasticSearchRestDaoBaseTest {
 
         indexDAO.removeTask("InvalidWorkflow", taskSummary.getTaskId());
 
-        tasks = tryFindResults(() -> searchTasks(taskSummary), 0);
+        // The remove is a synchronous no-op for the wrong workflow; the task must still be present.
+        tasks = searchTasks(taskSummary);
 
         assertFalse("Task was removed.", tasks.isEmpty());
     }
@@ -518,7 +519,8 @@ public class TestElasticSearchRestDAOV8 extends ElasticSearchRestDaoBaseTest {
 
         indexDAO.asyncRemoveTask("InvalidWorkflow", taskSummary.getTaskId()).get();
 
-        tasks = tryFindResults(() -> searchTasks(taskSummary), 0);
+        // The remove is a synchronous no-op for the wrong workflow; the task must still be present.
+        tasks = searchTasks(taskSummary);
 
         assertFalse("Task was removed.", tasks.isEmpty());
     }
@@ -693,22 +695,33 @@ public class TestElasticSearchRestDAOV8 extends ElasticSearchRestDaoBaseTest {
         indexDAO.indexWorkflow(recentWorkflow);
         indexDAO.indexWorkflow(tooRecentWorkflow);
 
-        Thread.sleep(1000);
-
-        List<String> ids = indexDAO.searchRecentRunningWorkflows(2, 1);
+        List<String> ids = tryFindResults(() -> indexDAO.searchRecentRunningWorkflows(2, 1), 1);
 
         assertEquals(1, ids.size());
         assertEquals(recentWorkflow.getWorkflowId(), ids.get(0));
     }
 
     @Test
-    public void shouldCountWorkflows() {
+    public void shouldCountWorkflows() throws IOException {
         int counts = 1100;
+        // This test verifies getWorkflowCount over many docs; the indexing itself is covered
+        // elsewhere. Load the fixtures in one _bulk request instead of 1100 serial writes.
+        String index = indexName(WORKFLOW_DOC_TYPE);
+        StringBuilder bulk = new StringBuilder();
         for (int i = 0; i < counts; i++) {
             WorkflowSummary workflowSummary =
                     TestUtils.loadWorkflowSnapshot(objectMapper, "workflow_summary");
-            indexDAO.indexWorkflow(workflowSummary);
+            bulk.append("{\"index\":{\"_index\":\"")
+                    .append(index)
+                    .append("\",\"_id\":\"")
+                    .append(workflowSummary.getWorkflowId())
+                    .append("\"}}\n")
+                    .append(objectMapper.writeValueAsString(workflowSummary))
+                    .append("\n");
         }
+        Request bulkRequest = new Request("POST", "/_bulk?refresh=wait_for");
+        bulkRequest.setJsonEntity(bulk.toString());
+        restClient.performRequest(bulkRequest);
 
         // wait for workflow to be indexed
         long result = tryGetCount(() -> getWorkflowCount("template_workflow", "RUNNING"), counts);
@@ -874,5 +887,20 @@ public class TestElasticSearchRestDAOV8 extends ElasticSearchRestDaoBaseTest {
 
     private String uuid() {
         return UUID.randomUUID().toString();
+    }
+
+    /**
+     * The Elasticsearch java client serialises with Jackson 2 and cannot take the Jackson 3 mapper
+     * the DAO uses, so the transport gets its own. Mirrors ElasticSearchRestDAOV8.
+     */
+    private static com.fasterxml.jackson.databind.ObjectMapper transportObjectMapper() {
+        com.fasterxml.jackson.databind.ObjectMapper mapper =
+                new com.fasterxml.jackson.databind.ObjectMapper();
+        mapper.configure(
+                com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,
+                false);
+        mapper.setSerializationInclusion(
+                com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL);
+        return mapper;
     }
 }

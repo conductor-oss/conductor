@@ -26,7 +26,8 @@ import org.apache.http.HttpStatus;
 import org.conductoross.conductor.es8.config.ElasticSearchProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.retry.support.RetryTemplate;
+import org.springframework.core.retry.RetryException;
+import org.springframework.core.retry.RetryTemplate;
 
 import com.netflix.conductor.core.exception.NonTransientException;
 
@@ -40,8 +41,8 @@ import co.elastic.clients.elasticsearch.indices.IndexSettings;
 import co.elastic.clients.elasticsearch.indices.get_index_template.IndexTemplateItem;
 import co.elastic.clients.elasticsearch.indices.put_index_template.IndexTemplateMapping;
 import co.elastic.clients.transport.endpoints.BooleanResponse;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Handles ES8 bootstrap and index management concerns (cluster health, templates, ILM and aliases).
@@ -231,23 +232,29 @@ class Es8IndexManagementSupport {
     }
 
     private IndexTemplateItem getIndexTemplate(String templateName) throws IOException {
-        try {
-            var response =
-                    executeWithRetry(
-                            () ->
-                                    elasticSearchClient
-                                            .indices()
-                                            .getIndexTemplate(r -> r.name(templateName)));
-            if (response.indexTemplates() == null || response.indexTemplates().isEmpty()) {
-                return null;
-            }
-            return response.indexTemplates().getFirst();
-        } catch (ElasticsearchException e) {
-            if (e.status() == HttpStatus.SC_NOT_FOUND) {
-                return null;
-            }
-            throw e;
+        // A missing template (404) is an expected, normal outcome here, not a transient failure.
+        // Handle it *inside* the retried action so RetryTemplate does not retry (with backoff) on
+        // every "not found" — doing so added ~3s per template lookup.
+        var response =
+                executeWithRetry(
+                        () -> {
+                            try {
+                                return elasticSearchClient
+                                        .indices()
+                                        .getIndexTemplate(r -> r.name(templateName));
+                            } catch (ElasticsearchException e) {
+                                if (e.status() == HttpStatus.SC_NOT_FOUND) {
+                                    return null;
+                                }
+                                throw e;
+                            }
+                        });
+        if (response == null
+                || response.indexTemplates() == null
+                || response.indexTemplates().isEmpty()) {
+            return null;
         }
+        return response.indexTemplates().getFirst();
     }
 
     private void createWorkflowIndex() throws IOException {
@@ -455,15 +462,17 @@ class Es8IndexManagementSupport {
 
     private <T> T executeWithRetry(Callable<T> action) throws IOException {
         try {
-            return retryTemplate.execute(context -> action.call());
-        } catch (Exception e) {
-            if (e instanceof IOException ioException) {
+            return retryTemplate.execute(action::call);
+        } catch (RetryException e) {
+            // Retries are exhausted; the caller cares about what actually failed, not the wrapper.
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException ioException) {
                 throw ioException;
             }
-            if (e instanceof RuntimeException runtimeException) {
+            if (cause instanceof RuntimeException runtimeException) {
                 throw runtimeException;
             }
-            throw new IOException("Elasticsearch operation failed", e);
+            throw new IOException("Elasticsearch operation failed", cause);
         }
     }
 
