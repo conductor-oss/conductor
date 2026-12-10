@@ -161,7 +161,7 @@ Rules for the implementation:
 | A new SDK sends `result` to an old server | The old server ignores `position` on tool guardrails (M3). The guardrail checks the call text, and nothing checks the result. SDKs must state the minimum server version for `result`. |
 | `result` on an agent-level guardrail | New server: deploy error. Old server: the server drops the guardrail without an error (M3). |
 
-Follow-up work in each SDK: accept `result` on tool guardrails only, send it, skip it in the client-side checks (M15), and document it.
+The SDK changes are in [SDK follow-up work](#sdk-follow-up-work).
 
 ### Client-side checks in the SDKs
 
@@ -180,8 +180,22 @@ Migration: an agent that uses `output` to check tool results moves to `result`, 
 
 - **Agent-level output guardrails do not form a pipeline (M18).** A second fix drops the first, and no guardrail checks a fix. Deferred: a follow-up can use the pipeline of D. The JavaScript SDK e2e suite 17 has one guardrail in each agent-level case, so this does not affect it.
 - **Agent-level `input` guardrails run only in the client-side check of the Python SDK (M19).** Proposed: an issue to check them on the server before the first LLM call; until then, correct the user guide. They cannot become a deploy error like `result` on an agent, because the Python SDK sends them for its own check.
-- **A custom guardrail output without a verdict passes (M17).** Decided: fail closed (D10), in H.
+- **A custom guardrail output without a verdict passes (M17).** Decided: fail closed (D10), in #2006.
 - **Anthropic agents do not see their own earlier tool calls (M21).** They see earlier tool results only as JSON in the `[TOOL RESULTS]` block, without the calls that produced them. In a live run of #2003, `claude-fable-5-2` repeated a blocked call until `maxTurns`; the other models tested did not. The note on a fixed call (#1992) never reaches Anthropic. #2003 lists blocked calls in the `[TOOL RESULTS]` block, so their reason reaches Anthropic. Deferred: keep the tool-call turns for providers without assistant prefill, and only make sure that the request does not end with an assistant message. Check extended thinking first: Anthropic then requires the thinking blocks of a tool-use turn when that turn is sent back.
+
+## SDK follow-up work
+
+The server PRs of this split do not need SDK changes to keep working. These SDK changes complete them.
+
+| SDK | Work | Why |
+|---|---|---|
+| All | Accept `result` on tool guardrails only, send it, and document it. State the minimum server version for `result`. | D2, #1991. An old server ignores `position` on tool guardrails, so `result` there checks the call. |
+| Python, Go | Skip `result` in the client-side checks of the tool worker, then remove those checks. Document that `output` on a tool guardrail checks the call. | D11, M15. |
+| JavaScript | The wrapper of a custom guardrail counts a function result without `passed` as a pass (`result.passed ?? true` in `src/agents/runtime.ts`). Make it fail closed, as the server does. | D10, #2006. The server cannot see this case: the wrapper sends `passed: true`. |
+| Go | Update the comment of `PositionInput` (`sdk/ai/guardrail.go:24`): on a tool guardrail, `input` and `output` check the call, and `result` checks the result. | D1, D2. |
+| JavaScript (e2e suite 17) | Update the tool-output cases: `output` checks the call, and a result check needs `result`. Check the cases with a blocked call against #2003. | D1, D2, D9. |
+
+Every SDK wrapper of a custom guardrail sends `passed` and `on_fail: "pass"` for a pass (checked on `main` of all seven SDKs, 2026-12-10). So #2006 does not change SDK guardrails.
 
 ## Failure handling
 
@@ -204,8 +218,8 @@ Migration: an agent that uses `output` to check tool results moves to `result`, 
 | B | No "Please continue where you left off." after a tool result; re-recorded playback recordings. Not a guardrail change. | `main` |
 | E | A retried LLM task keeps its conversation and JSON instruction. Earlier attempts: #1480, #1523. Not a guardrail change. | `main` |
 | G, #2003 | D9: a blocked call gets a tool result (candidate (a)). The history mapper adds it from the output of the resolve step. For a provider without assistant prefill, the `[TOOL RESULTS]` block lists it too (M21). | D |
-| H | D10: a custom guardrail output without a verdict ends the run. | `main` |
-| SDKs | Send and accept `result`, skip it in the client-side checks, then remove those checks (D11). State the minimum server version. | SDK repositories |
+| H, #2006 | D10: a custom guardrail output without a verdict ends the run. | `main` |
+| SDKs | See [SDK follow-up work](#sdk-follow-up-work). | SDK repositories |
 
 The agent-level items in [Known issues](#known-issues-outside-this-split) are outside this split.
 
@@ -232,7 +246,7 @@ The tests run the real engine in `AgentSpanDeploymentContractEndToEndTest`: `./g
 | The retry budget counts failures, not turns, for a tool guardrail and for an agent-level guardrail. | T5 | F |
 | The next LLM call shows what ran. | T6 | C1 (blocked), D (fixed) |
 | A blocked call has a tool result in the next LLM call. | T6, D9 | #2003 |
-| A custom guardrail output without a verdict ends the run. | D10 | H |
+| A custom guardrail output without a verdict ends the run. | D10 | #2006 (test in #1978) |
 
 ## Alternatives considered
 
