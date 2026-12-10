@@ -308,15 +308,20 @@ public class ParametersUtils {
             return replacements.get(0).getReplacement();
         }
         Collections.sort(replacements);
-        var builder = new StringBuilder(paramString);
-        for (int i = replacements.size() - 1; i >= 0; i--) {
-            var replacement = replacements.get(i);
-            builder.replace(
-                    replacement.getStartIndex(),
-                    replacement.getEndIndex(),
-                    Objects.toString(replacement.getReplacement()));
+        // $${ is unescaped in the template's own text only: a value read into it stays as it is
+        var builder = new StringBuilder();
+        int at = 0;
+        for (Replacement replacement : replacements) {
+            builder.append(unescape(paramString.substring(at, replacement.getStartIndex())));
+            builder.append(Objects.toString(replacement.getReplacement()));
+            at = replacement.getEndIndex();
         }
-        return builder.toString().replaceAll("\\$\\$\\{", "\\${");
+        builder.append(unescape(paramString.substring(at)));
+        return builder.toString();
+    }
+
+    private static String unescape(String text) {
+        return text.replace("$${", "${");
     }
 
     /**
