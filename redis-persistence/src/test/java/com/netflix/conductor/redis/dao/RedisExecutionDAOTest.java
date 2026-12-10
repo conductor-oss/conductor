@@ -431,4 +431,81 @@ public class RedisExecutionDAOTest extends ExecutionDAOTest {
         verify(queueDAO, never()).peekFirstIds(anyString(), anyInt());
         verify(queueDAO, never()).resetOffsetTime(anyString(), anyString());
     }
+
+    // the shared test is in the common-persistence ExecutionDAOTest; this module loads the core
+    // copy of that class first
+    @Test
+    public void testAPollNeverOverwritesACancellation() {
+        TaskModel task = new TaskModel();
+        task.setScheduledTime(1L);
+        task.setSeq(1);
+        task.setTaskId(UUID.randomUUID().toString());
+        task.setTaskDefName("task1");
+        task.setReferenceTaskName("ref1");
+        task.setWorkflowInstanceId(UUID.randomUUID().toString());
+        task.setStatus(TaskModel.Status.SCHEDULED);
+        getExecutionDAO().createTasks(Collections.singletonList(task));
+
+        // a poll read it SCHEDULED; meanwhile its workflow ended and cancelled it
+        TaskModel cancelled = getExecutionDAO().getTask(task.getTaskId());
+        cancelled.setStatus(TaskModel.Status.CANCELED);
+        getExecutionDAO().updateTask(cancelled);
+
+        TaskModel polled = getExecutionDAO().getTask(task.getTaskId());
+        polled.setStatus(TaskModel.Status.IN_PROGRESS);
+        assertFalse(getExecutionDAO().updateTaskIfNotTerminal(polled));
+        assertEquals(
+                TaskModel.Status.CANCELED, getExecutionDAO().getTask(task.getTaskId()).getStatus());
+    }
+
+    @Test
+    public void testGetTasksReturnsStoredTasksInOrderAndSkipsMissingIds() {
+        // Default: one GET per task.
+        assertGetTasksOrderAndMissingIds(executionDAO);
+    }
+
+    @Test
+    public void testGetTasksBatchedReturnsStoredTasksInOrderAndSkipsMissingIds() {
+        ConductorProperties conductorProperties = new ConductorProperties();
+        RedisProperties redisProperties = new RedisProperties(conductorProperties);
+        redisProperties.setBatchedTaskReadsEnabled(true);
+        RedisExecutionDAO batchedDAO =
+                new RedisExecutionDAO(
+                        new JedisProxy(new JedisStandalone(jedisPool)),
+                        new ObjectMapperProvider().getObjectMapper(),
+                        conductorProperties,
+                        redisProperties,
+                        mock(QueueDAO.class));
+        assertGetTasksOrderAndMissingIds(batchedDAO);
+    }
+
+    private void assertGetTasksOrderAndMissingIds(RedisExecutionDAO dao) {
+        List<TaskModel> tasks = new ArrayList<>();
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 25; i++) {
+            TaskModel task = new TaskModel();
+            task.setTaskId("batched-task-" + i);
+            task.setWorkflowInstanceId("batched-wf");
+            task.setReferenceTaskName("ref_" + i);
+            task.setTaskDefName("batched_task");
+            task.setTaskType("batched_task");
+            task.setStatus(TaskModel.Status.SCHEDULED);
+            tasks.add(task);
+            ids.add(task.getTaskId());
+        }
+        dao.createTasks(tasks);
+        // Ids with no stored task are skipped, wherever they are in the list.
+        ids.add(10, "no-such-task");
+        ids.add("another-missing-task");
+
+        List<TaskModel> loaded = dao.getTasks(ids);
+
+        assertEquals(25, loaded.size());
+        for (int i = 0; i < 25; i++) {
+            assertEquals("batched-task-" + i, loaded.get(i).getTaskId());
+            assertEquals("ref_" + i, loaded.get(i).getReferenceTaskName());
+        }
+        assertTrue(dao.getTasks(Collections.emptyList()).isEmpty());
+        assertTrue(dao.getTasks(List.of("no-such-task")).isEmpty());
+    }
 }

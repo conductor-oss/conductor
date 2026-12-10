@@ -224,13 +224,15 @@ dependencies {
     functionalTestImplementation 'org.junit.jupiter:junit-jupiter-params'
 
     // Lombok (used by e2e test classes)
-    functionalTestCompileOnly 'org.projectlombok:lombok:1.18.30'
-    functionalTestAnnotationProcessor 'org.projectlombok:lombok:1.18.30'
+    // Compat: use the same Java 25-capable Lombok processor as the main and test source sets.
+    functionalTestCompileOnly 'org.projectlombok:lombok:1.18.42'
+    functionalTestAnnotationProcessor 'org.projectlombok:lombok:1.18.42'
 
     functionalTestImplementation 'org.awaitility:awaitility'
 
     // Commons used by e2e utilities
-    functionalTestImplementation 'org.apache.commons:commons-lang3:3.14.0'
+    // Security: drop the 3.14.0 pin (CVE-2025-48924) and let the Boot BOM manage 3.20.0.
+    functionalTestImplementation 'org.apache.commons:commons-lang3'
     functionalTestImplementation 'org.apache.commons:commons-compress:1.26.1'
 }
 

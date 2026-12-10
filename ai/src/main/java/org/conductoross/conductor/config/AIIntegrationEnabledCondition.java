@@ -23,6 +23,6 @@ public class AIIntegrationEnabledCondition extends AllNestedConditions {
     @ConditionalOnProperty(
             name = "conductor.integrations.ai.enabled",
             havingValue = "true",
-            matchIfMissing = false)
+            matchIfMissing = true)
     static class AIIntegrationsEnabled {}
 }

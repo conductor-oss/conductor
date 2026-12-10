@@ -33,6 +33,10 @@
 - **Deep copy protection** to prevent PolyglotMap issues in workflow task data
   - Enterprise stability improvement
 
+### Added
+- **`GET /api/files/{workflowId}/search` searches a workflow's files**: returns the uploaded files the workflow
+  owns, oldest first. Paged with `start` and `size` (default `100`, at most `5000`)
+
 ### Fixed
 - JavaScript evaluation now works on Java 17, 21, and future LTS versions
 - Improved security with sandboxed JavaScript execution

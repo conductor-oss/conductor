@@ -365,6 +365,16 @@ public class AnthropicMessagesApi {
         public static Thinking adaptive() {
             return new Thinking("adaptive", null);
         }
+
+        /** Thinking off on Claude Sonnet 5.5, which rejects {@code disabled}. */
+        public static Thinking betweenTools() {
+            return new Thinking("between_tools", null);
+        }
+
+        /** Thinking off on the models that accept it (Sonnet 5, Haiku 5.x, Opus 5). */
+        public static Thinking disabled() {
+            return new Thinking("disabled", null);
+        }
     }
 
     /**
