@@ -181,7 +181,12 @@ Migration: an agent that uses `output` to check tool results moves to `result`, 
 - **Agent-level output guardrails do not form a pipeline (M18).** A second fix drops the first, and no guardrail checks a fix. Deferred: a follow-up can use the pipeline of D. The JavaScript SDK e2e suite 17 has one guardrail in each agent-level case, so this does not affect it.
 - **Agent-level `input` guardrails run only in the client-side check of the Python SDK (M19).** Proposed: an issue to check them on the server before the first LLM call; until then, correct the user guide. They cannot become a deploy error like `result` on an agent, because the Python SDK sends them for its own check.
 - **A custom guardrail output without a verdict passes (M17).** Decided: fail closed (D10), in #2006.
-- **Anthropic agents do not see their own earlier tool calls (M21).** They see earlier tool results only as JSON in the `[TOOL RESULTS]` block, without the calls that produced them. In a live run of #2003, `claude-fable-5-2` repeated a blocked call until `maxTurns`; the other models tested did not. The note on a fixed call (#1992) never reaches Anthropic. #2003 lists blocked calls in the `[TOOL RESULTS]` block, so their reason reaches Anthropic. Deferred: keep the tool-call turns for providers without assistant prefill, and only make sure that the request does not end with an assistant message. Check extended thinking first: Anthropic then requires the thinking blocks of a tool-use turn when that turn is sent back.
+- **Anthropic agents do not see their own earlier tool calls (M21).** They see earlier tool results only as JSON in the `[TOOL RESULTS]` block, without the calls that produced them.
+  - Live evidence: in #2003, `claude-fable-5-2` repeated a blocked call until `maxTurns`. In #2007, `claude-sonnet-5-5` called the tool again in `modelAnswersRightAfterAToolResult` until the test server's 2 KB variable limit failed the run. The other models tested did not repeat calls.
+  - The note on a fixed call (#1992) never reaches Anthropic. #2003 lists blocked calls in the `[TOOL RESULTS]` block, so their reason reaches Anthropic.
+  - Deferred fix: keep the tool-call turns for providers without assistant prefill, and only make sure that the request does not end with an assistant message. This changes the request of every Anthropic agent. Check extended thinking first: Anthropic then requires the thinking blocks of a tool-use turn when that turn is sent back.
+  - Smaller step: name the call of each entry in the `[TOOL RESULTS]` block (the tool, and the arguments of a call that ran), so the model can see that it already made the call.
+  - Retest with `modelAnswersRightAfterAToolResult` (#2007) and `blockedToolCallReachesTheLiveModelAsAToolResult` (#2003) on several Anthropic models.
 
 ## SDK follow-up work
 
@@ -215,7 +220,7 @@ Every SDK wrapper of a custom guardrail sends `passed` and `on_fail: "pass"` for
 | C2, #1991 | T2 `result`: result-side T4; deploy errors for `result` on agent level and in plan-and-compile; correct the user guide (M16). | S |
 | D, #1992 | T3 pipeline, T6 for fixed calls, human edit as `fix`. | C2 |
 | F, #1993 | T5 retry budget, for tool and agent-level guardrails. | `main` |
-| B | No "Please continue where you left off." after a tool result; re-recorded playback recordings. Not a guardrail change. | `main` |
+| B, #2007 | No "Please continue where you left off." after a tool result; re-recorded playback recordings. Not a guardrail change. | `main` |
 | E | A retried LLM task keeps its conversation and JSON instruction. Earlier attempts: #1480, #1523. Not a guardrail change. | `main` |
 | G, #2003 | D9: a blocked call gets a tool result (candidate (a)). The history mapper adds it from the output of the resolve step. For a provider without assistant prefill, the `[TOOL RESULTS]` block lists it too (M21). | D |
 | H, #2006 | D10: a custom guardrail output without a verdict ends the run. | `main` |
