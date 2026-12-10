@@ -1296,6 +1296,59 @@ public class NativeContinuationServiceTest {
     }
 
     @Test
+    public void rerunRunsTheCodeAgainFromTheVariablesItHadWhenTheTaskEnded() {
+        WorkflowModel workflow = freshWorkflow(false);
+        applied(workflow.getNativeState().getBootstrap());
+        TaskModel t1 = ran(workflow, "task_1", "main", 2, 100, 110);
+        marker(workflow, t1).setResumedWith(Map.of("periodsBilled", 1));
+        TaskModel t2 = ran(workflow, "task_2", "main", 3, 200, 210);
+        marker(workflow, t2).setResumedWith(Map.of("periodsBilled", 2));
+        ran(workflow, "task_3", "main", 4, 0, 0);
+        workflow.getVariables().put("periodsBilled", 3);
+
+        NativeRerunPlanner.RerunPlan plan = planner.planRerun(workflow, t2);
+
+        // as the continuation after task_2 started, not as the whole run left them
+        assertEquals(Map.of("periodsBilled", 2), plan.variables());
+    }
+
+    @Test
+    public void rerunRunsTheCodeAgainFromTheEarliestContinuationThatRunsAgainInAnyLane() {
+        WorkflowModel workflow = freshWorkflow(false);
+        List<TaskModel> tasks = forked(workflow);
+        marker(workflow, tasks.get(0)).setResumedWith(Map.of("stage", "start"));
+        marker(workflow, tasks.get(1)).setResumedWith(Map.of("stage", "x"));
+        marker(workflow, tasks.get(2)).setResumedWith(Map.of("stage", "y"));
+        workflow.getVariables().put("stage", "joined");
+
+        // y ended at 150: x's continuation (105) stays, y's (160) runs again first
+        NativeRerunPlanner.RerunPlan plan = planner.planRerun(workflow, tasks.get(1));
+
+        assertEquals(Map.of("stage", "x"), plan.variables());
+    }
+
+    @Test
+    public void rerunKeepsTheVariablesWhenNothingRunsAgain() {
+        WorkflowModel workflow = freshWorkflow(false);
+        applied(workflow.getNativeState().getBootstrap());
+        ran(workflow, "task_1", "main", 2, 100, 110);
+        TaskModel t2 = ran(workflow, "task_2", "main", 3, 0, 0);
+
+        // task_2 never ended: nothing came after it
+        assertEquals(Map.of(), planner.planRerun(workflow, t2).variables());
+    }
+
+    @Test
+    public void rerunKeepsTheVariablesWhenTheCodeDeclaresNone() {
+        WorkflowModel workflow = freshWorkflow(false);
+        applied(workflow.getNativeState().getBootstrap());
+        TaskModel t1 = ran(workflow, "task_1", "main", 2, 100, 110);
+
+        // its continuation runs again, and recorded no variables
+        assertEquals(Map.of(), planner.planRerun(workflow, t1).variables());
+    }
+
+    @Test
     public void rerunAfterASwitchKeepsItsCasesAndTheCaseThatRan() {
         WorkflowModel workflow = freshWorkflow(false);
         TaskModel route = ran(workflow, "route", "main", 2, 50, 0);
