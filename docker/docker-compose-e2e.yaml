@@ -10,3 +10,6 @@ services:
       - conductor.mcp.server.enabled=true
       # Short, so the MCP blocking-cap cases do not wait 25 s each.
       - conductor.mcp.server.blockingCapSeconds=3
+      # Elasticsearch makes new documents searchable only after a refresh (30 s by default),
+      # so search tests would wait up to 30 s per check. Flavors without Elasticsearch ignore it.
+      - conductor.elasticsearch.indexRefreshInterval=1s

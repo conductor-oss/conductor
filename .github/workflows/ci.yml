@@ -7,12 +7,14 @@ on:
     paths-ignore:
       - "conductor-clients/**"
   pull_request:
+    # Draft PRs skip CI; ready_for_review triggers the run when the draft is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - "conductor-clients/**"
   workflow_dispatch:
     inputs:
       e2e_profiles:
-        description: 'E2E profiles to run in addition to redis-es8 (which always runs): "all", "none", or a comma separated subset of postgres, mysql, postgres-es8, mysql-es8, redis-os3'
+        description: 'E2E profiles to run in addition to redis-es8, postgres and mysql (which always run): "all", "none", or a comma separated subset of postgres-es8, mysql-es8, redis-os3'
         required: false
         default: all
         type: string
@@ -20,84 +22,27 @@ on:
   schedule:
     - cron: "0 2 * * *"
 
-# Serialize CI to one build at a time across the whole repo. A single constant
-# group (not keyed by PR/ref/event) means every push, PR, nightly, and dispatch
-# run of this workflow shares one lane and queues instead of running in parallel,
-# so the e2e matrix stops swamping the runners.
-# Note: GitHub keeps at most one run queued per group, so a burst of pushes can
-# drop an intermediate run's required checks (build / build-ui) - re-run those
-# from the Actions tab if a PR is left without a status.
-concurrency:
-  group: conductor-ci-global
-  cancel-in-progress: false
-
 # Least-privilege default for the GITHUB_TOKEN. Every job inherits contents: read;
 # jobs that need more (e.g. checks: write to publish test-result checks) elevate
 # their own permissions block below.
 permissions:
   contents: read
 
-jobs:
-  # Prefer self-hosted runners when any are online, otherwise fall back to the
-  # GitHub-hosted ubuntu-latest pool. Every other job reads this job's `runner`
-  # output for its runs-on. Listing runners needs an admin-scoped token; if the
-  # lookup is not permitted (or returns none) we quietly fall back to hosted, so
-  # the pipeline keeps working whether or not self-hosted runners exist.
-  preflight:
-    runs-on: ubuntu-latest
-    outputs:
-      runner: ${{ steps.pick.outputs.runner }}
-    steps:
-      - name: Pick runner (prefer self-hosted if any are online)
-        id: pick
-        env:
-          # Best-effort live detection: needs a token that can list runners. For
-          # org-level runners that is a PAT/app token with "admin:org" (or the
-          # fine-grained "Self-hosted runners: read") scope, stored as the
-          # RUNNER_LOOKUP_TOKEN secret. The default GITHUB_TOKEN cannot list
-          # runners, so without that secret we rely on the USE_SELF_HOSTED repo
-          # variable instead (set it to "true" to route jobs to self-hosted).
-          GH_TOKEN: ${{ secrets.RUNNER_LOOKUP_TOKEN || secrets.GITHUB_TOKEN }}
-          USE_SELF_HOSTED: ${{ vars.USE_SELF_HOSTED }}
-        run: |
-          set +e
-          # Count online, self-hosted-labeled runners. Runners are registered at
-          # the org level here, so check the org first, then the repo.
-          count_online() {
-            gh api --paginate "$1" \
-              --jq '[.runners[] | select(.status=="online") | select(any(.labels[]?; .name=="self-hosted"))] | length' \
-              2>/dev/null
-          }
-          org="${{ github.repository_owner }}"
-          lookup_ok=0
-          total=0
-          for ep in "orgs/$org/actions/runners" "repos/${{ github.repository }}/actions/runners"; do
-            out=$(count_online "$ep")
-            if [ "$out" -eq "$out" ] 2>/dev/null; then
-              lookup_ok=1
-              total=$((total + out))
-            fi
-          done
-          runner="ubuntu-latest"
-          if [ "$lookup_ok" -eq 1 ]; then
-            echo "Runner lookup OK; online self-hosted runners (org+repo) = $total"
-            [ "$total" -gt 0 ] && runner="self-hosted"
-          else
-            echo "Runner lookup not permitted (no admin-scoped RUNNER_LOOKUP_TOKEN)."
-            if [ "${USE_SELF_HOSTED:-}" = "true" ]; then
-              echo "USE_SELF_HOSTED=true -> routing to self-hosted."
-              runner="self-hosted"
-            fi
-          fi
-          echo "Selected runner: $runner"
-          echo "runner=$runner" >> "$GITHUB_OUTPUT"
+# A new push to a pull request cancels that pull request's previous run. Every other run
+# (push to main, nightly, manual) gets a group of its own, so it is never cancelled or held.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+jobs:
   detect-changes:
-    needs: preflight
-    runs-on: ${{ needs.preflight.outputs.runner }}
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
     outputs:
       persistence: ${{ steps.filter.outputs.persistence }}
       ui: ${{ steps.filter.outputs.ui }}
+      spec: ${{ steps.filter.outputs.spec }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -127,10 +72,93 @@ jobs:
               - 'sqlite-persistence/**'
             ui:
               - 'ui-next/**'
+            spec:
+              - 'specs/workflow-semantics/**'
+              - 'core/src/main/**'
+              - 'common/src/main/**'
+
+  # Checks specs/workflow-semantics: the TLA+ spec against itself, and a server built from
+  # this commit against the spec. Runs in parallel with build; NOTHING may depend on this
+  # job. See specs/workflow-semantics/README.md. (Folded in from the former standalone
+  # workflow-semantics-spec.yml workflow.)
+  spec-check:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.spec == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # A release whose files do not change. The 1.8.0 pre-release is built again each day,
+      # so its checksum cannot be pinned.
+      TLA_TOOLS_URL: https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+      TLA_TOOLS_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+      # The sample of generated programs and tests. A fixed seed gives the same sample on
+      # each run.
+      SPEC_SEED: "255"
+    steps:
+      - uses: useblacksmith/checkout@v1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "25"
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+      - name: Download the TLA+ tools
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/tla2tools.jar" "$TLA_TOOLS_URL"
+          echo "$TLA_TOOLS_SHA256  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
+          echo "TLA2TOOLS=$RUNNER_TEMP/tla2tools.jar" >> "$GITHUB_ENV"
+      - name: Check the spec against itself
+        working-directory: specs/workflow-semantics
+        run: SEED="$SPEC_SEED" ./verify.sh
+      - name: Build the server
+        run: ./gradlew :conductor-server:bootJar -x test
+      - name: Start the server
+        run: |
+          mkdir -p "$RUNNER_TEMP/server"
+          cp server/build/libs/conductor-server-*-boot.jar "$RUNNER_TEMP/server/server.jar"
+          cd "$RUNNER_TEMP/server"
+          nohup java -jar server.jar --server.port=8099 > server.log 2>&1 &
+          for i in $(seq 1 90); do
+            if curl -sf -o /dev/null http://localhost:8099/health; then
+              echo "server is up after about $((i * 2)) seconds"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "the server did not start"
+          tail -n 100 server.log
+          exit 1
+      - name: Check the server against the spec
+        working-directory: specs/workflow-semantics
+        run: |
+          python3 server_check.py --server http://localhost:8099/api \
+            --tests 60 --size 4 --seed "$SPEC_SEED" --jobs 4 --deadline 90 \
+            --keep "$RUNNER_TEMP/spec-mismatches"
+      - name: Upload the server log and the models that did not match
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: workflow-semantics-spec-failure
+          path: |
+            ${{ runner.temp }}/server/server.log
+            ${{ runner.temp }}/spec-mismatches
+          if-no-files-found: ignore
 
   build:
-    needs: preflight
-    runs-on: ${{ needs.preflight.outputs.runner }}
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
     # checks: write is required for the "Publish Test Report" step below; without
     # it the default read-only token fails with "Resource not accessible by integration".
     permissions:
@@ -188,6 +216,62 @@ jobs:
       - name: Generate aggregated coverage report
         if: always()
         run: ./gradlew jacocoAggregatedReport -x test || true
+      - name: Failed tests summary
+        if: always()
+        shell: python3 {0}
+        run: |
+          import glob, os, xml.etree.ElementTree as ET
+          rows, total, failed, skipped = [], 0, 0, 0
+          for f in sorted(glob.glob("**/build/test-results/test/TEST-*.xml", recursive=True)):
+              mod = f.split("/build/")[0]
+              try: root = ET.parse(f).getroot()
+              except ET.ParseError: continue
+              for tc in root.iter("testcase"):
+                  total += 1
+                  if tc.find("skipped") is not None: skipped += 1; continue
+                  node = tc.find("failure") if tc.find("failure") is not None else tc.find("error")
+                  if node is None: continue
+                  failed += 1
+                  msg = (node.get("message") or (node.text or "")).strip().replace("|", "\\|").replace("\n", " ")[:160]
+                  rows.append((mod, tc.get("classname","").split(".")[-1], tc.get("name","")[:70],
+                               f"{float(tc.get('time',0)):.1f}s", msg))
+          lines = []
+          if rows:
+              lines += [f"## ❌ Failed tests — {failed} failed · {total-failed-skipped} passed · {skipped} skipped", "",
+                        "| Module | Class | Test | Duration | Message |", "|---|---|---|---|---|"]
+              lines += [f"| {m} | {c} | {n} | {d} | `{msg}` |" for m,c,n,d,msg in rows]
+          else:
+              lines.append(f"## ✅ All tests passed — {total-skipped} executed · {skipped} skipped")
+          with open(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a") as fh:
+              fh.write("\n".join(lines) + "\n")
+      - name: Coverage summary
+        if: always()
+        shell: python3 {0}
+        run: |
+          import glob, os, xml.etree.ElementTree as ET
+          xmls = glob.glob("build/reports/jacoco/**/jacocoAggregatedReport.xml", recursive=True) \
+               + glob.glob("build/reports/jacoco/aggregated/**/*.xml", recursive=True)
+          out = open(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a")
+          if not xmls:
+              out.write("## 📊 JaCoCo Coverage\n_No aggregated coverage report found._\n"); raise SystemExit(0)
+          root = ET.parse(xmls[0]).getroot()
+          def pct(node, kind):
+              for c in node.findall("counter"):
+                  if c.get("type") == kind:
+                      m, cv = int(c.get("missed")), int(c.get("covered"))
+                      return (100.0*cv/(m+cv) if m+cv else 0.0, cv, m+cv)
+              return (0.0, 0, 0)
+          ins = pct(root, "INSTRUCTION"); br = pct(root, "BRANCH")
+          lines = ["## 📊 JaCoCo Coverage", "",
+                   f"**Instructions: {ins[0]:.1f}%** ({ins[1]}/{ins[2]}) · **Branches: {br[0]:.1f}%** ({br[1]}/{br[2]})", "",
+                   "<details><summary>Lowest-coverage packages</summary>", "",
+                   "| Package | Instructions | Branches |", "|---|---|---|"]
+          pk = sorted(((pct(p,"INSTRUCTION"), pct(p,"BRANCH"), p.get("name","").replace("/", "."))
+                       for p in root.findall("package")), key=lambda r: r[0][0])
+          for i,b,name in pk[:15]:
+              lines.append(f"| {name} | {i[0]:.1f}% | {b[0]:.1f}% |")
+          lines += ["", "</details>"]
+          out.write("\n".join(lines) + "\n")
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
         if: always()
@@ -204,9 +288,42 @@ jobs:
         with:
           name: coverage-report
           path: build/reports/jacoco/aggregated
+  # Builds only the server jar (no tests) so the e2e flavors can start while the unit
+  # tests in `build` are still running. Every flavor tests this one jar.
+  server-jar:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "25"
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+      - name: Build the server jar
+        run: ./gradlew :conductor-server:bootJar -x test
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-boot-jar
+          path: server/build/libs/*-boot.jar
+          retention-days: 1
+          if-no-files-found: error
+
   test-harness:
-    needs: [preflight, build]
-    runs-on: ${{ needs.preflight.outputs.runner }}
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
     # checks: write is required for the test-result check below; without it the
     # default read-only token fails with "Resource not accessible by integration".
     permissions:
@@ -250,6 +367,34 @@ jobs:
       - name: Run test-harness tests
         run: |
           ./gradlew :conductor-test-harness:test
+      - name: Failed tests summary
+        if: always()
+        shell: python3 {0}
+        run: |
+          import glob, os, xml.etree.ElementTree as ET
+          rows, total, failed, skipped = [], 0, 0, 0
+          for f in sorted(glob.glob("**/build/test-results/test/TEST-*.xml", recursive=True)):
+              mod = f.split("/build/")[0]
+              try: root = ET.parse(f).getroot()
+              except ET.ParseError: continue
+              for tc in root.iter("testcase"):
+                  total += 1
+                  if tc.find("skipped") is not None: skipped += 1; continue
+                  node = tc.find("failure") if tc.find("failure") is not None else tc.find("error")
+                  if node is None: continue
+                  failed += 1
+                  msg = (node.get("message") or (node.text or "")).strip().replace("|", "\\|").replace("\n", " ")[:160]
+                  rows.append((mod, tc.get("classname","").split(".")[-1], tc.get("name","")[:70],
+                               f"{float(tc.get('time',0)):.1f}s", msg))
+          lines = []
+          if rows:
+              lines += [f"## ❌ Failed tests — {failed} failed · {total-failed-skipped} passed · {skipped} skipped", "",
+                        "| Module | Class | Test | Duration | Message |", "|---|---|---|---|---|"]
+              lines += [f"| {m} | {c} | {n} | {d} | `{msg}` |" for m,c,n,d,msg in rows]
+          else:
+              lines.append(f"## ✅ All tests passed — {total-skipped} executed · {skipped} skipped")
+          with open(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a") as fh:
+              fh.write("\n".join(lines) + "\n")
       - name: Save Docker images for cache
         if: steps.docker-cache.outputs.cache-hit != 'true'
         run: |
@@ -289,9 +434,10 @@ jobs:
           name: test-harness-coverage-report
           path: "test-harness/build/reports/jacoco"
   agentspan-e2e:
-    needs: [preflight, build]
+    needs: build
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-    runs-on: ${{ needs.preflight.outputs.runner }}
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 60
     # checks: write is required for the test-result check below; without it the
     # default read-only token fails with "Resource not accessible by integration".
     permissions:
@@ -358,8 +504,9 @@ jobs:
           path: agentspan/build/reports/jacoco/agentspanEndToEndCoverage
           if-no-files-found: error
   generate-e2e-matrix:
-    needs: [preflight, build]
-    runs-on: ${{ needs.preflight.outputs.runner }}
+    needs: server-jar
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
@@ -371,16 +518,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          # redis-es8 runs on every trigger, so every push and pull request gets one full
-          # end-to-end run. It is listed first in the matrix.
+          # redis-es8, postgres and mysql run on every trigger, so every push and pull
+          # request covers the three primary backend stacks end-to-end. The remaining
+          # flavors run nightly (schedule) and on workflow_dispatch.
           # redis-es7 and cassandra-es7 are disabled: ES7 coverage is superseded by the
           # redis-es8 flavor and cassandra support is partial. Re-enable by adding them back
           # to the optional list (scripts remain in e2e/).
-          always='[{"name":"redis-es8","script":"./e2e/run_tests-es8.sh"}]'
+          always='[{"name":"redis-es8","script":"./e2e/run_tests-es8.sh"},
+                   {"name":"postgres","script":"./e2e/run_tests-postgres.sh"},
+                   {"name":"mysql","script":"./e2e/run_tests-mysql.sh"}]'
           optional='[{"name":"postgres-es8","script":"./e2e/run_tests-postgres-es8.sh"},
                      {"name":"mysql-es8","script":"./e2e/run_tests-mysql-es8.sh"},
-                     {"name":"postgres","script":"./e2e/run_tests-postgres.sh"},
-                     {"name":"mysql","script":"./e2e/run_tests-mysql.sh"},
                      {"name":"redis-os3","script":"./e2e/run_tests-redis-os3.sh"}]'
 
           case "$EVENT_NAME" in
@@ -394,12 +542,12 @@ jobs:
             none) extra='[]' ;;
             *)
               # Comma separated subset, e.g. "mysql,postgres". redis-es8 is always added.
-              unknown=$(jq -rn --argjson optional "$optional" --arg sel "$selection" '
+              unknown=$(jq -rn --argjson optional "$optional" --argjson always "$always" --arg sel "$selection" '
                 ($sel | split(",") | map(gsub("^\\s+|\\s+$";"")) | map(select(length > 0))) as $want
-                | (($optional | map(.name)) + ["redis-es8"]) as $known
+                | (($optional + $always) | map(.name)) as $known
                 | [$want[] | select(. as $n | ($known | any(. == $n)) | not)] | join(", ")')
               if [ -n "$unknown" ]; then
-                echo "::error::Unknown e2e profile(s): $unknown. Valid values: all, none, redis-es8, $(jq -r --argjson o "$optional" -n '$o | map(.name) | join(", ")')"
+                echo "::error::Unknown e2e profile(s): $unknown. Valid values: all, none, $(jq -r --argjson a "$always" --argjson o "$optional" -n '($a + $o) | map(.name) | join(", ")')"
                 exit 1
               fi
               extra=$(jq -c --arg sel "$selection" '
@@ -413,9 +561,10 @@ jobs:
           echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
 
   e2e:
-    needs: [preflight, generate-e2e-matrix]
+    needs: generate-e2e-matrix
     if: ${{ needs.generate-e2e-matrix.outputs.matrix != '{"include":[]}' }}
-    runs-on: ${{ needs.preflight.outputs.runner }}
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 60
     permissions:
       contents: read
       checks: write
@@ -453,10 +602,22 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
+      - name: Download server boot jar (built once in the server-jar job)
+        uses: actions/download-artifact@v7
+        with:
+          name: server-boot-jar
+          path: docker/server/libs
+      - name: Stage server jar for the PREBUILT image path
+        run: |
+          # One jar, built once in the server-jar job: every flavor that uses it tests a byte-identical
+          # server, and no flavor re-runs Gradle to produce it.
+          mv docker/server/libs/*-boot.jar docker/server/libs/conductor-server.jar
       - name: Run E2E tests (${{ matrix.name }})
         run: ${{ matrix.script }}
         env:
           RUN_MCP_CONFORMANCE: ${{ matrix.name == 'redis-es8' && '1' || '0' }}
+          PREBUILT: "true"
+          SKIP_UI: "true"
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
         if: always()
@@ -518,15 +679,21 @@ jobs:
           name: e2e-reports-${{ matrix.name }}
           path: "e2e/build/reports"
 
+  # Plays back the Go, Ruby and Rust SDK agent examples against the server jar from server-jar.
+  sdk-agents-playback:
+    needs: server-jar
+    uses: ./.github/workflows/sdk-agents-playback.yml
+
   build-ui:
     # ui-next is the default UI: it is what docker/server/Dockerfile bundles
     # into the conductor:server image, so it is what CI builds and tests.
-    needs: [preflight, detect-changes, build]
+    needs: [detect-changes, build]
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'schedule' ||
       needs.detect-changes.outputs.ui == 'true'
-    runs-on: ${{ needs.preflight.outputs.runner }}
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: ui-next
