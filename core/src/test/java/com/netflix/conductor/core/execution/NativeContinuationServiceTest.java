@@ -1136,6 +1136,107 @@ public class NativeContinuationServiceTest {
     }
 
     @Test
+    public void aReleaseCanSkipAHumanTaskAndTheCodeAwaitingItContinues() {
+        WorkflowModel workflow = freshWorkflow(true);
+        TaskModel approval = pendingTask(workflow, "approval", "HUMAN");
+        marker(workflow, approval).setLeased(false);
+        Map<String, Object> released = Map.of("conductor.endedBy", "condition");
+
+        NativeContinuationService.Completion completion =
+                applyReleases(
+                        workflow,
+                        Map.of("ref", "approval", "status", "SKIPPED", "output", released));
+
+        assertEquals(TaskModel.Status.SKIPPED, approval.getStatus());
+        assertEquals(released, approval.getOutputData());
+        assertTrue(approval.isExecuted());
+        assertTrue(completion.touchedTasks.contains(approval));
+        assertEquals(List.of("id-approval"), offered(service.repairAndWake(workflow)));
+    }
+
+    @Test
+    public void aReleaseCanSkipAWaitTask() {
+        WorkflowModel workflow = freshWorkflow(true);
+        TaskModel pause = pendingTask(workflow, "pause", "WAIT");
+
+        applyReleases(workflow, Map.of("ref", "pause", "status", "SKIPPED"));
+
+        assertEquals(TaskModel.Status.SKIPPED, pause.getStatus());
+        assertTrue(pause.isExecuted());
+    }
+
+    @Test
+    public void aReleaseCompletesATaskThatIsNotHumanOrWaitEvenWhenAskedToSkipIt() {
+        WorkflowModel workflow = freshWorkflow(true);
+        TaskModel charge = pendingTask(workflow, "charge", "SIMPLE");
+
+        applyReleases(workflow, Map.of("ref", "charge", "status", "SKIPPED"));
+
+        assertCompletedForTheDecider(charge);
+    }
+
+    @Test
+    public void aReleaseWithoutAStatusCompletesTheTask() {
+        WorkflowModel workflow = freshWorkflow(true);
+        TaskModel approval = pendingTask(workflow, "approval", "HUMAN");
+
+        applyReleases(workflow, Map.of("ref", "approval"));
+
+        assertCompletedForTheDecider(approval);
+    }
+
+    @Test
+    public void aReleaseWithANullStatusCompletesTheTask() {
+        WorkflowModel workflow = freshWorkflow(true);
+        TaskModel approval = pendingTask(workflow, "approval", "HUMAN");
+        Map<String, Object> release = new HashMap<>();
+        release.put("ref", "approval");
+        release.put("status", null);
+
+        applyReleases(workflow, release);
+
+        assertCompletedForTheDecider(approval);
+    }
+
+    @Test
+    public void aReleaseWithAStatusOtherThanSkippedCompletesTheTask() {
+        WorkflowModel workflow = freshWorkflow(true);
+        TaskModel pause = pendingTask(workflow, "pause", "WAIT");
+
+        applyReleases(workflow, Map.of("ref", "pause", "status", "CANCELED"));
+
+        assertCompletedForTheDecider(pause);
+    }
+
+    /** An in-progress task of the given type that the main lane awaits. */
+    private static TaskModel pendingTask(WorkflowModel workflow, String ref, String type) {
+        TaskModel task = awaitedTask(workflow, ref, "main", 2, 0);
+        task.setTaskType(type);
+        task.setStatus(TaskModel.Status.IN_PROGRESS);
+        task.setExecuted(false);
+        return task;
+    }
+
+    /** Applies a handler run whose completion carries the given releases. */
+    @SafeVarargs
+    private NativeContinuationService.Completion applyReleases(
+            WorkflowModel workflow, Map<String, Object>... releases) {
+        applied(workflow.getNativeState().getBootstrap());
+        TaskContinuation handlers = workflow.getNativeState().getHandlers();
+        handlers.setN(4);
+        lease(handlers, 7);
+        Map<String, Object> out = output(4, 7, List.of());
+        out.put("releases", List.of(releases));
+        return completeHoldingSlot(workflow, null, result("wf-1|handlers", out));
+    }
+
+    /** COMPLETED, and left for the decider to evaluate, as a release did before. */
+    private static void assertCompletedForTheDecider(TaskModel task) {
+        assertEquals(TaskModel.Status.COMPLETED, task.getStatus());
+        assertFalse(task.isExecuted());
+    }
+
+    @Test
     public void aContinuationRunsOnceItsTaskIsEvaluatedAndQueuedMessagesGoFirst() {
         WorkflowModel workflow = freshWorkflow(true);
         applied(workflow.getNativeState().getBootstrap());
