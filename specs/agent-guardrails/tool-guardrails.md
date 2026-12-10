@@ -224,7 +224,7 @@ The tests run the real engine in `AgentSpanDeploymentContractEndToEndTest`: `./g
 | A blocked call to one tool does not stop a call to another tool in the same turn. | T1 | S |
 | A `result` guardrail sees the result, and only the result of that tool changes. | T2 | C2 |
 | A result fix, then a failing result guardrail: the rejected content never reaches the next LLM call. | T3, D6 | C2 (by blocking), D |
-| Human approve, edit and reject on a tool guardrail, call and result side. Not written yet: unit tests cover the logic. | T4, T7 | C1 (approve, reject, no final-answer change), C2 (result approve), D (edit) |
+| Human review of a tool guardrail: a reviewer approves or rejects a call; a human edit of a call does not change the final answer; the reviewer of a result guardrail sees the result; an edited call or result applies. | T2, T4, T7 | `main` (approve and reject, pins), C1 (final answer), C2 (result review), D (edits) |
 | A verdict from an earlier turn does not act in a later turn. | T8 | C1 |
 | The retry budget counts failures, not turns, for a tool guardrail and for an agent-level guardrail. | T5 | F |
 | The next LLM call shows what ran. | T6 | C1 (blocked), D (fixed) |
