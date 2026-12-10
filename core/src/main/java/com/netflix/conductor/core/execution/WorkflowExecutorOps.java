@@ -2605,6 +2605,12 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                         throw new NonTransientException(errorMsg, e);
                     }
                     startedSystemTasks = true;
+                    // Synchronous system tasks (e.g. HUMAN) transition their own status inside
+                    // start(...) here in the decide loop, and never reach the
+                    // updateTask(TaskResult) hand-off path that notifies the listener. Notify
+                    // explicitly below so status changes such as IN_PROGRESS are not silently
+                    // dropped. See issue #1176.
+                    boolean notifyListener = true;
                     if (!canBeCompletedMeanwhile) {
                         executionDAOFacade.updateTask(task);
                     } else if (!executionDAOFacade.updateTaskIfNotTerminal(task)) {
@@ -2623,6 +2629,23 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                             BeanUtils.copyProperties(stored, task);
                             // the copy does not carry an output kept in external storage
                             executionDAOFacade.populateTaskData(task);
+                            // The update that finished this task already notified the listener
+                            // via its own updateTask(TaskResult) path; don't double-notify.
+                            notifyListener = false;
+                        }
+                    }
+                    // notifyTaskStatusListener dispatches by the task's current status, so this
+                    // fires IN_PROGRESS for a HUMAN task, the terminal event for a sync task that
+                    // completes inside start(), and stays a no-op while still SCHEDULED.
+                    if (notifyListener) {
+                        try {
+                            notifyTaskStatusListener(task);
+                        } catch (Exception e) {
+                            String errorMsg =
+                                    String.format(
+                                            "Error while notifying TaskStatusListener: %s for workflow: %s",
+                                            task.getTaskId(), workflow.getWorkflowId());
+                            LOGGER.error(errorMsg, e);
                         }
                     }
                 } else {
