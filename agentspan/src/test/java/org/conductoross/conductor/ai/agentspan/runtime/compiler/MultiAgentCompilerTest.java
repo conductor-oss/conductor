@@ -2657,9 +2657,9 @@ class MultiAgentCompilerTest {
         assertThat(continueCase1.get(0).getTaskReferenceName()).contains("c");
     }
 
-    /** A swarm agent's LLM must read why a tool guardrail blocked its tool calls. */
+    /** A tool guardrail of a swarm agent adds no user message: a blocked call's result says why. */
     @Test
-    void swarmAgentLlmReadsTheBlockedToolCallMessage() {
+    void swarmAgentToolGuardrailAddsNoUserMessage() {
         ToolConfig guardedTool =
                 ToolConfig.builder()
                         .name("db")
@@ -2704,7 +2704,7 @@ class MultiAgentCompilerTest {
                                                 .stream()
                                                 .anyMatch(
                                                         x ->
-                                                                "agent_a_tool_calls_blocked"
+                                                                "agent_a_resolve_tool_calls"
                                                                         .equals(
                                                                                 x
                                                                                         .getTaskReferenceName())))
@@ -2716,8 +2716,7 @@ class MultiAgentCompilerTest {
                         .filter(t -> "agent_a_llm".equals(t.getTaskReferenceName()))
                         .findFirst()
                         .orElseThrow();
-        assertThat(llm.getInputParameters().get("participants"))
-                .isEqualTo(Map.of("agent_a_tool_calls_blocked", "user"));
+        assertThat(llm.getInputParameters()).doesNotContainKey("participants");
     }
 
     /** All tasks of a task list, with the tasks nested in SWITCH cases and loops. */

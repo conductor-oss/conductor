@@ -54,12 +54,6 @@ public class ToolCompiler {
     public static class ToolCallRoutingResult {
         private WorkflowTask routerTask;
 
-        /**
-         * Refs of the tasks whose output goes to the next LLM call as a {@code user} message: the
-         * message that says which tool guardrail blocked the calls of a turn.
-         */
-        private List<String> toolGuardrailRetryRefs;
-
         private List<String[]> toolGuardrailRefs; // [refName, isInline]
 
         /**
@@ -332,7 +326,6 @@ public class ToolCompiler {
             boolean hasApproval,
             String model) {
         agentName = AgentCompiler.toRef(agentName);
-        List<String> retryRefs = new ArrayList<>();
         List<String[]> guardrailRefs = new ArrayList<>();
 
         String switchExpr =
@@ -358,7 +351,6 @@ public class ToolCompiler {
                         agentRef,
                         llmRef,
                         effectiveTools,
-                        retryRefs,
                         guardrailRefs,
                         toolCallsRef ->
                                 hasApproval
@@ -377,8 +369,7 @@ public class ToolCompiler {
                 "Built tool call routing switch for agent '{}' (toolGuardrails={})",
                 agentName,
                 guardrailRefs.size());
-        return new ToolCallRoutingResult(
-                switchTask, retryRefs, guardrailRefs, toolCallCase.executionTasks());
+        return new ToolCallRoutingResult(switchTask, guardrailRefs, toolCallCase.executionTasks());
     }
 
     /**
@@ -1551,7 +1542,6 @@ public class ToolCompiler {
             String mcpConfigRef,
             String apiConfigRef) {
         agentName = AgentCompiler.toRef(agentName);
-        List<String> retryRefs = new ArrayList<>();
         List<String[]> guardrailRefs = new ArrayList<>();
 
         String switchExpr =
@@ -1576,7 +1566,6 @@ public class ToolCompiler {
                         agentRef,
                         llmRef,
                         tools,
-                        retryRefs,
                         guardrailRefs,
                         toolCallsRef ->
                                 hasApproval
@@ -1600,8 +1589,7 @@ public class ToolCompiler {
         switchTask.setDecisionCases(decisionCases);
         switchTask.setDefaultCase(Collections.emptyList());
 
-        return new ToolCallRoutingResult(
-                switchTask, retryRefs, guardrailRefs, toolCallCase.executionTasks());
+        return new ToolCallRoutingResult(switchTask, guardrailRefs, toolCallCase.executionTasks());
     }
 
     /** Build fork chain with dynamic MCP config. */
@@ -2254,22 +2242,21 @@ public class ToolCompiler {
      * turn that calls the tool, and its guardrails see only the calls of that tool (rule T1 of
      * specs/agent-guardrails/tool-guardrails.md). A resolve step then decides which calls run (see
      * {@link JavaScriptBuilder#resolveToolCallsScript()}): the verdicts of a tool decide only about
-     * the calls of that tool. If it blocked the calls of a tool, a message tells the model which
-     * ones and why; that message is an LLM participant. A run switch runs the calls that are left.
+     * the calls of that tool. For each blocked call it records why; the history mapper shows the
+     * model that message as the result of the call (rule T6). A run switch runs the calls that are
+     * left.
      *
      * <p>The execution chain is built for the resolved calls ({@code toolCallsRef}), so the
      * approval gate and the fork only see calls that the guardrails let through.
      *
      * @param buildExecutionChain builds the approval gate and fork chain for the tool calls at a
      *     {@code ${...}} expression
-     * @param outRetryRefs mutable: the ref of the blocked-calls message is added
      * @param outGuardrailRefs mutable: {@code [refName, isInline]} of each guardrail is added
      */
     private GuardedToolCalls guardToolCalls(
             String agentName,
             String llmRef,
             List<ToolConfig> tools,
-            List<String> outRetryRefs,
             List<String[]> outGuardrailRefs,
             Function<String, List<WorkflowTask>> buildExecutionChain) {
         List<ToolConfig> guardedTools =
@@ -2322,33 +2309,6 @@ public class ToolCompiler {
         runSwitch.setDecisionCases(runCases);
         runSwitch.setDefaultCase(new ArrayList<>());
         tasks.add(runSwitch);
-
-        // 4. Tell the model which calls were blocked and why
-        String blockedRef = agentName + "_tool_calls_blocked";
-        WorkflowTask blockedTask = new WorkflowTask();
-        blockedTask.setTaskReferenceName(blockedRef);
-        blockedTask.setType("INLINE");
-        Map<String, Object> blockedInputs = new LinkedHashMap<>();
-        blockedInputs.put("evaluatorType", "graaljs");
-        blockedInputs.put("expression", JavaScriptBuilder.blockedToolCallsScript());
-        blockedInputs.put("blocked", "${" + resolveRef + ".output.result.blocked}");
-        blockedTask.setInputParameters(blockedInputs);
-        WorkflowTask blockedSwitch = new WorkflowTask();
-        blockedSwitch.setName("SWITCH");
-        blockedSwitch.setType("SWITCH");
-        blockedSwitch.setTaskReferenceName(agentName + "_tool_calls_blocked_check");
-        blockedSwitch.setEvaluatorType("graaljs");
-        blockedSwitch.setExpression(
-                "$.blocked != null && $.blocked.length > 0 ? 'blocked' : 'none'");
-        Map<String, Object> blockedSwitchInputs = new LinkedHashMap<>();
-        blockedSwitchInputs.put("blocked", "${" + resolveRef + ".output.result.blocked}");
-        blockedSwitch.setInputParameters(blockedSwitchInputs);
-        Map<String, List<WorkflowTask>> blockedCases = new LinkedHashMap<>();
-        blockedCases.put("blocked", new ArrayList<>(List.of(blockedTask)));
-        blockedSwitch.setDecisionCases(blockedCases);
-        blockedSwitch.setDefaultCase(new ArrayList<>());
-        tasks.add(blockedSwitch);
-        outRetryRefs.add(blockedRef);
 
         logger.debug(
                 "Built tool guardrail gate for agent '{}' with {} guarded tools",

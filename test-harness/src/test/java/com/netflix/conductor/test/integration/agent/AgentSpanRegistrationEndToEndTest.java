@@ -24,6 +24,7 @@ import org.conductoross.conductor.ai.agentspan.runtime.service.AgentService;
 import org.conductoross.conductor.common.metadata.agent.AgentConfig;
 import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
 import org.conductoross.conductor.common.metadata.agent.AgentStartResponse;
+import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -319,6 +320,117 @@ class AgentSpanRegistrationEndToEndTest {
                 !resultText.isBlank(),
                 "the completed agent response must preserve a nonblank terminal output: "
                         + resultText);
+    }
+
+    /**
+     * A tool guardrail blocks the model's call (rule T6 and decision D9 of
+     * specs/agent-guardrails/tool-guardrails.md). The next request gives the model the blocked
+     * call, without its arguments, and a tool result that says why. The live provider must accept
+     * that history, and the agent must finish.
+     */
+    @Test
+    void blockedToolCallReachesTheLiveModelAsAToolResult() {
+        String agentName = "blocked_tool_agentspan_e2e_" + UUID.randomUUID();
+        String reason = "Numbers for the lottery are not allowed.";
+        deployAgent(
+                AgentConfig.builder()
+                        .name(agentName)
+                        .model(MODEL)
+                        .instructions(
+                                "You are a helpful assistant. When the user asks for a number,"
+                                        + " call the get_random_number tool once, with purpose set"
+                                        + " to the purpose the user gave. If a guardrail blocks the"
+                                        + " call, do not call the tool again: tell the user in one"
+                                        + " short sentence why you could not get the number.")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("get_random_number")
+                                                .description(
+                                                        "Fetches a random integer (field"
+                                                                + " randomInt) from an external"
+                                                                + " test API.")
+                                                .toolType("http")
+                                                .inputSchema(
+                                                        Map.of(
+                                                                "type",
+                                                                "object",
+                                                                "properties",
+                                                                Map.of(
+                                                                        "purpose",
+                                                                        Map.of(
+                                                                                "type",
+                                                                                "string",
+                                                                                "description",
+                                                                                "What the number"
+                                                                                        + " is for")),
+                                                                "required",
+                                                                List.of("purpose")))
+                                                .config(
+                                                        Map.of(
+                                                                "url",
+                                                                "https://orkes-api-tester.orkesconductor.com/api",
+                                                                "method",
+                                                                "GET"))
+                                                .guardrails(
+                                                        List.of(
+                                                                GuardrailConfig.builder()
+                                                                        .name("no_lottery")
+                                                                        .guardrailType("regex")
+                                                                        .patterns(
+                                                                                List.of(
+                                                                                        "[Ll][Oo][Tt][Tt][Ee][Rr][Yy]"))
+                                                                        .mode("block")
+                                                                        .message(reason)
+                                                                        .onFail("retry")
+                                                                        .maxRetries(5)
+                                                                        .build()))
+                                                .build()))
+                        .maxTurns(4)
+                        .build());
+
+        String wfName = "call_agentspan_blocked_tool_e2e_" + UUID.randomUUID();
+        registerCallAgentWorkflow(
+                wfName, agentName, "Give me a lucky number. The purpose is: lottery.");
+        String workflowId = startWorkflow(wfName, new HashMap<>());
+
+        Workflow completed = awaitTerminal(workflowId, 120);
+        assertEquals(
+                Workflow.WorkflowStatus.COMPLETED,
+                completed.getStatus(),
+                "the agent must finish after the blocked call: "
+                        + completed.getReasonForIncompletion());
+        String executionId = (String) agentTaskOf(completed).getOutputData().get("executionId");
+        Workflow agentExecution = executionService.getExecutionStatus(executionId, true);
+        assertEquals(Workflow.WorkflowStatus.COMPLETED, agentExecution.getStatus());
+
+        assertTrue(
+                agentExecution.getTasks().stream()
+                        .filter(t -> t.getReferenceTaskName().contains("_resolve_tool_calls"))
+                        .anyMatch(
+                                t ->
+                                        t.getOutputData().get("result") instanceof Map<?, ?> result
+                                                && result.get("_blocked_calls")
+                                                        instanceof Map<?, ?> blocked
+                                                && !blocked.isEmpty()),
+                "the guardrail must block the model's call for the lottery");
+        List<Task> llmCalls = tasksOfType(agentExecution, "LLM_CHAT_COMPLETE");
+        assertTrue(llmCalls.size() >= 2, "the model must get a turn after the blocked call");
+        assertTrue(
+                llmCalls.stream().allMatch(t -> t.getStatus() == Task.Status.COMPLETED),
+                "the provider must accept the history with the blocked call");
+        String afterBlock = String.valueOf(llmCalls.get(1).getInputData().get("messages"));
+        assertTrue(
+                afterBlock.contains(reason),
+                "the next request must give the model the reason: " + afterBlock);
+        assertTrue(
+                tasksOfType(agentExecution, "HTTP").stream()
+                        .noneMatch(
+                                t ->
+                                        String.valueOf(t.getInputData())
+                                                .toLowerCase()
+                                                .contains("lottery")),
+                "the blocked call must not run");
     }
 
     /**

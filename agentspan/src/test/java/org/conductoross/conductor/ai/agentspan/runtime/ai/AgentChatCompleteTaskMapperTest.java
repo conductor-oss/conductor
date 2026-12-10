@@ -871,4 +871,123 @@ class AgentChatCompleteTaskMapperTest {
                                                         + " before it ran.]\nsent"));
         assertThat(String.valueOf(completion.getMessages())).doesNotContain("123-45-6789");
     }
+
+    /** A blocked call shows as a call without its arguments, with a result that says why. */
+    @Test
+    void blockedToolCallShowsAsAToolResultWithoutItsArguments() throws Exception {
+        String blockedText =
+                "[A guardrail blocked this call, so it did not run: no_sql: no destructive SQL."
+                        + " Call the tool again with arguments that comply, or answer without it.]";
+        TaskModel priorLlm =
+                llmTurn(
+                        1,
+                        toolCallOf("db", "toolu_db", Map.of("q", "DROP TABLE users")),
+                        toolCallOf("search", "toolu_search", Map.of("q", "news")));
+        TaskModel resolve = resolveTurn(1, Map.of("toolu_db", blockedText));
+        TaskModel search = toolTask("toolu_search", "search", 1, Map.of("q", "news"), "3 stories");
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(priorLlm, resolve, search));
+        TaskModel currentLlm = new TaskModel();
+        currentLlm.setWorkflowTask(workflowTask("agent_llm"));
+
+        ChatCompletion completion = new ChatCompletion();
+        invokeGetHistory(workflow, currentLlm, completion);
+
+        ChatMessage calls =
+                completion.getMessages().stream()
+                        .filter(m -> m.getRole() == ChatMessage.Role.tool_call)
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(calls.getToolCalls())
+                .extracting(ToolCall::getName)
+                .containsExactly("db", "search");
+        assertThat(calls.getToolCalls().get(0).getInputParameters()).isEmpty();
+        assertThat(completion.getMessages())
+                .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
+                .extracting(ChatMessage::getMessage)
+                .containsExactly(blockedText, "3 stories");
+        assertThat(completion.getMessages()).noneMatch(m -> m.getRole() == ChatMessage.Role.user);
+        assertThat(String.valueOf(completion.getMessages())).doesNotContain("DROP TABLE");
+    }
+
+    /**
+     * A blocked call is not answered by the task of an earlier call with the same reference: no
+     * task ran for it in its own turn.
+     */
+    @Test
+    void blockedToolCallIsNotAnsweredByATaskOfAnEarlierTurn() throws Exception {
+        String blockedText = "[A guardrail blocked this call, so it did not run: no_sql.]";
+        TaskModel firstTurn = llmTurn(1, toolCallOf("db", "call_1", Map.of("q", "SELECT 1")));
+        TaskModel firstRun = toolTask("call_1", "db", 1, Map.of("q", "SELECT 1"), "1 row");
+        TaskModel secondTurn =
+                llmTurn(2, toolCallOf("db", "call_1", Map.of("q", "DROP TABLE users")));
+        TaskModel secondResolve = resolveTurn(2, Map.of("call_1", blockedText));
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(firstTurn, firstRun, secondTurn, secondResolve));
+        TaskModel currentLlm = new TaskModel();
+        currentLlm.setWorkflowTask(workflowTask("agent_llm"));
+
+        ChatCompletion completion = new ChatCompletion();
+        invokeGetHistory(workflow, currentLlm, completion);
+
+        assertThat(completion.getMessages())
+                .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
+                .extracting(ChatMessage::getMessage)
+                .containsExactly("1 row", blockedText);
+    }
+
+    /** A completed turn of the agent's LLM task with these tool calls. */
+    @SafeVarargs
+    private TaskModel llmTurn(int iteration, Map<String, Object>... toolCalls) {
+        WorkflowTask llm = workflowTask("agent_llm");
+        llm.setType("LLM_CHAT_COMPLETE");
+        TaskModel task = new TaskModel();
+        task.setWorkflowTask(llm);
+        task.setTaskType("LLM_CHAT_COMPLETE");
+        task.setStatus(TaskModel.Status.COMPLETED);
+        task.setIteration(iteration);
+        task.setOutputData(Map.of("toolCalls", List.of(toolCalls)));
+        return task;
+    }
+
+    private static Map<String, Object> toolCallOf(
+            String name, String reference, Map<String, Object> arguments) {
+        return Map.of(
+                "name", name,
+                "taskReferenceName", reference,
+                "type", "SIMPLE",
+                "inputParameters", arguments);
+    }
+
+    /** The task that resolves the tool calls of a turn, with the calls a guardrail blocked. */
+    private TaskModel resolveTurn(int iteration, Map<String, Object> blockedCalls) {
+        TaskModel task = new TaskModel();
+        task.setWorkflowTask(workflowTask("agent_resolve_tool_calls"));
+        task.setTaskType("INLINE");
+        task.setStatus(TaskModel.Status.COMPLETED);
+        task.setIteration(iteration);
+        task.setOutputData(Map.of("result", Map.of("_blocked_calls", blockedCalls)));
+        return task;
+    }
+
+    /** The dynamic fork task of the call {@code reference} in loop iteration {@code iteration}. */
+    private TaskModel toolTask(
+            String reference,
+            String tool,
+            int iteration,
+            Map<String, Object> input,
+            String result) {
+        TaskModel task = new TaskModel();
+        task.setWorkflowTask(workflowTask(reference + "_0"));
+        task.setReferenceTaskName(reference + "_0__" + iteration);
+        task.setTaskType("SIMPLE");
+        task.setTaskDefName(tool);
+        task.setStatus(TaskModel.Status.COMPLETED);
+        task.setIteration(iteration);
+        task.setInputData(input);
+        task.setOutputData(Map.of("result", result));
+        return task;
+    }
 }

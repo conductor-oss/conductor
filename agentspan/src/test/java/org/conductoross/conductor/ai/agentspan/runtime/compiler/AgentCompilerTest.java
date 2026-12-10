@@ -2155,11 +2155,11 @@ class AgentCompilerTest {
     }
 
     @Test
-    void blockedToolCallMessageReachesTheNextLlmCall() {
+    void toolGuardrailsAddNoUserMessageToTheLlmCall() {
         WorkflowDef wf = compiler.compile(agentWithGuardedTool());
 
-        assertThat(findLlmTask(wf).getInputParameters().get("participants"))
-                .isEqualTo(Map.of("guarded_agent_tool_calls_blocked", "user"));
+        // The model learns about a blocked call from the result of that call.
+        assertThat(findLlmTask(wf).getInputParameters()).doesNotContainKey("participants");
     }
 
     @Test

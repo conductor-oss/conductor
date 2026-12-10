@@ -367,7 +367,6 @@ class ToolCompilerTest {
 
         // Should have guardrail refs
         assertThat(result.getToolGuardrailRefs()).hasSize(1);
-        assertThat(result.getToolGuardrailRetryRefs()).hasSize(1);
 
         // tool_call case should contain format + guardrail tasks before fork chain
         List<WorkflowTask> toolCallTasks =
@@ -399,7 +398,6 @@ class ToolCompilerTest {
 
         // No guardrails -> empty refs
         assertThat(result.getToolGuardrailRefs()).isEmpty();
-        assertThat(result.getToolGuardrailRetryRefs()).isEmpty();
 
         // tool_call case should start with enrich (not format_tool_calls)
         List<WorkflowTask> toolCallTasks =
@@ -691,7 +689,7 @@ class ToolCompilerTest {
     }
 
     @Test
-    void blockedToolCallsGiveTheModelAMessageInsteadOfRunning() {
+    void blockedToolCallsDoNotRunAndAddNoMessageTask() {
         ToolCompiler tc = new ToolCompiler();
         ToolCompiler.ToolCallRoutingResult result =
                 tc.buildToolCallRoutingWithResult(
@@ -701,23 +699,15 @@ class ToolCompilerTest {
                         false,
                         "openai/gpt-4o");
 
-        WorkflowTask runSwitch =
-                findTaskByRef(
-                        result.getRouterTask().getDecisionCases().get("tool_call"),
-                        "agent_run_tool_calls");
+        List<WorkflowTask> caseTasks = result.getRouterTask().getDecisionCases().get("tool_call");
+        WorkflowTask runSwitch = findTaskByRef(caseTasks, "agent_run_tool_calls");
         assertThat(runSwitch.getInputParameters())
                 .containsEntry("run", "${agent_resolve_tool_calls.output.result.run}");
         assertThat(runSwitch.getDefaultCase()).isEmpty();
-        WorkflowTask blockedCheck =
-                findTaskByRef(
-                        result.getRouterTask().getDecisionCases().get("tool_call"),
-                        "agent_tool_calls_blocked_check");
-        assertThat(blockedCheck.getInputParameters())
-                .containsEntry("blocked", "${agent_resolve_tool_calls.output.result.blocked}");
-        assertThat(blockedCheck.getDecisionCases().get("blocked"))
+        // The history mapper shows the model why a call was blocked, as the result of the call.
+        assertThat(caseTasks)
                 .extracting(WorkflowTask::getTaskReferenceName)
-                .containsExactly("agent_tool_calls_blocked");
-        assertThat(result.getToolGuardrailRetryRefs()).containsExactly("agent_tool_calls_blocked");
+                .noneMatch(ref -> ref.startsWith("agent_tool_calls_blocked"));
         assertThat(result.getExecutionTasks()).isSameAs(runSwitch.getDecisionCases().get("run"));
     }
 

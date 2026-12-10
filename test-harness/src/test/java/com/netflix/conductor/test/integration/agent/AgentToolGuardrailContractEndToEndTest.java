@@ -533,6 +533,59 @@ class AgentToolGuardrailContractEndToEndTest {
                 "the next call must say why the call was blocked: " + messages);
     }
 
+    /**
+     * T6, D9: after a blocked call, the next model call shows the call, without its arguments, and
+     * a tool result that says why. The reason does not come as a message from the user.
+     */
+    @Test
+    void nextModelCallShowsABlockedCallAsAToolResult() {
+        String tool = makeName("db");
+        String guard = makeName("no_drop");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("DROP TABLE", "no destructive SQL"))
+                        .add(tool, returnResult("ok"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "retry"))),
+                        "Clean up the database");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("q", "DROP TABLE users"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "a blocked call must give the model another turn");
+        List<Map<String, Object>> messages = readMessageList(next);
+        List<Map<String, Object>> calls =
+                messages.stream()
+                        .filter(m -> "tool_call".equals(String.valueOf(m.get("role"))))
+                        .flatMap(m -> readToolCalls(m).stream())
+                        .toList();
+        assertEquals(1, calls.size(), "the next call must show the blocked call: " + messages);
+        assertEquals(tool, calls.get(0).get("name"));
+        Object arguments = calls.get(0).get("inputParameters");
+        assertTrue(
+                arguments == null || ((Map<?, ?>) arguments).isEmpty(),
+                "the blocked call must not show its arguments: " + arguments);
+        assertTrue(
+                messages.stream()
+                        .filter(m -> "tool".equals(String.valueOf(m.get("role"))))
+                        .anyMatch(
+                                m ->
+                                        String.valueOf(m.get("message"))
+                                                .contains("no destructive SQL")),
+                "the result of the blocked call must say why: " + messages);
+        assertTrue(
+                messages.stream()
+                        .filter(m -> "user".equals(String.valueOf(m.get("role"))))
+                        .noneMatch(
+                                m ->
+                                        String.valueOf(m.get("message"))
+                                                .contains("no destructive SQL")),
+                "the reason must not come as a message from the user: " + messages);
+    }
+
     /** T6: after a fixed call, the next model call shows the arguments that ran. */
     @Test
     void nextModelCallShowsTheArgumentsThatRan() {
@@ -1043,6 +1096,18 @@ class AgentToolGuardrailContractEndToEndTest {
     /** The messages that the scheduled LLM call will send to the model. */
     private static String readMessages(Task llm) {
         return String.valueOf(llm.getInputData().get("messages"));
+    }
+
+    /** The messages that the scheduled LLM call will send to the model, one map each. */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> readMessageList(Task llm) {
+        return (List<Map<String, Object>>) llm.getInputData().get("messages");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> readToolCalls(Map<String, Object> message) {
+        Object calls = message.get("toolCalls");
+        return calls == null ? List.of() : (List<Map<String, Object>>) calls;
     }
 
     /** The tool and guardrail tasks the test serves, and the input of each task it ran. */
