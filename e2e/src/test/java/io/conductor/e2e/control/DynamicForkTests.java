@@ -582,7 +582,7 @@ public class DynamicForkTests {
         // 150s: each retry attempt is gated by the JOIN's backed-off evaluation plus the retry
         // delay; the census showed only 2 of 3 attempts landing within 60s under CI load.
         await().atMost(150, TimeUnit.SECONDS)
-                .pollInterval(2, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             var wf = workflowAdminClient.getWorkflow(workflowId, true);
@@ -635,7 +635,7 @@ public class DynamicForkTests {
 
         await().await()
                 .atMost(30, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             var wf = workflowClient.getWorkflow(workflowId, true);
@@ -702,7 +702,7 @@ public class DynamicForkTests {
         // join task and workflow should be completed
         await().await()
                 .atMost(30, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             var wf = workflowClient.getWorkflow(workflowId, true);

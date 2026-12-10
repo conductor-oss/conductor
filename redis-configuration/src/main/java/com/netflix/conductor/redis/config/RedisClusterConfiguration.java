@@ -28,6 +28,7 @@ import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
 
 import com.netflix.conductor.redis.jedis.JedisClusterCommands;
+import com.netflix.conductor.redis.jedis.ProviderAwareJedisCluster;
 import com.netflix.dyno.connectionpool.Host;
 
 import lombok.extern.slf4j.Slf4j;
@@ -51,8 +52,11 @@ public class RedisClusterConfiguration extends RedisConfiguration {
     }
 
     @Bean
-    public JedisClusterCommands getJedisClusterClient(RedisProperties properties) {
-        JedisCluster unifiedJedis = createUnifiedJedis(properties);
+    public JedisClusterCommands getJedisClusterClient(JedisCluster unifiedJedis) {
+        // Reuse the JedisCluster bean created by createUnifiedJedis. Calling that method directly
+        // would bypass Spring (proxyBeanMethods = false) and build a second cluster client per
+        // instance: twice the Redis connections, and a second, idle set of pools registered for
+        // monitoring whose zero readings can mask the real pool gauges.
         return new JedisClusterCommands(unifiedJedis);
     }
 
@@ -112,8 +116,9 @@ public class RedisClusterConfiguration extends RedisConfiguration {
             configBuilder.user(properties.getUser());
         }
 
+        // ProviderAwareJedisCluster exposes the slot cache so batched reads can be grouped by node.
         JedisCluster clusterClient =
-                new JedisCluster(
+                new ProviderAwareJedisCluster(
                         hosts,
                         configBuilder.build(),
                         DEFAULT_MAX_ATTEMPTS,

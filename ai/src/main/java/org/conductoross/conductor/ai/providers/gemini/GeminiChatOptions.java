@@ -15,6 +15,7 @@ package org.conductoross.conductor.ai.providers.gemini;
 import java.util.List;
 
 import org.conductoross.conductor.ai.model.ToolSpec;
+import org.conductoross.conductor.ai.providers.ProviderChatOptionsBuilder;
 import org.springframework.ai.chat.prompt.ChatOptions;
 
 import lombok.Builder;
@@ -47,23 +48,30 @@ public class GeminiChatOptions implements ChatOptions {
     // run reasoning under the hood but never return summary text. Driven by
     // ChatCompletion.reasoningSummary at the provider entry point.
     private Boolean includeThoughts;
+    // ChatCompletion.reasoningEffort, passed through untouched. The model-specific mapping onto
+    // thinkingBudget / thinkingLevel happens in GeminiChatModel.thinkingConfig.
+    private String reasoningEffort;
 
     @Override
-    public ChatOptions copy() {
-        return GeminiChatOptions.builder()
-                .model(model)
-                .temperature(temperature)
-                .topP(topP)
-                .topK(topK)
-                .maxTokens(maxTokens)
-                .stopSequences(stopSequences)
-                .frequencyPenalty(frequencyPenalty)
-                .presencePenalty(presencePenalty)
-                .tools(tools)
-                .googleSearchRetrieval(googleSearchRetrieval)
-                .codeExecution(codeExecution)
-                .thinkingBudgetTokens(thinkingBudgetTokens)
-                .includeThoughts(includeThoughts)
-                .build();
+    public ChatOptions.Builder<?> mutate() {
+        return ProviderChatOptionsBuilder.from(
+                this,
+                fields ->
+                        GeminiChatOptions.builder()
+                                .model(fields.model())
+                                .temperature(fields.temperature())
+                                .topP(fields.topP())
+                                .topK(fields.topK())
+                                .maxTokens(fields.maxTokens())
+                                .stopSequences(fields.stopSequences())
+                                .frequencyPenalty(fields.frequencyPenalty())
+                                .presencePenalty(fields.presencePenalty())
+                                .tools(tools)
+                                .googleSearchRetrieval(googleSearchRetrieval)
+                                .codeExecution(codeExecution)
+                                .thinkingBudgetTokens(thinkingBudgetTokens)
+                                .includeThoughts(includeThoughts)
+                                .reasoningEffort(reasoningEffort)
+                                .build());
     }
 }

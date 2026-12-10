@@ -13,6 +13,7 @@ import {
 } from "@mui/material";
 import { X as CloseIcon, ArrowRight, Scissors } from "@phosphor-icons/react";
 import { Tab, Tabs } from "components";
+import { pluginRegistry } from "plugins/registry";
 import { AgentDefinitionDetails } from "components/features/agents/AgentSnapshotDetails";
 import { ContentView, JsonView } from "./ContentViews";
 import { PromptPreview } from "./PromptPreview";
@@ -26,6 +27,7 @@ import {
   TaskAttempt,
 } from "./types";
 import {
+  decisionInferenceOutput,
   formatTokens,
   formatDuration,
   getModelIconPath,
@@ -38,6 +40,7 @@ import { WorkflowExecution } from "types/Execution";
 export interface DetailNodeData {
   kind:
     | "llm"
+    | "decision"
     | "tool"
     | "handoff"
     | "subagent"
@@ -65,6 +68,8 @@ const OUTPUT_TAB = "output";
 const JSON_TAB = "json";
 const FORMATTED_OUTPUT_TAB = "formatted";
 const RAW_OUTPUT_TAB = "raw";
+/** Namespaces a plugin's tab value so it can never collide with one of the tabs above. */
+const PLUGIN_TAB_PREFIX = "plugin:";
 
 function formattedOutput(value: unknown): unknown {
   if (typeof value !== "object" || value == null || Array.isArray(value)) {
@@ -1095,24 +1100,54 @@ function SummaryContent({
     );
   }
 
-  if (node.kind === "llm") {
+  if (node.kind === "llm" || node.kind === "decision") {
     const tok = ev?.tokens;
+    const decision =
+      node.kind === "decision" && ev ? decisionInferenceOutput(ev) : undefined;
+    const { answers, usage, latencyMs, requestId } = decision ?? {};
+    const decisionRows =
+      node.kind === "decision"
+        ? [
+            {
+              label: "Answers",
+              value: answers == null ? null : JSON.stringify(answers),
+            },
+            {
+              label: "Usage and cost",
+              value: usage == null ? null : JSON.stringify(usage),
+            },
+            {
+              label: "Provider latency",
+              value: latencyMs == null ? null : `${latencyMs} ms`,
+            },
+            { label: "Request ID", value: requestId },
+          ]
+        : [];
     return (
       <Box>
         {ev?.condensationInfo && (
           <CondensationBanner info={ev.condensationInfo} />
         )}
         <SummaryTable>
-          <SummaryRow label="Kind" value="LLM Call" />
+          <SummaryRow
+            label="Kind"
+            value={node.kind === "decision" ? "decision" : "LLM Call"}
+          />
+          {decisionRows.map((row) => (
+            <SummaryRow key={row.label} label={row.label} value={row.value} />
+          ))}
           <SummaryRow
             label="Status"
             value={<StatusBadgeInline status={node.status} />}
           />
-          {ev?.toolName && (
+          {(decision?.model ?? ev?.toolName) && (
             <SummaryRow
               label="Model"
-              value={<ModelValue model={ev.toolName} />}
+              value={<ModelValue model={(decision?.model ?? ev?.toolName)!} />}
             />
+          )}
+          {decision?.provider && (
+            <SummaryRow label="Provider" value={decision.provider} />
           )}
           {ev?.baseUrl && <SummaryRow label="Base URL" value={ev.baseUrl} />}
           {tok && tok.promptTokens + tok.completionTokens > 0 && (
@@ -1656,6 +1691,7 @@ const KIND_DISPLAY: Record<DetailNodeData["kind"], string> = {
   start: "Agent",
   subagent: "Sub-agent",
   llm: "LLM Call",
+  decision: "decision",
   tool: "Tool Call",
   handoff: "Handoff",
   output: "Output",
@@ -1888,12 +1924,28 @@ export function AgentDetailPanel({
       null);
   const hasPrompt = node.kind === "llm" && hasPromptMessages(promptValue);
 
+  // Task-type panels contributed by plugins, for the task behind this node. The same registry
+  // contract the workflow execution view's right panel uses, so a plugin that surfaces something
+  // about a task — guardrail evidence, say — shows it wherever that task is selected, rather than
+  // only on the execution page. Each panel's own predicate decides whether this execution has
+  // anything worth a tab.
+  const backingTask = node.event?.task;
+  const pluginPanels = backingTask
+    ? pluginRegistry
+        .getTaskExecutionPanels(`${backingTask.taskType}`)
+        .filter((panel) => !panel.shouldShow || panel.shouldShow(backingTask))
+    : [];
+
   const tabs = [
     { value: SUMMARY_TAB, label: "Summary" },
     ...(hasInput ? [{ value: INPUT_TAB, label: "Input" }] : []),
     ...(hasPrompt ? [{ value: PROMPT_TAB, label: "Prompt" }] : []),
     ...(hasOutput ? [{ value: OUTPUT_TAB, label: "Output" }] : []),
     { value: JSON_TAB, label: "JSON" },
+    ...pluginPanels.map((panel) => ({
+      value: `${PLUGIN_TAB_PREFIX}${panel.id}`,
+      label: panel.label,
+    })),
   ];
   // The selected tab can disappear, e.g. switching to an attempt with no prompt.
   // Falling back keeps the strip and the body below in agreement.
@@ -2084,6 +2136,21 @@ export function AgentDetailPanel({
             }
             onDrillIn={onDrillIn}
           />
+        )}
+        {pluginPanels.map((panel) =>
+          activeTab === `${PLUGIN_TAB_PREFIX}${panel.id}` ? (
+            <Box
+              key={panel.id}
+              sx={{
+                flex: 1,
+                minHeight: 0,
+                overflowY: "auto",
+                overflowX: "hidden",
+              }}
+            >
+              <panel.component taskResult={backingTask} />
+            </Box>
+          ) : null,
         )}
         {activeTab === INPUT_TAB && (
           <>

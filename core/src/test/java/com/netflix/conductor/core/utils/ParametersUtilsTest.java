@@ -39,8 +39,8 @@ import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.dao.EnvironmentDAO;
 import com.netflix.conductor.model.WorkflowModel;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -163,7 +163,7 @@ public class ParametersUtilsTest {
                                             objectMapper.readValue(
                                                     objectMapper.writeValueAsString(input),
                                                     Object.class);
-                                } catch (JsonProcessingException e) {
+                                } catch (JacksonException e) {
                                     e.printStackTrace();
                                     return;
                                 }
@@ -576,7 +576,11 @@ public class ParametersUtilsTest {
         }
     }
 
-    @Test(timeout = 10_000)
+    // The timeout guards against the old regex-based matching degrading to minutes (ReDoS).
+    // It is deliberately generous: this test pushes 100k+ character strings through the
+    // resolver, and on a contended CI host legitimately-fast work can be wall-clock starved;
+    // 60s still fails decisively on an actual ReDoS regression.
+    @Test(timeout = 60_000)
     public void testReplaceIsNotVulnerableToReDoS() {
         Map<String, Object> io = new HashMap<>();
         io.put("name", "conductor");

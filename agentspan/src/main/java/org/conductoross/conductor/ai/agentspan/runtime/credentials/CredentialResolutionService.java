@@ -18,8 +18,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Single authority for credential resolution across all call paths.
@@ -47,7 +47,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  * os.environ} fallback when {@code secret_strict_mode=false}.
  */
 @Service
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class CredentialResolutionService {
 
     private static final Logger log = LoggerFactory.getLogger(CredentialResolutionService.class);

@@ -32,6 +32,7 @@ import org.conductoross.conductor.model.file.StorageType;
 import org.junit.Before;
 import org.junit.Test;
 
+import com.netflix.conductor.common.run.SearchResult;
 import com.netflix.conductor.core.exception.AccessForbiddenException;
 import com.netflix.conductor.core.exception.ConflictException;
 import com.netflix.conductor.core.exception.NonTransientException;
@@ -413,6 +414,78 @@ public class FileStorageServiceImplTest {
         service.abortMultipartUpload(WORKFLOW_ID, fileId, "upload-123");
 
         assertTrue(fileStorage.wasMultipartUploadAborted(storagePath, "upload-123"));
+    }
+
+    @Test
+    public void testSearchFilesReturnsOnlyTheWorkflowsOwnUploadedFiles() {
+        String parentId = "wf-parent";
+        String childId = "wf-child";
+        // Downloads use the family; search does not.
+        service =
+                new FileStorageServiceImpl(
+                        fileStorage,
+                        fileMetadataDAO,
+                        properties,
+                        wfId -> Set.of(parentId, childId));
+
+        // Created later first, so the order must come from the sort.
+        String later = uploadFile("notes.md", childId);
+        String earlier = uploadFile("plan.md", childId);
+        fileMetadataDAO.getFileMetadata(later).setCreatedAt(Instant.ofEpochMilli(2_000));
+        fileMetadataDAO.getFileMetadata(earlier).setCreatedAt(Instant.ofEpochMilli(1_000));
+        service.createFile(newRequestWithWorkflow("pending.md", childId));
+        uploadFile("parent.md", parentId);
+
+        SearchResult<FileHandle> page = service.searchFiles(childId, 0, 100);
+
+        assertEquals(2, page.getTotalHits());
+        assertEquals(
+                List.of(
+                        FileIdToFileHandleIdConverter.toFileHandleId(earlier),
+                        FileIdToFileHandleIdConverter.toFileHandleId(later)),
+                page.getResults().stream().map(FileHandle::getFileHandleId).toList());
+    }
+
+    @Test
+    public void testSearchFilesReturnsTheRequestedPageAndTheTotal() {
+        String first = uploadFile("a.md", WORKFLOW_ID);
+        String second = uploadFile("b.md", WORKFLOW_ID);
+        String third = uploadFile("c.md", WORKFLOW_ID);
+        fileMetadataDAO.getFileMetadata(first).setCreatedAt(Instant.ofEpochMilli(1_000));
+        fileMetadataDAO.getFileMetadata(second).setCreatedAt(Instant.ofEpochMilli(2_000));
+        fileMetadataDAO.getFileMetadata(third).setCreatedAt(Instant.ofEpochMilli(3_000));
+
+        SearchResult<FileHandle> page = service.searchFiles(WORKFLOW_ID, 1, 1);
+        SearchResult<FileHandle> pastTheEnd = service.searchFiles(WORKFLOW_ID, 3, 1);
+
+        assertEquals(3, page.getTotalHits());
+        assertEquals(
+                List.of(FileIdToFileHandleIdConverter.toFileHandleId(second)),
+                page.getResults().stream().map(FileHandle::getFileHandleId).toList());
+        assertEquals(3, pastTheEnd.getTotalHits());
+        assertTrue(pastTheEnd.getResults().isEmpty());
+        // start + size past Integer.MAX_VALUE must not overflow into a bad range.
+        assertEquals(2, service.searchFiles(WORKFLOW_ID, 1, Integer.MAX_VALUE).getResults().size());
+    }
+
+    @Test
+    public void testSearchFilesIsEmptyWhenTheWorkflowHasNoFiles() {
+        SearchResult<FileHandle> page = service.searchFiles(WORKFLOW_ID, 0, 100);
+        assertEquals(0, page.getTotalHits());
+        assertTrue(page.getResults().isEmpty());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testSearchFilesRequiresWorkflowId() {
+        service.searchFiles(" ", 0, 100);
+    }
+
+    private String uploadFile(String name, String workflowId) {
+        FileUploadResponse created = service.createFile(newRequestWithWorkflow(name, workflowId));
+        String fileId = FileIdToFileHandleIdConverter.toFileId(created.getFileHandleId());
+        simulateFileOnStorage(fileId);
+        service.confirmUpload(workflowId, fileId);
+        return fileId;
     }
 
     private String createTestFileId() {

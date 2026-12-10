@@ -27,8 +27,8 @@ import com.netflix.conductor.redis.config.AnyRedisCondition;
 import com.netflix.conductor.redis.config.RedisProperties;
 import com.netflix.conductor.redis.jedis.JedisProxy;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Redis {@link SkillMetadataDAO}. Versions live in a single {@code SKILL_META} hash keyed by {@code
@@ -38,7 +38,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  */
 @Component
 @Conditional(AnyRedisCondition.class)
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class RedisSkillMetadataDAO extends BaseDynoDAO implements SkillMetadataDAO {
 
     private static final String SKILL_META = "SKILL_META";

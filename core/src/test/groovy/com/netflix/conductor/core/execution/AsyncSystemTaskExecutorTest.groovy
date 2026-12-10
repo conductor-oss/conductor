@@ -27,9 +27,9 @@ import com.netflix.conductor.dao.QueueDAO
 import com.netflix.conductor.model.TaskModel
 import com.netflix.conductor.model.WorkflowModel
 
-import com.fasterxml.jackson.databind.ObjectMapper
 import spock.lang.Specification
 import spock.lang.Subject
+import tools.jackson.databind.ObjectMapper
 
 import static com.netflix.conductor.common.metadata.tasks.TaskType.SUB_WORKFLOW
 
@@ -62,6 +62,8 @@ class AsyncSystemTaskExecutorTest extends Specification {
         properties.systemTaskWorkerCallbackDuration = Duration.ofSeconds(1)
 
         parametersUtils.substituteSecrets(_) >> { args -> args[0] }
+        // the last save of a run: the stored task has not finished, so the save is done
+        executionDAOFacade.updateTaskIfNotTerminal(_) >> true
 
         executor = new AsyncSystemTaskExecutor(executionDAOFacade, queueDAO, metadataDAO, properties, workflowExecutor, parametersUtils)
     }
@@ -249,7 +251,8 @@ class AsyncSystemTaskExecutorTest extends Specification {
         then:
         1 * executionDAOFacade.getTaskModel(taskId) >> task
         1 * executionDAOFacade.getWorkflowModel(workflowId, true) >> workflow
-        2 * executionDAOFacade.updateTask(task) // startTime persist before start() + finally
+        1 * executionDAOFacade.updateTask(task) // startTime persist before start()
+        1 * executionDAOFacade.updateTaskIfNotTerminal(task) >> true // the last save
         1 * queueDAO.postpone(queueName, taskId, task.workflowPriority, properties.systemTaskWorkerCallbackDuration.seconds)
         1 * workflowSystemTask.start(workflow, task, workflowExecutor) >> { task.status = TaskModel.Status.IN_PROGRESS }
 
@@ -279,7 +282,7 @@ class AsyncSystemTaskExecutorTest extends Specification {
         1 * executionDAOFacade.getWorkflowModel(workflowId, true) >> workflow
         // the message is reserved for responseTimeout (120s) so a running task keeps its queue
         // message and is not redelivered/re-queued mid-execution (issue #1321)
-        1 * queueDAO.setUnackTimeout(queueName, taskId, 120_000L)
+        1 * queueDAO.setUnackTimeout(queueName, taskId, 121_000L) // responseTimeout + 1 s
         1 * workflowSystemTask.start(workflow, task, workflowExecutor) >> { task.status = TaskModel.Status.COMPLETED }
     }
 
@@ -299,7 +302,7 @@ class AsyncSystemTaskExecutorTest extends Specification {
         1 * executionDAOFacade.getTaskModel(taskId) >> task
         1 * executionDAOFacade.getWorkflowModel(workflowId, true) >> workflow
         // no responseTimeout set -> falls back to the default (TaskDef.ONE_HOUR = 3600s)
-        1 * queueDAO.setUnackTimeout(queueName, taskId, 3_600_000L)
+        1 * queueDAO.setUnackTimeout(queueName, taskId, 3_601_000L) // the default responseTimeout + 1 s
         1 * workflowSystemTask.start(workflow, task, workflowExecutor) >> { task.status = TaskModel.Status.COMPLETED }
     }
 
@@ -320,7 +323,7 @@ class AsyncSystemTaskExecutorTest extends Specification {
         1 * executionDAOFacade.getWorkflowModel(workflowId, true) >> workflow
         // the reserve fails (e.g. transient queue error); the message is still leased at the queue's
         // default unack timeout, so starting the task would risk a parallel re-run on redelivery (#1321)
-        1 * queueDAO.setUnackTimeout(queueName, taskId, 120_000L) >> { throw new RuntimeException("queue unavailable") }
+        1 * queueDAO.setUnackTimeout(queueName, taskId, 121_000L) >> { throw new RuntimeException("queue unavailable") }
         // so the task is NOT started and the message is left to redeliver and retry cleanly
         0 * workflowSystemTask.start(*_)
         0 * workflowSystemTask.execute(*_)
@@ -379,7 +382,7 @@ class AsyncSystemTaskExecutorTest extends Specification {
         1 * executionDAOFacade.getTaskModel(taskId) >> task
         1 * executionDAOFacade.getWorkflowModel(workflowId, true) >> workflow
         // re-reserved and re-started (self-healing retry), NOT timed out
-        1 * queueDAO.setUnackTimeout(queueName, taskId, 2_000L)
+        1 * queueDAO.setUnackTimeout(queueName, taskId, 3_000L) // the short window + 1 s
         1 * workflowSystemTask.start(workflow, task, workflowExecutor)
         0 * workflowSystemTask.execute(*_)
 
@@ -405,7 +408,7 @@ class AsyncSystemTaskExecutorTest extends Specification {
         1 * executionDAOFacade.getTaskModel(taskId) >> task
         1 * executionDAOFacade.getWorkflowModel(workflowId, true) >> workflow
         // 2 x systemTaskWorkerCallbackDuration (1s in this spec), not the 3600s responseTimeout
-        1 * queueDAO.setUnackTimeout(queueName, taskId, 2_000L)
+        1 * queueDAO.setUnackTimeout(queueName, taskId, 3_000L) // the short window + 1 s
         1 * workflowSystemTask.start(workflow, task, workflowExecutor) >> { task.status = TaskModel.Status.COMPLETED }
     }
 
@@ -486,7 +489,8 @@ class AsyncSystemTaskExecutorTest extends Specification {
             Optional.of(task.callbackAfterSeconds)
         }
         1 * queueDAO.postpone(queueName, taskId, task.workflowPriority, 5)
-        2 * executionDAOFacade.updateTask(task) // startTime persist before start() + finally
+        1 * executionDAOFacade.updateTask(task) // startTime persist before start()
+        1 * executionDAOFacade.updateTaskIfNotTerminal(task) >> true // the last save
 
         task.status == TaskModel.Status.IN_PROGRESS
         task.callbackAfterSeconds == 5
@@ -507,7 +511,8 @@ class AsyncSystemTaskExecutorTest extends Specification {
         then:
         1 * executionDAOFacade.getTaskModel(taskId) >> task
         1 * executionDAOFacade.getWorkflowModel(workflowId, true) >> workflow
-        2 * executionDAOFacade.updateTask(task) // startTime persist before start() + finally
+        1 * executionDAOFacade.updateTask(task) // startTime persist before start()
+        1 * executionDAOFacade.updateTaskIfNotTerminal(task) >> true // the last save
 
         1 * workflowSystemTask.start(workflow, task, workflowExecutor) >> { task.status = TaskModel.Status.COMPLETED }
         1 * queueDAO.remove(queueName, taskId)
@@ -533,7 +538,8 @@ class AsyncSystemTaskExecutorTest extends Specification {
         then:
         1 * executionDAOFacade.getTaskModel(taskId) >> task
         1 * executionDAOFacade.getWorkflowModel(workflowId, true) >> workflow
-        2 * executionDAOFacade.updateTask(task) // startTime persist before start() + finally
+        1 * executionDAOFacade.updateTask(task) // startTime persist before start()
+        1 * executionDAOFacade.updateTaskIfNotTerminal(task) >> true // the last save
 
         // simulating a "start" failure that happens after the Task object is modified
         // the modification will be persisted
@@ -565,7 +571,8 @@ class AsyncSystemTaskExecutorTest extends Specification {
         then:
         1 * executionDAOFacade.getTaskModel(taskId) >> task
         1 * executionDAOFacade.getWorkflowModel(workflowId, true) >> workflow
-        2 * executionDAOFacade.updateTask(task) // startTime persist before start() + finally
+        1 * executionDAOFacade.updateTask(task) // startTime persist before start()
+        1 * executionDAOFacade.updateTaskIfNotTerminal(task) >> true // the last save
 
         1 * workflowSystemTask.isAsyncComplete(task) >> true
         1 * workflowSystemTask.start(workflow, task, workflowExecutor) >> { task.status = TaskModel.Status.IN_PROGRESS }
@@ -593,7 +600,8 @@ class AsyncSystemTaskExecutorTest extends Specification {
         then:
         1 * executionDAOFacade.getTaskModel(taskId) >> task
         1 * executionDAOFacade.getWorkflowModel(workflowId, true) >> workflow
-        1 * executionDAOFacade.updateTask(task) // 1st call for pollCount, 2nd call for status update
+        0 * executionDAOFacade.updateTask(task)
+        1 * executionDAOFacade.updateTaskIfNotTerminal(task) >> true // the last save
 
         0 * workflowSystemTask.start(workflow, task, workflowExecutor)
         1 * workflowSystemTask.execute(workflow, task, workflowExecutor)
@@ -601,6 +609,57 @@ class AsyncSystemTaskExecutorTest extends Specification {
         task.status == TaskModel.Status.IN_PROGRESS
         task.endTime == 0 // verify that endTime is not set
         task.pollCount == 2 // verify that poll count is incremented
+    }
+
+    def "A run does not save its copy of a task that was finished while it ran"() {
+        given:
+        String workflowId = "workflowId"
+        String taskId = "taskId"
+        // the copy this run loaded: the task is still running
+        TaskModel task = new TaskModel(taskType: "type1", status: TaskModel.Status.IN_PROGRESS, taskId: taskId, workflowInstanceId: workflowId,
+                taskDefName: "taskDefName", workflowPriority: 10, pollCount: 1)
+        WorkflowModel workflow = new WorkflowModel(workflowId: workflowId, status: WorkflowModel.Status.RUNNING)
+        String queueName = QueueUtils.getQueueName(task)
+        workflowSystemTask.getEvaluationOffset(task, 1) >> Optional.empty()
+
+        when:
+        executor.execute(workflowSystemTask, taskId)
+
+        then:
+        1 * executionDAOFacade.getTaskModel(taskId) >> task
+        1 * executionDAOFacade.getWorkflowModel(workflowId, true) >> workflow
+        1 * workflowSystemTask.execute(workflow, task, workflowExecutor)
+        // another run completed the task meanwhile: the store refuses this run's save
+        1 * executionDAOFacade.updateTaskIfNotTerminal(task) >> false
+        0 * executionDAOFacade.updateTask(_)
+        // a finished task needs no message: the one this run postponed is removed
+        1 * queueDAO.remove(queueName, taskId)
+        // the update that finished the task decides the workflow
+        0 * workflowExecutor.decide(_)
+    }
+
+    def "A run that ends a task that was finished while it ran does not save its result"() {
+        given:
+        String workflowId = "workflowId"
+        String taskId = "taskId"
+        TaskModel task = new TaskModel(taskType: "type1", status: TaskModel.Status.IN_PROGRESS, taskId: taskId, workflowInstanceId: workflowId,
+                taskDefName: "taskDefName", workflowPriority: 10, pollCount: 1)
+        WorkflowModel workflow = new WorkflowModel(workflowId: workflowId, status: WorkflowModel.Status.RUNNING)
+        String queueName = QueueUtils.getQueueName(task)
+
+        when:
+        executor.execute(workflowSystemTask, taskId)
+
+        then:
+        1 * executionDAOFacade.getTaskModel(taskId) >> task
+        1 * executionDAOFacade.getWorkflowModel(workflowId, true) >> workflow
+        1 * workflowSystemTask.execute(workflow, task, workflowExecutor) >> { task.status = TaskModel.Status.COMPLETED }
+        // another update finished the task first: the store refuses this run's save
+        1 * executionDAOFacade.updateTaskIfNotTerminal(task) >> false
+        0 * executionDAOFacade.updateTask(_)
+        1 * queueDAO.remove(queueName, taskId)
+        // the run ended the task as it saw it, so the workflow is evaluated, on what is stored
+        1 * workflowExecutor.decide(workflowId)
     }
 
     def "Execute with a task id that is in IN_PROGRESS state and is set to asyncComplete"() {
@@ -617,7 +676,8 @@ class AsyncSystemTaskExecutorTest extends Specification {
         then:
         1 * executionDAOFacade.getTaskModel(taskId) >> task
         1 * executionDAOFacade.getWorkflowModel(workflowId, true) >> workflow
-        1 * executionDAOFacade.updateTask(task) // only one call since pollCount is not incremented
+        0 * executionDAOFacade.updateTask(task)
+        1 * executionDAOFacade.updateTaskIfNotTerminal(task) >> true // the last save
 
         1 * workflowSystemTask.isAsyncComplete(task) >> true
         0 * workflowSystemTask.start(workflow, task, workflowExecutor)

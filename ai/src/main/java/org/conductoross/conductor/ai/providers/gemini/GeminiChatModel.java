@@ -33,8 +33,8 @@ import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Spring AI {@link ChatModel} implementation backed by the OkHttp-based {@link GeminiApi} client.
@@ -111,17 +111,13 @@ public class GeminiChatModel implements ChatModel {
             frequencyPenalty = opts.getFrequencyPenalty();
             presencePenalty = opts.getPresencePenalty();
 
-            // Thinking config
-            boolean hasBudget =
-                    opts.getThinkingBudgetTokens() != null && opts.getThinkingBudgetTokens() > 0;
-            boolean includeThoughts =
-                    opts.getIncludeThoughts() != null && opts.getIncludeThoughts();
-            if (hasBudget || includeThoughts) {
-                thinkingConfig =
-                        new GeminiApi.ThinkingConfig(
-                                hasBudget ? opts.getThinkingBudgetTokens() : null,
-                                includeThoughts ? true : null);
-            }
+            // Thinking config: the budget/level choice depends on reasoningEffort and the model.
+            thinkingConfig =
+                    thinkingConfig(
+                            opts.getModel(),
+                            opts.getThinkingBudgetTokens(),
+                            opts.getIncludeThoughts(),
+                            opts.getReasoningEffort());
         } else if (options != null) {
             temperature = options.getTemperature();
             topP = options.getTopP();
@@ -371,6 +367,11 @@ public class GeminiChatModel implements ChatModel {
             outputTok =
                     usageMeta.candidatesTokenCount() != null ? usageMeta.candidatesTokenCount() : 0;
             thoughtsTok = usageMeta.thoughtsTokenCount();
+            // candidatesTokenCount excludes thinking tokens, which Gemini bills as output
+            // (totalTokenCount = prompt + candidates + thoughts), so count them as completion.
+            if (thoughtsTok != null) {
+                outputTok += thoughtsTok;
+            }
         }
         DefaultUsage springUsage = new DefaultUsage(inputTok, outputTok, inputTok + outputTok);
 
@@ -393,5 +394,64 @@ public class GeminiChatModel implements ChatModel {
     @Override
     public ChatOptions getDefaultOptions() {
         return ToolCallingChatOptions.builder().build();
+    }
+
+    /**
+     * Resolves the {@code thinkingConfig} sent to Gemini from the thinking budget, the thought
+     * summary flag and {@code reasoningEffort}. Returns null when nothing is to be sent.
+     *
+     * <p>Model families (matched on the lower-cased model name):
+     *
+     * <ul>
+     *   <li>Gemini 3 Flash: effort is sent as {@code thinkingLevel}; "none" is "minimal" (the
+     *       lowest level).
+     *   <li>Gemini 3 (Pro and others): thinking cannot be turned off, so "none" is "low"; medium
+     *       and above is "high" because these models only have low and high.
+     *   <li>Gemini 3 rejects {@code thinkingBudget} together with {@code thinkingLevel}, so the
+     *       budget is dropped whenever a level is sent.
+     *   <li>Gemini 2.5 Pro: thinking cannot be turned off and the smallest budget it accepts is
+     *       128, so "none" sends 128.
+     *   <li>Gemini 2.5 (Flash, Flash-Lite): "none" sends a budget of 0, which turns thinking off.
+     *   <li>Everything else (1.5, 2.0, ...) has no thinking control: behaviour is as before.
+     * </ul>
+     *
+     * "none" always wins over a configured budget. {@code includeThoughts} is kept when requested
+     * except with a zero budget, where no thoughts exist.
+     */
+    static GeminiApi.ThinkingConfig thinkingConfig(
+            String model, Integer budget, Boolean includeThoughts, String effort) {
+        String m = model == null ? "" : model.toLowerCase(java.util.Locale.ROOT);
+        String e = effort == null ? "" : effort.trim().toLowerCase(java.util.Locale.ROOT);
+        boolean thoughts = includeThoughts != null && includeThoughts;
+        boolean hasBudget = budget != null && budget > 0;
+        Boolean thoughtsFlag = thoughts ? Boolean.TRUE : null;
+
+        if (m.contains("gemini-3")) {
+            boolean flash = m.contains("flash");
+            String level = null;
+            switch (e) {
+                case "none" -> level = flash ? "minimal" : "low";
+                case "low" -> level = "low";
+                case "medium" -> level = flash ? "medium" : "high";
+                case "high", "xhigh", "max" -> level = "high";
+                default -> {}
+            }
+            if (level != null) {
+                return new GeminiApi.ThinkingConfig(null, thoughtsFlag, level);
+            }
+        } else if (e.equals("none")) {
+            if (m.contains("gemini-2.5-pro")) {
+                return new GeminiApi.ThinkingConfig(128, thoughtsFlag, null);
+            }
+            if (m.contains("gemini-2.5")) {
+                return new GeminiApi.ThinkingConfig(0, null, null);
+            }
+        }
+
+        // No effort mapping applies: budget and thought summaries as requested.
+        if (hasBudget || thoughts) {
+            return new GeminiApi.ThinkingConfig(hasBudget ? budget : null, thoughtsFlag, null);
+        }
+        return null;
     }
 }
