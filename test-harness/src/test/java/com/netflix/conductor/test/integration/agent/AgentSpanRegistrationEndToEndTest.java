@@ -435,8 +435,32 @@ class AgentSpanRegistrationEndToEndTest {
         assertTrue(
                 lastCalls == null || ((List<?>) lastCalls).isEmpty(),
                 "the model must answer in text after the block, not run out of turns: "
-                        + llmCalls.size()
-                        + " model calls");
+                        + describeModelCalls(llmCalls)
+                        + "; HTTP calls: "
+                        + tasksOfType(agentExecution, "HTTP").size());
+    }
+
+    /** What each model call returned: its tool calls with their arguments, or text. */
+    private static String describeModelCalls(List<Task> llmCalls) {
+        List<String> turns = new java.util.ArrayList<>();
+        for (Task call : llmCalls) {
+            Object toolCalls = call.getOutputData().get("toolCalls");
+            if (toolCalls instanceof List<?> list && !list.isEmpty()) {
+                turns.add(
+                        list.stream()
+                                .map(
+                                        c ->
+                                                c instanceof Map<?, ?> m
+                                                        ? m.get("name")
+                                                                + " "
+                                                                + m.get("inputParameters")
+                                                        : String.valueOf(c))
+                                .collect(java.util.stream.Collectors.joining(", ")));
+            } else {
+                turns.add("text");
+            }
+        }
+        return turns.toString();
     }
 
     /**
