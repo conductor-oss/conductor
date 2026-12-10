@@ -345,7 +345,13 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 // restarted and task list was cleared) — stop walking parent chain
                 break;
             }
-            if (subWorkflowTask.getWorkflowTask().isOptional()) {
+            // An optional child's failure did not fail a standard parent, so it is left as it is.
+            // A native parent's tasks are all optional so that its code can catch a failure: one
+            // it did not catch failed the parent, which runs again with the child.
+            if (subWorkflowTask.getWorkflowTask().isOptional()
+                    && !NativeWorkflows.isNative(
+                            executionDAOFacade.getWorkflowModel(
+                                    workflow.getParentWorkflowId(), false))) {
                 LOGGER.info(
                         "Sub workflow task {} is optional, skip updating parents", subWorkflowTask);
                 break;
@@ -380,6 +386,21 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             String parentWorkflowId = workflow.getParentWorkflowId();
             WorkflowModel parentWorkflow =
                     executionDAOFacade.getWorkflowModel(parentWorkflowId, true);
+            // A native parent's code saw the child fail and went on from there. It runs again
+            // from the sub workflow task when the resumed child ends: what the code did after
+            // the task is undone, as a rerun from the task does, and the child stays as it is.
+            List<TaskModel> reopenedJoins = new ArrayList<>();
+            if (NativeWorkflows.isNative(parentWorkflow)) {
+                TaskModel resumed =
+                        parentWorkflow.getTasks().stream()
+                                .filter(t -> t.getTaskId().equals(subWorkflowTask.getTaskId()))
+                                .findFirst()
+                                .orElse(subWorkflowTask);
+                // the output still says how the child failed, which the code would read again
+                resumed.clearOutput();
+                executionDAOFacade.updateTask(resumed);
+                reopenedJoins.addAll(drivers.of(parentWorkflow).undoAfter(parentWorkflow, resumed));
+            }
             parentWorkflow.setStatus(WorkflowModel.Status.RUNNING);
             parentWorkflow.setReasonForIncompletion(null);
             parentWorkflow.setFailedTaskId(null);
@@ -446,6 +467,12 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             // of the revived parent happens on the fully repaired state — mirrors
             // OrkesWorkflowExecutor.
             executionDAOFacade.updateWorkflow(parentWorkflow);
+            // JOINs a native parent waits on again: saved and queued once the parent is
+            reopenedJoins.forEach(
+                    join -> {
+                        executionDAOFacade.updateTask(join);
+                        addTaskToQueue(join);
+                    });
 
             try {
                 WorkflowStatusListener.WorkflowEventType event =

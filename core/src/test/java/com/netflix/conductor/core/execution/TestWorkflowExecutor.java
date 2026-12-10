@@ -2076,6 +2076,71 @@ public class TestWorkflowExecutor {
         assertEquals(subWorkflow.getStatus(), WorkflowModel.Status.RUNNING);
     }
 
+    /**
+     * Every task of a native workflow is optional, so that its code can catch a failure; a child
+     * failure the code did not catch failed the parent. Retrying the parent with its sub workflow
+     * tasks resumed must run the parent again with the child, as for a standard parent.
+     */
+    @Test
+    public void testRetryResumingSubWorkflowsRunsANativeParentAgain() {
+        TaskModel childTask = new TaskModel();
+        childTask.setTaskType(TaskType.SIMPLE.name());
+        childTask.setTaskDefName("step");
+        childTask.setReferenceTaskName("step");
+        childTask.setWorkflowInstanceId("child");
+        childTask.setTaskId("child-step");
+        childTask.setStatus(TaskModel.Status.FAILED);
+        childTask.setWorkflowTask(new WorkflowTask());
+        childTask.setSeq(1);
+
+        WorkflowDef childDef = new WorkflowDef();
+        childDef.setName("child");
+        childDef.setVersion(1);
+        WorkflowModel child = new WorkflowModel();
+        child.setWorkflowId("child");
+        child.setWorkflowDefinition(childDef);
+        child.setStatus(WorkflowModel.Status.FAILED);
+        child.getTasks().add(childTask);
+        child.setParentWorkflowId("parent");
+        child.setParentWorkflowTaskId("parent-sub");
+
+        WorkflowTask subEntry = new WorkflowTask();
+        subEntry.setTaskReferenceName("child");
+        subEntry.setType(TaskType.SUB_WORKFLOW.name());
+        subEntry.setOptional(true);
+        TaskModel subTask = new TaskModel();
+        subTask.setTaskId("parent-sub");
+        subTask.setReferenceTaskName("child");
+        subTask.setTaskType(TaskType.SUB_WORKFLOW.name());
+        subTask.setWorkflowInstanceId("parent");
+        subTask.setStatus(TaskModel.Status.FAILED);
+        subTask.setSubWorkflowId("child");
+        subTask.setWorkflowTask(subEntry);
+        subTask.setSeq(1);
+
+        WorkflowDef parentDef = new WorkflowDef();
+        parentDef.setName("parent");
+        parentDef.getMetadata().put("native", Map.of("sdk", "test"));
+        WorkflowModel parent = new WorkflowModel();
+        parent.setWorkflowId("parent");
+        parent.setWorkflowDefinition(parentDef);
+        parent.setNativeState(new NativeState());
+        parent.setStatus(WorkflowModel.Status.FAILED);
+        parent.getTasks().add(subTask);
+
+        when(executionDAOFacade.getWorkflowModel("parent", true)).thenReturn(parent);
+        when(executionDAOFacade.getWorkflowModel("parent", false)).thenReturn(parent);
+        when(executionDAOFacade.getWorkflowModel("child", true)).thenReturn(child);
+        when(executionDAOFacade.getTaskModel("parent-sub")).thenReturn(subTask);
+        when(metadataDAO.getWorkflowDef(anyString(), anyInt())).thenReturn(Optional.of(childDef));
+
+        workflowExecutor.retry("parent", true);
+
+        assertEquals(WorkflowModel.Status.RUNNING, child.getStatus());
+        assertEquals(TaskModel.Status.IN_PROGRESS, subTask.getStatus());
+        assertEquals(WorkflowModel.Status.RUNNING, parent.getStatus());
+    }
+
     @Test
     public void testRetryTimedOutWorkflowWithoutFailedTasks() {
         // setup
