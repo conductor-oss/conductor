@@ -197,6 +197,28 @@ The server PRs of this split do not need SDK changes to keep working. These SDK 
 
 Every SDK wrapper of a custom guardrail sends `passed` and `on_fail: "pass"` for a pass (checked on `main` of all seven SDKs, 2026-12-10). So #2006 does not change SDK guardrails.
 
+### Proposed: fixed keys for `format_response` in playback example 33
+
+Found while re-recording for B (#2007). Not a guardrail change.
+
+- **The tool takes any object.** `format_response(data)` declares `data` as an object with any properties (`"additionalProperties": {}`). The prompt does not name keys either. So the model makes up the keys on each run.
+- **Evidence.** B recorded `33_external_workers` 15 times. Each run had the same model (`gpt-5.6-luna`), temperature 0, prompt and tools:
+  - The model used 9 different key sets, with 12 different key names for the same facts. For example: `customer`, or `customer_id` and `customer_name`; `inventory` or `inventory_status`; `cancellation` or `cancellation_status`; sometimes `warehouse`.
+  - 7 runs passed a nested object as a value.
+  - Only the 15th run replayed in every SDK.
+- **Why playback breaks.** The tool returns text with one `key: value` line per key. Each SDK runs its own copy of the tool, and that text is part of the next LLM request. The SDKs print it differently:
+  - The server passes `data` to the worker in Java `HashMap` order. Ruby and Rust print the keys in that order.
+  - Go maps have no order. The Go example first prints a fixed list of keys, then the other keys sorted. The list (`recordedOrder`) is the `HashMap` order of one old run.
+  - Go prints a nested value as `map[...]`, and Ruby prints it as a Ruby hash.
+  - A recording replays in every SDK only when the model uses keys from Go's list and no nested value.
+- **Outside playback**, a free-form argument suits only a tool that accepts anything, as this formatter does. A tool that needs certain fields declares them: named, typed and required properties, and no others. OpenAI can then enforce that shape (strict mode).
+- **Fix, in every SDK that replays the example (Go, Ruby, Rust).** Give `format_response` named, required parameters with scalar values. For example: `customer`, `order_id`, `product_id`, `cancellation_status`, `inventory_status` and `quantity_available`. Print them in that order. Then every run uses the same keys, and every SDK prints the same text.
+- **Order of the change.** The tool schema is part of every LLM request, so the old recording stops matching the changed example. The SDK repos replay the recordings of their pinned Conductor release, and Conductor's CI replays the SDKs' `main`:
+  1. A Conductor PR adds a recording of the changed example next to the old one. Their requests differ, so both can stay.
+  2. After a Conductor release, each SDK changes the example and moves its pin to that release.
+  3. A Conductor PR deletes the old recording.
+- No other playback example has a free-form tool argument. In the Go SDK, `formatIn` is the only tool input with `map[string]any` (`examples/agents/inputs.go:84`).
+
 ## Failure handling
 
 - A guardrail task that fails (error or timeout) must fail the run or block. It must never let the call or result through. C1 adds a test.
