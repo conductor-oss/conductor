@@ -2107,6 +2107,7 @@ public class MultiAgentCompiler {
         WorkflowDef outerWf = agentCompiler.createWorkflow(config);
         outerWf.setTasks(List.of(doWhile));
         outerWf.setOutputParameters(Map.of("result", contentRef));
+        agentCompiler.applyTimeout(outerWf, config);
         return outerWf;
     }
 
