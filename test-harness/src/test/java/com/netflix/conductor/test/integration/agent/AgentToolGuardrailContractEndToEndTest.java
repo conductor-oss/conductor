@@ -833,6 +833,36 @@ class AgentToolGuardrailContractEndToEndTest {
         assertTrue(messages.contains("[REDACTED]"), "the model must see the edit: " + messages);
     }
 
+    // ── D10: an output without a verdict ───────────────────────────────────────
+
+    /**
+     * D10: a custom guardrail that returns no verdict (an empty output) ends the run before the
+     * tool runs. Its call must not get through.
+     */
+    @Test
+    void customGuardrailWithoutAVerdictEndsTheRun() {
+        String tool = makeName("db");
+        String guard = makeName("no_verdict");
+        Workers workers = new Workers().add(guard, input -> Map.of()).add(tool, returnResult("ok"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "retry"))),
+                        "Clean up the database");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("q", "DROP TABLE users"))));
+
+        assertNull(runToNextLlmCall(run, workers), "the run must end");
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(Workflow.WorkflowStatus.FAILED, workflow.getStatus());
+        assertTrue(
+                String.valueOf(workflow.getReasonForIncompletion()).contains("returned no verdict"),
+                "the run must say that the guardrail returned no verdict: "
+                        + workflow.getReasonForIncompletion());
+        assertEquals(List.of(), workers.inputsOf(tool), "the call must not run");
+    }
+
     // ── Scenarios ──────────────────────────────────────────────────────────────
 
     /**
