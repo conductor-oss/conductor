@@ -161,6 +161,7 @@ public class NativeRerunPlanner {
                     task.setStatus(TaskModel.Status.IN_PROGRESS);
                     task.setExecuted(false);
                     task.setEndTime(0);
+                    task.setReasonForIncompletion(null);
                     task.clearOutput();
                     touched.add(task);
                     joins.add(task);

@@ -28,6 +28,7 @@ import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /** Which JOINs a rerun of a native execution opens again. */
@@ -73,11 +74,13 @@ public class NativeRerunPlannerTest {
     @Test
     public void aRerunOfALaneOpensItsJoinThatCompletedWithErrors() {
         join.setStatus(TaskModel.Status.COMPLETED_WITH_ERRORS);
+        join.setReasonForIncompletion("b/id-b completed with errors");
 
         List<TaskModel> reopened = rerunFrom(laneB);
 
         assertEquals(List.of(join), reopened);
         assertEquals(TaskModel.Status.IN_PROGRESS, join.getStatus());
+        assertNull(join.getReasonForIncompletion());
     }
 
     @Test
