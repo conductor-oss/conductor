@@ -33,7 +33,6 @@ import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.core.execution.WorkflowDrivers;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
-import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
 import com.netflix.conductor.core.utils.QueueUtils;
 import com.netflix.conductor.core.utils.Utils;
 import com.netflix.conductor.dao.ExecutionDAO;
@@ -99,29 +98,9 @@ public class WorkflowSweeper extends LifecycleAwareComponent {
         }
     }
 
-    /*
-    For system task -> Verify the task isAsync() and not isAsyncComplete() or isAsyncComplete() in SCHEDULED state,
-    and in SCHEDULED or IN_PROGRESS state. (Example: SUB_WORKFLOW tasks in SCHEDULED state)
-    For simple task -> Verify the task is in SCHEDULED state.
-    */
+    /** A task whose missing queue message the sweep re-pushes; see ExecutorUtils. */
     private final Predicate<TaskModel> isTaskRepairable =
-            task -> {
-                if (systemTaskRegistry.isSystemTask(task.getTaskType())) { // If system task
-                    WorkflowSystemTask workflowSystemTask =
-                            systemTaskRegistry.get(task.getTaskType());
-                    return workflowSystemTask.isAsync()
-                            && (!workflowSystemTask.isAsyncComplete(task)
-                                    || (workflowSystemTask.isAsyncComplete(task)
-                                            && task.getStatus() == TaskModel.Status.SCHEDULED))
-                            && (task.getStatus() == TaskModel.Status.IN_PROGRESS
-                                    || task.getStatus() == TaskModel.Status.SCHEDULED);
-                } else { // Else if simple task or wait task
-                    return (task.getStatus() == TaskModel.Status.SCHEDULED
-                            || (!task.getStatus().isTerminal()
-                                    && task.getWaitTimeout() > 0
-                                    && (clock.millis() - task.getWaitTimeout() > 1000)));
-                }
-            };
+            task -> ExecutorUtils.isTaskRepairable(systemTaskRegistry, task, clock.millis());
 
     private void pollAndSweep() {
         try {

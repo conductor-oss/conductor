@@ -158,10 +158,10 @@ public class StandardDriverTest {
     }
 
     @Test
-    public void theDecideIsNotPostponedWhenTheOffsetIsTheTimeout() {
+    public void theDecideIsPostponedEvenWhenTheOffsetIsTheTimeout() {
         driver.postponeDecide(workflowWith(), Duration.ofSeconds(30), Duration.ofSeconds(30));
 
-        verifyNoInteractions(queueDAO);
+        verify(queueDAO).setUnackTimeout(DECIDER_QUEUE, "wf", 30_000);
     }
 
     @Test

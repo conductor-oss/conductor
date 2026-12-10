@@ -13,9 +13,19 @@
 package org.conductoross.conductor.core.execution;
 
 import java.time.Duration;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Predicate;
+
+import org.apache.commons.lang3.StringUtils;
 
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.tasks.TaskType;
+import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
+import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
+import com.netflix.conductor.core.execution.tasks.Wait;
+import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
 import com.netflix.conductor.core.utils.QueueUtils;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.model.TaskModel;
@@ -23,176 +33,341 @@ import com.netflix.conductor.model.WorkflowModel;
 
 import lombok.extern.slf4j.Slf4j;
 
+import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_DECISION;
+import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_DO_WHILE;
+import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_EVENT;
+import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_EXCLUSIVE_JOIN;
+import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_FORK_JOIN;
+import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_FORK_JOIN_DYNAMIC;
+import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_JOIN;
+import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_START_WORKFLOW;
+import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_SUB_WORKFLOW;
+import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_SWITCH;
 import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_WAIT;
 
 @Slf4j
 public class ExecutorUtils {
 
     /**
-     * The soonest a workflow is checked again. A postpone of 0 makes the decider message due at
-     * once, so a workflow whose deadline has just passed, or is less than a second away, would be
-     * swept again and again until the task that owns the deadline acts on it.
+     * Started inside a decide when they run synchronously (an EVENT, a SUB_WORKFLOW with {@code
+     * conductor.app.subWorkflowSync}): a start that failed leaves them SCHEDULED, and only another
+     * decide retries it. When they run on a queue instead, the repair rule covers them.
      */
-    private static final long MIN_POSTPONE_SECONDS = 1;
+    private static final Set<String> STARTED_BY_DECIDE_TYPES =
+            Set.of(TASK_TYPE_SUB_WORKFLOW, TASK_TYPE_START_WORKFLOW, TASK_TYPE_EVENT);
 
-    private static boolean isActiveSubWorkflow(TaskModel taskModel) {
-        return TaskType.TASK_TYPE_SUB_WORKFLOW.equals(taskModel.getTaskType())
-                && (taskModel.getStatus() == TaskModel.Status.SCHEDULED
-                        || taskModel.getStatus() == TaskModel.Status.IN_PROGRESS);
-    }
+    /** Containers resolved from other tasks' state; a decide is what moves them. */
+    private static final Set<String> DECIDE_ONLY_TYPES =
+            Set.of(
+                    TASK_TYPE_JOIN,
+                    TASK_TYPE_EXCLUSIVE_JOIN,
+                    TASK_TYPE_DO_WHILE,
+                    TASK_TYPE_FORK_JOIN,
+                    TASK_TYPE_FORK_JOIN_DYNAMIC,
+                    TASK_TYPE_DECISION,
+                    TASK_TYPE_SWITCH);
 
     /**
-     * Computes how long to postpone the next sweep/re-check of a workflow so that the scheduler
-     * does not poll more frequently than necessary.
+     * How long until the workflow next needs a decide: its earliest deadline, else {@code
+     * maxPostpone}.
      *
-     * <p>Algorithm:
+     * <p>The deadlines are the clocks {@code DeciderService} enforces (workflow timeout, task
+     * timeout, total timeout, poll timeout, response timeout) plus WAIT expiry and the end of a
+     * retry delay; see {@link #nextDeadline}. Besides those, the workflow is checked every {@code
+     * workflowOffsetTimeout} while
      *
-     * <ol>
-     *   <li>Iterate over every task in the workflow and derive a <em>candidate</em> postpone
-     *       duration based on the task's status and type:
-     *       <ul>
-     *         <li><b>SCHEDULED</b> – the worker has not polled yet.
-     *             <ul>
-     *               <li>If the task definition has a non-zero {@code pollTimeoutSeconds}: candidate
-     *                   = remaining seconds until the poll window expires ({@code
-     *                   pollTimeoutSeconds - elapsedSecondsSinceScheduled + 1}), floored at 0.
-     *               <li>Else if the workflow definition has a non-zero {@code timeoutSeconds}:
-     *                   candidate = {@code workflowTimeoutSeconds + 1}.
-     *               <li>Otherwise: candidate = {@code workflowOffsetTimeout}.
-     *             </ul>
-     *         <li><b>IN_PROGRESS / WAIT task</b>
-     *             <ul>
-     *               <li>{@code waitTimeout == 0} (indefinite wait): candidate = {@code
-     *                   workflowOffsetTimeout}.
-     *               <li>{@code waitTimeout > 0}: candidate = remaining milliseconds until {@code
-     *                   waitTimeout} rounded up to whole seconds, floored at 0.
-     *             </ul>
-     *         <li><b>IN_PROGRESS / HUMAN task</b>: candidate = {@code workflowOffsetTimeout}.
-     *         <li><b>IN_PROGRESS / all other tasks</b>
-     *             <ul>
-     *               <li>The effective {@code responseTimeoutSeconds} is the task definition value
-     *                   when non-zero, otherwise the task model value (allowing workflow-task-level
-     *                   overrides to be honoured even when the task def has no timeout).
-     *               <li>If the effective {@code responseTimeoutSeconds} is non-zero: candidate =
-     *                   {@code responseTimeoutSeconds - elapsedSeconds + 1}, floored at 0 (the +1
-     *                   gives a one-second buffer past the deadline before re-evaluating).
-     *               <li>Otherwise: candidate = {@code workflowOffsetTimeout}.
-     *             </ul>
-     *         <li><b>Any other status</b> (COMPLETED, FAILED, …): skipped — no candidate produced.
-     *       </ul>
-     *   <li>Each candidate is clamped to 0 if negative, then capped at {@code maxPostponeDuration}
-     *       when {@code maxPostponeDuration > 0}.
-     *   <li>The final postpone duration is the <em>minimum</em> of all candidates, so the workflow
-     *       is re-checked as soon as the soonest task needs attention.
-     *   <li>If no eligible tasks produced a candidate (e.g. all tasks are terminal), fall back to
-     *       {@code workflowOffsetTimeout}.
-     *   <li>The result is at least one second: a postpone of 0 would make the workflow due again at
-     *       once and sweep it in a loop until the task that owns the deadline acts on it.
-     * </ol>
+     * <ul>
+     *   <li>a task waits on a queue message ({@code repairable}), because the sweep is what
+     *       re-pushes a lost message; a WAIT whose timer is still running is left to its timer,
+     *   <li>a SUB_WORKFLOW is active, because the sweep is what repairs a parent task whose child
+     *       already ended,
+     * </ul>
      *
-     * @param workflowModel the workflow whose tasks are inspected
-     * @param workflowOffsetTimeout default postpone used when no task-level deadline is available
-     * @param maxPostponeDuration hard upper bound on the returned duration (ignored when zero or
-     *     negative)
-     * @return the duration to wait before the next workflow sweep, never negative
+     * and a decide is retried, backing off for as long as nothing changes, when a start the decide
+     * makes did not take, when only containers are pending, or when a WAIT lost its timer.
+     * Everything else that moves a workflow forward (task updates, a child ending) enqueues its own
+     * decide.
+     *
+     * @param decidedAt when the decide that precedes this call started: a deadline before it was
+     *     seen by that decide, which acted on it or chose not to (ALERT_ONLY)
+     * @param repairable a task the sweep repairs, see {@link #isTaskRepairable}
      */
     public static Duration computePostpone(
             WorkflowModel workflowModel,
             Duration workflowOffsetTimeout,
-            Duration maxPostponeDuration) {
-        long currentTimeMillis = System.currentTimeMillis();
-        long workflowOffsetTimeoutSeconds = workflowOffsetTimeout.getSeconds();
-        long maxPostponeSeconds = maxPostponeDuration.getSeconds();
+            Duration maxPostpone,
+            long decidedAt,
+            Predicate<TaskModel> repairable) {
+        long now = System.currentTimeMillis();
+        long offsetSeconds = Math.max(1, workflowOffsetTimeout.getSeconds());
+        long maxSeconds = maxSeconds(workflowOffsetTimeout, maxPostpone);
+        // A decide that missed a change is retried soon, backing off as long as nothing changes:
+        // a race gets quick retries and a stuck workflow reaches maxPostpone. It is one more
+        // deadline, so a sooner one still wins.
+        long unchangedSeconds = Math.max(0, (decidedAt - lastChange(workflowModel)) / 1000);
+        long retryAt =
+                now + 1000L * Math.min(Math.max(offsetSeconds, unchangedSeconds), maxSeconds);
+        long revisitAt = now + 1000L * offsetSeconds;
 
-        Long postponeDurationSeconds = null;
-        for (TaskModel taskModel : workflowModel.getTasks()) {
-            Long candidateSeconds = null;
-            if (isActiveSubWorkflow(taskModel)) {
-                // Sub-workflow progress is driven by Conductor's internal orchestration rather than
-                // external worker polling or task-specific timeout signals. Revisit it on the
-                // normal workflow offset so launch retries and child-completion observation
-                // converge quickly.
-                candidateSeconds = workflowOffsetTimeoutSeconds;
-            } else if (taskModel.getStatus() == TaskModel.Status.IN_PROGRESS) {
-                if (taskModel.getTaskType().equals(TASK_TYPE_WAIT)) {
-                    if (taskModel.getWaitTimeout() == 0) {
-                        candidateSeconds = workflowOffsetTimeoutSeconds;
-                    } else {
-                        long deltaInMillis = taskModel.getWaitTimeout() - currentTimeMillis;
-                        // rounded up: a wait with half a second left is checked after it ends
-                        candidateSeconds = (deltaInMillis > 0) ? (deltaInMillis + 999) / 1000 : 0;
-                    }
-                } else if (taskModel.getTaskType().equals(TaskType.TASK_TYPE_HUMAN)) {
-                    candidateSeconds = workflowOffsetTimeoutSeconds;
-                } else {
-                    TaskDef taskDef = taskModel.getTaskDefinition().orElse(null);
-                    long responseTimeoutSeconds =
-                            (taskDef != null && taskDef.getResponseTimeoutSeconds() != 0)
-                                    ? taskDef.getResponseTimeoutSeconds()
-                                    : taskModel.getResponseTimeoutSeconds();
-                    if (responseTimeoutSeconds != 0) {
-                        long elapsedSeconds =
-                                Math.max(0, (currentTimeMillis - taskModel.getStartTime()) / 1000);
-                        long remainingSeconds = responseTimeoutSeconds - elapsedSeconds + 1;
-                        candidateSeconds = Math.max(0, remainingSeconds);
-                    } else {
-                        candidateSeconds = workflowOffsetTimeoutSeconds;
-                    }
-                }
-            } else if (taskModel.getStatus() == TaskModel.Status.SCHEDULED) {
-                TaskDef taskDef = taskModel.getTaskDefinition().orElse(null);
-                if (taskDef != null
-                        && taskDef.getPollTimeoutSeconds() != null
-                        && taskDef.getPollTimeoutSeconds() != 0) {
-                    long scheduledElapsedSeconds =
-                            Math.max(0, (currentTimeMillis - taskModel.getScheduledTime()) / 1000);
-                    long remainingPollSeconds =
-                            taskDef.getPollTimeoutSeconds() - scheduledElapsedSeconds + 1;
-                    candidateSeconds = Math.max(0, remainingPollSeconds);
-                } else {
-                    long workflowTimeoutSeconds =
-                            workflowModel.getWorkflowDefinition() != null
-                                    ? workflowModel.getWorkflowDefinition().getTimeoutSeconds()
-                                    : 0;
-                    if (workflowTimeoutSeconds != 0) {
-                        candidateSeconds = workflowTimeoutSeconds + 1;
-                    } else {
-                        candidateSeconds = workflowOffsetTimeoutSeconds;
-                    }
-                }
-            }
-
-            if (candidateSeconds == null) {
+        long earliest = nextDeadline(workflowModel, decidedAt);
+        // Nothing pending but containers (or nothing at all): no task update or child ending will
+        // come to trigger the decide that advances them.
+        if (workflowModel.getTasks().stream()
+                .allMatch(
+                        t ->
+                                t.getStatus().isTerminal()
+                                        || isOneOf(DECIDE_ONLY_TYPES, t.getTaskType()))) {
+            earliest = Math.min(earliest, retryAt);
+        }
+        for (TaskModel task : workflowModel.getTasks()) {
+            TaskModel.Status status = task.getStatus();
+            if (status.isTerminal()) {
                 continue;
             }
-            if (candidateSeconds < 0) {
-                candidateSeconds = 0L;
+            if (isOneOf(STARTED_BY_DECIDE_TYPES, task.getTaskType())
+                    && (status == TaskModel.Status.SCHEDULED
+                            || (TASK_TYPE_SUB_WORKFLOW.equals(task.getTaskType())
+                                    && StringUtils.isBlank(task.getSubWorkflowId())))) {
+                earliest = Math.min(earliest, retryAt);
             }
-            if (maxPostponeSeconds > 0 && candidateSeconds > maxPostponeSeconds) {
-                candidateSeconds = maxPostponeSeconds;
+            if (TASK_TYPE_SUB_WORKFLOW.equals(task.getTaskType())) {
+                earliest = Math.min(earliest, revisitAt);
             }
-            if (postponeDurationSeconds == null || candidateSeconds < postponeDurationSeconds) {
-                postponeDurationSeconds = candidateSeconds;
+            if (repairable.test(task) && !waitTimerRunning(task, now)) {
+                earliest = Math.min(earliest, revisitAt);
+            }
+            if (status == TaskModel.Status.IN_PROGRESS
+                    && TASK_TYPE_WAIT.equals(task.getTaskType())
+                    && task.getWaitTimeout() <= 0
+                    && wasGivenAFiniteBoundary(task)) {
+                // The mapper derives waitTimeout from duration/until, so this is a lost write: the
+                // wait was due, not indefinite.
+                earliest = Math.min(earliest, retryAt);
             }
         }
-
-        long unackSeconds =
-                (postponeDurationSeconds != null)
-                        ? postponeDurationSeconds
-                        : workflowOffsetTimeoutSeconds;
+        Duration postpone = toPostpone(earliest, now, offsetSeconds, maxSeconds);
         log.trace(
-                "postponeDurationSeconds calculated is {} and workflowOffsetTimeoutSeconds is {} for workflow {}",
-                unackSeconds,
-                workflowOffsetTimeoutSeconds,
-                workflowModel.getWorkflowId());
-        return Duration.ofSeconds(Math.max(MIN_POSTPONE_SECONDS, unackSeconds));
+                "postpone for workflow {} is {}s",
+                workflowModel.getWorkflowId(),
+                postpone.getSeconds());
+        return postpone;
     }
 
     /**
-     * Returns true when the workflow has at least one IN_PROGRESS HUMAN task. Such a workflow is
-     * blocked on external human input and may remain in this state indefinitely, so it should be
-     * removed from the decider queue rather than re-swept on every offset.
+     * How long until a workflow waiting on a HUMAN task must be decided even if nobody answers: its
+     * earliest deadline ({@link #nextDeadline}), capped at {@code maxPostpone}. Empty when it has
+     * none, so the workflow need not stay in the decider queue: the HUMAN task's update re-queues
+     * it. Unlike {@link #computePostpone}, nothing else brings it back, so a workflow parked on a
+     * HUMAN task is not swept on a cadence.
      */
+    public static Optional<Duration> humanWaitPostpone(
+            WorkflowModel workflowModel,
+            Duration workflowOffsetTimeout,
+            Duration maxPostpone,
+            long decidedAt) {
+        long earliest = nextDeadline(workflowModel, decidedAt);
+        if (earliest == Long.MAX_VALUE) {
+            return Optional.empty();
+        }
+        return Optional.of(
+                toPostpone(
+                        earliest,
+                        System.currentTimeMillis(),
+                        Math.max(1, workflowOffsetTimeout.getSeconds()),
+                        maxSeconds(workflowOffsetTimeout, maxPostpone)));
+    }
+
+    /**
+     * The earliest moment, as epoch millis, at which a decide has something to enforce: the
+     * workflow timeout and, for each pending task, its timeout, total timeout, poll timeout,
+     * response timeout, WAIT expiry and the end of a retry delay, each measured as {@code
+     * DeciderService} measures it. A deadline before {@code decidedAt} was seen by that decide and
+     * is left out. {@link Long#MAX_VALUE} when there is none.
+     */
+    public static long nextDeadline(WorkflowModel workflowModel, long decidedAt) {
+        long earliest = earlier(Long.MAX_VALUE, workflowDeadline(workflowModel), decidedAt);
+        for (TaskModel task : workflowModel.getTasks()) {
+            TaskModel.Status status = task.getStatus();
+            if (status.isTerminal()) {
+                continue;
+            }
+            long startDelayMillis = 1000L * task.getStartDelayInSeconds();
+            long callbackMillis = 1000L * task.getCallbackAfterSeconds();
+            if (status == TaskModel.Status.SCHEDULED
+                    && (startDelayMillis > 0 || callbackMillis > 0)) {
+                earliest =
+                        earlier(
+                                earliest,
+                                task.getScheduledTime() + startDelayMillis + callbackMillis,
+                                decidedAt);
+            }
+            TaskDef taskDef = resolveTaskDef(workflowModel, task);
+            if (taskDef != null) {
+                if (taskDef.getTimeoutSeconds() > 0 && task.getStartTime() > 0) {
+                    earliest =
+                            earlier(
+                                    earliest,
+                                    task.getStartTime()
+                                            + startDelayMillis
+                                            + 1000L * taskDef.getTimeoutSeconds(),
+                                    decidedAt);
+                }
+                if (taskDef.getTotalTimeoutSeconds() > 0 && task.getFirstScheduledTime() > 0) {
+                    earliest =
+                            earlier(
+                                    earliest,
+                                    task.getFirstScheduledTime()
+                                            + 1000L * taskDef.getTotalTimeoutSeconds(),
+                                    decidedAt);
+                }
+                Integer pollTimeoutSeconds = taskDef.getPollTimeoutSeconds();
+                if (status == TaskModel.Status.SCHEDULED
+                        && pollTimeoutSeconds != null
+                        && pollTimeoutSeconds > 0) {
+                    earliest =
+                            earlier(
+                                    earliest,
+                                    task.getScheduledTime()
+                                            + startDelayMillis
+                                            + 1000L * pollTimeoutSeconds
+                                            + callbackMillis,
+                                    decidedAt);
+                }
+                if (status == TaskModel.Status.IN_PROGRESS
+                        && taskDef.getResponseTimeoutSeconds() > 0
+                        && !task.isAsyncComplete()
+                        && !TASK_TYPE_SUB_WORKFLOW.equals(task.getTaskType())) {
+                    earliest =
+                            earlier(
+                                    earliest,
+                                    task.getUpdateTime()
+                                            + 1000L * taskDef.getResponseTimeoutSeconds()
+                                            + callbackMillis,
+                                    decidedAt);
+                }
+            }
+            if (status == TaskModel.Status.IN_PROGRESS
+                    && TASK_TYPE_WAIT.equals(task.getTaskType())
+                    && task.getWaitTimeout() > 0) {
+                earliest = earlier(earliest, task.getWaitTimeout(), decidedAt);
+            }
+        }
+        return earliest;
+    }
+
+    /**
+     * A non-terminal task the sweep repairs by re-pushing its queue message when it is missing: an
+     * async system task that is SCHEDULED, or IN_PROGRESS and not completed from outside (a JOIN, a
+     * WAIT, which the system task worker moves only when it pops them); any other task that is
+     * SCHEDULED or past its wait timeout. A sync system task other than those is run by the decide.
+     */
+    public static boolean isTaskRepairable(
+            SystemTaskRegistry systemTaskRegistry, TaskModel task, long now) {
+        if (systemTaskRegistry.isSystemTask(task.getTaskType())) {
+            WorkflowSystemTask workflowSystemTask = systemTaskRegistry.get(task.getTaskType());
+            return workflowSystemTask.isAsync()
+                    && (!workflowSystemTask.isAsyncComplete(task)
+                            || task.getStatus() == TaskModel.Status.SCHEDULED)
+                    && (task.getStatus() == TaskModel.Status.IN_PROGRESS
+                            || task.getStatus() == TaskModel.Status.SCHEDULED);
+        }
+        return task.getStatus() == TaskModel.Status.SCHEDULED
+                || (!task.getStatus().isTerminal()
+                        && task.getWaitTimeout() > 0
+                        && now - task.getWaitTimeout() > 1000);
+    }
+
+    /**
+     * A WAIT in progress whose timer has not run out, or that has none: its queue message does
+     * nothing before the timer, so a lost one is repaired when the timer wakes the workflow, not on
+     * a cadence.
+     */
+    private static boolean waitTimerRunning(TaskModel task, long now) {
+        return TASK_TYPE_WAIT.equals(task.getTaskType())
+                && task.getStatus() == TaskModel.Status.IN_PROGRESS
+                && (task.getWaitTimeout() <= 0 || task.getWaitTimeout() > now);
+    }
+
+    private static boolean isOneOf(Set<String> types, String taskType) {
+        return taskType != null && types.contains(taskType);
+    }
+
+    private static long maxSeconds(Duration workflowOffsetTimeout, Duration maxPostpone) {
+        return Math.max(
+                1,
+                maxPostpone.getSeconds() > 0
+                        ? maxPostpone.getSeconds()
+                        : workflowOffsetTimeout.getSeconds());
+    }
+
+    /** Seconds from now to {@code earliest}, rounded up and capped; a passed one is retried. */
+    private static Duration toPostpone(
+            long earliest, long now, long offsetSeconds, long maxSeconds) {
+        if (earliest == Long.MAX_VALUE) {
+            return Duration.ofSeconds(maxSeconds);
+        }
+        // Passed during the decide (it started before the deadline): check again soon.
+        if (earliest <= now) {
+            return Duration.ofSeconds(Math.min(offsetSeconds, maxSeconds));
+        }
+        return Duration.ofSeconds(Math.min((earliest - now + 999) / 1000, maxSeconds));
+    }
+
+    /** A deadline at or after {@code decidedAt} is still pending; one before it was seen. */
+    private static long earlier(long earliest, long deadline, long decidedAt) {
+        return deadline <= 0 || deadline < decidedAt ? earliest : Math.min(earliest, deadline);
+    }
+
+    /** The latest moment any task changed. */
+    private static long lastChange(WorkflowModel workflow) {
+        long last = 0;
+        for (TaskModel t : workflow.getTasks()) {
+            last =
+                    Math.max(
+                            last,
+                            Math.max(
+                                    Math.max(t.getUpdateTime(), t.getEndTime()),
+                                    Math.max(t.getStartTime(), t.getScheduledTime())));
+        }
+        return last;
+    }
+
+    /** As in DeciderService.checkWorkflowTimeout; 0 when no timeout is configured. */
+    private static long workflowDeadline(WorkflowModel workflow) {
+        WorkflowDef def = workflow.getWorkflowDefinition();
+        if (def == null || def.getTimeoutSeconds() <= 0) {
+            return 0;
+        }
+        Long createTime = workflow.getCreateTime();
+        long since =
+                workflow.getLastRetriedTime() > 0
+                        ? workflow.getLastRetriedTime()
+                        : (createTime != null ? createTime : 0);
+        return since > 0 ? since + 1000L * def.getTimeoutSeconds() : 0;
+    }
+
+    /** As in DeciderService: the task's own definition, else the workflow definition's. */
+    private static TaskDef resolveTaskDef(WorkflowModel workflow, TaskModel task) {
+        TaskDef taskDef = task.getTaskDefinition().orElse(null);
+        if (taskDef == null && workflow.getWorkflowDefinition() != null) {
+            WorkflowTask workflowTask =
+                    workflow.getWorkflowDefinition().getTaskByRefName(task.getReferenceTaskName());
+            taskDef = workflowTask != null ? workflowTask.getTaskDefinition() : null;
+        }
+        return taskDef;
+    }
+
+    /** True when a WAIT was configured with duration/until, i.e. it is finite by definition. */
+    private static boolean wasGivenAFiniteBoundary(TaskModel task) {
+        if (task.getInputData() == null) {
+            return false;
+        }
+        Object duration = task.getInputData().get(Wait.DURATION_INPUT);
+        Object until = task.getInputData().get(Wait.UNTIL_INPUT);
+        return (duration != null && !duration.toString().isBlank())
+                || (until != null && !until.toString().isBlank());
+    }
+
     /** Puts a task on its queue with no delay: moves its message to now, or adds one. */
     public static void expedite(QueueDAO queueDAO, TaskModel task) {
         String queueName = QueueUtils.getQueueName(task);
@@ -203,6 +378,11 @@ public class ExecutorUtils {
         }
     }
 
+    /**
+     * Returns true when the workflow has at least one IN_PROGRESS HUMAN task. Such a workflow is
+     * blocked on external human input and may remain in this state indefinitely, so it is decided
+     * again only at a deadline ({@link #humanWaitPostpone}) or when the task is updated.
+     */
     public static boolean hasInProgressHumanTask(WorkflowModel workflow) {
         return workflow.getTasks().stream()
                 .anyMatch(
