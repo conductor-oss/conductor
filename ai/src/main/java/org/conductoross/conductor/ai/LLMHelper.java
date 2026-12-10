@@ -864,12 +864,16 @@ public class LLMHelper {
      * the history. Appending a user continuation prompt is safe for all providers — OpenAI and
      * others simply treat it as the next user turn.
      *
+     * <p>Tool results are a complete last turn: every provider expects the model's next step after
+     * them, and Anthropic sends them in a user turn. So nothing is appended after them. A
+     * continuation prompt there reads as a new user request.
+     *
      * @param messages The mutable list of messages to check and potentially modify
      */
     public static void ensureLastMessageIsFromUser(List<Message> messages) {
         if (messages.isEmpty()) return;
         Message last = messages.getLast();
-        if (last instanceof UserMessage) return;
+        if (last instanceof UserMessage || last instanceof ToolResponseMessage) return;
 
         if (last instanceof AssistantMessage assistantMsg) {
             // Replace trailing assistant message with a user message that includes
