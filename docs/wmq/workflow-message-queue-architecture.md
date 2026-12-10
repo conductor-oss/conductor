@@ -173,7 +173,7 @@ With the feature disabled, no WMQ bean is created and existing deployments behav
 
 ### 7. Lifecycle cleanup
 
-When a workflow ends, `WorkflowExecutor` deletes its queue (`dao.delete(workflowId)`) as part of completing or terminating it (terminating also covers `FAILED` and `TIMED_OUT`). Messages still queued at that point were accepted but will never be handled, so Conductor logs a warning with the count and records the `workflow_messages_discarded` counter and the `workflow_messages_discarded_count` distribution summary, tagged with `workflowName`. This is done in the executor, not through a `WorkflowStatusListener`, so it does not conflict with other listener implementations such as the archiving listener.
+When a workflow ends, `WorkflowExecutor` deletes its queue (`dao.delete(workflowId)`) as part of completing or terminating it (terminating also covers `FAILED` and `TIMED_OUT`). Messages still queued at that point were accepted but will never be handled, so Conductor logs a warning with the count and records the `workflow_messages_discarded` counter, tagged with `workflowName`. The counter increases by one for each workflow that ends with queued messages. This is done in the executor, not through a `WorkflowStatusListener`, so it does not conflict with other listener implementations such as the archiving listener.
 
 The Redis TTL configured via `conductor.workflow-message-queue.ttlSeconds` (default 24 hours) is a backstop: any orphaned queue (e.g., after a server crash before a workflow completes) expires automatically. The TTL is reset on every `push`, so active queues are never prematurely expired. The SQL store has no TTL: Conductor deletes a workflow's queue when the workflow ends or is removed.
 

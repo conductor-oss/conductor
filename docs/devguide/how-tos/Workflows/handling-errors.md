@@ -364,7 +364,7 @@ Set the timeouts in the task definition for `call_external_api`:
 
 ## Timeout policies
 
-Timeout policies determine what Conductor does when a task exceeds its `timeoutSeconds`, `responseTimeoutSeconds`, `pollTimeoutSeconds`, or `totalTimeoutSeconds` limit. The default is `TIME_OUT_WF`.
+Timeout policies determine what Conductor does when a task exceeds its `timeoutSeconds`, `pollTimeoutSeconds`, or `totalTimeoutSeconds` limit. The default is `TIME_OUT_WF`. A response timeout (`responseTimeoutSeconds`) marks the attempt `TIMED_OUT` and retries the task while `retryCount` allows, whatever the policy. With the server property `conductor.app.responseTimeoutFollowsTimeoutPolicy=true`, the timeout policy also applies to a response timeout.
 
 ### RETRY
 
