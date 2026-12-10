@@ -282,6 +282,27 @@ public class MetadataServiceTest {
     }
 
     @Test
+    public void testUpdateTaskDefPreservesRuntimeMetadataWhenIncomingNull() {
+        String taskDefName = "task-with-creds-null-update";
+        TaskDef taskDef = new TaskDef();
+        taskDef.setName(taskDefName);
+        taskDef.setOwnerEmail("sample@test.com");
+        taskDef.setRuntimeMetadata(new ArrayList<>(Arrays.asList("MY_CRED")));
+        metadataService.registerTaskDef(Collections.singletonList(taskDef));
+
+        // A deserialized TaskDef may carry a null runtimeMetadata rather than an empty list; it
+        // must be treated the same as empty and not clear the stored names.
+        TaskDef update = new TaskDef();
+        update.setName(taskDefName);
+        update.setOwnerEmail("sample@test.com");
+        update.setRuntimeMetadata(null);
+        metadataService.updateTaskDef(update);
+
+        TaskDef after = metadataService.getTaskDef(taskDefName);
+        assertEquals(Collections.singletonList("MY_CRED"), after.getRuntimeMetadata());
+    }
+
+    @Test
     public void testUpdateTaskDefOverwritesRuntimeMetadataWhenIncomingNonEmpty() {
         String taskDefName = "task-update-creds";
         TaskDef taskDef = new TaskDef();
