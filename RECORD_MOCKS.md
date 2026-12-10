@@ -70,6 +70,24 @@ The `sdk-agents-playback` CI job replays the agent examples of the Go, Ruby and 
 
 Re-record an example in the same PR when the change alters what the server sends to the model for that example: a prompt, the history, or the number of model calls. The `sdk-agents-playback` job shows which examples need it: their LLM tasks fail with `No recorded response matches the LLM request`.
 
+Before you re-record, make sure that the change works with real models. Playback replays one recorded run, so it cannot show this.
+
+- Run the live suite, `agentspanRealE2E`, at least 3 times with each model in the table below.
+- The suite must have a test for the changed behavior. If it has none, add one first.
+- Re-record only when every run passes. A failure that also occurs without the change does not block it. Describe that failure in the PR.
+
+| Provider | Models |
+|---|---|
+| OpenAI | `gpt-4o`, `gpt-5.6-luna`, `gpt-6-luna` |
+| Anthropic | `claude-haiku-4-5`, `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` |
+
+```bash
+export OPENAI_API_KEY=...   # from your secret store; keep it out of command arguments and logs
+OPENAI_MODEL=gpt-6-luna ./gradlew :conductor-test-harness:agentspanRealE2E --rerun
+```
+
+When `ANTHROPIC_API_KEY` is set, the suite uses Anthropic, and `ANTHROPIC_MODEL` selects the model.
+
 The Go, Ruby and Rust examples send the same requests, so one run with the Go example serves all three.
 
 1. Build the server from the branch:
@@ -78,7 +96,7 @@ The Go, Ruby and Rust examples send the same requests, so one run with the Go ex
    ./gradlew :conductor-server:bootJar -x test
    ```
 
-2. Start the HTTP and MCP fixtures, as CI does:
+2. Start the HTTP and MCP fixtures, as CI does. Use Python 3.12, the version CI uses. Python 3.13 strips the indentation of docstrings, and the MCP fixture takes its tool descriptions from docstrings. The server puts those descriptions in the system message, so a recording made with Python 3.13 does not match in CI.
 
    ```bash
    pip install mcp-testkit==1.1.0
@@ -111,7 +129,7 @@ The Go, Ruby and Rust examples send the same requests, so one run with the Go ex
 
    For `33_external_workers`, also run `go run ./agents/cmd external-workers` against the same server.
 
-5. Check the outcome on the record-mode server before you stop it. Every run must complete or be rejected by its guardrail:
+5. Check the outcome on the record-mode server before you stop it. Every run must complete or be rejected by its guardrail. Also keep only a run whose tool results are the same in every SDK: each SDK runs its own copy of the example's tools, and their output can differ. For example, `format_response` in `33_external_workers` prints the keys of its `data` argument. Ruby and Rust print them in the order that the server sends. Go prints the keys of its `recordedOrder` list first, then the other keys sorted. The SDKs agree only when the model uses keys from that list and no nested value. If it did not, record again.
 
    ```bash
    sh .github/actions/check-playback/check-playback.sh http://localhost:18091/api
@@ -119,4 +137,4 @@ The Go, Ruby and Rust examples send the same requests, so one run with the Go ex
 
 6. Replace the whole `llm-recordings/<example>/` directory with the new files. Do not mix old and new files: the responses of one run depend on each other, and two recordings of the same request with different responses stop the server from starting.
 
-7. Play back all examples as CI does: start a fresh playback server with `.github/actions/start-playback/start-playback.sh`, run `scripts/run-agents-playback.sh <conductor checkout>` from the Go SDK, then run `check-playback.sh` against that server.
+7. Play back all examples as CI does: start a fresh playback server with `.github/actions/start-playback/start-playback.sh`, run `scripts/run-agents-playback.sh <conductor checkout>` from the Go SDK and from the Ruby SDK, then run `check-playback.sh` against that server. A run that only one SDK repeats fails in the CI job of the other SDKs.
