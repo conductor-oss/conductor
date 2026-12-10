@@ -36,7 +36,7 @@ Conductor supports provider-native tools that run on the provider's infrastructu
 | Code Execution | `codeInterpreter: true` | ✓ (code_interpreter) | ✓ (code_execution) | ✓ (code_execution) |
 | File Search | `fileSearchVectorStoreIds: [...]` | ✓ | — | — |
 | Extended Thinking | `thinkingTokenLimit: N` | — | ✓ | ✓ |
-| Reasoning Effort | `reasoningEffort: "high"` | ✓ | — | — |
+| Reasoning Effort | `reasoningEffort: "high"` | ✓ | ✓ | ✓ |
 | Google Search | `googleSearchRetrieval: true` | — | — | ✓ |
 | Custom Functions | `tools: [...]` | ✓ | ✓ | ✓ |
 
@@ -94,6 +94,40 @@ Give the LLM a token budget for step-by-step reasoning before it responds. Usefu
 ```
 
 Supported by Anthropic and Google Gemini.
+
+### Turning thinking off
+
+Many current models think by default. Set `"reasoningEffort": "none"` on a step that only reads its input and writes an answer, to skip that cost:
+
+```json
+{
+  "type": "LLM_CHAT_COMPLETE",
+  "inputParameters": {
+    "llmProvider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "messages": [{"role": "user", "message": "Summarize this ticket in one sentence."}],
+    "reasoningEffort": "none"
+  }
+}
+```
+
+`"none"` is case-insensitive, never causes an HTTP 400, and overrides `thinkingTokenLimit`. Each provider maps it to the closest control the model offers:
+
+| Provider | What `"none"` does |
+|---|---|
+| Anthropic | Sonnet 5.5: `thinking.type = between_tools`; Sonnet 5, Haiku 5.x, Opus 5: `thinking.type = disabled`; Opus 5.5, Fable, Mythos: `output_config.effort = low`; 4.x and earlier: nothing sent |
+| Google Gemini | 2.5 Flash / Flash-Lite: `thinkingBudget: 0`; 2.5 Pro: minimum budget 128; Gemini 3 Flash: `thinkingLevel: minimal`; other Gemini 3: `low`; older models: nothing |
+| OpenAI | gpt-5.1 and later: effort `none`; gpt-5, gpt-5-mini, gpt-5-nano: `minimal`; o1/o3/o4: `low`; other models (gpt-4o, gpt-4.1, ...): no effort field |
+| Azure OpenAI | Same as OpenAI, by deployment/model name |
+| AWS Bedrock | Claude models: same as Anthropic, by model id; other Bedrock models: nothing |
+| Ollama | `think: false` |
+| Others (Mistral, Cohere, HuggingFace, Grok, Perplexity, ...) | Ignored |
+
+Other values (`low`, `medium`, `high`, and for Anthropic `xhigh`, `max`) behave as before.
+
+Example workflow: [`ai/examples/39-thinking-off.json`](https://github.com/conductor-oss/conductor/blob/main/ai/examples/39-thinking-off.json). Proof that the old code could not do this and the new code can: [`ai/THINKING_OFF_PROOF.md`](https://github.com/conductor-oss/conductor/blob/main/ai/THINKING_OFF_PROOF.md).
+
+**How this is tested.** The wire tests in the package `org.conductoross.conductor.ai.thinkingoff` send each request to a loopback fake provider and assert the JSON body. The command `bash ai/scripts/prove-thinking-off.sh` runs them against the base commit and the working tree and prints a before/after table. The live end-to-end class `LLMThinkingOffTests` (in `e2e/`) runs a workflow with `reasoningEffort: "none"` against real providers when their API keys are set.
 
 
 ## Vector database workflows
@@ -220,6 +254,8 @@ Ready-to-use workflow definitions for every AI task type. Each example is a comp
 | [Extended Thinking](https://github.com/conductor-oss/conductor/blob/main/ai/examples/20-extended-thinking.json) | `LLM_CHAT_COMPLETE` (thinking) |
 | [Web Research Agent](https://github.com/conductor-oss/conductor/blob/main/ai/examples/21-web-search-research-agent.json) | `LLM_CHAT_COMPLETE` (web search + thinking), `GENERATE_PDF` |
 | [Multi-Turn Chain](https://github.com/conductor-oss/conductor/blob/main/ai/examples/22-multi-turn-chain.json) | `LLM_CHAT_COMPLETE` (previousResponseId) |
+| [Thinking Off](https://github.com/conductor-oss/conductor/blob/main/ai/examples/39-thinking-off.json) | `LLM_CHAT_COMPLETE` (`reasoningEffort: none`) |
+| [Thinking On vs Off](https://github.com/conductor-oss/conductor/blob/main/ai/examples/40-thinking-on-vs-off.json) | `FORK_JOIN`, `LLM_CHAT_COMPLETE` (thinking on and off) |
 | [Dynamic Workflows with AI](https://github.com/conductor-oss/conductor/blob/main/ai/examples/36-ai-workflow-routing.json) | `LLM_CHAT_COMPLETE`, dynamic `SUB_WORKFLOW` |
 
 Browse all examples: [`ai/examples/`](https://github.com/conductor-oss/conductor/tree/main/ai/examples)

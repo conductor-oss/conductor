@@ -12,6 +12,7 @@
  */
 package com.netflix.conductor.core.execution;
 
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
@@ -118,6 +119,11 @@ public class TestWorkflowExecutor {
         @Bean(TASK_TYPE_WAIT)
         public Wait waitBean() {
             return new Wait();
+        }
+
+        @Bean(TASK_TYPE_HUMAN)
+        public Human human() {
+            return new Human();
         }
 
         @Bean("HTTP")
@@ -241,6 +247,9 @@ public class TestWorkflowExecutor {
         // a worker's update writes the task unless it finished meanwhile; by default it did not
         when(executionDAOFacade.updateTaskIfNotTerminal(any(TaskModel.class))).thenReturn(true);
 
+        ExternalPayloadStorage externalPayloadStorage = mock(ExternalPayloadStorage.class);
+        when(externalPayloadStorage.isConfigured()).thenReturn(false);
+
         workflowExecutor =
                 new WorkflowExecutorOps(
                         deciderService,
@@ -258,7 +267,8 @@ public class TestWorkflowExecutor {
                         Optional.empty(),
                         mock(SchemaService.class),
                         nativeService,
-                        drivers);
+                        drivers,
+                        externalPayloadStorage);
     }
 
     @Test
@@ -352,13 +362,13 @@ public class TestWorkflowExecutor {
 
         when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
         AtomicInteger startedTaskCount = new AtomicInteger(0);
-        doAnswer(
+        // a started task is saved unless an update finished it meanwhile
+        when(executionDAOFacade.updateTaskIfNotTerminal(any(TaskModel.class)))
+                .thenAnswer(
                         invocation -> {
                             startedTaskCount.incrementAndGet();
-                            return null;
-                        })
-                .when(executionDAOFacade)
-                .updateTask(any());
+                            return true;
+                        });
 
         AtomicInteger queuedTaskCount = new AtomicInteger(0);
         final Answer answer =
@@ -377,6 +387,199 @@ public class TestWorkflowExecutor {
         assertTrue(stateChanged);
         assertFalse(httpTask.isStarted());
         assertTrue(http2Task.isStarted());
+        // the started task is saved one time, with the conditional save
+        verify(executionDAOFacade, never()).updateTask(any(TaskModel.class));
+    }
+
+    /** A synchronous system task (HTTP2 here) to schedule, with the workflow it is in. */
+    private TaskModel syncSystemTask(WorkflowModel workflow, TaskModel.Status status) {
+        workflow.setWorkflowId("1");
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("1");
+        workflowDef.setVersion(1);
+        workflow.setWorkflowDefinition(workflowDef);
+        WorkflowTask entry = new WorkflowTask();
+        entry.setWorkflowTaskType(TaskType.USER_DEFINED);
+        entry.setType("HTTP2");
+        TaskModel task = new TaskModel();
+        task.setTaskType(entry.getType());
+        task.setWorkflowInstanceId(workflow.getWorkflowId());
+        task.setTaskId(new IDGenerator().generate());
+        task.setInputData(new HashMap<>());
+        task.setStatus(status);
+        task.setWorkflowTask(entry);
+        return task;
+    }
+
+    @Test
+    public void testScheduleTaskSavesATaskCreatedFinishedAsBefore() {
+        WorkflowModel workflow = new WorkflowModel();
+        TaskModel task = syncSystemTask(workflow, TaskModel.Status.COMPLETED);
+        List<TaskModel> tasks = new LinkedList<>(List.of(task));
+        when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
+
+        workflowExecutor.scheduleTask(workflow, tasks);
+
+        // no update can finish a task that was created finished: the save is not conditional
+        verify(executionDAOFacade).updateTask(task);
+        verify(executionDAOFacade, never()).updateTaskIfNotTerminal(any(TaskModel.class));
+    }
+
+    @Test
+    public void testScheduleTaskKeepsTheUpdateThatFinishedTheTaskMeanwhile() {
+        WorkflowModel workflow = new WorkflowModel();
+        TaskModel task = syncSystemTask(workflow, TaskModel.Status.SCHEDULED);
+        List<TaskModel> tasks = new LinkedList<>(List.of(task));
+        when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
+        // an update finished the task after createTasks: the store refuses the decide's save
+        TaskModel stored = task.copy();
+        stored.setStatus(TaskModel.Status.COMPLETED);
+        stored.addOutput("approved", true);
+        when(executionDAOFacade.updateTaskIfNotTerminal(task)).thenReturn(false);
+        when(executionDAOFacade.getTaskModel(task.getTaskId())).thenReturn(stored);
+
+        assertTrue(workflowExecutor.scheduleTask(workflow, tasks));
+
+        verify(executionDAOFacade, never()).updateTask(any(TaskModel.class));
+        // the decide goes on with the task as it is stored, output in external storage included
+        assertEquals(TaskModel.Status.COMPLETED, task.getStatus());
+        assertEquals(true, task.getOutputData().get("approved"));
+        verify(executionDAOFacade).populateTaskData(task);
+    }
+
+    @Test
+    public void testScheduleTaskSavesTheStartedTaskWhenItsStoredTaskIsGone() {
+        WorkflowModel workflow = new WorkflowModel();
+        TaskModel task = syncSystemTask(workflow, TaskModel.Status.SCHEDULED);
+        List<TaskModel> tasks = new LinkedList<>(List.of(task));
+        when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
+        // the store refuses the conditional save because it has no such task
+        when(executionDAOFacade.updateTaskIfNotTerminal(task)).thenReturn(false);
+        when(executionDAOFacade.getTaskModel(task.getTaskId())).thenReturn(null);
+
+        workflowExecutor.scheduleTask(workflow, tasks);
+
+        verify(executionDAOFacade).updateTask(task);
+    }
+
+    // --- #1176: TaskStatusListener notification for synchronous system tasks ---
+
+    private WorkflowModel newWorkflowForScheduling() {
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("wf_1176");
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("wf_1176");
+        workflowDef.setVersion(1);
+        workflow.setWorkflowDefinition(workflowDef);
+        return workflow;
+    }
+
+    private TaskModel newScheduledSystemTask(
+            String taskType, String refName, WorkflowModel workflow, IDGenerator idGenerator) {
+        WorkflowTask workflowTask = new WorkflowTask();
+        workflowTask.setType(taskType);
+        workflowTask.setTaskReferenceName(refName);
+
+        TaskModel task = new TaskModel();
+        task.setTaskType(taskType);
+        task.setTaskDefName(taskType);
+        task.setReferenceTaskName(refName);
+        task.setWorkflowInstanceId(workflow.getWorkflowId());
+        task.setCorrelationId(workflow.getCorrelationId());
+        task.setScheduledTime(System.currentTimeMillis());
+        task.setTaskId(idGenerator.generate());
+        task.setInputData(new HashMap<>());
+        task.setStatus(TaskModel.Status.SCHEDULED);
+        task.setRetryCount(0);
+        task.setWorkflowTask(workflowTask);
+        return task;
+    }
+
+    /**
+     * #1176: a synchronous HUMAN task transitions to IN_PROGRESS inside start() during
+     * scheduleTask, and must notify the TaskStatusListener of that transition (previously dropped).
+     */
+    @Test
+    public void testScheduleTaskNotifiesListenerForSyncHumanInProgress() {
+        IDGenerator idGenerator = new IDGenerator();
+        WorkflowModel workflow = newWorkflowForScheduling();
+        TaskModel human =
+                newScheduledSystemTask(TASK_TYPE_HUMAN, "human_ref", workflow, idGenerator);
+
+        List<TaskModel> tasks = new LinkedList<>();
+        tasks.add(human);
+        when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
+
+        workflowExecutor.scheduleTask(workflow, tasks);
+
+        assertEquals(TaskModel.Status.IN_PROGRESS, human.getStatus());
+        verify(taskStatusListener, times(1)).onTaskInProgressIfEnabled(human);
+        verify(taskStatusListener, never()).onTaskCompletedIfEnabled(any());
+    }
+
+    /**
+     * #1176: notifyTaskStatusListener dispatches by current status. A synchronous system task that
+     * reaches a terminal status directly inside start() must fire the terminal event (COMPLETED),
+     * not IN_PROGRESS. The HTTP2 stub is synchronous and sets COMPLETED in start().
+     */
+    @Test
+    public void testScheduleTaskNotifiesListenerForSyncTaskCompletingImmediately() {
+        IDGenerator idGenerator = new IDGenerator();
+        WorkflowModel workflow = newWorkflowForScheduling();
+        TaskModel task = newScheduledSystemTask("HTTP2", "http2_ref", workflow, idGenerator);
+
+        List<TaskModel> tasks = new LinkedList<>();
+        tasks.add(task);
+        when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
+
+        workflowExecutor.scheduleTask(workflow, tasks);
+
+        assertEquals(TaskModel.Status.COMPLETED, task.getStatus());
+        verify(taskStatusListener, times(1)).onTaskCompletedIfEnabled(task);
+        verify(taskStatusListener, never()).onTaskInProgressIfEnabled(any());
+    }
+
+    /**
+     * #1176: the fix only covers the synchronous branch. Asynchronous system tasks are queued and
+     * notified later via their own execution path, so scheduleTask must not fire IN_PROGRESS /
+     * COMPLETED notifications for them (guards against double notification). HTTP stub is async.
+     */
+    @Test
+    public void testScheduleTaskDoesNotNotifyListenerForAsyncSystemTask() {
+        IDGenerator idGenerator = new IDGenerator();
+        WorkflowModel workflow = newWorkflowForScheduling();
+        TaskModel task = newScheduledSystemTask("HTTP", "http_ref", workflow, idGenerator);
+
+        List<TaskModel> tasks = new LinkedList<>();
+        tasks.add(task);
+        when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
+
+        workflowExecutor.scheduleTask(workflow, tasks);
+
+        verify(taskStatusListener, never()).onTaskInProgressIfEnabled(any());
+        verify(taskStatusListener, never()).onTaskCompletedIfEnabled(any());
+    }
+
+    /**
+     * #1176: most synchronous system tasks (LAMBDA, INLINE, SET_VARIABLE, ...) keep the default
+     * no-op start() and are still SCHEDULED when scheduleTask notifies. SCHEDULED must stay a no-op
+     * in notifyTaskStatusListener, otherwise every such task would emit a spurious event here.
+     */
+    @Test
+    public void testScheduleTaskDoesNotNotifyListenerForSyncTaskStillScheduled() {
+        IDGenerator idGenerator = new IDGenerator();
+        WorkflowModel workflow = newWorkflowForScheduling();
+        TaskModel task =
+                newScheduledSystemTask(TASK_TYPE_LAMBDA, "lambda_ref", workflow, idGenerator);
+
+        List<TaskModel> tasks = new LinkedList<>();
+        tasks.add(task);
+        when(executionDAOFacade.createTasks(tasks)).thenReturn(tasks);
+
+        workflowExecutor.scheduleTask(workflow, tasks);
+
+        assertEquals(TaskModel.Status.SCHEDULED, task.getStatus());
+        verifyNoInteractions(taskStatusListener);
     }
 
     @Test(expected = TerminateWorkflowException.class)
@@ -1198,6 +1401,31 @@ public class TestWorkflowExecutor {
         assertEquals(latest, workflow.getWorkflowDefinition());
         assertNull(workflow.getNativeState());
         assertEquals(WorkflowModel.Status.RUNNING, workflow.getStatus());
+    }
+
+    @Test
+    public void testStartWorkflowRejectsExternalInputPathWhenPayloadStorageIsUnavailable() {
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("external-input-storage-workflow");
+        workflowDef.setVersion(1);
+
+        StartWorkflowInput input = new StartWorkflowInput();
+        input.setName(workflowDef.getName());
+        input.setVersion(workflowDef.getVersion());
+        input.setWorkflowDefinition(workflowDef);
+        input.setExternalInputPayloadStoragePath("workflow/input/missing.json");
+        when(executionLockService.acquireLock(anyString())).thenReturn(true);
+
+        try {
+            workflowExecutor.startWorkflow(input);
+            fail("Expected an external payload storage validation error");
+        } catch (IllegalArgumentException exception) {
+            assertEquals(
+                    "External payload storage is not configured on this server",
+                    exception.getMessage());
+        }
+
+        verify(executionDAOFacade, never()).createWorkflow(any(WorkflowModel.class));
     }
 
     @Test
@@ -3430,6 +3658,261 @@ public class TestWorkflowExecutor {
         assertEquals("1", ((Map<String, Object>) failedWorkflowInput).get("workflowId"));
     }
 
+    /**
+     * A failureWorkflow configured as a bare "$" carries no path components at all. Resolving it
+     * must not fail with an ArrayIndexOutOfBoundsException (issue #789).
+     */
+    @Test
+    public void testTerminateWorkflowWithBareFailureWorkflowParameterPath() {
+        assertMalformedFailureWorkflowTerminatesSafely("bare-param-path", "$");
+    }
+
+    /**
+     * A failureWorkflow configured as "$.input" has no parameter name component. Resolving it must
+     * not fail with an ArrayIndexOutOfBoundsException (issue #789).
+     */
+    @Test
+    public void testTerminateWorkflowWithMalformedFailureWorkflowParameterPath() {
+        assertMalformedFailureWorkflowTerminatesSafely("malformed-param-path", "$.input");
+    }
+
+    /**
+     * A failureWorkflow configured as "$.workflow" is missing the parameter name component required
+     * to resolve the failure workflow from the workflow input (issue #789).
+     */
+    @Test
+    public void testTerminateWorkflowWithMalformedWorkflowFailureWorkflowParameterPath() {
+        assertMalformedFailureWorkflowTerminatesSafely(
+                "malformed-workflow-param-path", "$.workflow");
+    }
+
+    /**
+     * A well formed failureWorkflow parameter path must survive a workflow that carries no input at
+     * all: the input map can be null, so the parameter name cannot be read from it (issue #789).
+     */
+    @Test
+    public void testTerminateWorkflowWithFailureWorkflowParameterPathAndNullInput()
+            throws Exception {
+        WorkflowModel workflow =
+                workflowWithFailureWorkflow("null-input-param-path", "$.workflow.paramName");
+        clearWorkflowInput(workflow);
+        assertNull(workflow.getInput());
+
+        assertUnresolvableFailureWorkflowParameterTerminatesSafely(workflow);
+    }
+
+    /**
+     * A well formed failureWorkflow parameter path that points at a parameter the workflow input
+     * does not carry must terminate the workflow without starting a failure workflow (issue #789).
+     */
+    @Test
+    public void testTerminateWorkflowWithFailureWorkflowParameterPathAndMissingParameter() {
+        WorkflowModel workflow =
+                workflowWithFailureWorkflow("missing-param-path", "$.workflow.paramName");
+        workflow.setInput(
+                new HashMap<>(Collections.singletonMap("otherParam", "failure_workflow")));
+
+        assertUnresolvableFailureWorkflowParameterTerminatesSafely(workflow);
+    }
+
+    /**
+     * A well formed failureWorkflow parameter path that points at a parameter carrying a null value
+     * must terminate the workflow without starting a failure workflow (issue #789).
+     */
+    @Test
+    public void testTerminateWorkflowWithFailureWorkflowParameterPathAndNullParameterValue() {
+        WorkflowModel workflow =
+                workflowWithFailureWorkflow("null-param-value-path", "$.workflow.paramName");
+        workflow.setInput(new HashMap<>(Collections.singletonMap("paramName", (Object) null)));
+
+        assertUnresolvableFailureWorkflowParameterTerminatesSafely(workflow);
+    }
+
+    /**
+     * A well formed failureWorkflow parameter path that points at a numeric parameter must
+     * terminate the workflow without starting a failure workflow: a number is not a workflow name
+     * (issue #789).
+     */
+    @Test
+    public void testTerminateWorkflowWithFailureWorkflowParameterPathAndIntegerParameter() {
+        WorkflowModel workflow =
+                workflowWithFailureWorkflow("integer-param-path", "$.workflow.paramName");
+        workflow.setInput(new HashMap<>(Collections.singletonMap("paramName", 42)));
+
+        assertUnresolvableFailureWorkflowParameterTerminatesSafely(workflow);
+    }
+
+    /**
+     * A well formed failureWorkflow parameter path that points at a boolean parameter must
+     * terminate the workflow without starting a failure workflow: a boolean is not a workflow name
+     * (issue #789).
+     */
+    @Test
+    public void testTerminateWorkflowWithFailureWorkflowParameterPathAndBooleanParameter() {
+        WorkflowModel workflow =
+                workflowWithFailureWorkflow("boolean-param-path", "$.workflow.paramName");
+        workflow.setInput(new HashMap<>(Collections.singletonMap("paramName", Boolean.TRUE)));
+
+        assertUnresolvableFailureWorkflowParameterTerminatesSafely(workflow);
+    }
+
+    /**
+     * A well formed failureWorkflow parameter path that points at a nested object must terminate
+     * the workflow without starting a failure workflow: an object is not a workflow name (issue
+     * #789).
+     */
+    @Test
+    public void testTerminateWorkflowWithFailureWorkflowParameterPathAndNestedObjectParameter() {
+        WorkflowModel workflow =
+                workflowWithFailureWorkflow("nested-object-param-path", "$.workflow.paramName");
+        workflow.setInput(
+                new HashMap<>(
+                        Collections.singletonMap(
+                                "paramName", Collections.singletonMap("nested", "value"))));
+
+        assertUnresolvableFailureWorkflowParameterTerminatesSafely(workflow);
+    }
+
+    /**
+     * A well formed failureWorkflow parameter path keeps its existing behaviour: the parameter name
+     * is read from the workflow input and used as the name of the failure workflow to start.
+     */
+    @Test
+    public void testTerminateWorkflowWithValidFailureWorkflowParameterPath() {
+        WorkflowModel workflow =
+                workflowWithFailureWorkflow("valid-param-path", "$.workflow.paramName");
+        workflow.setInput(new HashMap<>(Collections.singletonMap("paramName", "failure_workflow")));
+
+        WorkflowDef failureWorkflowDef = new WorkflowDef();
+        failureWorkflowDef.setName("failure_workflow");
+
+        when(metadataDAO.getLatestWorkflowDef(failureWorkflowDef.getName()))
+                .thenReturn(Optional.of(failureWorkflowDef));
+
+        decideAndTerminate(workflow);
+
+        // The workflow terminates and the failure workflow named by the workflow input is started
+        assertEquals(WorkflowModel.Status.FAILED, workflow.getStatus());
+        assertTrue(workflow.getOutput().containsKey("conductor.failure_workflow"));
+        verify(metadataDAO).getLatestWorkflowDef("failure_workflow");
+
+        ArgumentCaptor<WorkflowModel> failureWorkflowCaptor =
+                ArgumentCaptor.forClass(WorkflowModel.class);
+        verify(executionDAOFacade, atLeastOnce()).createWorkflow(failureWorkflowCaptor.capture());
+        assertEquals("failure_workflow", failureWorkflowCaptor.getValue().getWorkflowName());
+    }
+
+    /**
+     * Asserts that a workflow whose failureWorkflow is a malformed parameter expression is still
+     * terminated safely: the termination completes, the workflow ends up FAILED and no failure
+     * workflow is started (issue #789).
+     *
+     * @param workflowId the id of the workflow to terminate
+     * @param failureWorkflowExpression the malformed failureWorkflow parameter expression
+     */
+    private void assertMalformedFailureWorkflowTerminatesSafely(
+            String workflowId, String failureWorkflowExpression) {
+        WorkflowModel workflow = workflowWithFailureWorkflow(workflowId, failureWorkflowExpression);
+        workflow.setInput(new HashMap<>(Collections.singletonMap("paramName", "failure_workflow")));
+
+        // Must not throw ArrayIndexOutOfBoundsException
+        decideAndTerminate(workflow);
+
+        assertEquals(
+                "workflow should still terminate for failureWorkflow expression "
+                        + failureWorkflowExpression,
+                WorkflowModel.Status.FAILED,
+                workflow.getStatus());
+        assertNotNull(workflow.getFailedTaskId());
+
+        // No failure workflow can be resolved from a malformed expression, so none is started
+        verify(executionDAOFacade, never()).createWorkflow(any(WorkflowModel.class));
+        assertFalse(workflow.getOutput().containsKey("conductor.failure_workflow"));
+    }
+
+    /**
+     * Asserts that a workflow whose failureWorkflow parameter path does not resolve to a workflow
+     * name is still terminated safely: the termination completes without a
+     * NullPointerException/ClassCastException, the workflow ends up FAILED and no failure workflow
+     * is started (issue #789).
+     *
+     * @param workflow the workflow to terminate
+     */
+    private void assertUnresolvableFailureWorkflowParameterTerminatesSafely(
+            WorkflowModel workflow) {
+        // Must not throw NullPointerException or ClassCastException
+        decideAndTerminate(workflow);
+
+        assertEquals(
+                "workflow should still terminate when the failureWorkflow parameter cannot be"
+                        + " resolved",
+                WorkflowModel.Status.FAILED,
+                workflow.getStatus());
+        assertNotNull(workflow.getFailedTaskId());
+
+        // No failure workflow can be resolved, so none is started
+        verify(executionDAOFacade, never()).createWorkflow(any(WorkflowModel.class));
+        verify(metadataDAO, never()).getLatestWorkflowDef(anyString());
+        assertFalse(workflow.getOutput().containsKey("conductor.failure_workflow"));
+    }
+
+    /**
+     * Builds a RUNNING workflow with a single failed task and the given failureWorkflow
+     * configuration, ready to be terminated through decide().
+     *
+     * @param workflowId the id of the workflow
+     * @param failureWorkflowExpression the failureWorkflow configuration of the workflow
+     * @return the workflow to terminate
+     */
+    @SuppressWarnings("unchecked")
+    private WorkflowModel workflowWithFailureWorkflow(
+            String workflowId, String failureWorkflowExpression) {
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("workflow");
+        workflowDef.setFailureWorkflow(failureWorkflowExpression);
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId(workflowId);
+        workflow.setCorrelationId("testid");
+        workflow.setWorkflowDefinition(workflowDef);
+        workflow.setStatus(WorkflowModel.Status.RUNNING);
+        workflow.setOwnerApp("junit_test");
+        workflow.setEndTime(100L);
+        workflow.setOutput(Collections.EMPTY_MAP);
+
+        TaskModel failedTask = new TaskModel();
+        failedTask.setTaskId("taskid1");
+        failedTask.setReferenceTaskName("failed");
+        failedTask.setStatus(TaskModel.Status.FAILED);
+        workflow.getTasks().add(failedTask);
+        return workflow;
+    }
+
+    /**
+     * Terminates the given workflow through the public decide() entry point.
+     *
+     * @param workflow the workflow to terminate
+     */
+    private void decideAndTerminate(WorkflowModel workflow) {
+        when(executionDAOFacade.getWorkflowModel(workflow.getWorkflowId(), true))
+                .thenReturn(workflow);
+        when(executionLockService.acquireLock(anyString())).thenReturn(true);
+
+        workflowExecutor.decide(workflow.getWorkflowId());
+    }
+
+    /**
+     * {@link WorkflowModel#setInput(Map)} normalizes a null input into an empty map, so the null
+     * input case is reproduced by clearing the backing field of the workflow model.
+     *
+     * @param workflow the workflow to clear the input of
+     */
+    private void clearWorkflowInput(WorkflowModel workflow) throws Exception {
+        Field inputField = WorkflowModel.class.getDeclaredField("input");
+        inputField.setAccessible(true);
+        inputField.set(workflow, null);
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     public void testTerminateWorkflowWithCustomFailureWorkflowVersion() {
@@ -4392,6 +4875,44 @@ public class TestWorkflowExecutor {
         assertEquals(TaskModel.Status.IN_PROGRESS, j1.getStatus());
         assertFalse(j1.isExecuted());
         assertNull(workflow.getTaskByRefName("after"));
+    }
+
+    @Test
+    public void testRerunDoesNotScheduleACaseThatAKeptSwitchDidNotTake() {
+        // p; sw with case x [a] and case y [b]; after
+        WorkflowTask pEntry = simpleEntry("p");
+        WorkflowTask sw = new WorkflowTask();
+        sw.setName("sw");
+        sw.setTaskReferenceName("sw");
+        sw.setType(TaskType.SWITCH.name());
+        sw.setEvaluatorType("value-param");
+        sw.setExpression("which");
+        sw.getInputParameters().put("which", "${workflow.input.which}");
+        sw.getDecisionCases().put("x", List.of(simpleEntry("a")));
+        sw.getDecisionCases().put("y", List.of(simpleEntry("b")));
+        WorkflowTask afterEntry = simpleEntry("after");
+        WorkflowModel workflow = completed("kept-switch-rerun", pEntry, sw, afterEntry);
+
+        // the switch took case x when it ran; what it reads says y now
+        workflow.setInput(new HashMap<>(Map.of("which", "y")));
+        workflow.getTasks().add(ran(pEntry, "p", 1, TaskModel.Status.COMPLETED));
+        TaskModel swTask = ran(sw, "sw", 2, TaskModel.Status.COMPLETED);
+        swTask.getInputData().put("case", "x");
+        workflow.getTasks().add(swTask);
+        workflow.getTasks().add(ran(simpleEntry("a"), "a", 3, TaskModel.Status.COMPLETED));
+        TaskModel after = ran(afterEntry, "after", 4, TaskModel.Status.COMPLETED);
+        workflow.getTasks().add(after);
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+        request.setReRunFromTaskId(after.getTaskId());
+        workflowExecutor.rerun(request);
+
+        assertEquals(TaskModel.Status.SCHEDULED, after.getStatus());
+        // the switch is kept with the case it took: the rerun does not choose for it again
+        // (DECIDER_BUGS item 16)
+        assertEquals(List.of("p", "sw", "a", "after"), refs(workflow));
     }
 
     @Test

@@ -29,6 +29,7 @@ import org.conductoross.conductor.core.exception.SchemaValidationException;
 import org.conductoross.conductor.service.SchemaService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.annotations.Trace;
@@ -38,6 +39,7 @@ import com.netflix.conductor.common.metadata.SchemaDef;
 import com.netflix.conductor.common.metadata.tasks.*;
 import com.netflix.conductor.common.metadata.workflow.*;
 import com.netflix.conductor.common.run.Workflow;
+import com.netflix.conductor.common.utils.ExternalPayloadStorage;
 import com.netflix.conductor.common.utils.TaskUtils;
 import com.netflix.conductor.core.WorkflowContext;
 import com.netflix.conductor.core.config.ConductorProperties;
@@ -106,6 +108,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
     private final ExecutionLockService executionLockService;
     private final Optional<WorkflowMessageQueueDAO> workflowMessageQueueDAO;
     private final SchemaService schemaService;
+    private final ExternalPayloadStorage externalPayloadStorage;
 
     private final Predicate<PollData> validateLastPolledTime =
             pollData ->
@@ -128,7 +131,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             Optional<WorkflowMessageQueueDAO> workflowMessageQueueDAO,
             SchemaService schemaService,
             NativeContinuationService nativeContinuationService,
-            WorkflowDrivers drivers) {
+            WorkflowDrivers drivers,
+            ExternalPayloadStorage externalPayloadStorage) {
         this.deciderService = deciderService;
         this.nativeContinuationService = nativeContinuationService;
         this.drivers = drivers;
@@ -146,6 +150,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         this.systemTaskRegistry = systemTaskRegistry;
         this.workflowMessageQueueDAO = workflowMessageQueueDAO;
         this.schemaService = schemaService;
+        this.externalPayloadStorage = externalPayloadStorage;
     }
 
     /**
@@ -1442,6 +1447,13 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 }
             }
         }
+        List<WorkflowTask> choosers =
+                workflow.getWorkflowDefinition().collectTasks().stream()
+                        .filter(
+                                t ->
+                                        TaskType.SWITCH.name().equals(t.getType())
+                                                || TaskType.DECISION.name().equals(t.getType()))
+                        .toList();
         Map<String, TaskModel> missing = new LinkedHashMap<>();
         for (TaskModel task : List.copyOf(workflow.getTasks())) {
             if (task == rerunFromTask
@@ -1480,6 +1492,10 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             for (TaskModel next : started) {
                 if (next.getWorkflowTask() != null
                         && emptyJoins.contains(next.getWorkflowTask().getTaskReferenceName())) {
+                    continue;
+                }
+                // only the switch itself restores its case, from the one on record
+                if (entersASwitchAlreadyThere(choosers, byRef, task, next)) {
                     continue;
                 }
                 if (!byRef.containsKey(next.getReferenceTaskName())) {
@@ -1524,6 +1540,42 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             }
         }
         return joins;
+    }
+
+    /**
+     * True when the mapped task is in a case of a switch that is in the workflow already, and the
+     * task it was mapped from is outside that switch. Mapping a switch that is already there
+     * chooses its case again from what the switch reads now, and that can be another case than the
+     * one it took: in a loop, a later iteration changed what it reads. The walk of the kept switch
+     * gives back the case on record.
+     */
+    private static boolean entersASwitchAlreadyThere(
+            List<WorkflowTask> choosers,
+            Map<String, TaskModel> byRef,
+            TaskModel from,
+            TaskModel mapped) {
+        if (mapped.getWorkflowTask() == null) {
+            return false;
+        }
+        String mappedRef = mapped.getWorkflowTask().getTaskReferenceName();
+        String fromRef =
+                from.isLoopOverTask()
+                        ? TaskUtils.removeIterationFromTaskRefName(from.getReferenceTaskName())
+                        : from.getReferenceTaskName();
+        for (WorkflowTask chooser : choosers) {
+            String chooserRef = chooser.getTaskReferenceName();
+            if (chooserRef.equals(mappedRef) || !chooser.has(mappedRef) || chooser.has(fromRef)) {
+                continue;
+            }
+            String there =
+                    mapped.isLoopOverTask()
+                            ? TaskUtils.appendIteration(chooserRef, mapped.getIteration())
+                            : chooserRef;
+            if (byRef.containsKey(there)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The references a JOIN waits for, with the iteration when it runs in a loop. */
@@ -2536,6 +2588,10 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     task.setStartTime(System.currentTimeMillis());
                 }
                 if (!workflowSystemTask.isAsync()) {
+                    // createTasks made the task visible, and a client can complete a task that
+                    // has not finished (a HUMAN task, through the task update API)
+                    boolean canBeCompletedMeanwhile =
+                            task.getStatus() != null && !task.getStatus().isTerminal();
                     try {
                         // start execution of synchronous system tasks
                         startSyncSystemTaskWithSecrets(workflowSystemTask, workflow, task);
@@ -2549,7 +2605,49 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                         throw new NonTransientException(errorMsg, e);
                     }
                     startedSystemTasks = true;
-                    executionDAOFacade.updateTask(task);
+                    // Synchronous system tasks (e.g. HUMAN) transition their own status inside
+                    // start(...) here in the decide loop, and never reach the
+                    // updateTask(TaskResult) hand-off path that notifies the listener. Notify
+                    // explicitly below so status changes such as IN_PROGRESS are not silently
+                    // dropped. See issue #1176.
+                    boolean notifyListener = true;
+                    if (!canBeCompletedMeanwhile) {
+                        executionDAOFacade.updateTask(task);
+                    } else if (!executionDAOFacade.updateTaskIfNotTerminal(task)) {
+                        TaskModel stored = executionDAOFacade.getTaskModel(task.getTaskId());
+                        if (stored == null) {
+                            // no stored task to keep: save the task, as before
+                            executionDAOFacade.updateTask(task);
+                        } else {
+                            // An update finished the task between createTasks and this save.
+                            // That result stays, and this decide goes on with the task as it
+                            // is stored.
+                            LOGGER.info(
+                                    "Task {}/{} was finished by an update while the decide started it; the update is kept",
+                                    task.getTaskType(),
+                                    task.getTaskId());
+                            BeanUtils.copyProperties(stored, task);
+                            // the copy does not carry an output kept in external storage
+                            executionDAOFacade.populateTaskData(task);
+                            // The update that finished this task already notified the listener
+                            // via its own updateTask(TaskResult) path; don't double-notify.
+                            notifyListener = false;
+                        }
+                    }
+                    // notifyTaskStatusListener dispatches by the task's current status, so this
+                    // fires IN_PROGRESS for a HUMAN task, the terminal event for a sync task that
+                    // completes inside start(), and stays a no-op while still SCHEDULED.
+                    if (notifyListener) {
+                        try {
+                            notifyTaskStatusListener(task);
+                        } catch (Exception e) {
+                            String errorMsg =
+                                    String.format(
+                                            "Error while notifying TaskStatusListener: %s for workflow: %s",
+                                            task.getTaskId(), workflow.getWorkflowId());
+                            LOGGER.error(errorMsg, e);
+                        }
+                    }
                 } else {
                     tasksToBeQueued.add(task);
                 }
@@ -2737,8 +2835,32 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         if (failureWorkflow != null) {
             if (failureWorkflow.startsWith("$")) {
                 String[] paramPathComponents = failureWorkflow.split("\\.");
-                String name = paramPathComponents[2]; // name of the input parameter
-                failureWorkflow = (String) workflow.getInput().get(name);
+                // The parameter path must carry at least the "$", the source and the parameter
+                // name (e.g. "$.workflow.paramName"). A malformed path cannot be resolved to a
+                // failure workflow, so it is dropped instead of failing the termination (#789).
+                if (paramPathComponents.length < 3) {
+                    LOGGER.warn(
+                            "Invalid failureWorkflow format: {}. Expected format: $.workflow.paramName",
+                            failureWorkflow);
+                    failureWorkflow = null;
+                } else {
+                    String name = paramPathComponents[2]; // name of the input parameter
+                    // The workflow input may be absent and the parameter may carry any type, so
+                    // the value is only usable as a failure workflow name when it is a String.
+                    // Anything else is dropped instead of failing the termination (#789).
+                    Map<String, Object> workflowInput = workflow.getInput();
+                    Object resolved = workflowInput != null ? workflowInput.get(name) : null;
+                    if (resolved instanceof String) {
+                        failureWorkflow = (String) resolved;
+                    } else {
+                        LOGGER.warn(
+                                "failureWorkflow parameter '{}' of workflow {} did not resolve to a"
+                                        + " workflow name, no failure workflow is started",
+                                name,
+                                workflow.getWorkflowId());
+                        failureWorkflow = null;
+                    }
+                }
             }
         }
         if (terminateWorkflowException.getTask() != null) {
@@ -3390,7 +3512,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         workflow.setUpdatedTime(null);
         workflow.setEvent(input.getEvent());
         workflow.setTaskToDomain(input.getTaskToDomain());
-        workflow.setVariables(workflowDefinition.getVariables());
+        Map<String, Object> defaults = workflowDefinition.getVariables();
+        workflow.setVariables(defaults == null ? new HashMap<>() : new HashMap<>(defaults));
         drivers.of(workflowDefinition).initialize(workflow);
 
         Map<String, Object> workflowInput = input.getWorkflowInput();
@@ -3420,6 +3543,16 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     workflowDef.getName(), WorkflowContext.get().getClientApp());
 
             throw new IllegalArgumentException("NULL input passed when starting workflow");
+        }
+
+        // External input is used only when no inline input was supplied. Reject it before the
+        // workflow is persisted so an unavailable backend is reported as a client error instead of
+        // failing later as a payload download error.
+        if ((workflowInput == null || workflowInput.isEmpty())
+                && StringUtils.isNotBlank(externalStoragePath)
+                && !externalPayloadStorage.isConfigured()) {
+            throw new IllegalArgumentException(
+                    "External payload storage is not configured on this server");
         }
     }
 

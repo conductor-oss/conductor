@@ -72,7 +72,7 @@ public class WorkflowPriorityTests {
 
         // When task is polled. Task from lower priority workflow comes.
         await().atMost(5, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Task task = taskClient.pollTask(taskName, "e2e", null);
