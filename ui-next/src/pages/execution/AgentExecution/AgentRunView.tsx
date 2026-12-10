@@ -23,6 +23,12 @@ import {
 } from "./agentExecutionUtils";
 import { AgentExecutionDiagram } from "./AgentExecutionDiagram";
 import { AgentDetailPanel, DetailNodeData } from "./AgentDetailPanel";
+import {
+  clampPanelFraction,
+  MIN_DIAGRAM_WIDTH,
+  PANEL_DEFAULT_FRACTION,
+  PANEL_MIN_WIDTH,
+} from "./agentViewLayout";
 import { TurnBar } from "./TurnBar";
 import { TurnDetail } from "./TurnDetail";
 
@@ -316,13 +322,18 @@ export function AgentRunView({
   const [selectedTurn, setSelectedTurn] = useState(
     agentRun.turns[0] ? timelineItemId(agentRun.turns[0]) : "turn-1",
   );
-  const [panelWidth, setPanelWidth] = useState<number>(1125);
+  // A share of the pane, not a pixel count, and the same share the workflow
+  // view's right panel opens at. This was a hardcoded 1125px: 44% of a 2560
+  // screen and wider than the whole content area on a laptop.
+  const [panelFraction, setPanelFraction] = useState(PANEL_DEFAULT_FRACTION);
   const [viewMode, setViewMode] = useState<ViewMode>("diagram");
 
   const isDragging = useRef(false);
   const dragStartX = useRef(0);
   const dragStartWidth = useRef(0);
   const panelRef = useRef<HTMLDivElement>(null);
+  // The two-pane row, measured so the drag can work in proportions.
+  const paneRef = useRef<HTMLDivElement>(null);
 
   // Reset selection and turn when agent changes
   useEffect(() => {
@@ -353,13 +364,20 @@ export function AgentRunView({
   }, [agentRun, selectedId]);
 
   const handleDragStart = useCallback((e: ReactMouseEvent) => {
+    const paneWidth = paneRef.current?.offsetWidth ?? 0;
+    if (paneWidth <= 0) return;
     isDragging.current = true;
     dragStartX.current = e.clientX;
-    dragStartWidth.current = panelRef.current?.offsetWidth ?? 480;
+    dragStartWidth.current = panelRef.current?.offsetWidth ?? 0;
     const onMove = (ev: MouseEvent) => {
       if (!isDragging.current) return;
       const delta = dragStartX.current - ev.clientX;
-      setPanelWidth(Math.max(300, dragStartWidth.current + delta));
+      setPanelFraction(
+        clampPanelFraction(
+          (dragStartWidth.current + delta) / paneWidth,
+          paneWidth,
+        ),
+      );
     };
     const onUp = () => {
       isDragging.current = false;
@@ -463,7 +481,10 @@ export function AgentRunView({
       </Box>
 
       {/* Two-pane content */}
-      <Box sx={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
+      <Box
+        ref={paneRef}
+        sx={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}
+      >
         {/* Left: main content */}
         <Box
           sx={{
@@ -611,9 +632,16 @@ export function AgentRunView({
         {/* Right: resizable detail panel (diagram mode only) */}
         {selectedNode && viewMode === "diagram" && (
           <Box
+            ref={panelRef}
             sx={{
               display: "flex",
               height: "100%",
+              // The width lives here, on the pane's own flex child. A percentage
+              // on the inner box resolved against this wrapper, which is sized by
+              // its content, so it collapsed to the min-width instead.
+              width: `${panelFraction * 100}%`,
+              minWidth: PANEL_MIN_WIDTH,
+              maxWidth: `calc(100% - ${MIN_DIAGRAM_WIDTH}px)`,
               flexShrink: 0,
               backgroundColor: "#fff",
             }}
@@ -632,10 +660,9 @@ export function AgentRunView({
               }}
             />
             <Box
-              ref={panelRef}
               sx={{
-                width: panelWidth,
-                flexShrink: 0,
+                flex: 1,
+                minWidth: 0,
                 height: "100%",
                 overflow: "hidden",
                 boxShadow: "-3px 0 12px rgba(0,0,0,0.06)",
