@@ -260,6 +260,10 @@ public @interface WorkflowTaskTypeConstraint {
         private boolean isDoWhileTaskValid(
                 WorkflowTask workflowTask, ConstraintValidatorContext context) {
             boolean valid = true;
+            // List-iteration mode auto-generates the loop condition at runtime, so a
+            // user-supplied loopCondition is not required. Mirror the detection in
+            // DoWhile.isListIteration(): the OSS 'items' field, or the '_items'
+            // inputParameter alias.
             boolean isListIterationMode =
                     (workflowTask.getItems() != null && !workflowTask.getItems().trim().isEmpty())
                             || (workflowTask.getInputParameters() != null

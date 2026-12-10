@@ -191,8 +191,9 @@ public class WorkflowTaskTypeConstraintTest {
     }
 
     @Test
-    public void testWorkflowTaskTypeDoWhileListIterationModeOrkesCompat() {
-        // When '_items' is in inputParameters (Orkes compat), loopCondition should NOT be required
+    public void testWorkflowTaskTypeDoWhileListIterationModeItemsAlias() {
+        // When '_items' is in inputParameters (the legacy alias for 'items'), loopCondition
+        // should NOT be required
         WorkflowTask workflowTask = createSampleWorkflowTask();
         workflowTask.setType("DO_WHILE");
         Map<String, Object> inputParam = new HashMap<>();
