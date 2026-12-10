@@ -1,0 +1,120 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You list GitHub repos using the list_github_repos tool. Summarize the results.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"response\":{\"body\":[],\"headers\":{\"Access-Control-Allow-Origin\":[\"*\"],\"Access-Control-Expose-Headers\":[\"ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning\"],\"Cache-Control\":[\"private, max-age=60, s-maxage=60\"],\"Content-Length\":[\"2\"],\"Content-Security-Policy\":[\"default-src 'none'\"],\"Content-Type\":[\"application/json; charset=utf-8\"],\"ETag\":[\"\\\"bb1f5ef12225a90fc069c5db1a701c2395011771af33c0db59aeebac50818c23\\\"\"],\"Referrer-Policy\":[\"origin-when-cross-origin, strict-origin-when-cross-origin\"],\"Server\":[\"github.com\"],\"Strict-Transport-Security\":[\"max-age=31536000; includeSubdomains; preload\"],\"Vary\":[\"Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With\"],\"X-Accepted-OAuth-Scopes\":[\"\"],\"X-Content-Type-Options\":[\"nosniff\"],\"X-Frame-Options\":[\"deny\"],\"X-GitHub-Media-Type\":[\"github.v3\"],\"X-OAuth-Scopes\":[\"admin:public_key, gist, read:org, repo, write:packages\"],\"X-RateLimit-Limit\":[\"5000\"],\"X-RateLimit-Resource\":[\"core\"],\"X-XSS-Protection\":[\"0\"],\"x-github-api-version-selected\":[\"2022-11-28\"],\"x-oauth-client-id\":[\"178c6fc778ccc68e1d6a\"]},\"reasonPhrase\":\"OK\",\"statusCode\":200}}}]\n[/TOOL RESULTS]\n\nList the repos for Conductor",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_0",
+        "name" : "list_github_repos",
+        "arguments" : {
+          "method" : "list_github_repos"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_0",
+        "name" : "list_github_repos",
+        "value" : {
+          "response" : {
+            "headers" : {
+              "Content-Type" : [ "application/json; charset=utf-8" ],
+              "Cache-Control" : [ "private, max-age=60, s-maxage=60" ],
+              "Vary" : [ "Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With" ],
+              "ETag" : [ "\"bb1f5ef12225a90fc069c5db1a701c2395011771af33c0db59aeebac50818c23\"" ],
+              "X-OAuth-Scopes" : [ "admin:public_key, gist, read:org, repo, write:packages" ],
+              "X-Accepted-OAuth-Scopes" : [ "" ],
+              "x-oauth-client-id" : [ "178c6fc778ccc68e1d6a" ],
+              "X-GitHub-Media-Type" : [ "github.v3" ],
+              "x-github-api-version-selected" : [ "2022-11-28" ],
+              "Access-Control-Expose-Headers" : [ "ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning" ],
+              "Access-Control-Allow-Origin" : [ "*" ],
+              "Strict-Transport-Security" : [ "max-age=31536000; includeSubdomains; preload" ],
+              "X-Frame-Options" : [ "deny" ],
+              "X-Content-Type-Options" : [ "nosniff" ],
+              "X-XSS-Protection" : [ "0" ],
+              "Referrer-Policy" : [ "origin-when-cross-origin, strict-origin-when-cross-origin" ],
+              "Content-Security-Policy" : [ "default-src 'none'" ],
+              "Server" : [ "github.com" ],
+              "X-RateLimit-Limit" : [ "5000" ],
+              "X-RateLimit-Resource" : [ "core" ],
+              "Content-Length" : [ "2" ]
+            },
+            "reasonPhrase" : "OK",
+            "body" : [ ],
+            "statusCode" : 200
+          }
+        }
+      } ]
+    } ],
+    "tools" : [ {
+      "name" : "list_github_repos",
+      "description" : "List public GitHub repositories for a user. Returns JSON array with name, url, and stars.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : { }
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "temperature" : 0.0,
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_0e3afced55822d55006b1ae94c0c1887d08216d88970cbb240",
+      "model" : "gpt-5.6-luna",
+      "usage" : {
+        "promptTokens" : 1217,
+        "completionTokens" : 56,
+        "totalTokens" : 1273,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_0e3afced55822d55006b1ae94c0c1887d08216d88970cbb240",
+        "reasoning_tokens" : 37
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "No public GitHub repositories were returned for **Conductor**.",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "STOP",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}

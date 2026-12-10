@@ -1,0 +1,188 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You can reverse strings and format reports. When asked to reverse a string, use reverse_string first, then format_report with the result.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"content\":[{\"parsed\":{\"result\":\"dlrow olleh\"},\"text\":\"{\\\"result\\\": \\\"dlrow olleh\\\"}\",\"type\":\"text\"}],\"isError\":false}},{\"name\":\"call_1\",\"output\":{\"content\":[{\"parsed\":{\"result\":54.0},\"text\":\"{\\\"result\\\": 54.0}\",\"type\":\"text\"}],\"isError\":false}},{\"name\":\"call_2\",\"output\":{\"report\":\"=== String Reversal and Addition Result ===\\nReversed string: dlrow olleh\\nSum of 33 and 21: 54\\nCombined result: dlrow olleh54\\n===========================================\"}}]\n[/TOOL RESULTS]\n\nReverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_0",
+        "name" : "string_reverse",
+        "arguments" : {
+          "method" : "string_reverse",
+          "text" : "hello world"
+        }
+      }, {
+        "reference" : "call_1",
+        "name" : "math_add",
+        "arguments" : {
+          "a" : 33,
+          "b" : 21,
+          "method" : "math_add"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_0",
+        "name" : "string_reverse",
+        "value" : {
+          "content" : [ {
+            "parsed" : {
+              "result" : "dlrow olleh"
+            },
+            "text" : "{\"result\": \"dlrow olleh\"}",
+            "type" : "text"
+          } ],
+          "isError" : false
+        }
+      } ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_1",
+        "name" : "math_add",
+        "value" : {
+          "content" : [ {
+            "parsed" : {
+              "result" : 54.0
+            },
+            "text" : "{\"result\": 54.0}",
+            "type" : "text"
+          } ],
+          "isError" : false
+        }
+      } ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_2",
+        "name" : "format_report",
+        "arguments" : {
+          "method" : "format_report",
+          "title" : "String Reversal and Addition Result",
+          "body" : "Reversed string: dlrow olleh\nSum of 33 and 21: 54\nCombined result: dlrow olleh54"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_2",
+        "name" : "format_report",
+        "value" : {
+          "report" : "=== String Reversal and Addition Result ===\nReversed string: dlrow olleh\nSum of 33 and 21: 54\nCombined result: dlrow olleh54\n==========================================="
+        }
+      } ]
+    } ],
+    "tools" : [ {
+      "name" : "format_report",
+      "description" : "Format a title and body into a structured report.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "title" : {
+            "type" : "string"
+          },
+          "body" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "title", "body" ]
+      }
+    }, {
+      "name" : "math_add",
+      "description" : "Add two numbers and return the sum.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "a" : {
+            "title" : "A",
+            "type" : "number"
+          },
+          "b" : {
+            "title" : "B",
+            "type" : "number"
+          }
+        },
+        "required" : [ "a", "b" ]
+      }
+    }, {
+      "name" : "string_reverse",
+      "description" : "Reverse a string.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "text" : {
+            "title" : "Text",
+            "type" : "string"
+          }
+        },
+        "required" : [ "text" ]
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_099b148fb447b476006b1ae8e22e7487d0b4b1d92d923f1396",
+      "model" : "gpt-5.6-luna",
+      "usage" : {
+        "promptTokens" : 633,
+        "completionTokens" : 44,
+        "totalTokens" : 677,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_099b148fb447b476006b1ae8e22e7487d0b4b1d92d923f1396",
+        "reasoning_tokens" : 0
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "=== String Reversal and Addition Result ===\nReversed string: dlrow olleh\nSum of 33 and 21: 54\nCombined result: dlrow olleh54\n===========================================",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "STOP",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}
