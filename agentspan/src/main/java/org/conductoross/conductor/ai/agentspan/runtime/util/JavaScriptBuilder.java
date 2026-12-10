@@ -65,6 +65,16 @@ public class JavaScriptBuilder {
     public static final String BLOCKED_CALLS = "_blocked_calls";
 
     /**
+     * Workflow variable with the results of the tool calls that a guardrail blocked, in the {@code
+     * {name, output}} shape of {@code _last_tool_results}. The context injection shows them in its
+     * {@code [TOOL RESULTS]} block (see {@link #contextInjectionScript()}): a provider without
+     * assistant prefill gets no earlier tool calls in its history, so that block is where it learns
+     * why a call did not run. It is a separate variable because swarm handoffs read {@code
+     * _last_tool_results} as the results of tools that ran.
+     */
+    public static final String BLOCKED_TOOL_RESULTS = "_blocked_tool_results";
+
+    /**
      * JavaScript {@code readVerdicts(group)}: reads the guardrail results of one tool and returns
      * {@code {blocked, fixers}}. {@code blocked} lists a reason for each guardrail that blocks:
      * {@code retry}, or any failed verdict that is not a {@code fix}, a human approval or a human
@@ -599,11 +609,13 @@ public class JavaScriptBuilder {
      * {@code content} and {@code changed} are the formatted calls after the last guardrail, and
      * whether a guardrail changed them (see {@link #carryGuardrailContentScript()}).
      *
-     * <p>Output: {@code {run, toolCalls, blocked, _tool_call_overrides, _blocked_calls}}: the calls
-     * that run, one reason for each tool whose calls were blocked, the arguments of each call that
-     * a guardrail changed (see {@link #TOOL_CALL_OVERRIDES}), and the message for each blocked call
-     * (see {@link #BLOCKED_CALLS}). Both maps are by call reference. The message does not repeat
-     * the arguments, which can hold the content a guardrail rejected.
+     * <p>Output: {@code {run, toolCalls, blocked, blockedResults, _tool_call_overrides,
+     * _blocked_calls}}: {@code blockedResults} holds the result of each blocked call for {@link
+     * #BLOCKED_TOOL_RESULTS}. The rest: the calls that run, one reason for each tool whose calls
+     * were blocked, the arguments of each call that a guardrail changed (see {@link
+     * #TOOL_CALL_OVERRIDES}), and the message for each blocked call (see {@link #BLOCKED_CALLS}).
+     * Both maps are by call reference. The message does not repeat the arguments, which can hold
+     * the content a guardrail rejected.
      *
      * <p>A group counts only when the model calls its tool in this turn. The guardrails of a tool
      * run only in such a turn, so the results of a group whose tool is not called are from an
@@ -629,6 +641,7 @@ public class JavaScriptBuilder {
                         + "  var groups = toPlain($.groups) || [];"
                         + "  var blockedTools = {};"
                         + "  var blockedCalls = {};"
+                        + "  var blockedResults = [];"
                         + "  var reasons = [];"
                         + "  var changedCalls = {};"
                         + "  function parseFix(tool, toolCalls, text) {"
@@ -684,11 +697,13 @@ public class JavaScriptBuilder {
                         + "    if (!why) { run.push(calls[r]); continue; }"
                         + "    var parts = [];"
                         + "    for (var w = 0; w < why.length; w++) parts.push(String(why[w]).replace(/[\\s.]+$/, ''));"
-                        + "    blockedCalls[String(calls[r].taskReferenceName || calls[r].name)] ="
-                        + "      '[A guardrail blocked this call, so it did not run: ' + parts.join('; ')"
+                        + "    var message = '[A guardrail blocked this call, so it did not run: ' + parts.join('; ')"
                         + "      + '. Call the tool again with arguments that comply, or answer without it.]';"
+                        + "    blockedCalls[String(calls[r].taskReferenceName || calls[r].name)] = message;"
+                        + "    blockedResults.push({name: String(calls[r].name), output: {result: message}});"
                         + "  }"
-                        + "  var out = {run: run.length > 0, toolCalls: run, blocked: reasons};"
+                        + "  var out = {run: run.length > 0, toolCalls: run, blocked: reasons,"
+                        + "             blockedResults: blockedResults};"
                         + "  out['"
                         + TOOL_CALL_OVERRIDES
                         + "'] = changedCalls;"
@@ -696,6 +711,24 @@ public class JavaScriptBuilder {
                         + BLOCKED_CALLS
                         + "'] = blockedCalls;"
                         + "  return out;");
+    }
+
+    /**
+     * Append the results of the calls that a tool guardrail blocked in this turn to the earlier
+     * ones.
+     *
+     * <p>Input: {@code $.previous}, the value of {@link #BLOCKED_TOOL_RESULTS}, and {@code
+     * $.current}, the {@code blockedResults} of {@link #resolveToolCallsScript()}. Output: {@code
+     * {results}}, the list to store in {@link #BLOCKED_TOOL_RESULTS}.
+     */
+    public static String appendBlockedToolResultsScript() {
+        return iife(
+                TO_PLAIN
+                        + "  var previous = toPlain($.previous);"
+                        + "  var current = toPlain($.current);"
+                        + "  var results = Array.isArray(previous) ? previous : [];"
+                        + "  if (Array.isArray(current)) results = results.concat(current);"
+                        + "  return {results: results};");
     }
 
     /**
@@ -2260,7 +2293,9 @@ public class JavaScriptBuilder {
      *
      * <p>Input: {@code state} → the _agent_state dict, {@code signals} → signal injection string,
      * {@code toolResults} → completed results from the immediately preceding tool turn, {@code
-     * maxSize} → max total context bytes, {@code maxValueSize} → max per-value bytes.
+     * blockedToolResults} → results of the calls a tool guardrail blocked (shown in the same block,
+     * see {@link #BLOCKED_TOOL_RESULTS}), {@code maxSize} → max total context bytes, {@code
+     * maxValueSize} → max per-value bytes.
      *
      * <p>Output: the context prefix string with trailing {@code "\n\n"} (or empty).
      */
@@ -2275,7 +2310,8 @@ public class JavaScriptBuilder {
                 "var rawState = $.state;"
                         + "var signals = $.signals || '';"
                         + "var toolResults = $.toolResults;"
-                        + "if (!rawState && !signals && !toolResults) return '';"
+                        + "var blockedToolResults = $.blockedToolResults;"
+                        + "if (!rawState && !signals && !toolResults && !blockedToolResults) return '';"
                         + "var maxSize = $.maxSize || 32768;"
                         + "var maxValueSize = $.maxValueSize || 4096;"
                         // Collect map entries via for-in (works on Java Maps in GraalJS)
@@ -2313,10 +2349,16 @@ public class JavaScriptBuilder {
                         // completed observation from the next ReAct turn and can cause repeated
                         // tool calls.
                         + TO_PLAIN
-                        + "if (toolResults) {"
+                        // The results of blocked calls show in the same block: a provider
+                        // without assistant prefill sees no earlier tool calls in its history.
+                        + "var blockedList = toPlain(blockedToolResults);"
+                        + "if (!Array.isArray(blockedList) || blockedList.length === 0) blockedList = null;"
+                        + "if (toolResults || blockedList) {"
                         + "  var renderedTools = '';"
-                        + "  try { renderedTools = JSON.stringify(toPlain(toolResults)); } catch (e) {}"
-                        + "  if (!renderedTools || renderedTools === '{}' || renderedTools === '[]') renderedTools = '' + toolResults;"
+                        + "  var plainTools = toolResults ? toPlain(toolResults) : [];"
+                        + "  if (blockedList) plainTools = (Array.isArray(plainTools) ? plainTools : []).concat(blockedList);"
+                        + "  try { renderedTools = JSON.stringify(plainTools); } catch (e) {}"
+                        + "  if (!renderedTools || renderedTools === '{}' || renderedTools === '[]') renderedTools = toolResults ? '' + toolResults : '';"
                         + "  if (renderedTools && renderedTools !== '[]') parts.push('[TOOL RESULTS]\\n' + renderedTools + '\\n[/TOOL RESULTS]');"
                         + "}"
                         + "if (Object.keys(truncated).length > 0) {"

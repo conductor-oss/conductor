@@ -2291,6 +2291,29 @@ public class ToolCompiler {
         resolveTask.setInputParameters(resolveInputs);
         tasks.add(resolveTask);
 
+        // 2b. Keep the results of blocked calls for the context injection: a provider without
+        // assistant prefill sees no earlier tool calls in its history (rule T6).
+        String blockedResultsRef = agentName + "_blocked_tool_results";
+        WorkflowTask appendBlocked = new WorkflowTask();
+        appendBlocked.setTaskReferenceName(blockedResultsRef);
+        appendBlocked.setType("INLINE");
+        Map<String, Object> appendInputs = new LinkedHashMap<>();
+        appendInputs.put("evaluatorType", "graaljs");
+        appendInputs.put("expression", JavaScriptBuilder.appendBlockedToolResultsScript());
+        appendInputs.put(
+                "previous", "${workflow.variables." + JavaScriptBuilder.BLOCKED_TOOL_RESULTS + "}");
+        appendInputs.put("current", "${" + resolveRef + ".output.result.blockedResults}");
+        appendBlocked.setInputParameters(appendInputs);
+        tasks.add(appendBlocked);
+        WorkflowTask storeBlocked = new WorkflowTask();
+        storeBlocked.setTaskReferenceName(blockedResultsRef + "_set");
+        storeBlocked.setType("SET_VARIABLE");
+        storeBlocked.setInputParameters(
+                Map.of(
+                        JavaScriptBuilder.BLOCKED_TOOL_RESULTS,
+                        "${" + blockedResultsRef + ".output.result.results}"));
+        tasks.add(storeBlocked);
+
         // 3. Run the calls that are left
         List<WorkflowTask> executionTasks =
                 new ArrayList<>(

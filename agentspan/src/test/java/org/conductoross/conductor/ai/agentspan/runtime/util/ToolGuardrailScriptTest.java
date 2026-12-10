@@ -374,6 +374,35 @@ class ToolGuardrailScriptTest {
                                 + " comply, or answer without it.]");
         assertThat(String.valueOf(blocked)).doesNotContain("DROP TABLE");
         assertThat(namesOf(out)).containsExactly("mail");
+        assertThat((List<?>) out.get("blockedResults"))
+                .hasSize(2)
+                .allSatisfy(
+                        r ->
+                                assertThat(String.valueOf(r))
+                                        .contains("name=db", "A guardrail blocked this call")
+                                        .doesNotContain("DROP TABLE"));
+    }
+
+    @Test
+    void blockedResultsOfATurnAreAppendedToTheEarlierOnes() {
+        Map<String, Object> input = new HashMap<>();
+        input.put("previous", new ArrayList<>(List.of(Map.of("name", "db", "output", "first"))));
+        input.put("current", new ArrayList<>(List.of(Map.of("name", "db", "output", "second"))));
+
+        Map<String, Object> out = eval(JavaScriptBuilder.appendBlockedToolResultsScript(), input);
+
+        assertThat(String.valueOf(out.get("results"))).containsSubsequence("first", "second");
+    }
+
+    @Test
+    void firstBlockedResultsStartTheList() {
+        Map<String, Object> input = new HashMap<>();
+        input.put("previous", null);
+        input.put("current", new ArrayList<>(List.of(Map.of("name", "db", "output", "only"))));
+
+        Map<String, Object> out = eval(JavaScriptBuilder.appendBlockedToolResultsScript(), input);
+
+        assertThat((List<?>) out.get("results")).hasSize(1);
     }
 
     @Test

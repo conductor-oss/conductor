@@ -52,4 +52,53 @@ class ContextInjectionScriptTest {
                     .doesNotContain("[{}]");
         }
     }
+
+    /** The results of blocked calls show in the [TOOL RESULTS] block, after the other results. */
+    @Test
+    void showsBlockedToolCallsInTheToolResults() {
+        String rendered =
+                render(
+                        List.of(Map.of("name", "search", "output", Map.of("result", "3 stories"))),
+                        List.of(blockedResult("db")));
+
+        assertThat(rendered)
+                .contains("[TOOL RESULTS]", "3 stories", "A guardrail blocked this call")
+                .containsSubsequence("3 stories", "A guardrail blocked this call");
+    }
+
+    /** A turn in which every call was blocked still has a [TOOL RESULTS] block. */
+    @Test
+    void showsBlockedToolCallsWithoutOtherToolResults() {
+        String rendered = render(List.of(), List.of(blockedResult("db")));
+
+        assertThat(rendered).contains("[TOOL RESULTS]", "A guardrail blocked this call");
+    }
+
+    @Test
+    void noResultsAndNoBlockedCallsGiveNoPrefix() {
+        assertThat(render(List.of(), List.of())).isEmpty();
+    }
+
+    private static Map<String, Object> blockedResult(String tool) {
+        return Map.of(
+                "name",
+                tool,
+                "output",
+                Map.of(
+                        "result",
+                        "[A guardrail blocked this call, so it did not run: no_sql: no SQL.]"));
+    }
+
+    private static String render(List<?> toolResults, List<?> blockedToolResults) {
+        try (Context context = Context.newBuilder("js").allowAllAccess(true).build()) {
+            context.getBindings("js").putMember("javaToolResults", toolResults);
+            context.getBindings("js").putMember("javaBlocked", blockedToolResults);
+            return context.eval(
+                            "js",
+                            "var $={state:{},signals:'',toolResults:javaToolResults,"
+                                    + "blockedToolResults:javaBlocked};"
+                                    + JavaScriptBuilder.contextInjectionScript())
+                    .asString();
+        }
+    }
 }

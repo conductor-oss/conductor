@@ -431,6 +431,12 @@ class AgentSpanRegistrationEndToEndTest {
                                                 .toLowerCase()
                                                 .contains("lottery")),
                 "the blocked call must not run");
+        Object lastCalls = llmCalls.get(llmCalls.size() - 1).getOutputData().get("toolCalls");
+        assertTrue(
+                lastCalls == null || ((List<?>) lastCalls).isEmpty(),
+                "the model must answer in text after the block, not run out of turns: "
+                        + llmCalls.size()
+                        + " model calls");
     }
 
     /**

@@ -1864,6 +1864,9 @@ public class AgentCompiler {
         inputs.put("state", "${workflow.variables._agent_state}");
         inputs.put("signals", "${workflow.variables._signal_injection}");
         inputs.put("toolResults", "${workflow.variables._last_tool_results}");
+        inputs.put(
+                "blockedToolResults",
+                "${workflow.variables." + JavaScriptBuilder.BLOCKED_TOOL_RESULTS + "}");
         inputs.put("maxSize", contextMaxSizeBytes);
         inputs.put("maxValueSize", contextMaxValueSizeBytes);
         inputs.put("expression", JavaScriptBuilder.contextInjectionScript());

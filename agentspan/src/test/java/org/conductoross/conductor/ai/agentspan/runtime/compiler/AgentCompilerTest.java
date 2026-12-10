@@ -126,7 +126,8 @@ class AgentCompilerTest {
         WorkflowTask contextInjection = loop.getLoopOver().get(0);
         assertThat(contextInjection.getType()).isEqualTo("INLINE"); // ctx_inject
         assertThat(contextInjection.getInputParameters())
-                .containsEntry("toolResults", "${workflow.variables._last_tool_results}");
+                .containsEntry("toolResults", "${workflow.variables._last_tool_results}")
+                .containsEntry("blockedToolResults", "${workflow.variables._blocked_tool_results}");
         assertThat(String.valueOf(contextInjection.getInputParameters().get("expression")))
                 .contains("[TOOL RESULTS]");
         assertThat(wf.getTasks().get(1).getInputParameters())
