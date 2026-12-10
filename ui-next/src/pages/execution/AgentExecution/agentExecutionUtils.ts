@@ -351,11 +351,34 @@ function collectAllRuns(run: AgentRunData): AgentRunData[] {
   return result;
 }
 
-/** Format duration in ms to a human-readable string */
+const MS_PER_SECOND = 1000;
+const MS_PER_MINUTE = 60 * MS_PER_SECOND;
+const MS_PER_HOUR = 60 * MS_PER_MINUTE;
+const MS_PER_DAY = 24 * MS_PER_HOUR;
+
+/**
+ * Format a duration in ms for the compact chips and meta labels of the agent views:
+ * "840ms", "7.3s", "5m 12s", "2h 5m", "1d 3h". It used to grow one unit and stop, so a
+ * five-minute run read "300.0s" and an hour "3600.0s". Sub-minute output is unchanged,
+ * and two units is all these labels have room for, so the smallest one drops as the
+ * largest grows.
+ */
 export function formatDuration(ms: number): string {
   if (ms <= 0) return "—";
-  if (ms < 1000) return `${ms}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
+  if (ms < MS_PER_SECOND) return `${ms}ms`;
+  // Truncated, not rounded, like every tier below: toFixed would turn 59.95s into
+  // "60.0s", printing a minute the run has not reached.
+  if (ms < MS_PER_MINUTE)
+    return `${(Math.floor(ms / 100) / 10).toFixed(1)}s`;
+  if (ms < MS_PER_HOUR) {
+    const minutes = Math.floor(ms / MS_PER_MINUTE);
+    return `${minutes}m ${Math.floor((ms % MS_PER_MINUTE) / MS_PER_SECOND)}s`;
+  }
+  if (ms < MS_PER_DAY) {
+    const hours = Math.floor(ms / MS_PER_HOUR);
+    return `${hours}h ${Math.floor((ms % MS_PER_HOUR) / MS_PER_MINUTE)}m`;
+  }
+  return `${Math.floor(ms / MS_PER_DAY)}d ${Math.floor((ms % MS_PER_DAY) / MS_PER_HOUR)}h`;
 }
 
 /** Format token count for display */
