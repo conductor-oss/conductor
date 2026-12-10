@@ -15,6 +15,7 @@ import {
 } from "utils/constants/route";
 import { FEATURES, featureFlags } from "utils";
 import { calculateTimeFromMillis, totalPages } from "utils/utils";
+import { durationRenderer } from "utils/date";
 import BulkActionModule from "./BulkActionModule";
 import executionsStyles from "./executionsStyles";
 import { toMaybeQueryString } from "utils/toMaybeQueryString";
@@ -186,6 +187,14 @@ const executionFields: LegacyColumn[] = [
     id: "queueWaitTime",
     name: "queueWaitTime",
     label: "Queue Wait Time",
+    // Milliseconds, and the column had no renderer at all, so it printed a bare
+    // "4812" with nothing to say what was being measured. Same treatment the
+    // task Summary panel gives this field, clamp included: the value is
+    // startTime - scheduledTime, so clock skew can make it slightly negative.
+    renderer: (queueWaitTime) =>
+      typeof queueWaitTime === "number" && Number.isFinite(queueWaitTime)
+        ? durationRenderer(Math.max(0, queueWaitTime))
+        : "",
     sortable: false,
   },
   {

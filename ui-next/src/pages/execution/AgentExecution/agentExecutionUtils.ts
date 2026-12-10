@@ -368,8 +368,7 @@ export function formatDuration(ms: number): string {
   if (ms < MS_PER_SECOND) return `${ms}ms`;
   // Truncated, not rounded, like every tier below: toFixed would turn 59.95s into
   // "60.0s", printing a minute the run has not reached.
-  if (ms < MS_PER_MINUTE)
-    return `${(Math.floor(ms / 100) / 10).toFixed(1)}s`;
+  if (ms < MS_PER_MINUTE) return `${(Math.floor(ms / 100) / 10).toFixed(1)}s`;
   if (ms < MS_PER_HOUR) {
     const minutes = Math.floor(ms / MS_PER_MINUTE);
     return `${minutes}m ${Math.floor((ms % MS_PER_MINUTE) / MS_PER_SECOND)}s`;
