@@ -561,6 +561,189 @@ class AgentToolGuardrailContractEndToEndTest {
         assertTrue(messages.contains("[SSN]"), "the next call must show the fix: " + messages);
     }
 
+    // ── T4, T7: human review ───────────────────────────────────────────────────
+
+    /**
+     * T4: a reviewer approves a call that a guardrail flagged. The call runs as the model sent it.
+     */
+    @Test
+    void approvedToolCallRunsAsTheModelSentIt() {
+        String tool = makeName("payments");
+        String guard = makeName("review");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("refund", "a refund needs review"))
+                        .add(tool, returnResult("paid"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "human"))),
+                        "Refund the order");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("note", "refund 50"))));
+        answerHumanReview(runToHumanReview(run, workers), Map.of("approved", true));
+
+        assertNotNull(runToNextLlmCall(run, workers), "the model must get the result");
+        assertEquals(1, workers.inputsOf(tool).size(), "the approved call must run once");
+        assertEquals("refund 50", workers.inputsOf(tool).get(0).get("note"));
+    }
+
+    /** T4: a reviewer rejects a call. The run ends as FAILED, and the call never runs. */
+    @Test
+    void rejectedToolCallEndsTheRunBeforeTheToolRuns() {
+        String tool = makeName("payments");
+        String guard = makeName("review");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("refund", "a refund needs review"))
+                        .add(tool, returnResult("paid"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "human"))),
+                        "Refund the order");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("note", "refund 50"))));
+        answerHumanReview(
+                runToHumanReview(run, workers),
+                Map.of("approved", false, "reason", "refunds are closed"));
+
+        assertNull(runToNextLlmCall(run, workers), "the run must end");
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(Workflow.WorkflowStatus.FAILED, workflow.getStatus());
+        assertTrue(
+                String.valueOf(workflow.getReasonForIncompletion()).contains("refunds are closed"),
+                "the run must end with the reason of the reviewer: "
+                        + workflow.getReasonForIncompletion());
+        assertEquals(List.of(), workers.inputsOf(tool), "the rejected call must not run");
+    }
+
+    /**
+     * T4: a reviewer edits a call that a guardrail flagged. The tool runs once, with the edited
+     * arguments.
+     */
+    @Test
+    void editedToolCallRunsWithTheEditedArguments() {
+        String tool = makeName("payments");
+        String guard = makeName("review");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("refund", "a refund needs review"))
+                        .add(tool, returnResult("paid"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "human"))),
+                        "Refund the order");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("note", "refund 50"))));
+        Task review = runToHumanReview(run, workers);
+        answerHumanReview(review, editByReplacing(review, "refund 50", "refund 5"));
+
+        assertNotNull(runToNextLlmCall(run, workers), "the model must get the result");
+        assertEquals(1, workers.inputsOf(tool).size(), "the edited call must run once");
+        assertEquals("refund 5", workers.inputsOf(tool).get(0).get("note"));
+    }
+
+    /**
+     * T7: a reviewer's edit of a call changes the call, not the agent's final answer. The agent
+     * also has an agent-level output guardrail: only then does the final answer read the edit
+     * variable.
+     */
+    @Test
+    void humanEditOfAToolCallDoesNotReplaceTheAgentsAnswer() {
+        String tool = makeName("payments");
+        String guard = makeName("review");
+        String answerCheck = makeName("answer_check");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("refund", "a refund needs review"))
+                        .add(answerCheck, passAlways())
+                        .add(tool, returnResult("paid"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "human"))),
+                        List.of(buildGuardrail(answerCheck, "output", "retry")),
+                        "Refund the order");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("note", "refund 50"))));
+        Task review = runToHumanReview(run, workers);
+        answerHumanReview(review, editByReplacing(review, "refund 50", "refund 5"));
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("The refund is done."));
+
+        assertNull(runToNextLlmCall(run, workers), "the run must end");
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(Workflow.WorkflowStatus.COMPLETED, workflow.getStatus());
+        assertEquals("The refund is done.", workflow.getOutput().get("result"));
+    }
+
+    /**
+     * T2, T4: a reviewer checks a tool result that a guardrail flagged. The reviewer sees the
+     * result, not the call, and an approval keeps the result.
+     */
+    @Test
+    void reviewerOfAResultGuardrailSeesTheResultAndApprovalKeepsIt() {
+        String tool = makeName("customers");
+        String guard = makeName("review");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("balance", "a balance needs review"))
+                        .add(tool, returnResult("customer balance 100"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, "result", "human"))),
+                        "Look up the customer");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("id", "c1"))));
+        Task review = runToHumanReview(run, workers);
+
+        assertNotNull(review, "a reviewer must check the result");
+        assertTrue(
+                readReviewedContent(review).contains("customer balance 100"),
+                "the reviewer must see the result: " + readReviewedContent(review));
+        answerHumanReview(review, Map.of("approved", true));
+        Task next = runToNextLlmCall(run, workers);
+        assertNotNull(next, "the model must get the result");
+        assertTrue(
+                readMessages(next).contains("customer balance 100"),
+                "the model must see the result: " + readMessages(next));
+    }
+
+    /** T4: a reviewer edits a tool result that a guardrail flagged. The model sees the edit. */
+    @Test
+    void editedToolResultReplacesTheResult() {
+        String tool = makeName("customers");
+        String guard = makeName("review");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("123-45-6789", "an SSN needs review"))
+                        .add(tool, returnResult("customer ssn 123-45-6789"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, "result", "human"))),
+                        "Look up the customer");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("id", "c1"))));
+        Task review = runToHumanReview(run, workers);
+        assertNotNull(review, "a reviewer must check the result");
+        answerHumanReview(review, editByReplacing(review, "123-45-6789", "[REDACTED]"));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get the result");
+        String messages = readMessages(next);
+        assertFalse(messages.contains("123-45-6789"), "the model saw the original: " + messages);
+        assertTrue(messages.contains("[REDACTED]"), "the model must see the edit: " + messages);
+    }
+
     // ── Scenarios ──────────────────────────────────────────────────────────────
 
     /**
@@ -671,6 +854,76 @@ class AgentToolGuardrailContractEndToEndTest {
         result.setStatus(TaskResult.Status.COMPLETED);
         result.setOutputData(output);
         workflowExecutor.updateTask(result);
+    }
+
+    /**
+     * Runs the engine and serves the worker tasks until a human review waits for an answer. Returns
+     * that HUMAN task, or null when the run ends or schedules an LLM call first.
+     */
+    private Task runToHumanReview(String workflowId, Workers workers) {
+        AtomicReference<Task> review = new AtomicReference<>();
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .until(
+                        () -> {
+                            drainAsyncSystemTasksExceptLlm();
+                            serveWorkerTasks(workers);
+                            workflowExecutor.decide(workflowId);
+                            Workflow workflow =
+                                    executionService.getExecutionStatus(workflowId, true);
+                            if (workflow == null || workflow.getTasks() == null) {
+                                return false;
+                            }
+                            Optional<Task> waiting =
+                                    workflow.getTasks().stream()
+                                            .filter(t -> "HUMAN".equals(t.getTaskType()))
+                                            .filter(t -> t.getStatus() == Task.Status.IN_PROGRESS)
+                                            .findFirst();
+                            if (waiting.isPresent()) {
+                                review.set(waiting.get());
+                                return true;
+                            }
+                            boolean llmScheduled =
+                                    workflow.getTasks().stream()
+                                            .anyMatch(
+                                                    t ->
+                                                            "LLM_CHAT_COMPLETE"
+                                                                            .equals(t.getTaskType())
+                                                                    && t.getStatus()
+                                                                            == Task.Status
+                                                                                    .SCHEDULED);
+                            return llmScheduled || workflow.getStatus().isTerminal();
+                        });
+        return review.get();
+    }
+
+    /**
+     * Completes a human review with the answer of the reviewer, as the task API does. A structured
+     * answer ({@code approved}, {@code edited_output}, {@code reason}) skips the LLM normalizer.
+     */
+    private void answerHumanReview(Task review, Map<String, Object> answer) {
+        assertNotNull(review, "expected a human review");
+        TaskResult result = new TaskResult();
+        result.setTaskId(review.getTaskId());
+        result.setWorkflowInstanceId(review.getWorkflowInstanceId());
+        result.setStatus(TaskResult.Status.COMPLETED);
+        result.setOutputData(answer);
+        workflowExecutor.updateTask(result);
+    }
+
+    /** The answer of a reviewer who edits the content under review: replaces {@code needle}. */
+    private static Map<String, Object> editByReplacing(
+            Task review, String needle, String replacement) {
+        assertNotNull(review, "expected a human review");
+        String content = readReviewedContent(review);
+        assertTrue(content.contains(needle), "the reviewer must see " + needle + ": " + content);
+        return Map.of("approved", false, "edited_output", content.replace(needle, replacement));
+    }
+
+    /** The content that a human review shows the reviewer. */
+    private static String readReviewedContent(Task review) {
+        return String.valueOf(review.getInputData().get("llm_output"));
     }
 
     /** Polls and completes the tool and guardrail tasks, server side, as a worker would. */
