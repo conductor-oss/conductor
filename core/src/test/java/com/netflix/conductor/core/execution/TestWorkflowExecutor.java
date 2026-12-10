@@ -225,6 +225,9 @@ public class TestWorkflowExecutor {
         // a worker's update writes the task unless it finished meanwhile; by default it did not
         when(executionDAOFacade.updateTaskIfNotTerminal(any(TaskModel.class))).thenReturn(true);
 
+        ExternalPayloadStorage externalPayloadStorage = mock(ExternalPayloadStorage.class);
+        when(externalPayloadStorage.isConfigured()).thenReturn(false);
+
         workflowExecutor =
                 new WorkflowExecutorOps(
                         deciderService,
@@ -240,7 +243,8 @@ public class TestWorkflowExecutor {
                         parametersUtils,
                         idGenerator,
                         Optional.empty(),
-                        mock(SchemaService.class));
+                        mock(SchemaService.class),
+                        externalPayloadStorage);
     }
 
     @Test
@@ -893,6 +897,31 @@ public class TestWorkflowExecutor {
         assertEquals("test_task", skippedTask.getTaskDefName());
         assertEquals(workflowTask, skippedTask.getWorkflowTask());
         assertTrue(skippedTask.getScheduledTime() > 0);
+    }
+
+    @Test
+    public void testStartWorkflowRejectsExternalInputPathWhenPayloadStorageIsUnavailable() {
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("external-input-storage-workflow");
+        workflowDef.setVersion(1);
+
+        StartWorkflowInput input = new StartWorkflowInput();
+        input.setName(workflowDef.getName());
+        input.setVersion(workflowDef.getVersion());
+        input.setWorkflowDefinition(workflowDef);
+        input.setExternalInputPayloadStoragePath("workflow/input/missing.json");
+        when(executionLockService.acquireLock(anyString())).thenReturn(true);
+
+        try {
+            workflowExecutor.startWorkflow(input);
+            fail("Expected an external payload storage validation error");
+        } catch (IllegalArgumentException exception) {
+            assertEquals(
+                    "External payload storage is not configured on this server",
+                    exception.getMessage());
+        }
+
+        verify(executionDAOFacade, never()).createWorkflow(any(WorkflowModel.class));
     }
 
     @Test
