@@ -28,6 +28,7 @@ import com.netflix.conductor.common.config.TestObjectMapperConfiguration;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.dao.ExecutionDAO;
 import com.netflix.conductor.dao.ExecutionDAOTest;
+import com.netflix.conductor.dao.RateLimitingDAO;
 import com.netflix.conductor.model.WorkflowModel;
 import com.netflix.conductor.mysql.config.MySQLConfiguration;
 
@@ -76,6 +77,11 @@ public class MySQLExecutionDAOTest extends ExecutionDAOTest {
 
     @Override
     public ExecutionDAO getExecutionDAO() {
+        return executionDAO;
+    }
+
+    @Override
+    protected RateLimitingDAO getRateLimitingDAO() {
         return executionDAO;
     }
 }
