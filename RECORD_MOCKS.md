@@ -78,7 +78,7 @@ Before you re-record, make sure that the change works with real models. Playback
 
 | Provider | Models |
 |---|---|
-| OpenAI | `gpt-4o`, `gpt-5.6-luna`, `gpt-6-luna` |
+| OpenAI | `gpt-5.6-luna`, `gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.2-astra` |
 | Anthropic | `claude-haiku-4-5`, `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` |
 
 ```bash
