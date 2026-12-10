@@ -39,6 +39,7 @@ import com.netflix.conductor.common.metadata.SchemaDef;
 import com.netflix.conductor.common.metadata.tasks.*;
 import com.netflix.conductor.common.metadata.workflow.*;
 import com.netflix.conductor.common.run.Workflow;
+import com.netflix.conductor.common.utils.ExternalPayloadStorage;
 import com.netflix.conductor.common.utils.TaskUtils;
 import com.netflix.conductor.core.WorkflowContext;
 import com.netflix.conductor.core.config.ConductorProperties;
@@ -107,6 +108,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
     private final ExecutionLockService executionLockService;
     private final Optional<WorkflowMessageQueueDAO> workflowMessageQueueDAO;
     private final SchemaService schemaService;
+    private final ExternalPayloadStorage externalPayloadStorage;
 
     private final Predicate<PollData> validateLastPolledTime =
             pollData ->
@@ -129,7 +131,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             Optional<WorkflowMessageQueueDAO> workflowMessageQueueDAO,
             SchemaService schemaService,
             NativeContinuationService nativeContinuationService,
-            WorkflowDrivers drivers) {
+            WorkflowDrivers drivers,
+            ExternalPayloadStorage externalPayloadStorage) {
         this.deciderService = deciderService;
         this.nativeContinuationService = nativeContinuationService;
         this.drivers = drivers;
@@ -147,6 +150,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         this.systemTaskRegistry = systemTaskRegistry;
         this.workflowMessageQueueDAO = workflowMessageQueueDAO;
         this.schemaService = schemaService;
+        this.externalPayloadStorage = externalPayloadStorage;
     }
 
     /**
@@ -2607,6 +2611,12 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                         throw new NonTransientException(errorMsg, e);
                     }
                     startedSystemTasks = true;
+                    // Synchronous system tasks (e.g. HUMAN) transition their own status inside
+                    // start(...) here in the decide loop, and never reach the
+                    // updateTask(TaskResult) hand-off path that notifies the listener. Notify
+                    // explicitly below so status changes such as IN_PROGRESS are not silently
+                    // dropped. See issue #1176.
+                    boolean notifyListener = true;
                     if (!canBeCompletedMeanwhile) {
                         executionDAOFacade.updateTask(task);
                     } else if (!executionDAOFacade.updateTaskIfNotTerminal(task)) {
@@ -2625,6 +2635,23 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                             BeanUtils.copyProperties(stored, task);
                             // the copy does not carry an output kept in external storage
                             executionDAOFacade.populateTaskData(task);
+                            // The update that finished this task already notified the listener
+                            // via its own updateTask(TaskResult) path; don't double-notify.
+                            notifyListener = false;
+                        }
+                    }
+                    // notifyTaskStatusListener dispatches by the task's current status, so this
+                    // fires IN_PROGRESS for a HUMAN task, the terminal event for a sync task that
+                    // completes inside start(), and stays a no-op while still SCHEDULED.
+                    if (notifyListener) {
+                        try {
+                            notifyTaskStatusListener(task);
+                        } catch (Exception e) {
+                            String errorMsg =
+                                    String.format(
+                                            "Error while notifying TaskStatusListener: %s for workflow: %s",
+                                            task.getTaskId(), workflow.getWorkflowId());
+                            LOGGER.error(errorMsg, e);
                         }
                     }
                 } else {
@@ -2814,8 +2841,32 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         if (failureWorkflow != null) {
             if (failureWorkflow.startsWith("$")) {
                 String[] paramPathComponents = failureWorkflow.split("\\.");
-                String name = paramPathComponents[2]; // name of the input parameter
-                failureWorkflow = (String) workflow.getInput().get(name);
+                // The parameter path must carry at least the "$", the source and the parameter
+                // name (e.g. "$.workflow.paramName"). A malformed path cannot be resolved to a
+                // failure workflow, so it is dropped instead of failing the termination (#789).
+                if (paramPathComponents.length < 3) {
+                    LOGGER.warn(
+                            "Invalid failureWorkflow format: {}. Expected format: $.workflow.paramName",
+                            failureWorkflow);
+                    failureWorkflow = null;
+                } else {
+                    String name = paramPathComponents[2]; // name of the input parameter
+                    // The workflow input may be absent and the parameter may carry any type, so
+                    // the value is only usable as a failure workflow name when it is a String.
+                    // Anything else is dropped instead of failing the termination (#789).
+                    Map<String, Object> workflowInput = workflow.getInput();
+                    Object resolved = workflowInput != null ? workflowInput.get(name) : null;
+                    if (resolved instanceof String) {
+                        failureWorkflow = (String) resolved;
+                    } else {
+                        LOGGER.warn(
+                                "failureWorkflow parameter '{}' of workflow {} did not resolve to a"
+                                        + " workflow name, no failure workflow is started",
+                                name,
+                                workflow.getWorkflowId());
+                        failureWorkflow = null;
+                    }
+                }
             }
         }
         if (terminateWorkflowException.getTask() != null) {
@@ -3498,6 +3549,16 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     workflowDef.getName(), WorkflowContext.get().getClientApp());
 
             throw new IllegalArgumentException("NULL input passed when starting workflow");
+        }
+
+        // External input is used only when no inline input was supplied. Reject it before the
+        // workflow is persisted so an unavailable backend is reported as a client error instead of
+        // failing later as a payload download error.
+        if ((workflowInput == null || workflowInput.isEmpty())
+                && StringUtils.isNotBlank(externalStoragePath)
+                && !externalPayloadStorage.isConfigured()) {
+            throw new IllegalArgumentException(
+                    "External payload storage is not configured on this server");
         }
     }
 
