@@ -467,7 +467,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             // of the revived parent happens on the fully repaired state — mirrors
             // OrkesWorkflowExecutor.
             executionDAOFacade.updateWorkflow(parentWorkflow);
-            // JOINs a native parent waits on again: saved and queued once the parent is
+            // JOINs a native parent waits on again, saved and queued once the parent is saved
             reopenedJoins.forEach(
                     join -> {
                         executionDAOFacade.updateTask(join);
