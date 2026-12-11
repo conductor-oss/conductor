@@ -374,7 +374,7 @@ class NativeWorkflowSpec extends AbstractSpecification {
         workflowExecutionService.updateTask(result)
     }
 
-    /** Pushes a message the way the message endpoint does: inside a decide. */
+    /** Queues a message for the workflow's handler lane, under the workflow's lock. */
     private void pushMessage(String workflowId, Map<String, Object> payload) {
         workflowExecutor.decide(workflowId) { wf ->
             messageQueueDAO.push(workflowId, new WorkflowMessage(UUID.randomUUID().toString(),
