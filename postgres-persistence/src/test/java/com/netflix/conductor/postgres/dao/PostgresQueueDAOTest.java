@@ -16,6 +16,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -891,5 +892,36 @@ public class PostgresQueueDAOTest {
         Long size = queueDAO.queuesDetail().get(queueName);
         assertNotNull(size);
         assertEquals(size.longValue(), count - unackedCount);
+    }
+
+    /**
+     * A Duration push keeps its milliseconds: retry jitter (backoffJitterMs) is sub-second, and
+     * cutting it to whole seconds made every jittered retry due at the same time.
+     */
+    @Test
+    public void pushWithDurationKeepsMilliseconds() throws Exception {
+        String queueName = "duration_ms_queue";
+        queueDAO.push(queueName, "a", 0, Duration.ofMillis(1000));
+        queueDAO.push(queueName, "b", 0, Duration.ofMillis(1900));
+
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps =
+                        conn.prepareStatement(
+                                "SELECT (extract(epoch FROM (b.deliver_on - a.deliver_on)) * 1000)::bigint"
+                                        + " FROM queue_message a, queue_message b"
+                                        + " WHERE a.queue_name = ? AND a.message_id = 'a'"
+                                        + " AND b.queue_name = ? AND b.message_id = 'b'")) {
+            ps.setString(1, queueName);
+            ps.setString(2, queueName);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                long gapMs = rs.getLong(1);
+                assertTrue(
+                        "deliver_on of the 1900ms push should be ~900ms after the 1000ms push, was "
+                                + gapMs
+                                + "ms",
+                        gapMs >= 700);
+            }
+        }
     }
 }
