@@ -56,14 +56,7 @@ import { useActionWithPath } from "utils/query";
 import { featureFlags, FEATURES } from "utils/flags";
 import { createSearchableTags } from "utils/utils";
 import CloneScheduleDialog from "../dialog/CloneScheduleDialog";
-import {
-  activeFilterGroups,
-  activeLinkColor,
-  conditionalRowStyles,
-  getLinkColor,
-  pausedLinkColor,
-  pausedrowColor,
-} from "../rowColorHelpers";
+import { activeFilterGroups } from "../rowColorHelpers";
 import BulkActionModule from "./BulkActionModule";
 
 const INTRO_CONTENT = `Schedulers help you automate workflow execution using cron expressions. Set up recurring workflows with precise timing control, perfect for batch processing, periodic data syncs, or any time-based automation needs.
@@ -143,13 +136,8 @@ export const columns = [
     name: "name",
     label: "Schedule name",
     sortable: true,
-    renderer: (val: string, row: IScheduleDto) => (
-      <NavLink
-        style={{
-          color: row.active ? `${activeLinkColor}` : `${pausedLinkColor}`,
-        }}
-        path={`${SCHEDULER_DEFINITION_URL.BASE}/${val.trim()}`}
-      >
+    renderer: (val: string) => (
+      <NavLink path={`${SCHEDULER_DEFINITION_URL.BASE}/${val.trim()}`}>
         {val.trim()}
       </NavLink>
     ),
@@ -173,11 +161,7 @@ export const columns = [
     sortable: false,
     searchableFunc: (tags: TagDto[]) => createSearchableTags(tags),
     renderer: (tags: TagDto[], row: IScheduleDto) => (
-      <TagList
-        tags={tags}
-        name={row?.name}
-        style={{ color: row.active ? "black" : pausedrowColor }}
-      />
+      <TagList tags={tags} name={row?.name} />
     ),
     grow: 1,
     tooltip: "Tags associated with the schedule",
@@ -236,7 +220,9 @@ export const columns = [
         <Box>
           <TagChip
             style={{
-              background: val ? colors.successTag : colors.errorTag,
+              // Neutral, not red: paused is a state someone chose, not a
+              // failure. Red stays available for things that are wrong.
+              background: val ? colors.successTag : colors.gray11,
               padding: "0 12px",
               fontSize: "10px",
               fontWeight: 500,
@@ -258,9 +244,6 @@ export const columns = [
     tooltip: "The workflow executions associated with the schedule",
     renderer: (name: string, rec: IScheduleDto) => (
       <NavLink
-        style={{
-          color: getLinkColor(rec),
-        }}
         path={`/executions?freeText=${rec.name}&workflowType=${rec?.startWorkflowRequest?.name}`}
       >
         Workflow query
@@ -276,13 +259,8 @@ export const columns = [
     sortable: false,
     grow: 1,
     tooltip: "The scheduler executions associated with the schedule",
-    renderer: (name: string, rec: IScheduleDto) => (
-      <NavLink
-        style={{
-          color: getLinkColor(rec),
-        }}
-        path={`/schedulerExecs?scheduleName=${name}`}
-      >
+    renderer: (name: string) => (
+      <NavLink path={`/schedulerExecs?scheduleName=${name}`}>
         Scheduler query
       </NavLink>
     ),
@@ -837,7 +815,6 @@ export default function ScheduleDefinitions() {
               <DataTable
                 title={`${schedules.length} results of ${totalCount}`}
                 localStorageKey="schedulesTable"
-                conditionalRowStyles={conditionalRowStyles}
                 defaultShowColumns={getDefaultShowColumns(tagsEnabled)}
                 keyField="name"
                 hideSearch

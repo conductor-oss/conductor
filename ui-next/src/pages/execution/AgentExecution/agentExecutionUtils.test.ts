@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   computeMetrics,
+  formatDuration,
   isFailedTaskStatus,
   mapTaskStatus,
   replaceAgentRunNode,
@@ -53,6 +54,43 @@ function execution(tasks: any[], overrides: Record<string, unknown> = {}) {
 // Regression coverage for issue #4260: a FAILED_WITH_TERMINAL_ERROR task (and
 // the other terminal-failure statuses) previously fell through to RUNNING,
 // rendering a perpetual "running" chip + spinner for an already-failed task.
+
+describe("formatDuration", () => {
+  // The defect: it grew one unit and stopped, so every agent run past a minute
+  // was reported in seconds -- "300.0s" for five minutes, "3600.0s" for an hour.
+  it("carries past seconds into minutes, hours and days", () => {
+    expect(formatDuration(5 * 60_000)).toBe("5m 0s");
+    expect(formatDuration(60 * 60_000)).toBe("1h 0m");
+    expect(formatDuration(27 * 60 * 60_000)).toBe("1d 3h");
+  });
+
+  it("leaves sub-minute output exactly as it was", () => {
+    expect(formatDuration(1)).toBe("1ms");
+    expect(formatDuration(840)).toBe("840ms");
+    expect(formatDuration(1000)).toBe("1.0s");
+    expect(formatDuration(7340)).toBe("7.3s");
+    expect(formatDuration(59_999)).toBe("59.9s");
+  });
+
+  it("truncates the smaller unit rather than rounding it up", () => {
+    // 1m 59.9s must not read "2m 0s" and claim time that has not passed.
+    expect(formatDuration(119_900)).toBe("1m 59s");
+    expect(formatDuration(3_599_999)).toBe("59m 59s");
+    expect(formatDuration(86_399_999)).toBe("23h 59m");
+  });
+
+  it("switches unit exactly on the boundary", () => {
+    expect(formatDuration(59_999)).toBe("59.9s");
+    expect(formatDuration(60_000)).toBe("1m 0s");
+    expect(formatDuration(3_600_000)).toBe("1h 0m");
+    expect(formatDuration(86_400_000)).toBe("1d 0h");
+  });
+
+  it("still renders nothing measurable as a dash", () => {
+    expect(formatDuration(0)).toBe("\u2014");
+    expect(formatDuration(-1)).toBe("\u2014");
+  });
+});
 
 describe("mapTaskStatus", () => {
   it("maps COMPLETED to COMPLETED", () => {

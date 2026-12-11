@@ -40,6 +40,8 @@ import {
   createDefaultFilterObject,
   defaultFilterItemsSorter,
   formatForColumn,
+  selectorForColumn,
+  sortRows,
 } from "./helpers";
 import { QuickSearch, QuickSearchProps } from "./QuickSearch";
 import { dataTableMachine } from "./state";
@@ -151,13 +153,15 @@ export const DataTable: FunctionComponent<DataTableProps> = (props) => {
       name: _name,
       wrap = true,
       sortable = true,
-      selector: customSelector,
+      // Dropped from `rest` only so it cannot override the resolved selector
+      // below; selectorForColumn reads it straight off `column`.
+      selector: _selector,
       ...rest
     } = column;
     const format = formatForColumn(column as LegacyColumn);
     return {
       id: column.id,
-      selector: customSelector || ((row: any) => row[column.name as string]),
+      selector: selectorForColumn(column as LegacyColumn),
       name: column.label,
       sortable: sortable,
       wrap: wrap,
@@ -459,6 +463,7 @@ export const DataTable: FunctionComponent<DataTableProps> = (props) => {
           theme={mode === "light" ? "default" : "dark"}
           highlightOnHover={true}
           sortIcon={<SortIcon />}
+          sortFunction={sortRows}
           onRowMouseEnter={onRowMouseEnter}
           title={
             titleComponent ? (

@@ -45,11 +45,7 @@ import { usePushHistory } from "utils/hooks/usePushHistory";
 import { useActionWithPath, useFetch } from "utils/query";
 import { featureFlags, FEATURES } from "utils/flags";
 import Header from "components/ui/Header";
-import {
-  activeFilterGroups,
-  conditionalRowStyles,
-  getLinkColor,
-} from "./rowColorHelpers";
+import { activeFilterGroups } from "./rowColorHelpers";
 
 const getStatusLabel = (status: boolean) => (status ? "Active" : "Inactive");
 
@@ -136,13 +132,8 @@ export default function EventDefinitionList() {
         id: "name",
         name: "name",
         label: "Event handler name",
-        renderer: (name: string, rec: ConductorEvent) => (
-          <NavLink
-            style={{ color: getLinkColor(rec) }}
-            path={`${EVENT_HANDLERS_URL.BASE}/${name}`}
-          >
-            {name}
-          </NavLink>
+        renderer: (name: string) => (
+          <NavLink path={`${EVENT_HANDLERS_URL.BASE}/${name}`}>{name}</NavLink>
         ),
       },
       { id: "event", name: "event", label: "Event" },
@@ -171,7 +162,9 @@ export default function EventDefinitionList() {
             <Box>
               <TagChip
                 style={{
-                  background: status ? colors.successTag : colors.errorTag,
+                  // Neutral, not red: paused is a state someone chose, not a
+                  // failure. Red stays available for things that are wrong.
+                  background: status ? colors.successTag : colors.gray11,
                   padding: "0 12px",
                   fontSize: "10px",
                   fontWeight: 500,
@@ -447,7 +440,6 @@ export default function EventDefinitionList() {
             progressPending={isFetching}
             localStorageKey="eventHandlersTable"
             quickSearchEnabled
-            conditionalRowStyles={conditionalRowStyles}
             quickSearchComponent={() => null}
             searchTerm={searchParam}
             onSearchTermChange={handleSearchTermChange}

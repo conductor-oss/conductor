@@ -160,7 +160,9 @@ export interface TaskDto extends TaskDef {
   timeoutPolicy?: string;
   timeoutSeconds?: number;
   retryCount?: number;
-  retryLogic?: boolean;
+  // FIXED | LINEAR_BACKOFF | EXPONENTIAL_BACKOFF, not a flag: the form, the
+  // validator and the definitions table have all read it as a string.
+  retryLogic?: string;
   retryDelaySeconds?: number;
   responseTimeoutSeconds?: number;
   inputTemplate?: string;
