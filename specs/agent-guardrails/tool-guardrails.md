@@ -311,6 +311,26 @@ The tests run the real engine in `AgentSpanDeploymentContractEndToEndTest`: `./g
 | A blocked call has a tool result in the next LLM call. | T6, D9 | #2003 |
 | A custom guardrail output without a verdict ends the run. | D10 | #2006 (test in #1978) |
 
+## Proposal: live model checks in CI
+
+The live suite is the task `:conductor-test-harness:agentspanRealE2E` (class `AgentSpanRegistrationEndToEndTest`). It runs a real server with Redis and LocalStack, and calls a real model. This split used it to check B, G and I on 8 models (`RECORD_MOCKS.md`, section 6, in #2007).
+
+- **Today.** The CI job `agentspan-e2e` (`ci.yml`) runs the suite nightly and on manual dispatch, on `main` only. It runs one model. The test prefers Anthropic when `ANTHROPIC_API_KEY` is set, and the organization provides both keys. So the nightly run uses `claude-haiku-4-5` (`vars.ANTHROPIC_MODEL`), and no OpenAI model is checked.
+- **Proposal.**
+  - Nightly on `main`: a matrix of 8 jobs, one for each model of the list. Each job runs the whole live suite.
+  - Per PR, opt-in: the same matrix when a maintainer adds a `live-llm` label, or by manual dispatch on the PR branch. It suits PRs that change what the model sees: history, prompts or tool results.
+  - Each job runs the suite 3 times in one JVM, so the server and the containers start once. The test class needs a repeat option for this.
+  - The job summary shows a table: model, test, runs passed.
+- **Rules.**
+  - Use the `pull_request` event only. Never use `pull_request_target`: it gives the keys to the code of the PR. A fork PR gets no keys, so it cannot run the check.
+  - Optional: a protected environment with required reviewers before a job gets the keys.
+  - Merge #1987 first, so that a provider that fails to start does not log its API key.
+  - Make the check informational, not required. Models vary between runs: `claude-sonnet-5-5` passed 7 of 15 before #2023. A required check would fail for reasons outside the PR.
+  - Run at most about 4 jobs at the same time, to stay inside the provider rate limits.
+  - Keep the model list in one place, the workflow matrix. `RECORD_MOCKS.md` points to it.
+- **Cost.** A run makes a few model calls with small prompts. A full check probably costs a few dollars or less, mostly for Opus. This is an estimate, not a measurement.
+- **Runners.** OSS CI runs on Blacksmith runners (`vars.CI_RUNNER`), which have Docker for Redis and LocalStack. The jobs need only the public provider APIs.
+
 ## Alternatives considered
 
 - **Keep `output` as a call check and add a new position `result`** (the choice from 2026-12-09 to 2026-12-11). Replaced: on a tool, `input` and `output` meant the same, and `output` did not mean what the guide and the Python and Go SDKs say. It protected agents that block calls with `output`; the only example found (python-sdk example 62) does not do that (see [SDK follow-up work](#sdk-follow-up-work)).
