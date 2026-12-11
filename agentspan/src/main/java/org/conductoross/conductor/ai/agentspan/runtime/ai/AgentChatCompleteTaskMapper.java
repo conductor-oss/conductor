@@ -22,6 +22,7 @@ import java.util.Set;
 
 import org.conductoross.conductor.ai.AIModel;
 import org.conductoross.conductor.ai.AIModelProvider;
+import org.conductoross.conductor.ai.LLMHelper;
 import org.conductoross.conductor.ai.agentspan.runtime.service.AgentStreamRegistry;
 import org.conductoross.conductor.ai.agentspan.runtime.util.ModelContextWindows;
 import org.conductoross.conductor.ai.model.ChatCompletion;
@@ -191,7 +192,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         messages.add(
                 new ChatMessage(
                         ChatMessage.Role.user,
-                        "Formatting instruction: return the response as json."));
+                        // Same text as LLMHelper adds at call time, for a retried task.
+                        LLMHelper.JSON_INSTRUCTION));
     }
 
     private void updateTaskModel(ChatCompletion chatCompletion, TaskModel simpleTask) {

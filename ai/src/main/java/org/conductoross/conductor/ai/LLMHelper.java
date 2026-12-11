@@ -18,6 +18,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -341,6 +342,7 @@ public class LLMHelper {
                 new ArrayList<>(input.getMessages().stream().map(this::constructMessage).toList());
 
         ensureLastMessageIsFromUser(messages);
+        ensureJsonInstruction(messages, input.isJsonOutput());
 
         Prompt prompt = new Prompt(messages, chatOptions);
         // Options are already resolved by the provider. ChatClient's Spring AI 2 option merge
@@ -854,6 +856,32 @@ public class LLMHelper {
         }
 
         return result;
+    }
+
+    /** The user message that asks a JSON-output call for JSON. */
+    public static final String JSON_INSTRUCTION =
+            "Formatting instruction: return the response as json.";
+
+    /**
+     * Makes sure that a JSON-output call has a user message that mentions JSON. OpenAI's JSON mode
+     * rejects a request without the word "json" in its messages (HTTP 400).
+     *
+     * <p>The agent history mapper adds {@link #JSON_INSTRUCTION} when it schedules the task, so on
+     * a first attempt this check finds it and does nothing. A retried task gets its input again
+     * from the workflow definition, without the mapper, and loses the message. This check adds it
+     * back, so a retry does not fail on every attempt.
+     */
+    static void ensureJsonInstruction(List<Message> messages, boolean jsonOutput) {
+        if (!jsonOutput) return;
+        boolean userMentionsJson =
+                messages.stream()
+                        .filter(UserMessage.class::isInstance)
+                        .map(Message::getText)
+                        .filter(Objects::nonNull)
+                        .anyMatch(text -> text.toLowerCase(Locale.ROOT).contains("json"));
+        if (!userMentionsJson) {
+            messages.add(UserMessage.builder().text(JSON_INSTRUCTION).build());
+        }
     }
 
     /**

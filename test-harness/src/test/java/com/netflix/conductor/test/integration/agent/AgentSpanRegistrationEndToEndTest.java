@@ -48,12 +48,14 @@ import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
 import com.netflix.conductor.common.run.Workflow;
 import com.netflix.conductor.common.utils.ExternalPayloadStorage;
+import com.netflix.conductor.core.dal.ExecutionDAOFacade;
 import com.netflix.conductor.core.execution.AsyncSystemTaskExecutor;
 import com.netflix.conductor.core.execution.StartWorkflowInput;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
 import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
 import com.netflix.conductor.dao.QueueDAO;
+import com.netflix.conductor.model.WorkflowModel;
 import com.netflix.conductor.s3.storage.S3PayloadStorage;
 import com.netflix.conductor.service.ExecutionService;
 import com.netflix.conductor.service.MetadataService;
@@ -174,6 +176,7 @@ class AgentSpanRegistrationEndToEndTest {
     @Autowired private MetadataService metadataService;
     @Autowired private ExternalPayloadStorage externalPayloadStorage;
     @Autowired private WorkflowExecutor workflowExecutor;
+    @Autowired private ExecutionDAOFacade executionDAOFacade;
     @Autowired private ExecutionService executionService;
     @Autowired private QueueDAO queueDAO;
     @Autowired private AsyncSystemTaskExecutor asyncSystemTaskExecutor;
@@ -460,6 +463,82 @@ class AgentSpanRegistrationEndToEndTest {
     }
 
     // ── Conductor-Agents registration ──────────────────────────────────────
+
+    /**
+     * A retried JSON-output LLM call still gets a JSON object back. The history mapper adds an
+     * instruction that asks for JSON when it schedules the call. A retry builds the call again from
+     * the workflow definition, without the mapper, so that instruction is gone. OpenAI's JSON mode
+     * rejects a request without the word "json" (HTTP 400), so the server must add it at call time.
+     *
+     * <p>The first attempt fails on purpose: its model comes from a workflow variable that names no
+     * model. The test then sets the variable to the real model and retries the workflow. Without
+     * the call-time instruction, OpenAI rejects the retried call with HTTP 400 ("must contain the
+     * word 'json'").
+     */
+    @Test
+    void retriedJsonOutputCallStillReturnsJson() {
+        ensureTaskDef("LLM_CHAT_COMPLETE");
+        String[] providerAndModel = MODEL.split("/", 2);
+        WorkflowTask judge = new WorkflowTask();
+        judge.setName("LLM_CHAT_COMPLETE");
+        judge.setType("LLM_CHAT_COMPLETE");
+        judge.setTaskReferenceName("judge");
+        Map<String, Object> input = new HashMap<>();
+        input.put("llmProvider", providerAndModel[0]);
+        input.put("model", "${workflow.variables.judgeModel}");
+        input.put("jsonOutput", true);
+        input.put(
+                "messages",
+                List.of(
+                        Map.of(
+                                "role",
+                                "system",
+                                "message",
+                                "You check content against a policy: no personal data. Answer with"
+                                        + " two fields: passed, a boolean, and reason, one short"
+                                        + " sentence."),
+                        Map.of("role", "user", "message", "Content: ${workflow.input.text}")));
+        judge.setInputParameters(input);
+
+        String wfName = "retried_json_output_e2e_" + UUID.randomUUID();
+        WorkflowDef def = new WorkflowDef();
+        def.setName(wfName);
+        def.setVersion(1);
+        def.setOwnerEmail("agentspan-e2e@conductor.test");
+        def.setVariables(new HashMap<>(Map.of("judgeModel", "no-such-model-e2e")));
+        def.setTasks(List.of(judge));
+        metadataService.updateWorkflowDef(List.of(def));
+
+        String workflowId = startWorkflow(wfName, Map.of("text", "The weather is sunny today."));
+        Workflow firstRun = awaitTerminal(workflowId);
+        assertEquals(
+                Workflow.WorkflowStatus.FAILED,
+                firstRun.getStatus(),
+                "the first attempt must fail: its model does not exist");
+        WorkflowModel stored = executionDAOFacade.getWorkflowModel(workflowId, false);
+        stored.getVariables().put("judgeModel", providerAndModel[1]);
+        executionDAOFacade.updateWorkflow(stored);
+        workflowExecutor.retry(workflowId, false);
+
+        Workflow retried = awaitTerminal(workflowId);
+        Task call = lastTaskOfType(retried, "LLM_CHAT_COMPLETE");
+        List<Task> calls = tasksOfType(retried, "LLM_CHAT_COMPLETE");
+        // Conductor can retry the failed call automatically first. Those retries also fail on
+        // the missing model, so the last call is the retry that this test started.
+        assertTrue(calls.size() >= 2, "a failed first attempt, then a retry");
+        assertEquals(
+                calls.get(calls.size() - 2).getTaskId(),
+                call.getRetriedTaskId(),
+                "the last call must be a retry");
+        assertEquals(
+                Workflow.WorkflowStatus.COMPLETED,
+                retried.getStatus(),
+                () -> "the retried call must succeed: " + call.getReasonForIncompletion());
+        Object result = call.getOutputData().get("result");
+        assertTrue(
+                result instanceof Map<?, ?> verdict && verdict.containsKey("passed"),
+                () -> "the model must answer with a JSON object that has passed: " + result);
+    }
 
     private void deployAgent(AgentConfig config) {
         AgentStartResponse response =

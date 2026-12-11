@@ -28,6 +28,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
@@ -638,5 +639,83 @@ public class LLMHelperChatCompleteTest {
         req.setText("hello");
         List<Float> got = helper.generateEmbeddings(task("t16"), fake, req, x -> {});
         assertSame(staged, got);
+    }
+
+    // =================================================================
+    // chatComplete — JSON instruction (a retried JSON-output call keeps it)
+    // =================================================================
+
+    private static ChatCompletion jsonJudgeCall(String userText) {
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        in.setJsonOutput(true);
+        in.getMessages()
+                .add(
+                        new ChatMessage(
+                                ChatMessage.Role.system,
+                                "Decide if the content follows the policy."));
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, userText));
+        return in;
+    }
+
+    @Test
+    void chatComplete_jsonOutputWithoutJsonInTheMessages_sendsTheJsonInstruction() {
+        // The input of a retried task comes from the workflow definition, without the message
+        // that the history mapper added on the first attempt.
+        StagedChatModel model = new StagedChatModel();
+        model.stage(
+                responseOf(
+                        new AssistantMessage("{\"passed\": true}"),
+                        "stop",
+                        metaWithUsage(1, 1, 2)));
+
+        LLMResponse out =
+                helper.chatComplete(
+                        task("t-json-1"),
+                        new FakeAIModel(model),
+                        jsonJudgeCall("Content: hello"),
+                        null,
+                        x -> {});
+
+        List<Message> sent = model.lastPrompt.getInstructions();
+        assertTrue(sent.getLast() instanceof UserMessage, "the instruction is the last message");
+        assertEquals(LLMHelper.JSON_INSTRUCTION, sent.getLast().getText());
+        assertEquals(Map.of("passed", true), out.getResult());
+    }
+
+    @Test
+    void chatComplete_jsonOutputThatAlreadyAsksForJson_isSentUnchanged() {
+        // A first attempt: the history mapper already added the instruction.
+        StagedChatModel model = new StagedChatModel();
+        model.stage(
+                responseOf(
+                        new AssistantMessage("{\"passed\": true}"),
+                        "stop",
+                        metaWithUsage(1, 1, 2)));
+        ChatCompletion in = jsonJudgeCall("Content: hello");
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, LLMHelper.JSON_INSTRUCTION));
+
+        helper.chatComplete(task("t-json-2"), new FakeAIModel(model), in, null, x -> {});
+
+        List<Message> sent = model.lastPrompt.getInstructions();
+        assertEquals(3, sent.size(), "no second instruction");
+        assertEquals(
+                1,
+                sent.stream().filter(m -> LLMHelper.JSON_INSTRUCTION.equals(m.getText())).count());
+    }
+
+    @Test
+    void chatComplete_withoutJsonOutput_sendsNoJsonInstruction() {
+        StagedChatModel model = new StagedChatModel();
+        model.stage(responseOf(new AssistantMessage("Paris"), "stop", metaWithUsage(1, 1, 2)));
+        ChatCompletion in = jsonJudgeCall("Capital of France?");
+        in.setJsonOutput(false);
+
+        helper.chatComplete(task("t-json-3"), new FakeAIModel(model), in, null, x -> {});
+
+        assertTrue(
+                model.lastPrompt.getInstructions().stream()
+                        .noneMatch(m -> LLMHelper.JSON_INSTRUCTION.equals(m.getText())));
     }
 }
