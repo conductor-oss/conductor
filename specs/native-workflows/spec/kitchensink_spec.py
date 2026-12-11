@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Reference semantics of KitchenSinkWorkflow (native-examples/src/main/java/kitchensink), written
+Reference semantics of KitchenSinkWorkflow (harness/src/main/java/kitchensink), written
 from the Java source and independent of the SDK, used as a trace checker.
 
     Spec(input, Omega) = the unique execution the program denotes, given its input and an oracle

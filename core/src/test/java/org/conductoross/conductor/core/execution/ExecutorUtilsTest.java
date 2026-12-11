@@ -220,6 +220,26 @@ public class ExecutorUtilsTest {
      * postpone of 0 would sweep the workflow in a loop until the wait completes.
      */
     @Test
+    public void computePostponeUsesOffsetForAlertOnlyTaskPastItsResponseTimeout() {
+        TaskModel task = newTask(TaskType.TASK_TYPE_SIMPLE, TaskModel.Status.IN_PROGRESS);
+        TaskDef taskDef = new TaskDef();
+        taskDef.setResponseTimeoutSeconds(5);
+        taskDef.setTimeoutPolicy(TaskDef.TimeoutPolicy.ALERT_ONLY);
+        WorkflowTask workflowTask = new WorkflowTask();
+        workflowTask.setTaskDefinition(taskDef);
+        task.setWorkflowTask(workflowTask);
+        task.setStartTime(System.currentTimeMillis() - 20_000);
+
+        WorkflowModel workflow = newWorkflow(Arrays.asList(task), 0);
+
+        Duration result =
+                ExecutorUtils.computePostpone(
+                        workflow, Duration.ofSeconds(30), Duration.ofSeconds(3600));
+
+        assertEquals(30, result.getSeconds());
+    }
+
+    @Test
     public void computePostponeRoundsAWaitWithLessThanASecondLeftUp() {
         TaskModel wait = newTask(TaskType.TASK_TYPE_WAIT, TaskModel.Status.IN_PROGRESS);
         wait.setWaitTimeout(System.currentTimeMillis() + 400);
