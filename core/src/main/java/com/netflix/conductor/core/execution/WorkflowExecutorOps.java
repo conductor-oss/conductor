@@ -81,6 +81,8 @@ import static com.netflix.conductor.model.TaskModel.Status.*;
 import static org.conductoross.conductor.core.execution.ExecutorUtils.computePostpone;
 import static org.conductoross.conductor.core.execution.ExecutorUtils.expedite;
 import static org.conductoross.conductor.core.execution.ExecutorUtils.hasInProgressHumanTask;
+import static org.conductoross.conductor.core.execution.ExecutorUtils.humanWaitPostpone;
+import static org.conductoross.conductor.core.execution.ExecutorUtils.isTaskRepairable;
 
 /** Workflow services provider interface */
 @Trace
@@ -1884,6 +1886,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         // avoid a StackOverflowError. When the lease is about to expire we break out, persist the
         // current state, and re-queue the workflow so the sweeper picks it up cleanly.
         final long maxRuntime = properties.getLockLeaseTime().toMillis() - 100;
+        // A deadline before this moment is seen by this decide, which acts on it.
+        final long decidedAt = System.currentTimeMillis();
         StopWatch decideWatch = new StopWatch();
         decideWatch.start();
 
@@ -1969,19 +1973,46 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     if (properties.isHumanTaskPreventsDeciderQueue()
                             && hasInProgressHumanTask(workflow)) {
                         // A workflow blocked on a HUMAN task can wait indefinitely for external
-                        // input. Keeping it in the decider queue only churns the sweeper, so
-                        // remove it; updateTask() re-queues the workflow when the HUMAN task
-                        // reaches a terminal status.
-                        LOGGER.debug(
-                                "Removing workflow {} from decider queue; blocked on HUMAN task",
-                                workflow.getWorkflowId());
-                        queueDAO.remove(DECIDER_QUEUE, workflow.getWorkflowId());
+                        // input; sweeping it on a cadence only churns the sweeper. It comes back
+                        // at its earliest deadline (a workflow or task timeout), which only a
+                        // decide enforces; with none, it leaves the decider queue and updateTask()
+                        // re-queues it when the HUMAN task reaches a terminal status.
+                        Optional<Duration> postpone =
+                                humanWaitPostpone(
+                                        workflow,
+                                        timeout,
+                                        properties.getMaxPostponeDurationSeconds(),
+                                        decidedAt);
+                        if (postpone.isPresent()) {
+                            long seconds = postpone.get().getSeconds();
+                            if (queueDAO.containsMessage(DECIDER_QUEUE, workflow.getWorkflowId())) {
+                                queueDAO.setUnackTimeout(
+                                        DECIDER_QUEUE, workflow.getWorkflowId(), seconds * 1000);
+                            } else {
+                                queueDAO.push(
+                                        DECIDER_QUEUE,
+                                        workflow.getWorkflowId(),
+                                        workflow.getPriority(),
+                                        seconds);
+                            }
+                        } else {
+                            LOGGER.debug(
+                                    "Removing workflow {} from decider queue; blocked on HUMAN task",
+                                    workflow.getWorkflowId());
+                            queueDAO.remove(DECIDER_QUEUE, workflow.getWorkflowId());
+                        }
                     } else {
                         Duration updatedOffset =
                                 computePostpone(
                                         workflow,
                                         timeout,
-                                        properties.getMaxPostponeDurationSeconds());
+                                        properties.getMaxPostponeDurationSeconds(),
+                                        decidedAt,
+                                        task ->
+                                                isTaskRepairable(
+                                                        systemTaskRegistry,
+                                                        task,
+                                                        System.currentTimeMillis()));
                         drivers.of(workflow).postponeDecide(workflow, updatedOffset, timeout);
                     }
                 }

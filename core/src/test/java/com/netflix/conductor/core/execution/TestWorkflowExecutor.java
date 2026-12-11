@@ -177,6 +177,8 @@ public class TestWorkflowExecutor {
 
     @Autowired private Map<String, Evaluator> evaluators;
 
+    private ConductorProperties properties;
+
     @Before
     public void init() {
         executionDAOFacade = mock(ExecutionDAOFacade.class);
@@ -239,7 +241,7 @@ public class TestWorkflowExecutor {
                         Duration.ofMinutes(60));
         MetadataMapperService metadataMapperService = new MetadataMapperService(metadataDAO);
 
-        ConductorProperties properties = mock(ConductorProperties.class);
+        properties = mock(ConductorProperties.class);
         when(properties.getActiveWorkerLastPollTimeout()).thenReturn(Duration.ofSeconds(100));
         when(properties.getTaskExecutionPostponeDuration()).thenReturn(Duration.ofSeconds(60));
         when(properties.getWorkflowOffsetTimeout()).thenReturn(Duration.ofSeconds(30));
@@ -270,6 +272,89 @@ public class TestWorkflowExecutor {
                         nativeService,
                         drivers,
                         externalPayloadStorage);
+    }
+
+    /** A running workflow blocked on a HUMAN task, created {@code ageSeconds} ago. */
+    private WorkflowModel blockedOnHuman(
+            String workflowId, long workflowTimeout, long humanTimeout, long ageSeconds) {
+        WorkflowTask entry = new WorkflowTask();
+        entry.setName("review");
+        entry.setType(TASK_TYPE_HUMAN);
+        entry.setTaskReferenceName("human_ref");
+        if (humanTimeout > 0) {
+            TaskDef def = new TaskDef("review");
+            def.setTimeoutSeconds(humanTimeout);
+            def.setResponseTimeoutSeconds(0);
+            entry.setTaskDefinition(def);
+        }
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("blocked_on_human");
+        workflowDef.setTimeoutSeconds(workflowTimeout);
+        workflowDef.getTasks().add(entry);
+
+        long now = System.currentTimeMillis();
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId(workflowId);
+        workflow.setWorkflowDefinition(workflowDef);
+        workflow.setStatus(WorkflowModel.Status.RUNNING);
+        workflow.setCreateTime(now - ageSeconds * 1000);
+
+        TaskModel human = new TaskModel();
+        human.setTaskId(workflowId + "-human");
+        human.setTaskType(TASK_TYPE_HUMAN);
+        human.setTaskDefName("review");
+        human.setReferenceTaskName("human_ref");
+        human.setWorkflowTask(entry);
+        human.setWorkflowInstanceId(workflowId);
+        human.setStatus(TaskModel.Status.IN_PROGRESS);
+        human.setScheduledTime(now - ageSeconds * 1000);
+        human.setStartTime(now - ageSeconds * 1000);
+        human.setUpdateTime(now - ageSeconds * 1000);
+        workflow.getTasks().add(human);
+
+        when(properties.isHumanTaskPreventsDeciderQueue()).thenReturn(true);
+        when(properties.getMaxPostponeDurationSeconds()).thenReturn(Duration.ofSeconds(3600));
+        when(executionLockService.acquireLock(anyString())).thenReturn(true);
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        return workflow;
+    }
+
+    @Test
+    public void aWorkflowBlockedOnHumanComesBackAtTheHumanTaskTimeout() {
+        blockedOnHuman("human-timeout", 0, 5, 0);
+
+        workflowExecutor.decide("human-timeout");
+
+        // the message was removed by an earlier decide: it is put back, due at the timeout
+        verify(queueDAO).push(eq(DECIDER_QUEUE), eq("human-timeout"), anyInt(), eq(5L));
+        verify(queueDAO, never()).remove(DECIDER_QUEUE, "human-timeout");
+    }
+
+    @Test
+    public void aWorkflowBlockedOnHumanComesBackAtTheWorkflowTimeout() {
+        blockedOnHuman("workflow-timeout", 60, 0, 50);
+        when(queueDAO.containsMessage(DECIDER_QUEUE, "workflow-timeout")).thenReturn(true);
+
+        workflowExecutor.decide("workflow-timeout");
+
+        ArgumentCaptor<Long> unack = ArgumentCaptor.forClass(Long.class);
+        verify(queueDAO)
+                .setUnackTimeout(eq(DECIDER_QUEUE), eq("workflow-timeout"), unack.capture());
+        assertTrue(
+                "due at the workflow timeout, ~10s away, was " + unack.getValue(),
+                unack.getValue() >= 10_000 && unack.getValue() <= 11_000);
+        verify(queueDAO, never()).remove(DECIDER_QUEUE, "workflow-timeout");
+    }
+
+    @Test
+    public void aWorkflowBlockedOnHumanWithNoDeadlineLeavesTheDeciderQueue() {
+        blockedOnHuman("no-deadline", 0, 0, 0);
+
+        workflowExecutor.decide("no-deadline");
+
+        verify(queueDAO).remove(DECIDER_QUEUE, "no-deadline");
+        verify(queueDAO, never()).setUnackTimeout(eq(DECIDER_QUEUE), eq("no-deadline"), anyLong());
+        verify(queueDAO, never()).push(eq(DECIDER_QUEUE), eq("no-deadline"), anyInt(), anyLong());
     }
 
     @Test

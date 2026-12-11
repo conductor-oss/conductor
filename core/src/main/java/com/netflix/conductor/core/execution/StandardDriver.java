@@ -141,15 +141,14 @@ public class StandardDriver implements WorkflowDriver {
 
     @Override
     public void postponeDecide(WorkflowModel workflow, Duration offset, Duration timeout) {
-        if (offset.getSeconds() != timeout.getSeconds()) {
-            // we have a new value, setUnack uses time in millis
-            LOGGER.debug(
-                    "Pushing the workflow {} into decider queue by {} millis",
-                    workflow.getWorkflowId(),
-                    offset.getSeconds() * 1000);
-            queueDAO.setUnackTimeout(
-                    DECIDER_QUEUE, workflow.getWorkflowId(), offset.getSeconds() * 1000);
-        }
+        // Always written, even when it equals the offset: otherwise whatever was set before (the
+        // sweeper's pop lease, or a postpone out to maxPostpone) stays as the next check instead.
+        LOGGER.debug(
+                "Pushing the workflow {} into decider queue by {} millis",
+                workflow.getWorkflowId(),
+                offset.getSeconds() * 1000);
+        queueDAO.setUnackTimeout(
+                DECIDER_QUEUE, workflow.getWorkflowId(), offset.getSeconds() * 1000);
     }
 
     /** A running workflow must have at least one task that is not terminal. */
