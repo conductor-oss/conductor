@@ -36,6 +36,7 @@ import com.netflix.conductor.common.utils.TaskUtils;
 import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
 import com.netflix.conductor.core.exception.ConflictException;
+import com.netflix.conductor.core.execution.NativeFragmentValidator.DefinitionSize;
 import com.netflix.conductor.core.execution.NativeFragmentValidator.RejectedFragmentException;
 import com.netflix.conductor.core.execution.NativeFragmentValidator.Run;
 import com.netflix.conductor.core.execution.NativeWorkflows.Id;
@@ -701,9 +702,15 @@ public class NativeContinuationService {
             List<WorkflowTask> fragment = fragmentValidator.readFragment(out);
             List<Run> runs = runs(fragment, awaited);
             WorkflowDef definition = workflow.getWorkflowDefinition();
+            DefinitionSize size = null;
             if (!fragment.isEmpty()) {
-                fragmentValidator.validateFragment(
-                        definition, fragment, runs, codeType(workflow), thrownRef(done, error, id));
+                size =
+                        fragmentValidator.validateFragment(
+                                definition,
+                                fragment,
+                                runs,
+                                codeType(workflow),
+                                thrownRef(done, error, id));
             }
             fragmentValidator.checkVariablesSize(workflow, changedVariables);
 
@@ -722,6 +729,7 @@ public class NativeContinuationService {
                         throw new IllegalStateException("anchor " + run.anchor() + " not found");
                     }
                 }
+                fragmentValidator.warnIfNearLimit(workflow, size);
             }
             workflow.getVariables().putAll(changedVariables);
             // every handled message, by the sender's id: an update's reply, or just when it ran
@@ -903,7 +911,11 @@ public class NativeContinuationService {
         return null;
     }
 
-    /** Completes the WAIT tasks a handler run found satisfied ({@code releases}). */
+    /**
+     * Ends the tasks a handler run found satisfied ({@code releases}): COMPLETED, or SKIPPED when
+     * the entry asks for it and the task is a HUMAN or WAIT. A skipped task is marked executed
+     * here, since the decider passes over SKIPPED tasks.
+     */
     private void release(WorkflowModel workflow, Map<String, Object> out, Completion completion) {
         if (!(out.get(OUTPUT_RELEASES) instanceof List<?>)) {
             return;
@@ -919,12 +931,33 @@ public class NativeContinuationService {
             if (task == null || task.getStatus().isTerminal()) {
                 continue;
             }
-            task.setStatus(TaskModel.Status.COMPLETED);
+            Object status = release.get("status");
+            if (releasesAsSkipped(status, task)) {
+                task.setStatus(TaskModel.Status.SKIPPED);
+                task.setExecuted(true);
+            } else {
+                if (status != null && !TaskModel.Status.COMPLETED.name().equals(status)) {
+                    LOGGER.warn(
+                            "Release of {} in workflow {} asked for status {} on a {} task; completing it instead",
+                            ref,
+                            workflow.getWorkflowId(),
+                            status,
+                            task.getTaskType());
+                }
+                task.setStatus(TaskModel.Status.COMPLETED);
+                task.setExecuted(false);
+            }
             task.setEndTime(System.currentTimeMillis());
-            task.setExecuted(false);
             task.setOutputData(mapOrEmpty(release.get("output")));
             completion.touchedTasks.add(task);
         }
+    }
+
+    /** Whether a release's status ends its task SKIPPED: only SKIPPED, on a HUMAN or WAIT. */
+    private static boolean releasesAsSkipped(Object status, TaskModel task) {
+        return TaskModel.Status.SKIPPED.name().equals(status)
+                && (TaskType.HUMAN.name().equals(task.getTaskType())
+                        || TaskType.WAIT.name().equals(task.getTaskType()));
     }
 
     /**
