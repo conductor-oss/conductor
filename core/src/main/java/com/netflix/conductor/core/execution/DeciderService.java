@@ -792,8 +792,13 @@ public class DeciderService {
 
         long timeout = 1000L * taskDef.getTimeoutSeconds();
         long now = System.currentTimeMillis();
-        long elapsedTime =
-                now - (task.getStartTime() + ((long) task.getStartDelayInSeconds() * 1000L));
+        // The attempt runs from its start, and not before its start delay is over: a worker task
+        // starts when polled, after the delay; a system task can be started when scheduled.
+        long runningSince =
+                Math.max(
+                        task.getStartTime(),
+                        task.getScheduledTime() + 1000L * task.getStartDelayInSeconds());
+        long elapsedTime = now - runningSince;
 
         if (elapsedTime < timeout) {
             return;
@@ -826,12 +831,19 @@ public class DeciderService {
         }
 
         final long pollTimeout = 1000L * taskDef.getPollTimeoutSeconds();
-        final long adjustedPollTimeout = pollTimeout + task.getCallbackAfterSeconds() * 1000L;
         final long now = System.currentTimeMillis();
-        final long pollElapsedTime =
-                now - (task.getScheduledTime() + ((long) task.getStartDelayInSeconds() * 1000L));
+        // The task waits for a poll from when it can be polled: once its start delay is over, or,
+        // when a worker put it back with IN_PROGRESS, once the callback it asked for is over.
+        long pollableSince = task.getScheduledTime() + 1000L * task.getStartDelayInSeconds();
+        if (task.getStartTime() > 0) {
+            pollableSince =
+                    Math.max(
+                            pollableSince,
+                            task.getUpdateTime() + 1000L * task.getCallbackAfterSeconds());
+        }
+        final long pollElapsedTime = now - pollableSince;
 
-        if (pollElapsedTime < adjustedPollTimeout) {
+        if (pollElapsedTime < pollTimeout) {
             return;
         }
 

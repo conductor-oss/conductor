@@ -587,6 +587,99 @@ public class TestDeciderService {
         assertNull(task.getReasonForIncompletion());
     }
 
+    /** A retry delay is the start delay and the callback at once; the poll window opens once. */
+    @Test
+    public void aPollTimeoutCountsARetryDelayOnce() {
+        TaskDef taskDef = pollTimeoutDef(5);
+        long now = System.currentTimeMillis();
+        TaskModel task = scheduledTask(now - 26_000, 20);
+        task.setCallbackAfterSeconds(20);
+
+        deciderService.checkTaskPollTimeout(taskDef, task);
+
+        assertEquals(TaskModel.Status.TIMED_OUT, task.getStatus());
+    }
+
+    @Test
+    public void aPollTimeoutWaitsForTheStartDelay() {
+        TaskDef taskDef = pollTimeoutDef(5);
+        TaskModel task = scheduledTask(System.currentTimeMillis() - 22_000, 20);
+        task.setCallbackAfterSeconds(20);
+
+        deciderService.checkTaskPollTimeout(taskDef, task);
+
+        assertEquals(TaskModel.Status.SCHEDULED, task.getStatus());
+    }
+
+    /**
+     * A worker that reports IN_PROGRESS puts its task back to be polled after its callback; the
+     * poll timeout runs from then, not from when the task was first scheduled.
+     */
+    @Test
+    public void aPollTimeoutRunsFromAWorkersCallback() {
+        TaskDef taskDef = pollTimeoutDef(10);
+        long now = System.currentTimeMillis();
+        TaskModel task = scheduledTask(now - 60_000, 0);
+        task.setStartTime(now - 55_000);
+        task.setUpdateTime(now - 1_000);
+        task.setCallbackAfterSeconds(5);
+
+        deciderService.checkTaskPollTimeout(taskDef, task);
+        assertEquals(TaskModel.Status.SCHEDULED, task.getStatus());
+
+        task.setUpdateTime(now - 16_000);
+        deciderService.checkTaskPollTimeout(taskDef, task);
+        assertEquals(TaskModel.Status.TIMED_OUT, task.getStatus());
+    }
+
+    /** A worker task starts when polled, after its retry delay: the delay is not added again. */
+    @Test
+    public void aTaskTimeoutRunsFromAPolledRetrysStart() {
+        TaskDef taskDef = new TaskDef("test");
+        taskDef.setTimeoutPolicy(TimeoutPolicy.RETRY);
+        taskDef.setTimeoutSeconds(10);
+        long now = System.currentTimeMillis();
+        TaskModel task = scheduledTask(now - 42_000, 30);
+        task.setStatus(TaskModel.Status.IN_PROGRESS);
+        task.setStartTime(now - 11_000);
+
+        deciderService.checkTaskTimeout(taskDef, task);
+
+        assertEquals(TaskModel.Status.TIMED_OUT, task.getStatus());
+    }
+
+    /** A system task started when scheduled does not run before its start delay is over. */
+    @Test
+    public void aTaskTimeoutWaitsForTheStartDelayOfATaskStartedWhenScheduled() {
+        TaskDef taskDef = new TaskDef("test");
+        taskDef.setTimeoutPolicy(TimeoutPolicy.RETRY);
+        taskDef.setTimeoutSeconds(10);
+        long now = System.currentTimeMillis();
+        TaskModel task = scheduledTask(now - 35_000, 30);
+        task.setStatus(TaskModel.Status.IN_PROGRESS);
+        task.setStartTime(now - 35_000);
+
+        deciderService.checkTaskTimeout(taskDef, task);
+
+        assertEquals(TaskModel.Status.IN_PROGRESS, task.getStatus());
+    }
+
+    private static TaskDef pollTimeoutDef(int seconds) {
+        TaskDef taskDef = new TaskDef("test");
+        taskDef.setTimeoutPolicy(TimeoutPolicy.RETRY);
+        taskDef.setPollTimeoutSeconds(seconds);
+        return taskDef;
+    }
+
+    private static TaskModel scheduledTask(long scheduledTime, int startDelaySeconds) {
+        TaskModel task = new TaskModel();
+        task.setTaskType("test");
+        task.setStatus(TaskModel.Status.SCHEDULED);
+        task.setScheduledTime(scheduledTime);
+        task.setStartDelayInSeconds(startDelaySeconds);
+        return task;
+    }
+
     @SuppressWarnings("unchecked")
     @Test
     public void testConcurrentTaskInputCalc() throws InterruptedException {
