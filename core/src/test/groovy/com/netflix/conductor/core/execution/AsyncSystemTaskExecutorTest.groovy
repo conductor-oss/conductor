@@ -14,6 +14,7 @@ package com.netflix.conductor.core.execution
 
 import java.time.Duration
 
+import com.netflix.conductor.common.metadata.tasks.TaskExecLog
 import com.netflix.conductor.common.metadata.tasks.TaskDef
 import com.netflix.conductor.core.config.ConductorProperties
 import com.netflix.conductor.core.dal.ExecutionDAOFacade
@@ -119,6 +120,31 @@ class AsyncSystemTaskExecutorTest extends Specification {
         1 * executionDAOFacade.getTaskModel(taskId) >> null
         0 * workflowSystemTask.start(*_)
         0 * executionDAOFacade.updateTask(_)
+    }
+
+    def "execution logs are indexed under the calling task only for an accepted update"() {
+        given:
+        def task = new TaskModel(taskId: "task", taskType: "AGENT", workflowInstanceId: "wf",
+                status: TaskModel.Status.IN_PROGRESS)
+        def workflow = new WorkflowModel(workflowId: "wf", status: WorkflowModel.Status.RUNNING)
+        executionDAOFacade.getTaskModel("task") >> task
+        executionDAOFacade.getWorkflowModel("wf", true) >> workflow
+        workflowSystemTask.execute(workflow, task, _) >> {
+            task.pendingExecutionLogs = [new TaskExecLog("Running tests")]
+            true
+        }
+
+        when:
+        executor.execute(workflowSystemTask, "task")
+
+        then:
+        1 * executionDAOFacade.updateTaskIfNotTerminal(task) >> accepted
+        count * executionDAOFacade.addTaskExecLog({ it.size() == 1 && it[0].taskId == "task" && it[0].log == "Running tests" })
+
+        where:
+        accepted | count
+        true     | 1
+        false    | 0
     }
 
     def "Execute with a task id that fails to load"() {

@@ -125,6 +125,8 @@ sequenceDiagram
 }
 ```
 
+While an A2A task is running, the polling worker reads the text parts of its status message. Open **Task Output** to see the latest message in `progress`, or **Task Logs** for the changes observed across polls. Each snapshot is limited to 2,048 characters. An agent can use the message to report its current step or tool. Only include text intended for people who can read the calling workflow.
+
 Downstream tasks read these with `${agent.output.text}`, `${agent.output.taskId}`, etc.
 
 #### Three execution modes

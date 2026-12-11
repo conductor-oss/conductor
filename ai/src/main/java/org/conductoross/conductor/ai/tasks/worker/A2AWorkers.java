@@ -490,6 +490,17 @@ public class A2AWorkers implements AnnotatedSystemTaskWorker, TaskCancellationHa
             result.getOutputData().put(A2AResults.KEY_STATE, TaskState.normalize(state));
             result.getOutputData().put(A2AResults.KEY_TASK_ID, agentTask.getId());
             result.getOutputData().put(A2AResults.KEY_CONTEXT_ID, agentTask.getContextId());
+            A2AMessage message =
+                    agentTask.getStatus() == null ? null : agentTask.getStatus().getMessage();
+            if (message != null) {
+                String progress =
+                        StringUtils.abbreviate(A2AResults.partsText(message.getParts()), 2048);
+                if (StringUtils.isNotBlank(progress)
+                        && !progress.equals(result.getOutputData().get("progress"))) {
+                    result.getOutputData().put("progress", progress);
+                    result.log(progress);
+                }
+            }
             keepPolling(result, request);
         }
     }

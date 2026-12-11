@@ -20,6 +20,7 @@ import org.springframework.beans.BeanUtils;
 
 import com.netflix.conductor.common.metadata.tasks.Task;
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
+import com.netflix.conductor.common.metadata.tasks.TaskExecLog;
 import com.netflix.conductor.common.metadata.workflow.StateChangeEvent;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
 
@@ -197,6 +198,9 @@ public class TaskModel {
     @JsonIgnore private Map<String, Object> inputData = new HashMap<>();
 
     @JsonIgnore private Map<String, Object> outputData = new HashMap<>();
+
+    /** Logs from this invocation are indexed separately after the task update succeeds. */
+    @JsonIgnore @Getter @Setter private List<TaskExecLog> pendingExecutionLogs = List.of();
 
     private boolean idempotent = false;
 

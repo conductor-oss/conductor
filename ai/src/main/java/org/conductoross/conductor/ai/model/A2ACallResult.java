@@ -49,6 +49,9 @@ public class A2ACallResult {
     /** Latest or final text produced by either agent type. */
     private String text;
 
+    /** Latest user-facing status text received while polling a remote A2A task. */
+    private String progress;
+
     /** Direct reply or current status message returned by either agent type. */
     private A2AMessage agentMessage;
 

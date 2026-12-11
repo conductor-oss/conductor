@@ -195,6 +195,28 @@ class A2AAgentWorkerTest {
     }
 
     @Test
+    void progressIsVisibleAndOnlyChangesAreLoggedAcrossPolls() {
+        A2ATask remote = agentTask(TaskState.WORKING, null);
+        A2AMessage message = new A2AMessage();
+        message.setParts(List.of(textPart("Reading files")));
+        remote.getStatus().setMessage(message);
+        when(service.sendMessage(anyString(), any(), any(), any()))
+                .thenReturn(SendResult.ofTask(remote));
+        when(service.getTask(anyString(), eq("agent-task-1"), any(), any())).thenReturn(remote);
+        Task task = task(Map.of("agentUrl", "http://agent", "text", "review"));
+
+        assertEquals("Reading files", invoke(workers, task).getLogs().getFirst().getLog());
+        assertEquals("Reading files", invokeOutput(workers, task).getProgress());
+        assertEquals(0, invoke(workers, task).getLogs().size());
+        message.setParts(List.of(textPart("Running tests")));
+        assertEquals("Running tests", invoke(workers, task).getLogs().getFirst().getLog());
+
+        when(service.getTask(anyString(), eq("agent-task-1"), any(), any()))
+                .thenReturn(agentTask(TaskState.COMPLETED, "done"));
+        assertEquals("done", invokeOutput(workers, task).getText());
+    }
+
+    @Test
     void subsequentInvocationPollsUntilComplete() {
         Task task = task(Map.of("agentUrl", "http://agent"));
         task.getOutputData().put("taskId", "agent-task-1");

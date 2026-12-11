@@ -98,7 +98,7 @@ public final class A2AResults {
         return sb.length() == 0 ? null : sb.toString();
     }
 
-    static String partsText(List<Part> parts) {
+    public static String partsText(List<Part> parts) {
         StringBuilder sb = new StringBuilder();
         appendParts(sb, parts);
         return sb.length() == 0 ? null : sb.toString();
