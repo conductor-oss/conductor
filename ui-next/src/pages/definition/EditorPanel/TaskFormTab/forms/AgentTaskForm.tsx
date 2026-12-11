@@ -364,6 +364,7 @@ export const AgentTaskForm = ({ task, onChange }: TaskFormProps) => {
             <FormControlLabel
               control={
                 <Switch
+                  disabled={get("inputParameters.traceMode") === "turns"}
                   checked={!!get("inputParameters.streaming")}
                   onChange={(e) =>
                     set("inputParameters.streaming", e.target.checked)
@@ -375,6 +376,7 @@ export const AgentTaskForm = ({ task, onChange }: TaskFormProps) => {
             <FormControlLabel
               control={
                 <Switch
+                  disabled={get("inputParameters.traceMode") === "turns"}
                   checked={!!get("inputParameters.pushNotification")}
                   onChange={(e) =>
                     set("inputParameters.pushNotification", e.target.checked)
@@ -382,6 +384,24 @@ export const AgentTaskForm = ({ task, onChange }: TaskFormProps) => {
                 />
               }
               label="Push notification (webhook callback)"
+            />
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={get("inputParameters.traceMode") === "turns"}
+                  disabled={
+                    !!get("inputParameters.streaming") ||
+                    !!get("inputParameters.pushNotification")
+                  }
+                  onChange={(e) =>
+                    set(
+                      "inputParameters.traceMode",
+                      e.target.checked ? "turns" : "summary",
+                    )
+                  }
+                />
+              }
+              label="Include agent turns in Task Output"
             />
           </Box>
           <Grid container spacing={3} sx={{ width: "100%" }}>
