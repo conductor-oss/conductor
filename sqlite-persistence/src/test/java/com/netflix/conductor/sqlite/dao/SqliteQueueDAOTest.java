@@ -499,6 +499,34 @@ public class SqliteQueueDAOTest {
         assertEquals(messageId, popped.get(0));
     }
 
+    /**
+     * A message that was taken is due again when its unack lease ends, a minute after it was taken:
+     * a shorter time must apply to it. The sweeper takes a workflow's decider message to look at
+     * the workflow; a worker that then polls a task with a 5 second response timeout shortens the
+     * next look to 5 seconds, and it has to be looked at then, not when the lease is found to be
+     * over.
+     */
+    @Test
+    public void setUnackTimeoutIfShorterShortensAMessageThatWasTaken() {
+        String queueName = "setUnackIfShorter_taken";
+        String messageId = "msg-taken";
+
+        queueDAO.push(queueName, messageId, 0L);
+        assertEquals(List.of(messageId), queueDAO.pop(queueName, 1, 100));
+        assertEquals(0, queueDAO.pop(queueName, 1, 100).size());
+
+        assertTrue(
+                "a taken message is due in a minute: one second is shorter",
+                queueDAO.setUnackTimeoutIfShorter(queueName, messageId, 1_000L));
+        await().atMost(5, TimeUnit.SECONDS)
+                .until(() -> queueDAO.pop(queueName, 1, 100).equals(List.of(messageId)));
+
+        // taken again: an hour is not shorter than the minute its lease has left
+        assertFalse(
+                "a time after the lease ends must not extend it",
+                queueDAO.setUnackTimeoutIfShorter(queueName, messageId, 3_600_000L));
+    }
+
     @Test
     public void setUnackTimeoutIfShorterDoesNotExtend() {
         String queueName = "setUnackIfShorter_noextend";

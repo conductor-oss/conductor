@@ -45,6 +45,7 @@ import com.netflix.conductor.core.metadata.MetadataMapperService;
 import com.netflix.conductor.dao.MetadataDAO;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.dao.WorkflowMessageQueueDAO;
+import com.netflix.conductor.metrics.Monitors;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
@@ -984,6 +985,31 @@ public class NativeContinuationServiceTest {
     }
 
     @Test
+    public void anAppliedFragmentThatCrossesTheWarningShareIsCounted() {
+        properties.getNativeWorkflow().setMaxDefinitionTasks(10);
+        List<Map<String, Object>> fragment = new ArrayList<>();
+        for (int i = 0; i < 7; i++) {
+            fragment.add(entry("c" + i, "SIMPLE", "main", null, 0));
+        }
+        fragment.add(entry("pause", "SIMPLE", "main", "main", 2));
+        WorkflowModel workflow = freshWorkflow(false);
+        lease(workflow.getNativeState().getBootstrap(), 1);
+        double before = nearLimitCount();
+
+        NativeContinuationService.Completion completion =
+                completeHoldingSlot(workflow, null, result("wf-1|main", output(1, 1, fragment)));
+
+        assertFalse(completion.reason, completion.finished);
+        assertEquals(8, workflow.getWorkflowDefinition().getTasks().size());
+        assertEquals(before + 1, nearLimitCount(), 0.0);
+    }
+
+    private static double nearLimitCount() {
+        return Monitors.getCounter("native_definition_near_limit", "workflowName", "kitchensink")
+                .count();
+    }
+
+    @Test
     public void aRejectedFragmentChangesNothingAndARunMayAnchorOnAnEarlierRun() {
         // a run may go after an entry nested in an earlier run of the same fragment
         WorkflowModel workflow = freshWorkflow(false);
@@ -1133,6 +1159,107 @@ public class NativeContinuationServiceTest {
         // the lane is ready for its next run
         assertEquals(5, workflow.getNativeState().getHandlers().getN());
         assertNotRun(workflow.getNativeState().getHandlers());
+    }
+
+    @Test
+    public void aReleaseCanSkipAHumanTaskAndTheCodeAwaitingItContinues() {
+        WorkflowModel workflow = freshWorkflow(true);
+        TaskModel approval = pendingTask(workflow, "approval", "HUMAN");
+        marker(workflow, approval).setLeased(false);
+        Map<String, Object> released = Map.of("conductor.endedBy", "condition");
+
+        NativeContinuationService.Completion completion =
+                applyReleases(
+                        workflow,
+                        Map.of("ref", "approval", "status", "SKIPPED", "output", released));
+
+        assertEquals(TaskModel.Status.SKIPPED, approval.getStatus());
+        assertEquals(released, approval.getOutputData());
+        assertTrue(approval.isExecuted());
+        assertTrue(completion.touchedTasks.contains(approval));
+        assertEquals(List.of("id-approval"), offered(service.repairAndWake(workflow)));
+    }
+
+    @Test
+    public void aReleaseCanSkipAWaitTask() {
+        WorkflowModel workflow = freshWorkflow(true);
+        TaskModel pause = pendingTask(workflow, "pause", "WAIT");
+
+        applyReleases(workflow, Map.of("ref", "pause", "status", "SKIPPED"));
+
+        assertEquals(TaskModel.Status.SKIPPED, pause.getStatus());
+        assertTrue(pause.isExecuted());
+    }
+
+    @Test
+    public void aReleaseCompletesATaskThatIsNotHumanOrWaitEvenWhenAskedToSkipIt() {
+        WorkflowModel workflow = freshWorkflow(true);
+        TaskModel charge = pendingTask(workflow, "charge", "SIMPLE");
+
+        applyReleases(workflow, Map.of("ref", "charge", "status", "SKIPPED"));
+
+        assertCompletedForTheDecider(charge);
+    }
+
+    @Test
+    public void aReleaseWithoutAStatusCompletesTheTask() {
+        WorkflowModel workflow = freshWorkflow(true);
+        TaskModel approval = pendingTask(workflow, "approval", "HUMAN");
+
+        applyReleases(workflow, Map.of("ref", "approval"));
+
+        assertCompletedForTheDecider(approval);
+    }
+
+    @Test
+    public void aReleaseWithANullStatusCompletesTheTask() {
+        WorkflowModel workflow = freshWorkflow(true);
+        TaskModel approval = pendingTask(workflow, "approval", "HUMAN");
+        Map<String, Object> release = new HashMap<>();
+        release.put("ref", "approval");
+        release.put("status", null);
+
+        applyReleases(workflow, release);
+
+        assertCompletedForTheDecider(approval);
+    }
+
+    @Test
+    public void aReleaseWithAStatusOtherThanSkippedCompletesTheTask() {
+        WorkflowModel workflow = freshWorkflow(true);
+        TaskModel pause = pendingTask(workflow, "pause", "WAIT");
+
+        applyReleases(workflow, Map.of("ref", "pause", "status", "CANCELED"));
+
+        assertCompletedForTheDecider(pause);
+    }
+
+    /** An in-progress task of the given type that the main lane awaits. */
+    private static TaskModel pendingTask(WorkflowModel workflow, String ref, String type) {
+        TaskModel task = awaitedTask(workflow, ref, "main", 2, 0);
+        task.setTaskType(type);
+        task.setStatus(TaskModel.Status.IN_PROGRESS);
+        task.setExecuted(false);
+        return task;
+    }
+
+    /** Applies a handler run whose completion carries the given releases. */
+    @SafeVarargs
+    private NativeContinuationService.Completion applyReleases(
+            WorkflowModel workflow, Map<String, Object>... releases) {
+        applied(workflow.getNativeState().getBootstrap());
+        TaskContinuation handlers = workflow.getNativeState().getHandlers();
+        handlers.setN(4);
+        lease(handlers, 7);
+        Map<String, Object> out = output(4, 7, List.of());
+        out.put("releases", List.of(releases));
+        return completeHoldingSlot(workflow, null, result("wf-1|handlers", out));
+    }
+
+    /** COMPLETED, and left for the decider to evaluate, as a release did before. */
+    private static void assertCompletedForTheDecider(TaskModel task) {
+        assertEquals(TaskModel.Status.COMPLETED, task.getStatus());
+        assertFalse(task.isExecuted());
     }
 
     @Test
@@ -1293,6 +1420,59 @@ public class NativeContinuationServiceTest {
         List<TaskModel> again = forked(second);
         plan = planner.planRerun(second, again.get(1));
         assertEquals(Set.of("b#2", "main#2"), plan.resetMarkers());
+    }
+
+    @Test
+    public void rerunRunsTheCodeAgainFromTheVariablesItHadWhenTheTaskEnded() {
+        WorkflowModel workflow = freshWorkflow(false);
+        applied(workflow.getNativeState().getBootstrap());
+        TaskModel t1 = ran(workflow, "task_1", "main", 2, 100, 110);
+        marker(workflow, t1).setResumedWith(Map.of("periodsBilled", 1));
+        TaskModel t2 = ran(workflow, "task_2", "main", 3, 200, 210);
+        marker(workflow, t2).setResumedWith(Map.of("periodsBilled", 2));
+        ran(workflow, "task_3", "main", 4, 0, 0);
+        workflow.getVariables().put("periodsBilled", 3);
+
+        NativeRerunPlanner.RerunPlan plan = planner.planRerun(workflow, t2);
+
+        // as the continuation after task_2 started, not as the whole run left them
+        assertEquals(Map.of("periodsBilled", 2), plan.variables());
+    }
+
+    @Test
+    public void rerunRunsTheCodeAgainFromTheEarliestContinuationThatRunsAgainInAnyLane() {
+        WorkflowModel workflow = freshWorkflow(false);
+        List<TaskModel> tasks = forked(workflow);
+        marker(workflow, tasks.get(0)).setResumedWith(Map.of("stage", "start"));
+        marker(workflow, tasks.get(1)).setResumedWith(Map.of("stage", "x"));
+        marker(workflow, tasks.get(2)).setResumedWith(Map.of("stage", "y"));
+        workflow.getVariables().put("stage", "joined");
+
+        // y ended at 150: x's continuation (105) stays, y's (160) runs again first
+        NativeRerunPlanner.RerunPlan plan = planner.planRerun(workflow, tasks.get(1));
+
+        assertEquals(Map.of("stage", "x"), plan.variables());
+    }
+
+    @Test
+    public void rerunKeepsTheVariablesWhenNothingRunsAgain() {
+        WorkflowModel workflow = freshWorkflow(false);
+        applied(workflow.getNativeState().getBootstrap());
+        ran(workflow, "task_1", "main", 2, 100, 110);
+        TaskModel t2 = ran(workflow, "task_2", "main", 3, 0, 0);
+
+        // task_2 never ended: nothing came after it
+        assertEquals(Map.of(), planner.planRerun(workflow, t2).variables());
+    }
+
+    @Test
+    public void rerunKeepsTheVariablesWhenTheCodeDeclaresNone() {
+        WorkflowModel workflow = freshWorkflow(false);
+        applied(workflow.getNativeState().getBootstrap());
+        TaskModel t1 = ran(workflow, "task_1", "main", 2, 100, 110);
+
+        // its continuation runs again, and recorded no variables
+        assertEquals(Map.of(), planner.planRerun(workflow, t1).variables());
     }
 
     @Test

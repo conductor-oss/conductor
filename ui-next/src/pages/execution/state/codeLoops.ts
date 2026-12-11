@@ -7,8 +7,11 @@ import { TaskStatus, TaskType } from "types";
  * the code once, and whose runs are its iterations. Nothing here changes the execution on the
  * server; the steps keep their reference names.
  *
- * An iteration is a pass through the loop's code. A pass begins again when a step comes back to a
- * place in the code (its call site) that the current pass has already been through.
+ * An iteration is a pass through the loop's code. A step says which pass of each of its loops it ran
+ * in (`metadata.passes`, beside `metadata.loops`), counted where the code ran; for steps recorded
+ * without them, a pass begins again when a step comes back to a place in the code (its call site)
+ * that the current pass has already been through. That guess cannot see a pass that calls through a
+ * different lambda or helper each time, as a saga's compensations do.
  */
 const loopsOf = (task: any): string[] => task?.metadata?.loops ?? [];
 
@@ -47,7 +50,7 @@ const groupList = (list: any[] = [], depth: number): Item[] => {
       out.push({
         group: true,
         id: current.id,
-        passes: splitPasses(groupList(current.members, depth + 1)),
+        passes: splitPasses(groupList(current.members, depth + 1), depth),
       });
       current = undefined;
     }
@@ -84,7 +87,28 @@ const mapChildren = (task: any, f: (list: any[]) => any[]) => {
 const withGroupedChildren = (task: any, depth: number) =>
   mapChildren(task, (l) => groupList(l, depth));
 
-const splitPasses = (items: Item[]): Item[][] => {
+/** The pass of the loop at `depth` a step ran in, as the code counted it; a group's is its first step's. */
+const passOf = (item: Item, depth: number): number | undefined => {
+  if (isGroup(item)) {
+    const first = item.passes[0]?.[0];
+    return first === undefined ? undefined : passOf(first, depth);
+  }
+  const pass = item?.metadata?.passes?.[depth];
+  return typeof pass === "number" ? pass : undefined;
+};
+
+const splitPasses = (items: Item[], depth: number): Item[][] => {
+  if (items.every((item) => passOf(item, depth) !== undefined)) {
+    const counted: Item[][] = [];
+    let last: number | undefined;
+    for (const item of items) {
+      const pass = passOf(item, depth);
+      if (counted.length === 0 || pass !== last) counted.push([]);
+      counted[counted.length - 1].push(item);
+      last = pass;
+    }
+    return counted;
+  }
   const passes: Item[][] = [];
   let pass: Item[] = [];
   let seen = new Set<string>();
