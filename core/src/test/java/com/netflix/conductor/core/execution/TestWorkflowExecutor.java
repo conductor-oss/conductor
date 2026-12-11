@@ -14,6 +14,7 @@ package com.netflix.conductor.core.execution;
 
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CountDownLatch;
@@ -1694,6 +1695,234 @@ public class TestWorkflowExecutor {
         verify(executionDAOFacade).createWorkflow(any());
         verify(executionDAOFacade, never()).getWorkflowModel("new-workflow-id", false);
         verify(executionLockService, atLeastOnce()).releaseLock("new-workflow-id");
+    }
+
+    /**
+     * A workflow that was written is not deleted when a later step of the start fails (Jepsen's
+     * "lost workflows"): it stays queued for the sweeper, and the start reports it.
+     */
+    @Test
+    public void startDoesNotDeleteAWorkflowItCreatedWhenALaterStepFails() {
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("kept-workflow");
+        workflowDef.setVersion(1);
+        StartWorkflowInput input = new StartWorkflowInput();
+        input.setWorkflowDefinition(workflowDef);
+        input.setName(workflowDef.getName());
+        input.setVersion(workflowDef.getVersion());
+        input.setWorkflowInput(Collections.emptyMap());
+        input.setWorkflowId("kept-workflow-id");
+
+        when(executionLockService.acquireLock("kept-workflow-id")).thenReturn(true);
+        when(executionDAOFacade.getWorkflowModelFromExecutionDAO("kept-workflow-id", false))
+                .thenThrow(new NotFoundException("missing"));
+        doThrow(new RuntimeException("database hiccup"))
+                .when(executionDAOFacade)
+                .populateWorkflowAndTaskPayloadData(any());
+
+        WorkflowModel created = workflowExecutor.startWorkflowIdempotent(input);
+
+        assertEquals("kept-workflow-id", created.getWorkflowId());
+        verify(executionDAOFacade, never()).removeWorkflow(anyString(), anyBoolean());
+    }
+
+    @Test
+    public void startDoesNotDeleteWhenWritingTheWorkflowFails() {
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("ambiguous-workflow");
+        workflowDef.setVersion(1);
+        StartWorkflowInput input = new StartWorkflowInput();
+        input.setWorkflowDefinition(workflowDef);
+        input.setName(workflowDef.getName());
+        input.setVersion(workflowDef.getVersion());
+        input.setWorkflowInput(Collections.emptyMap());
+        input.setWorkflowId("ambiguous-id");
+
+        when(executionLockService.acquireLock("ambiguous-id")).thenReturn(true);
+        when(executionDAOFacade.getWorkflowModelFromExecutionDAO("ambiguous-id", false))
+                .thenThrow(new NotFoundException("missing"));
+        doThrow(new RuntimeException("connection reset"))
+                .when(executionDAOFacade)
+                .createWorkflow(any());
+
+        try {
+            workflowExecutor.startWorkflowIdempotent(input);
+            fail("the start's outcome is indefinite and must be reported as an error");
+        } catch (RuntimeException expected) {
+            // indefinite: the row may or may not exist
+        }
+        verify(executionDAOFacade, never()).removeWorkflow(anyString(), anyBoolean());
+    }
+
+    @Test
+    public void scheduleTaskThrowsTransientExceptionOnAStorageOutage() {
+        var workflow = runningWorkflow("transient-schedule-id", TaskType.WAIT);
+        var task = scheduledSimpleTask(workflow);
+        doThrow(new NonTransientException("wrapped", new SQLException("connection lost", "08006")))
+                .when(executionDAOFacade)
+                .createTasks(any());
+
+        assertThrows(
+                TransientException.class,
+                () -> workflowExecutor.scheduleTask(workflow, List.of(task)));
+    }
+
+    @Test
+    public void scheduleTaskTerminatesOnAFailureThatIsNotTransient() {
+        var workflow = runningWorkflow("permanent-schedule-id", TaskType.WAIT);
+        var task = scheduledSimpleTask(workflow);
+        doThrow(new NonTransientException("wrapped", new SQLException("syntax error", "42601")))
+                .when(executionDAOFacade)
+                .createTasks(any());
+
+        assertThrows(
+                TerminateWorkflowException.class,
+                () -> workflowExecutor.scheduleTask(workflow, List.of(task)));
+    }
+
+    @Test
+    public void decideWithChangeThrowsTransientExceptionWhenTheLockIsHeld() {
+        when(executionLockService.acquireLock("busy-id")).thenReturn(false);
+        var changed = new AtomicInteger();
+
+        assertThrows(
+                TransientException.class,
+                () -> workflowExecutor.decide("busy-id", workflow -> changed.incrementAndGet()));
+
+        assertEquals(0, changed.get());
+        verify(executionDAOFacade, never()).getWorkflowModel(anyString(), anyBoolean());
+        verify(executionLockService, never()).releaseLock("busy-id");
+    }
+
+    @Test
+    public void decideWithChangeThrowsNotFoundAndReleasesTheLock() {
+        when(executionLockService.acquireLock("missing-id")).thenReturn(true);
+        when(executionDAOFacade.getWorkflowModel("missing-id", true)).thenReturn(null);
+        var changed = new AtomicInteger();
+
+        assertThrows(
+                NotFoundException.class,
+                () -> workflowExecutor.decide("missing-id", workflow -> changed.incrementAndGet()));
+
+        assertEquals(0, changed.get());
+        verify(executionLockService).releaseLock("missing-id");
+    }
+
+    @Test
+    public void decideWithChangeQueuesTheWorkflowWhenTheDecideFails() {
+        var workflow = runningWorkflow("changed-id", TaskType.WAIT);
+        workflow.setPriority(7);
+        when(executionLockService.acquireLock("changed-id")).thenReturn(true);
+        when(executionDAOFacade.getWorkflowModel("changed-id", true)).thenReturn(workflow);
+        doThrow(new RuntimeException("database hiccup"))
+                .when(executionDAOFacade)
+                .updateTasks(any());
+        var changed = new AtomicInteger();
+
+        var result = workflowExecutor.decide("changed-id", w -> changed.incrementAndGet());
+
+        assertSame(workflow, result);
+        assertEquals(1, changed.get());
+        verify(queueDAO).push(DECIDER_QUEUE, "changed-id", 7, 0);
+        verify(executionLockService).releaseLock("changed-id");
+    }
+
+    @Test
+    public void decideSavesTheWorkflowAfterAPassThatOnlyStartedASystemTask() {
+        var workflow = runningWorkflow("dirty-id", TaskType.HUMAN);
+        when(executionLockService.acquireLock("dirty-id")).thenReturn(true);
+        when(executionDAOFacade.getWorkflowModel("dirty-id", true)).thenReturn(workflow);
+
+        workflowExecutor.decide("dirty-id");
+
+        // pass 1 starts the HUMAN task, pass 2 has no task to schedule or update
+        assertEquals(TaskModel.Status.IN_PROGRESS, workflow.getTaskByRefName("task").getStatus());
+        verify(executionDAOFacade).updateWorkflow(workflow);
+    }
+
+    @Test
+    public void startWorkflowReturnsTheIdWhenTheFirstDecideFails() {
+        var input = new StartWorkflowInput();
+        input.setWorkflowDefinition(singleTaskWorkflowDef("first-decide-fails", TaskType.WAIT));
+        input.setName("first-decide-fails");
+        input.setVersion(1);
+        input.setWorkflowInput(Collections.emptyMap());
+        input.setWorkflowId("first-decide-fails-id");
+        when(executionLockService.acquireLock("first-decide-fails-id")).thenReturn(true);
+        doThrow(new RuntimeException("database hiccup"))
+                .when(executionDAOFacade)
+                .updateTasks(any());
+
+        var workflowId = workflowExecutor.startWorkflow(input);
+
+        assertEquals("first-decide-fails-id", workflowId);
+        verify(executionDAOFacade).createWorkflow(any());
+        verify(executionDAOFacade).updateTasks(any());
+        verify(executionDAOFacade, never()).removeWorkflow(anyString(), anyBoolean());
+    }
+
+    private WorkflowDef singleTaskWorkflowDef(String name, TaskType taskType) {
+        var workflowTask = new WorkflowTask();
+        workflowTask.setWorkflowTaskType(taskType);
+        workflowTask.setName("task");
+        workflowTask.setTaskReferenceName("task");
+        var taskDef = new TaskDef("task");
+        taskDef.setResponseTimeoutSeconds(0);
+        workflowTask.setTaskDefinition(taskDef);
+        var workflowDef = new WorkflowDef();
+        workflowDef.setName(name);
+        workflowDef.setVersion(1);
+        workflowDef.setTasks(new ArrayList<>(List.of(workflowTask)));
+        return workflowDef;
+    }
+
+    private WorkflowModel runningWorkflow(String workflowId, TaskType taskType) {
+        var workflow = new WorkflowModel();
+        workflow.setWorkflowId(workflowId);
+        workflow.setWorkflowDefinition(singleTaskWorkflowDef(workflowId, taskType));
+        workflow.setStatus(WorkflowModel.Status.RUNNING);
+        workflow.setCreateTime(System.currentTimeMillis());
+        return workflow;
+    }
+
+    private TaskModel scheduledSimpleTask(WorkflowModel workflow) {
+        var workflowTask = new WorkflowTask();
+        workflowTask.setName("simple");
+        workflowTask.setTaskReferenceName("simple");
+        var task = new TaskModel();
+        task.setTaskType("simple");
+        task.setTaskDefName("simple");
+        task.setReferenceTaskName("simple");
+        task.setWorkflowTask(workflowTask);
+        task.setWorkflowInstanceId(workflow.getWorkflowId());
+        task.setTaskId("simple-task-id");
+        task.setInputData(new HashMap<>());
+        task.setStatus(TaskModel.Status.SCHEDULED);
+        return task;
+    }
+
+    @Test
+    public void classifiesStorageOutagesAsTransient() {
+        assertTrue(
+                WorkflowExecutorOps.isTransientStorageFailure(
+                        new NonTransientException(
+                                "wrapped", new SQLException("connection refused", "08001"))));
+        assertTrue(
+                WorkflowExecutorOps.isTransientStorageFailure(
+                        new RuntimeException(new SQLException("deadlock detected", "40P01"))));
+        assertTrue(
+                WorkflowExecutorOps.isTransientStorageFailure(
+                        new RuntimeException(new SQLException("terminating connection", "57P01"))));
+        assertTrue( // HikariCP, no SQL state
+                WorkflowExecutorOps.isTransientStorageFailure(
+                        new NonTransientException(
+                                "Connection is closed", new SQLException("Connection is closed"))));
+        assertFalse(
+                WorkflowExecutorOps.isTransientStorageFailure(
+                        new RuntimeException(new SQLException("syntax error", "42601"))));
+        assertFalse(
+                WorkflowExecutorOps.isTransientStorageFailure(
+                        new IllegalArgumentException("bad task")));
     }
 
     @Test

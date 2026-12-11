@@ -463,6 +463,15 @@ public class Join extends WorkflowSystemTask {
         return Optional.of(Math.min((long) Math.pow(EVALUATION_OFFSET_BASE, exp), maxOffset));
     }
 
+    /**
+     * Evaluating a JOIN only reads the state of its targets, so running it again is harmless and a
+     * JOIN whose server died mid-evaluation is picked up again in about a minute.
+     */
+    @Override
+    public boolean isExecuteIdempotent() {
+        return true;
+    }
+
     public boolean isAsync() {
         return true;
     }
