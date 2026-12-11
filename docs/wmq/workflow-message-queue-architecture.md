@@ -113,7 +113,7 @@ Every message is a JSON object with the following fields:
 | `404 Not Found` | The workflow does not exist, or the WMQ feature is disabled. |
 | `409 Conflict` | The workflow is not `RUNNING`, or it is a native workflow whose code has returned. |
 | `429 Too Many Requests` | `dao.push()` refused the message because the queue is at `maxQueueSize`. |
-| `503 Service Unavailable` | The workflow is busy: another decide holds its execution lock. Nothing was queued; the caller should retry after `Retry-After` (1 second). |
+| `503 Service Unavailable` | The workflow is busy: another decide holds its execution lock. Nothing was queued; the caller should retry after the delay in the `Retry-After` header. |
 
 
 ### 4. PULL_WORKFLOW_MESSAGES system task

@@ -109,7 +109,7 @@ class NativeSignalOnCompletionSpec extends AbstractSpecification {
 
     private static WorkflowTask simple(String name) {
         def task = new WorkflowTask(name: name, taskReferenceName: name, type: 'SIMPLE')
-        task.optional = true
+        task.optional = true // as the SDK sends a task its code waits on
         task.metadata.lane = 'main'
         return task
     }
