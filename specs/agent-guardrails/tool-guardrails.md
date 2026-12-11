@@ -1,6 +1,6 @@
 # Tool guardrails: behavior contract
 
-Status: proposal, 2026-12-09; decisions D7-D11 added 2026-12-10; D1, D2 and D7 revised 2026-12-11. Ticket: CCOR-13801. Code references are to `main` at `27989da47` unless a line names another repository. `main` has moved since (for example #1881 and #2017), so line numbers can differ on a newer `main`.
+Status: proposal, 2026-12-09; decisions D7-D11 added 2026-12-10; D1, D2 and D7 revised and D12 added 2026-12-11. Ticket: CCOR-13801. Code references are to `main` at `27989da47` unless a line names another repository. `main` has moved since (for example #1881 and #2017), so line numbers can differ on a newer `main`.
 
 This note defines what a guardrail attached to a tool must guarantee in a Conductor agent. It replaces the approach of #1977. The PRs in [Work split](#work-split) implement it one step at a time.
 
@@ -68,6 +68,7 @@ These facts come from the code. Each one is a reason for an invariant below.
 | D9 | How the model learns about a blocked call | Candidate (a): a tool result for each blocked call. | Candidate (b) removes the model's own call from its history (M20) and gives the guardrail text the authority of the user. (a) also works with response chaining (M20). C1 ships (b); #2003 (G) moves to (a). |
 | D10 | A custom guardrail output without a verdict (M17) | Fail closed: `raise`, with the message "guardrail returned no verdict". | A broken worker, or a worker that returns another shape, must not let content through. A retry gets the same answer. Before the change, check what each SDK sends for a pass. |
 | D11 | The client-side checks of the Python and Go tool workers (M15) | Remove them in an SDK follow-up. With #1991 the server checks both the call and the result. | See [Client-side checks in the SDKs](#client-side-checks-in-the-sdks). Was open question 4. |
+| D12 | The message for a tool result that an LLM guardrail blocked | The policy of the guardrail: "the result breaks this policy: <policy>". The guardrail task keeps the judge's reason in its output (`judge_reason`). The server does not send it to the model. | The judge's reason often quotes the content that it rejected, for example PII. With #1991, the model got that reason, so the rejected content reached the model. The JavaScript SDK e2e suite 17 (case #22) showed it with Sonnet 5.5 and Haiku 5.5 as judges. Regex and custom guardrails keep their messages, because the developer writes them. LLM checks of a call or of the agent's output keep the judge's reason, because the content is the model's own text. Fixed in #2025 (J). |
 
 ## Invariants
 
@@ -89,6 +90,7 @@ Each invariant has a real-engine test (see [Tests](#tests)).
 - a blocked call shows as blocked, with the message of the guardrail;
 - a fixed call shows the arguments that ran, and its result says that a guardrail changed them;
 - the tool-call history does not send content again that a guardrail rejected or removed;
+- the message for a blocked result does not quote the result: for an LLM guardrail, it gives the policy, not the judge's reason (D12);
 - for a provider without assistant prefill (M21), the `[TOOL RESULTS]` block also lists the result of each blocked call.
 
 **T7 Final answer.** Tool guardrails never write `_fixed_output` or `_human_edited_output`. Only agent-level guardrails change the final answer of the agent.
@@ -257,6 +259,7 @@ Neither one changes a recording.
 | E1, #2024 | A retried JSON-output call still asks for JSON: the call adds the instruction when it is missing. Not a guardrail change. | `main` |
 | E2 | A retried LLM task keeps its conversation. Proposal, see [E](#e-a-retried-llm-task-keeps-its-input). Earlier attempts: #1480, #1523. | `main` |
 | G, #2003 | D9: a blocked call gets a tool result (candidate (a)). The history mapper adds it from the output of the resolve step. For a provider without assistant prefill, the `[TOOL RESULTS]` block lists it too (M21). | D |
+| J, #2025 | D12: when an LLM guardrail blocks a tool result, the model gets the policy, not the judge's reason. | G |
 | H, #2006 | D10: a custom guardrail output without a verdict ends the run. | `main` |
 | I, #2023 | M21: a provider without assistant prefill keeps the agent's tool-call turns. Not a guardrail change. | B |
 | SDKs | See [SDK follow-up work](#sdk-follow-up-work). | SDK repositories |
@@ -335,6 +338,7 @@ The tests in this table run the real engine in `AgentToolGuardrailContractEndToE
 | The next LLM call shows what ran. | T6 | C1 (blocked), D (fixed) |
 | A blocked call has a tool result in the next LLM call. | T6, D9 | #2003 |
 | A custom guardrail output without a verdict ends the run. | D10 | #2006 (test in #1978) |
+| The judge's reason for a blocked result never reaches the model: `judgeReasonForABlockedResultNeverReachesTheModel` | T6, D12 | #2025 |
 
 Unit tests in #1978 for the PRs that are not guardrail changes. They call the mapper and the retry code directly.
 
@@ -346,7 +350,7 @@ Unit tests in #1978 for the PRs that are not guardrail changes. They call the ma
 
 ## Proposal: live model checks in CI
 
-The live suite is the task `:conductor-test-harness:agentspanRealE2E` (class `AgentSpanRegistrationEndToEndTest`). It runs a real server with Redis and LocalStack, and calls a real model. This split used it to check B, G and I on 8 models (`RECORD_MOCKS.md`, section 6, in #2007).
+The live suite is the task `:conductor-test-harness:agentspanRealE2E` (class `AgentSpanRegistrationEndToEndTest`). It runs a real server with Redis and LocalStack, and calls a real model. This split used it to check B, G, I, E1 and J on 8 models (`RECORD_MOCKS.md`, section 6, in #2007).
 
 - **Today.** The CI job `agentspan-e2e` (`ci.yml`) runs the suite nightly and on manual dispatch, on `main` only. It runs one model. The test prefers Anthropic when `ANTHROPIC_API_KEY` is set, and the organization provides both keys. So the nightly run uses `claude-haiku-4-5` (`vars.ANTHROPIC_MODEL`), and no OpenAI model is checked.
 - **Proposal.**
@@ -357,7 +361,7 @@ The live suite is the task `:conductor-test-harness:agentspanRealE2E` (class `Ag
 - **Rules.**
   - Use the `pull_request` event only. Never use `pull_request_target`: it gives the keys to the code of the PR. A fork PR gets no keys, so it cannot run the check.
   - Optional: a protected environment with required reviewers before a job gets the keys.
-  - Merge #1987 first, so that a provider that fails to start does not log its API key.
+  - #1987 is on `main`: a provider that fails to start does not log its API key. The branches of the jobs must contain it.
   - Make the check informational, not required. Models vary between runs: `claude-sonnet-5-5` passed 7 of 15 before #2023. A required check would fail for reasons outside the PR.
   - Run at most about 4 jobs at the same time, to stay inside the provider rate limits.
   - Keep the model list in one place, the workflow matrix. `RECORD_MOCKS.md` points to it.
@@ -378,4 +382,4 @@ The live suite is the task `:conductor-test-harness:agentspanRealE2E` (class `Ag
 
 1. Agent-level `input` guardrails (M19): should the server check them before the first LLM call? Proposed: an issue outside this split (see [Known issues](#known-issues-outside-this-split)).
 
-Decided on 2026-12-10: the name `result` (D7), no re-check after a fix (D8), candidate (a) for blocked calls (D9), fail closed without a verdict (D10), and removal of the client-side checks (D11). Revised on 2026-12-11: `output` checks the tool result and no position checks the call (D1, D2); `result` is gone (D7).
+Decided on 2026-12-10: the name `result` (D7), no re-check after a fix (D8), candidate (a) for blocked calls (D9), fail closed without a verdict (D10), and removal of the client-side checks (D11). Revised on 2026-12-11: `output` checks the tool result and no position checks the call (D1, D2); `result` is gone (D7). Added on 2026-12-11: the message for a result that an LLM guardrail blocked gives the policy (D12).
