@@ -341,6 +341,14 @@ class ExecutorUtilsTest {
     }
 
     @Test
+    @DisplayName("an ALERT_ONLY response timeout that passed is not checked again in a loop")
+    void alertOnlyPastResponseTimeout_isNotSweptAtOnce() {
+        TaskModel t = running("a", 5, 0, 20);
+        t.getWorkflowTask().getTaskDefinition().setTimeoutPolicy(TaskDef.TimeoutPolicy.ALERT_ONLY);
+        assertTrue(postpone(workflow(t)) >= OFFSET.getSeconds());
+    }
+
+    @Test
     @DisplayName("an async-complete task has no response deadline, as in isResponseTimedOut")
     void asyncCompleteTask_ignoresResponseTimeout() {
         TaskModel t = withDef(inProgress(TaskType.TASK_TYPE_EVENT), 50, 0, 0);

@@ -143,7 +143,16 @@ public class WorkflowSweeper extends LifecycleAwareComponent {
 
     public void sweep(String workflowId) {
         if (!executionLockService.acquireLock(workflowId)) {
-            log.error("Couldn't acquire lock to sweep workflow {}", workflowId);
+            // Whoever holds the lock may be gone: a server killed while it decided the workflow
+            // keeps the lock until its lease ends. The decider message was taken to get here, and
+            // left as it is it comes back only when its own unack lease is found to be over, a
+            // minute or two later. Look again when the lock's lease can have ended.
+            long backoffSeconds = lockBackoffSeconds();
+            log.error(
+                    "Couldn't acquire lock to sweep workflow {}, will try after {} seconds",
+                    workflowId,
+                    backoffSeconds);
+            queueDAO.push(DECIDER_QUEUE, workflowId, 0, backoffSeconds);
             return;
         }
         log.info("Running sweeper for workflow {}", workflowId);
@@ -164,12 +173,7 @@ public class WorkflowSweeper extends LifecycleAwareComponent {
             if (workflow == null) {
                 // couldn't get a lock
                 // Let's try again... with the lockTime timeout / 2
-                long backoffMillis = Math.max(1, properties.getLockLeaseTime().toMillis() / 2);
-                long backoffSeconds = Math.max(1, Duration.ofMillis(backoffMillis).toSeconds());
-                long maxPostponeSeconds = properties.getMaxPostponeDurationSeconds().getSeconds();
-                if (maxPostponeSeconds > 0 && backoffSeconds > maxPostponeSeconds) {
-                    backoffSeconds = maxPostponeSeconds;
-                }
+                long backoffSeconds = lockBackoffSeconds();
                 log.info(
                         "can't get a lock on {}, will try after {} seconds",
                         workflowId,
@@ -211,9 +215,19 @@ public class WorkflowSweeper extends LifecycleAwareComponent {
                                             Monitors.recordQueueMessageRepushFromRepairService(
                                                     task.getTaskDefName());
                                             // Another repair path can restore the message between
-                                            // detection and repush; avoid duplicating it.
-                                            if (!queueDAO.containsMessage(
-                                                    queueName, task.getTaskId())) {
+                                            // detection and repush; avoid duplicating it. Re-read
+                                            // the task too: the status above comes from the
+                                            // snapshot loaded for decide, and a worker may have
+                                            // polled the task since, removing its message and
+                                            // moving it to IN_PROGRESS. Re-queueing it then hands
+                                            // it to a second worker (Jepsen's concurrent task
+                                            // execution in Orkes Conductor 5.3.2).
+                                            TaskModel latest =
+                                                    executionDAO.getTask(task.getTaskId());
+                                            if (latest != null
+                                                    && isTaskRepairable.test(latest)
+                                                    && !queueDAO.containsMessage(
+                                                            queueName, task.getTaskId())) {
                                                 queueDAO.push(
                                                         queueName,
                                                         task.getTaskId(),
@@ -279,6 +293,17 @@ public class WorkflowSweeper extends LifecycleAwareComponent {
         } finally {
             executionLockService.releaseLock(workflowId);
         }
+    }
+
+    /** How long to wait for a lock that was not free: half its lease, a second at least. */
+    private long lockBackoffSeconds() {
+        long backoffMillis = Math.max(1, properties.getLockLeaseTime().toMillis() / 2);
+        long backoffSeconds = Math.max(1, Duration.ofMillis(backoffMillis).toSeconds());
+        long maxPostponeSeconds = properties.getMaxPostponeDurationSeconds().getSeconds();
+        if (maxPostponeSeconds > 0 && backoffSeconds > maxPostponeSeconds) {
+            backoffSeconds = maxPostponeSeconds;
+        }
+        return backoffSeconds;
     }
 
     private void repairSubWorkflowTask(TaskModel task, WorkflowModel subWorkflow) {

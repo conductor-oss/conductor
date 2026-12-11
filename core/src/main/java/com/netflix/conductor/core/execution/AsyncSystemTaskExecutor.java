@@ -193,7 +193,7 @@ public class AsyncSystemTaskExecutor {
                     // this running task (#1321). If the reserve fails, the message stays leased at
                     // the queue's default unack timeout and would redeliver and run in parallel, so
                     // don't start it: leave the still-SCHEDULED message to redeliver and retry.
-                    if (!reserveInflightMessage(queueName, task)) {
+                    if (!reserveInflightMessage(queueName, task, systemTask)) {
                         LOGGER.warn(
                                 "Could not reserve in-flight message for {}/{}; skipping execution, will retry on redelivery",
                                 task.getTaskType(),
@@ -289,13 +289,14 @@ public class AsyncSystemTaskExecutor {
      * message is still leased at only the queue's default unack timeout and would otherwise
      * redeliver and run a second time in parallel.
      */
-    private boolean reserveInflightMessage(String queueName, TaskModel task) {
+    private boolean reserveInflightMessage(
+            String queueName, TaskModel task, WorkflowSystemTask systemTask) {
         try {
             // One second more than the run is allowed: a queue that stores its due time to the
             // whole second (MySQL) can otherwise give the message back just before
             // hasExceededResponseTimeout sees the run as overrun.
             queueDAO.setUnackTimeout(
-                    queueName, task.getTaskId(), (reserveSeconds(task) + 1) * 1000L);
+                    queueName, task.getTaskId(), (reserveSeconds(task, systemTask) + 1) * 1000L);
             return true;
         } catch (Exception e) {
             LOGGER.error(
@@ -322,8 +323,8 @@ public class AsyncSystemTaskExecutor {
      * responseTimeout} (#1615). Others keep the full timeout so a long run is never redelivered and
      * executed twice (#1321).
      */
-    private long reserveSeconds(TaskModel task) {
-        return isStartIdempotent(task)
+    private long reserveSeconds(TaskModel task, WorkflowSystemTask systemTask) {
+        return isStartIdempotent(task) || systemTask.isExecuteIdempotent()
                 ? SHORT_RESERVE_CALLBACKS * systemTaskCallbackTime
                 : effectiveResponseTimeoutSeconds(task);
     }
