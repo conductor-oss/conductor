@@ -192,6 +192,12 @@ Migration: an agent that uses `output` to check tool results needs no change; wi
 - **An empty human answer fails the run.** The human-review pipeline (`HumanTaskBuilder`) validates the answer. An answer that does not validate goes to an LLM normalizer. For `{}`, the normalizer gets nothing to normalize, and the run fails. Proposed: treat an empty answer as no answer, or fail the human step with a clear message. Found through the Go `runWithApproval` bug (see [SDK follow-up work](#sdk-follow-up-work)).
 - **A custom guardrail output without a verdict passes (M17).** Decided: fail closed (D10), in #2006.
 - **Anthropic agents do not see their own earlier tool calls (M21).** Moved into this split: see [PR I](#pr-i-anthropic-agents-keep-their-tool-calls-m21).
+- **The model gets back its earlier tool calls with changes it did not make.** In a later LLM call, the server sends each earlier tool-call turn of the model again. That turn differs from what the model wrote:
+  - The arguments have one more key, `method`, with the tool name. `LLMHelper` adds it to each tool call that it stores (`args.put("method", name)`). The history mapper sends the stored arguments back (`AgentChatCompleteTaskMapper`, `uniqueToolCall`). `stripInternalFields` removes `method` only from the tool task input.
+  - The turn has the text `{}` next to the tool call (`LLMHelper`, `.content("{}")` for a `tool_call` message). Anthropic gets it as a text block before the `tool_use` block.
+  - OpenAI agents always got these changes. Anthropic agents get them with #2023, which sends them their tool-call turns.
+  - Seen in the JavaScript SDK e2e suite 17, case #13, on `claude-haiku-5-5`: the model said that it "sent an empty `{}`" and that its call "included an extra `method` parameter that isn't in the tool's schema". The run did not fail because of it.
+  - Proposed: a small follow-up PR. Remove the internal keys from the arguments of the tool-call turn too, and send no text with a tool-call turn.
 
 ## SDK follow-up work
 
