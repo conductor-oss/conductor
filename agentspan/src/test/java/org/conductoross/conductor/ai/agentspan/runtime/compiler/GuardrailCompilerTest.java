@@ -99,6 +99,66 @@ class GuardrailCompilerTest {
         assertThat(results.get(0).getTasks().get(1).getType()).isEqualTo("INLINE");
     }
 
+    // ── An LLM check of a tool result shows the policy, not the judge's reason ──
+
+    private static GuardrailConfig llmGuardrail(String position) {
+        return GuardrailConfig.builder()
+                .name("no_pii")
+                .guardrailType("llm")
+                .position(position)
+                .model("openai/gpt-4o")
+                .policy("Tool output must not contain personal information.")
+                .onFail("retry")
+                .build();
+    }
+
+    private static String parserScript(GuardrailCompiler.GuardrailTaskResult result) {
+        return (String) result.getTasks().get(1).getInputParameters().get("expression");
+    }
+
+    @Test
+    void llmCheckOfAToolResultFailsWithThePolicyNotTheJudgesReason() {
+        var results =
+                new GuardrailCompiler()
+                        .compileToolGuardrailTasks(
+                                List.of(llmGuardrail("output")), "agent", "${ref}");
+
+        assertThat(parserScript(results.get(0)))
+                .contains(
+                        "var fail_message = \"the result breaks this policy: Tool output must not"
+                                + " contain personal information.\";");
+    }
+
+    @Test
+    void llmCheckOfAToolCallKeepsTheJudgesReason() {
+        GuardrailCompiler gc = new GuardrailCompiler();
+        for (String position : java.util.Arrays.asList("input", null)) {
+            var results =
+                    gc.compileToolGuardrailTasks(
+                            List.of(llmGuardrail(position)), "agent", "${ref}");
+            assertThat(parserScript(results.get(0)))
+                    .as("position %s", position)
+                    .contains("var fail_message = null;");
+        }
+    }
+
+    @Test
+    void agentLevelLlmCheckKeepsTheJudgesReason() {
+        var results =
+                new GuardrailCompiler()
+                        .compileGuardrailTasks(List.of(llmGuardrail("output")), "agent", "${ref}");
+
+        assertThat(parserScript(results.get(0))).contains("var fail_message = null;");
+    }
+
+    @Test
+    void toolResultFailMessageWithoutAPolicy() {
+        GuardrailConfig noPolicy =
+                GuardrailConfig.builder().name("g").guardrailType("llm").policy(" ").build();
+        assertThat(GuardrailCompiler.toolResultFailMessage(noPolicy))
+                .isEqualTo("the result breaks the guardrail's policy");
+    }
+
     @Test
     void testCustomGuardrail() {
         GuardrailConfig g =

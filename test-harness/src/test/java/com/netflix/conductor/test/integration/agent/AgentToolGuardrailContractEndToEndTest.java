@@ -438,6 +438,51 @@ class AgentToolGuardrailContractEndToEndTest {
         assertFalse(messages.contains("idiot"), "the model saw the rejected text: " + messages);
     }
 
+    /**
+     * An LLM check of a tool result shows the model the guardrail's policy, not the judge's reason.
+     * A judge can quote the content it rejected, and that content must not reach the model.
+     */
+    @Test
+    void judgeReasonForABlockedResultNeverReachesTheModel() {
+        String lookup = makeName("lookup");
+        String policy = "Tool output must not contain personal information.";
+        Workers workers = new Workers().add(lookup, returnResult("User U-1: alice@example.com"));
+        GuardrailConfig judge =
+                GuardrailConfig.builder()
+                        .name(makeName("no_pii"))
+                        .guardrailType("llm")
+                        .position("output")
+                        .model("openai/gpt-4o")
+                        .policy(policy)
+                        .onFail("retry")
+                        .build();
+        String run = startAgent(List.of(buildWorkerTool(lookup, judge)), "Look up user U-1");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", lookup, Map.of("id", "U-1"))));
+        Task judgeCall = runToNextLlmCall(run, workers);
+        assertNotNull(judgeCall, "the guardrail's judge must run");
+        assertTrue(
+                judgeCall.getReferenceTaskName().contains("llm_guardrail"),
+                "expected the judge's call, got " + judgeCall.getReferenceTaskName());
+        completeScriptedLlm(
+                judgeCall,
+                Map.of(
+                        "finishReason",
+                        "STOP",
+                        "result",
+                        Map.of("passed", false, "reason", "It contains alice@example.com.")));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get another turn");
+        String messages = readMessages(next);
+        assertFalse(
+                messages.contains("alice@example.com"),
+                "the model saw the rejected result: " + messages);
+        assertTrue(messages.contains(policy), "the model must learn the policy: " + messages);
+    }
+
     // ── T8: no stale verdicts ──────────────────────────────────────────────────
 
     /** T8: after a retried call, the run ends on the next turn without tool calls. */

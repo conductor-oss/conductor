@@ -496,6 +496,17 @@ public class JavaScriptBuilder {
     /** Build the LLM guardrail parser JavaScript. */
     public static String llmGuardrailParserScript(
             String onFail, int maxRetries, String guardrailName) {
+        return llmGuardrailParserScript(onFail, maxRetries, guardrailName, null);
+    }
+
+    /**
+     * Build the LLM guardrail parser JavaScript. A non-null {@code failMessage} is the message of a
+     * failed check, in place of the judge's reason, which moves to {@code judge_reason}. The server
+     * shows the message to the model, and a judge can quote the content it rejected in its reason:
+     * for a tool result, that is content the model must not see.
+     */
+    public static String llmGuardrailParserScript(
+            String onFail, int maxRetries, String guardrailName, String failMessage) {
         return iife(
                 // Skip judging tool-call turns (output.result is empty). Mirrors the regex
                 // guardrail short-circuit; toolCalls is only bound for output guardrails.
@@ -525,8 +536,12 @@ public class JavaScriptBuilder {
                         + "  var actual_fail = on_fail_mode;"
                         + "  if (on_fail_mode === 'retry' && iteration >= max_retries) actual_fail = 'raise';"
                         + "  if (on_fail_mode === 'fix') actual_fail = 'raise';"
-                        + "  return {passed: false, message: data.reason || data.message || 'LLM guardrail failed',"
-                        + "          on_fail: actual_fail, fixed_output: null,"
+                        + "  var reason = data.reason || data.message || 'LLM guardrail failed';"
+                        + "  var fail_message = "
+                        + toJson(failMessage)
+                        + ";"
+                        + "  return {passed: false, message: fail_message === null ? reason : fail_message,"
+                        + "          judge_reason: reason, on_fail: actual_fail, fixed_output: null,"
                         + "          guardrail_name: guardrail_name, should_continue: actual_fail === 'retry'};");
     }
 
