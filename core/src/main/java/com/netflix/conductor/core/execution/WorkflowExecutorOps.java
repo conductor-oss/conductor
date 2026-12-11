@@ -1248,9 +1248,9 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
 
     /**
      * Applies a native continuation's completion, under the workflow lock the caller holds: the
-     * fragment is appended, the marker recorded, the workflow row saved before the tasks, the queue
-     * message acknowledged, and the execution completed or failed when its code returned. Returns
-     * the task the code paused on (or a stand-in for the bootstrap and handler lanes).
+     * fragment is appended, the marker recorded, the touched tasks saved before the workflow row,
+     * the queue message acknowledged, and the execution completed or failed when its code returned.
+     * Returns the task the code paused on (or a stand-in for the bootstrap and handler lanes).
      */
     private TaskModel completeContinuation(
             TaskResult taskResult, TaskModel awaited, WorkflowModel workflow) {
@@ -1298,9 +1298,15 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                                 completion.ackId,
                                 completion.retryDelaySeconds)
                         : null;
-        // the definition that holds the fragment and the marker that says it applied, together
-        executionDAOFacade.updateWorkflow(workflow);
+        // The tasks first, then the workflow row: the definition that holds the fragment and the
+        // marker that says it applied, together. A server that dies between the two writes has
+        // saved only that the awaited task is to be evaluated again (and the WAITs a handler run
+        // released as completed): the marker is still leased, so the completion applies when the
+        // worker sends it again, or when the continuation is redelivered and run again. The
+        // other way round, the row said the continuation applied while the task said it was
+        // evaluated, and no decide ever scheduled what the fragment appended.
         executionDAOFacade.updateTasks(completion.touchedTasks);
+        executionDAOFacade.updateWorkflow(workflow);
         if (completion.ackQueue != null) {
             queueDAO.remove(completion.ackQueue, completion.ackId);
         }

@@ -34,6 +34,8 @@ import com.netflix.conductor.service.ExecutionLockService;
 
 import tools.jackson.databind.ObjectMapper;
 
+import static com.netflix.conductor.core.utils.Utils.DECIDER_QUEUE;
+
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -86,6 +88,23 @@ public class WorkflowSweeperTest {
                         objectMapper,
                         executionLockService,
                         WorkflowDriversFixture.standardOnly());
+    }
+
+    /**
+     * The sweeper took the workflow's decider message and could not get its lock: the holder may be
+     * a server that was killed, which keeps the lock until its lease ends. The workflow is looked
+     * at again after half the lock's lease, not when the taken message's own unack lease is found
+     * to be over.
+     */
+    @Test
+    public void sweepComesBackWhenTheLockIsHeld() {
+        when(executionLockService.acquireLock(WORKFLOW_ID)).thenReturn(false);
+
+        workflowSweeper.sweep(WORKFLOW_ID);
+
+        verify(queueDAO).push(DECIDER_QUEUE, WORKFLOW_ID, 0, 30L);
+        verify(workflowExecutor, never()).decide(anyString());
+        verify(executionLockService, never()).releaseLock(WORKFLOW_ID);
     }
 
     @Test
