@@ -23,6 +23,7 @@ import java.util.Set;
 import org.conductoross.conductor.ai.AIModel;
 import org.conductoross.conductor.ai.AIModelProvider;
 import org.conductoross.conductor.ai.agentspan.runtime.service.AgentStreamRegistry;
+import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.ai.agentspan.runtime.util.ModelContextWindows;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.ChatMessage;
@@ -334,6 +335,37 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
     }
 
     /**
+     * The tool results that a tool result guardrail replaced, by tool task reference name. The task
+     * that applies the result guardrails of each turn records them in its output (see {@link
+     * JavaScriptBuilder#applyToolResultsScript()}). A reference name with its loop iteration is
+     * unique in the run.
+     */
+    private static Map<String, Object> collectToolResultOverrides(WorkflowModel workflow) {
+        Map<String, Object> overrides = new HashMap<>();
+        for (TaskModel task : workflow.getTasks()) {
+            if (!"INLINE".equals(task.getTaskType()) || task.getOutputData() == null) {
+                continue;
+            }
+            if (task.getOutputData().get("result") instanceof Map<?, ?> result
+                    && result.get(JavaScriptBuilder.TOOL_RESULT_OVERRIDES)
+                            instanceof Map<?, ?> replaced) {
+                replaced.forEach((ref, text) -> overrides.put(String.valueOf(ref), text));
+            }
+        }
+        return overrides;
+    }
+
+    /**
+     * The output of a tool task as the model sees it: {@code {result: text}} when a tool result
+     * guardrail replaced it, else the task output.
+     */
+    private static Map<String, Object> getToolOutputForModel(
+            Map<String, Object> resultOverrides, TaskModel toolTask) {
+        Object replaced = resultOverrides.get(toolTask.getReferenceTaskName());
+        return replaced != null ? Map.of("result", replaced) : toolTask.getOutputData();
+    }
+
+    /**
      * Build conversation history from completed tasks in the workflow.
      *
      * <p>This is a fixed version of the upstream ChatCompleteTaskMapper's private getHistory
@@ -369,6 +401,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                         || !providerSupportsAssistantPrefill(chatCompletion);
 
         List<ChatMessage> history = new ArrayList<>();
+        // Tool results that a tool result guardrail replaced: the model sees the replacement.
+        Map<String, Object> resultOverrides = collectToolResultOverrides(workflow);
 
         for (TaskModel task : workflow.getTasks()) {
             if (!task.getStatus().isTerminal()) {
@@ -429,7 +463,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                 .name(task.getTaskDefName())
                                 .taskReferenceName(task.getReferenceTaskName())
                                 .type(task.getTaskType())
-                                .output(task.getOutputData())
+                                .output(getToolOutputForModel(resultOverrides, task))
                                 .build();
                 history.add(new ChatMessage(ChatMessage.Role.tool, toolCall));
 
@@ -487,12 +521,15 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
 
                         if (toolModel.getStatus().isSuccessful()) {
                             // For SUB_WORKFLOW tasks, extract clean result
-                            Map<String, Object> toolOutput = toolModel.getOutputData();
+                            Map<String, Object> toolOutput =
+                                    getToolOutputForModel(resultOverrides, toolModel);
                             Map<String, Object> toolInput =
                                     stripInternalFields(toolModel.getInputData());
 
                             if (TASK_TYPE_SUB_WORKFLOW.equals(toolModel.getTaskType())) {
-                                toolOutput = extractSubWorkflowResult(toolOutput);
+                                if (toolOutput == toolModel.getOutputData()) {
+                                    toolOutput = extractSubWorkflowResult(toolOutput);
+                                }
                                 toolInput = extractSubWorkflowInput(toolInput);
                             }
 

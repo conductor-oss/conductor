@@ -2734,4 +2734,37 @@ class MultiAgentCompilerTest {
         }
         return all;
     }
+
+    @Test
+    void planExecuteRejectsToolResultGuardrails() {
+        ToolConfig tool =
+                ToolConfig.builder()
+                        .name("lookup")
+                        .description("Look up")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .guardrails(
+                                List.of(
+                                        GuardrailConfig.builder()
+                                                .name("pii")
+                                                .guardrailType("custom")
+                                                .taskName("pii_worker")
+                                                .position("output")
+                                                .onFail("raise")
+                                                .build()))
+                        .build();
+        AgentConfig harness =
+                AgentConfig.builder()
+                        .name("pae_result_check")
+                        .model("openai/gpt-4o-mini")
+                        .strategy(AgentConfig.Strategy.PLAN_EXECUTE)
+                        .planner(simpleSubAgent("planner", "Write a plan"))
+                        .tools(List.of(tool))
+                        .build();
+
+        assertThatThrownBy(() -> new MultiAgentCompiler(compiler).compile(harness))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("position=output")
+                .hasMessageContaining("lookup:pii");
+    }
 }

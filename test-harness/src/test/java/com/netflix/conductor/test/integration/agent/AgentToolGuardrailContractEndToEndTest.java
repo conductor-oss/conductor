@@ -117,16 +117,15 @@ class AgentToolGuardrailContractEndToEndTest {
     @Qualifier(SystemTaskRegistry.ASYNC_SYSTEM_TASKS_QUALIFIER)
     private Set<WorkflowSystemTask> asyncSystemTasks;
 
-    // ── D1: input and output are call checks ───────────────────────────────────
+    // ── D1: input and no position are call checks ──────────────────────────────
 
     /**
-     * D1: a tool guardrail with position {@code input}, {@code output} or no position (the default
-     * is {@code output}) checks the call before the tool runs. A rejected call never reaches the
-     * tool.
+     * D1: a tool guardrail with position {@code input} or without a position checks the call before
+     * the tool runs. A rejected call never reaches the tool.
      */
     @Test
     void toolGuardrailWithTheDefaultPositionChecksTheCallBeforeTheToolRuns() {
-        for (String position : Arrays.asList(null, "input", "output")) {
+        for (String position : Arrays.asList(null, "input")) {
             String tool = makeName("shell");
             String guard = makeName("no_destructive");
             Workers workers =
@@ -344,6 +343,84 @@ class AgentToolGuardrailContractEndToEndTest {
         assertFalse(
                 messages.contains("DROP TABLE"),
                 "the next call must not send the rejected arguments again: " + messages);
+    }
+
+    // ── T2: result checks ──────────────────────────────────────────────────────
+
+    /**
+     * T2: a tool guardrail with position {@code output} checks the result of its tool. Its fix
+     * replaces that result only, before the model sees it.
+     */
+    @Test
+    void resultGuardrailChecksTheResultOfItsOwnTool() {
+        String customers = makeName("customers");
+        String inventory = makeName("inventory");
+        String redact = makeName("redact");
+        Workers workers =
+                new Workers()
+                        .add(redact, fixByReplacing("123-45-6789", "[REDACTED]"))
+                        .add(customers, returnResult("customer ssn 123-45-6789"))
+                        .add(inventory, returnResult("inventory 42"));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(customers, buildGuardrail(redact, "output", "fix")),
+                                buildWorkerTool(inventory)),
+                        "Look up the customer and the stock");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", customers, Map.of("id", "c1")),
+                        buildToolCall("call_2", inventory, Map.of("sku", "s1"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get the results");
+        assertTrue(
+                workers.inputsOf(redact).stream()
+                        .map(AgentToolGuardrailContractEndToEndTest::readContent)
+                        .anyMatch(content -> content.contains("123-45-6789")),
+                "the guardrail must check the result: " + workers.inputsOf(redact));
+        String messages = readMessages(next);
+        assertFalse(messages.contains("123-45-6789"), "the model saw the SSN: " + messages);
+        assertTrue(messages.contains("[REDACTED]"), "the model must see the fix: " + messages);
+        assertTrue(
+                messages.contains("inventory 42"),
+                "the result of the other tool must not change: " + messages);
+    }
+
+    /**
+     * T3, D6: a result guardrail fixes the result, and a second result guardrail rejects it.
+     * Neither the rejected nor the removed content reaches the model.
+     */
+    @Test
+    void resultFixFollowedByAFailingResultGuardrailNeverShowsRejectedContentToTheModel() {
+        String lookup = makeName("lookup");
+        String redact = makeName("redact");
+        String polite = makeName("polite");
+        Workers workers =
+                new Workers()
+                        .add(redact, fixByReplacing("123-45-6789", "[SSN]"))
+                        .add(polite, rejectWhenContains("idiot", "rude result"))
+                        .add(lookup, returnResult("ssn 123-45-6789 you idiot"));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(
+                                        lookup,
+                                        buildGuardrail(redact, "output", "fix"),
+                                        buildGuardrail(polite, "output", "retry"))),
+                        "Look it up");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", lookup, Map.of("id", "c1"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get another turn");
+        String messages = readMessages(next);
+        assertFalse(messages.contains("123-45-6789"), "the model saw the SSN: " + messages);
+        assertFalse(messages.contains("idiot"), "the model saw the rejected text: " + messages);
     }
 
     // ── T8: no stale verdicts ──────────────────────────────────────────────────

@@ -31,11 +31,15 @@ Use guardrails with **Conductor Agents** authored through the SDK. For a declara
 |---|---|---|
 | Reject unsafe user input before the model sees it | Agent input guardrail | Block or return a safe response |
 | Keep a model response within policy | Agent output guardrail | Retry, terminate, repair, or ask a reviewer |
-| Prevent a dangerous side effect | Tool input guardrail | Reject before the tool runs |
-| Validate data returned by a tool | Tool output guardrail | Stop, repair, or escalate |
+| Prevent a dangerous side effect | Tool input guardrail (position `input`, or no position) | Reject the call before the tool runs |
+| Validate data returned by a tool | Tool output guardrail (position `output`) | Block, repair, or escalate the result before the model sees it |
 | Require review before a consequential action | Tool approval or a `HUMAN` task | Pause until an operator decides |
 
 Tool-input guardrails are the critical boundary for writes. Do not rely on prompt instructions alone to protect a database mutation, shell command, payment, email, or GitHub write.
+
+On a tool, position `input` checks the tool call before the tool runs. Position `output` checks what the tool returned, after it ran: a `raise` then ends the run, but the side effects of the tool stay. A tool guardrail without a position checks the call. A guardrail checks only the calls and results of its own tool.
+
+Older servers checked every tool guardrail before the tool ran, whatever its position. Older SDK versions send position `output` for a guardrail without a position, so on this server their tool guardrails check results. To keep checking the call, set position `input` on the tool guardrail.
 
 ## Guardrail types
 
@@ -69,7 +73,7 @@ Use `retry` only when another generation could plausibly satisfy the rule. Regex
 
 ## Example: protect a write-capable tool
 
-This Python Agent SDK example blocks card-number-shaped text before an email tool can run. The same `RegexGuardrail` can be attached to a tool's output when a response must be checked before downstream use.
+This Python Agent SDK example blocks card-number-shaped text before an email tool can run. To check what a tool returns instead, a tool guardrail uses position `output`.
 
 ```python
 from conductor.ai.agents import OnFail, Position, RegexGuardrail, tool

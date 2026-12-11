@@ -41,6 +41,15 @@ import lombok.Data;
  */
 public class GuardrailCompiler {
 
+    /**
+     * An agent-level guardrail checks the agent's output when its position is {@code output} or not
+     * set. (On a tool, a guardrail without a position checks the call instead: see {@code
+     * ToolCompiler}.)
+     */
+    static boolean checksAgentOutput(GuardrailConfig guardrail) {
+        return guardrail.getPosition() == null || "output".equals(guardrail.getPosition());
+    }
+
     /** Result of compiling a single guardrail into workflow tasks. */
     @Data
     @AllArgsConstructor
@@ -90,7 +99,7 @@ public class GuardrailCompiler {
 
         // Filter to output guardrails only
         List<GuardrailConfig> outputGuardrails =
-                guardrails.stream().filter(g -> "output".equals(g.getPosition())).toList();
+                guardrails.stream().filter(GuardrailCompiler::checksAgentOutput).toList();
 
         if (outputGuardrails.isEmpty()) {
             return new ArrayList<>();

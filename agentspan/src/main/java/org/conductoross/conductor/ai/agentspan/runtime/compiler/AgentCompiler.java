@@ -1946,7 +1946,7 @@ public class AgentCompiler {
     List<GuardrailConfig> getOutputGuardrails(AgentConfig config) {
         if (config.getGuardrails() == null) return List.of();
         return config.getGuardrails().stream()
-                .filter(g -> "output".equals(g.getPosition()))
+                .filter(GuardrailCompiler::checksAgentOutput)
                 .toList();
     }
 
