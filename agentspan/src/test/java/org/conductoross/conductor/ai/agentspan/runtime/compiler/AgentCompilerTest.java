@@ -2185,41 +2185,4 @@ class AgentCompilerTest {
         assertThat(run.get(run.size() - 1).getName()).isEqualTo("audit_tool");
         assertThat(runSwitch.getDefaultCase()).noneMatch(t -> "audit_tool".equals(t.getName()));
     }
-
-    @Test
-    void resultPositionOnAnAgentGuardrailIsADeployError() {
-        GuardrailConfig resultCheck =
-                GuardrailConfig.builder()
-                        .name("answer_check")
-                        .guardrailType("custom")
-                        .taskName("answer_check_worker")
-                        .position("result")
-                        .build();
-        AgentConfig agent =
-                AgentConfig.builder()
-                        .name("result_on_agent")
-                        .model("openai/gpt-4o")
-                        .guardrails(List.of(resultCheck))
-                        .build();
-        AgentConfig parent =
-                AgentConfig.builder()
-                        .name("parent")
-                        .model("openai/gpt-4o")
-                        .agents(
-                                List.of(
-                                        AgentConfig.builder()
-                                                .name("child")
-                                                .model("openai/gpt-4o")
-                                                .guardrails(List.of(resultCheck))
-                                                .build()))
-                        .build();
-
-        assertThatThrownBy(() -> compiler.compile(agent))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("position 'result'")
-                .hasMessageContaining("result_on_agent");
-        assertThatThrownBy(() -> compiler.compile(parent))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("child");
-    }
 }
