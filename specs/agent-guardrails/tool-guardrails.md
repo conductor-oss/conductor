@@ -1,6 +1,6 @@
 # Tool guardrails: behavior contract
 
-Status: proposal, 2026-12-09; decisions D7-D11 added 2026-12-10; D1, D2 and D7 revised 2026-12-11. Ticket: CCOR-13801. Code references are to `main` at `27989da47` unless a line names another repository.
+Status: proposal, 2026-12-09; decisions D7-D11 added 2026-12-10; D1, D2 and D7 revised 2026-12-11. Ticket: CCOR-13801. Code references are to `main` at `27989da47` unless a line names another repository. `main` has moved since (for example #1881 and #2017), so line numbers can differ on a newer `main`.
 
 This note defines what a guardrail attached to a tool must guarantee in a Conductor agent. It replaces the approach of #1977. The PRs in [Work split](#work-split) implement it one step at a time.
 
@@ -315,7 +315,7 @@ On `main`, an Anthropic agent sees its earlier tool results only as JSON in the 
 
 ## Tests
 
-The tests run the real engine in `AgentSpanDeploymentContractEndToEndTest`: `./gradlew :conductor-test-harness:agentspanDeterministicE2E`. They script the LLM and run custom guardrails as workers, so they need no provider key.
+The tests in this table run the real engine in `AgentToolGuardrailContractEndToEndTest` (from #1978), and in `AgentGuardrailRetryBudgetEndToEndTest` for F. They script the LLM and run custom guardrails as workers, so they need no provider key, only Redis. They are tagged `agentspan-deterministic-e2e`. So they run in `agentspanDeterministicE2E`, and also in the plain `./gradlew :conductor-test-harness:test` task, which CI runs on every PR.
 
 | Test | Checks | Green after |
 |---|---|---|
@@ -335,6 +335,14 @@ The tests run the real engine in `AgentSpanDeploymentContractEndToEndTest`: `./g
 | The next LLM call shows what ran. | T6 | C1 (blocked), D (fixed) |
 | A blocked call has a tool result in the next LLM call. | T6, D9 | #2003 |
 | A custom guardrail output without a verdict ends the run. | D10 | #2006 (test in #1978) |
+
+Unit tests in #1978 for the PRs that are not guardrail changes. They call the mapper and the retry code directly.
+
+| Test | Class | Checks | Green after |
+|---|---|---|---|
+| "Please continue where you left off." is not added after a tool result: `nothingIsAppendedAfterAToolResult` | `LLMDefectsTest` (`ai`) | B | #2007 |
+| A retried JSON-output call still asks for JSON: `retriedJsonOutputLlmCallStillAsksForJson` | `AgentGuardrailDefectsTest` (`agentspan`) | E | E2. The test checks the stored input of the retried task; E1 adds the instruction only to the request. |
+| A retried agent LLM call keeps its conversation: `retriedAgentLlmCallKeepsTheConversation` | `AgentGuardrailDefectsTest` (`agentspan`) | E | E2 |
 
 ## Proposal: live model checks in CI
 
