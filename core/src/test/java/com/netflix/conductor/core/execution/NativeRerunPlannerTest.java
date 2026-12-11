@@ -103,7 +103,7 @@ public class NativeRerunPlannerTest {
 
     private List<TaskModel> rerunFrom(TaskModel task) {
         NativeRerunPlanner.RerunPlan nothingDropped =
-                new NativeRerunPlanner.RerunPlan(Set.of(), Set.of(), Set.of());
+                new NativeRerunPlanner.RerunPlan(Set.of(), Set.of(), Set.of(), Map.of());
         return planner.adjustRerun(workflow, task, nothingDropped, new ArrayList<>());
     }
 
