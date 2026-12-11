@@ -1558,7 +1558,8 @@ public class MultiAgentCompiler {
                         // arrive as Java Map/List proxies. Under restricted GraalJS host access
                         // (conductor.app.graaljs.restricted-host-access=true, the 4.0 default)
                         // String(proxy) can no longer reach Object.toString(), so deep-convert the
-                        // proxy to a plain JS value with the allowlisted collection reads, then JSON.
+                        // proxy to a plain JS value with the allowlisted collection reads, then
+                        // JSON.
                         + "var text=function(v){if(v==null)return '';if(typeof v==='string')return v;"
                         + "var toPlain=function(x){if(x==null||typeof x!=='object')return x;"
                         + "if(typeof x.entrySet==='function'){var o={};var it=x.entrySet().iterator();"
