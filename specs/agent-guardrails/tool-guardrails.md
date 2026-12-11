@@ -254,7 +254,8 @@ Neither one changes a recording.
 | D, #1992 | T3 pipeline, T6 for fixed calls, human edit as `fix`. | C2 |
 | F, #1993 | T5 retry budget, for tool and agent-level guardrails. | `main` |
 | B, #2007 | No "Please continue where you left off." after a tool result; re-recorded playback recordings. Not a guardrail change. | `main` |
-| E | A retried LLM task keeps its conversation and JSON instruction. Earlier attempts: #1480, #1523. Not a guardrail change. | `main` |
+| E1 | A retried JSON-output call still asks for JSON: the call adds the instruction when it is missing. Not a guardrail change. | `main` |
+| E2 | A retried LLM task keeps its conversation. Proposal, see [E](#e-a-retried-llm-task-keeps-its-input). Earlier attempts: #1480, #1523. | `main` |
 | G, #2003 | D9: a blocked call gets a tool result (candidate (a)). The history mapper adds it from the output of the resolve step. For a provider without assistant prefill, the `[TOOL RESULTS]` block lists it too (M21). | D |
 | H, #2006 | D10: a custom guardrail output without a verdict ends the run. | `main` |
 | I, #2023 | M21: a provider without assistant prefill keeps the agent's tool-call turns. Not a guardrail change. | B |
@@ -287,6 +288,30 @@ On `main`, an Anthropic agent sees its earlier tool results only as JSON in the 
   - Anthropic's second request grows from about 716 to about 1,013 prompt tokens, so the tool turns reach it.
 - **Relation to E.** I and E fix different defects and do not depend on each other. I changes what the history mapper builds. E makes a retried LLM task keep what the mapper built. Both change the same mapper, so one PR at a time.
 - **Replaces the smaller step.** That step named the call of each entry in the `[TOOL RESULTS]` block. In one run per model, `claude-sonnet-5-5` passed 10 of 10, and five other models passed. `claude-haiku-5-5` failed: it called the tool again until the variable limit.
+
+### E: a retried LLM task keeps its input
+
+- **Defect.** On a retry, Conductor copies the failed task, resolves its inputs again from the workflow definition, and writes them over the copy. Automatic retries use `DeciderService.retry`, manual ones `WorkflowExecutorOps.taskToBeRescheduled`. The history mapper does not run. The definition holds only the authored `[system, user]` template, so the retry loses what the mapper built:
+  - The instruction that asks for JSON. OpenAI's JSON mode then rejects every retry (HTTP 400), and one transient error fails the run. JS SDK suite 17 found this (its bug "d").
+  - An agent's conversation: earlier turns, tool calls and tool results. The retried call sees only the original prompt, and it can repeat a tool call that already ran.
+- **Tests in #1978:** `retriedJsonOutputLlmCallStillAsksForJson` and `retriedAgentLlmCallKeepsTheConversation`. Both fail on `main`. They check the input of the retried task.
+- **Earlier attempts.**
+  - #1480 (closed): the mapper removes `messages` and `tools` from the task's own copy of the definition. Then the retry has nothing to write over them. Reviews: the fix is in the wrong layer (a cleanup after the fact; the retry path is upstream), and "does not look right". It was closed with "maybe roll this up into getHistory instead and have it propagate that way".
+  - #1523 (closed): its description runs the task's mapper again in both retry paths. Its final code used the mechanism of #1480, and it was closed the same day as a duplicate. Nobody reviewed the retry-path idea.
+- **E1.** The call adds the JSON instruction when no user message mentions JSON (`LLMHelper.ensureJsonInstruction`). This fixes the HTTP 400 at call time. A first attempt does not change, because the mapper's message is there. The stored input of a retried task still lacks the message, so #1978's test stays red until E2.
+- **E2: proposal.** It needs agreement from the maintainers first. Two options:
+  - **A. Run the mapper again on retry, opt-in.** In both retry paths, a task whose mapper builds its own input runs that mapper again. A new method on the task mapper interface opts in. The LLM mappers opt in; every other mapper keeps today's retry behavior.
+    - The fix sits in the retry path, where review placed it. The conversation is built again through `getHistory`, which is close to the review's suggestion.
+    - It must be opt-in: some mappers create other tasks (dynamic forks, loops, sub-workflows), so they cannot run twice.
+    - Check: the failed attempt is a finished task, so `getHistory` must not add it as a turn.
+    - Check: context condensation can give a different summary the second time.
+    - Check: `${CPEWF_TASK_ID}` must still give the ID of the new attempt (#1523 tested this).
+    - It also restores the JSON instruction. E1 then stays as a safety net.
+  - **B. Build the conversation when the call runs.** The LLM task builds its messages from the workflow's state when it executes, not when it is scheduled. Nothing stale is stored, so every retry gets a current conversation.
+    - It is cleaner, and it fits the provider-adapter design that #2023 proposes.
+    - The execution side must read the workflow's state. It must still write the full conversation to the task, for the UI and for the playback recordings.
+    - It changes the plain and the agent LLM paths, so it is a larger change.
+  - Recommendation: A first. It is smaller, and it is the approach that #1523 described but nobody reviewed. B can follow with the adapter design.
 
 ## Tests
 
