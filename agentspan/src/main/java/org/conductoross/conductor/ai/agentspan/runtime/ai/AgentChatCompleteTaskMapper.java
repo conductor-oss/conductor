@@ -14,6 +14,7 @@ package org.conductoross.conductor.ai.agentspan.runtime.ai;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -339,6 +340,28 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
             "[A guardrail changed the arguments of this call before it ran.]\n";
 
     /**
+     * The tool output that the provider gets for a call that a tool guardrail fixed. Providers get
+     * the output of a tool call, not the text of its message (LLMHelper), so the note must be in
+     * the output. A text {@code result} gets the note in front of it. Another output keeps its data
+     * and gets the note in {@code guardrail_note}.
+     */
+    static Map<String, Object> withFixedCallNote(Map<String, Object> toolOutput) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        Object result = toolOutput == null ? null : toolOutput.get("result");
+        if (result instanceof String text) {
+            out.put("result", FIXED_CALL_NOTE + text);
+        } else if (toolOutput == null || toolOutput.isEmpty()) {
+            out.put("result", FIXED_CALL_NOTE.strip());
+        } else {
+            out.put("guardrail_note", FIXED_CALL_NOTE.strip());
+        }
+        if (toolOutput != null) {
+            toolOutput.forEach(out::putIfAbsent);
+        }
+        return out;
+    }
+
+    /**
      * A map that the task resolving the tool calls of each turn records in its output (see {@link
      * JavaScriptBuilder#resolveToolCallsScript()}), by loop iteration and then by tool call
      * reference. A tool call reference is unique only within its turn, so the iteration is part of
@@ -627,13 +650,19 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                 toolInput = extractSubWorkflowInput(toolInput);
                             }
 
+                            // The provider gets the output of the tool call, not the
+                            // message text (LLMHelper), so the note of a fixed call goes
+                            // into the output.
                             ToolCall toolCallResult =
                                     ToolCall.builder()
                                             .inputParameters(toolInput)
                                             .name(toolModel.getTaskDefName())
                                             .taskReferenceName(uniqueRefName)
                                             .type(toolModel.getTaskType())
-                                            .output(toolOutput)
+                                            .output(
+                                                    fixedArguments != null
+                                                            ? withFixedCallNote(toolOutput)
+                                                            : toolOutput)
                                             .build();
 
                             // Set the message field so LLM provider adapters can
