@@ -239,13 +239,19 @@ public class PostgresQueueDAO extends PostgresBaseDAO implements QueueDAO {
     public boolean setUnackTimeoutIfShorter(String queueName, String messageId, long unackTimeout) {
         long updatedOffsetTimeInSecond = unackTimeout / 1000;
 
-        // Only update when the proposed deliver_on is earlier than what is already set,
-        // mirroring the ZADD LT semantics used by the Redis implementation.
+        // Only update when the proposed time is earlier than when the message is due anyway,
+        // mirroring the ZADD LT semantics used by the Redis implementation. A message that was
+        // taken (popped) is due when its unack lease ends, 60 s after deliver_on, which pop set to
+        // the time it was taken: comparing deliver_on alone, a taken message always looked due
+        // sooner, was never shortened, and came back only when processAllUnacks found its lease
+        // over, a minute or two later.
         // popped = false: the message is due again at exactly the new time, through the normal
         // pop, rather than when processAllUnacks next finds it more than 60 s past due.
         final String UPDATE_UNACK_TIMEOUT_IF_SHORTER =
                 "UPDATE queue_message SET popped = false, offset_time_seconds = ?, deliver_on = (current_timestamp + (? ||' seconds')::interval)"
-                        + " WHERE queue_name = ? AND message_id = ? AND deliver_on > (current_timestamp + (? ||' seconds')::interval)";
+                        + " WHERE queue_name = ? AND message_id = ?"
+                        + " AND (CASE WHEN popped THEN deliver_on + (60 ||' seconds')::interval ELSE deliver_on END)"
+                        + " > (current_timestamp + (? ||' seconds')::interval)";
 
         return queryWithTransaction(
                         UPDATE_UNACK_TIMEOUT_IF_SHORTER,
