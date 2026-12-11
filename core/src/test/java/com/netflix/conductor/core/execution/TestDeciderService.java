@@ -2263,7 +2263,7 @@ public class TestDeciderService {
     }
 
     @Test
-    public void aSkippedNativeTaskWhoseContinuationHasNotAppliedIsPassedOver() {
+    public void aSkippedNativeTaskAlreadyEvaluatedIsNotEvaluatedAgain() {
         WorkflowModel workflow = nativeWorkflowPausedOn(TaskType.TASK_TYPE_HUMAN, true, false);
 
         DeciderOutcome outcome = deciderService.decide(workflow);
@@ -2295,7 +2295,7 @@ public class TestDeciderService {
 
     /**
      * A native workflow whose code ran {@code lookup} and paused on {@code approval}, which a
-     * release ended SKIPPED. Once that continuation applied, the code had called {@code charge}.
+     * release ended. Once that continuation applied, the code had called {@code charge}.
      */
     private static WorkflowModel nativeWorkflowPausedOn(
             String type, boolean executed, boolean continuationApplied) {
