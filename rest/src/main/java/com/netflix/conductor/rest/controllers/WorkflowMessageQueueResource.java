@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -52,6 +53,9 @@ import static org.springframework.http.MediaType.TEXT_PLAIN_VALUE;
 @RequestMapping(WORKFLOW)
 @ConditionalOnProperty(name = "conductor.workflow-message-queue.enabled", havingValue = "true")
 public class WorkflowMessageQueueResource {
+
+    /** Sent with a 503 when the workflow's execution lock is busy. */
+    private static final String RETRY_AFTER_SECONDS = "1";
 
     private final WorkflowService workflowService;
     private final WorkflowMessageQueueDAO dao;
@@ -117,6 +121,7 @@ public class WorkflowMessageQueueResource {
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(e.getMessage());
         } catch (TransientException e) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .header(HttpHeaders.RETRY_AFTER, RETRY_AFTER_SECONDS)
                     .body("Workflow " + workflowId + " is busy; retry the message");
         }
         return ResponseEntity.ok(messageId);

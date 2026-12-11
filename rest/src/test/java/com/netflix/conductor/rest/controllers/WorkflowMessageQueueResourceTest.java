@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 import org.junit.Test;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 
 import com.netflix.conductor.core.exception.NotFoundException;
@@ -67,6 +68,7 @@ public class WorkflowMessageQueueResourceTest {
                 .thenThrow(new TransientException("busy"));
         ResponseEntity<String> response = resource.pushMessage("wf", Map.of("name", "close"));
         assertEquals(503, response.getStatusCode().value());
+        assertEquals("1", response.getHeaders().getFirst(HttpHeaders.RETRY_AFTER));
         verify(dao, never()).push(anyString(), any());
     }
 

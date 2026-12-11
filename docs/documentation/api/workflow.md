@@ -27,7 +27,7 @@ curl -X POST 'http://localhost:8080/api/workflow/3a5b8c2d-1234-5678-9abc-def0123
 | `404 Not Found` | The WMQ feature is disabled, or the workflow does not exist. |
 | `409 Conflict` | The workflow is not `RUNNING`, or it is a native workflow whose code has returned. |
 | `429 Too Many Requests` | The workflow queue has reached `maxQueueSize`. |
-| `503 Service Unavailable` | The workflow is busy: another evaluation holds its execution lock. The message was not queued; retry the push. |
+| `503 Service Unavailable` | The workflow is busy: another evaluation holds its execution lock. The message was not queued; retry the push after the `Retry-After` header's delay (1 second). |
 
 Conductor pushes the message inside a workflow evaluation (decide) that holds the workflow's execution lock. The `RUNNING` check, the push, and the evaluation happen under that one lock, so a push cannot be acknowledged and then lost to a completion that commits in between: the workflow is either still `RUNNING` when the message is queued, or the push is refused with `409`. The same evaluation wakes a waiting `PULL_WORKFLOW_MESSAGES` task. Messages still queued when the workflow ends are discarded. See [Workflow Message Queue](../../wmq/workflow-message-queue.md) and [Pull Workflow Messages task](../configuration/workflowdef/systemtasks/pull-workflow-messages-task.md) for configuration and consumption.
 
