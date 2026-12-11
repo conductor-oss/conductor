@@ -133,9 +133,9 @@ Use `totalTimeoutSeconds` when you need a guaranteed upper bound on how long a t
 ```
 
 `retryCount: 20` — would normally allow 20 retries.
-`totalTimeoutSeconds: 120` — but if the 2-minute wall-clock budget is consumed first, no more retries are queued and the workflow is failed.
+`totalTimeoutSeconds: 120` — but if the 2-minute wall-clock budget is consumed first, no more retries are queued. A failed attempt stays `FAILED` and the workflow is marked `FAILED`. With `timeoutPolicy: TIME_OUT_WF`, an attempt that still runs is marked `TIMED_OUT` and the workflow is marked `TIMED_OUT`. The budget runs from when the task was first scheduled and carries across automatic retries. An operator's retry (`POST /api/workflow/{workflowId}/retry`) or a rerun starts the task with a fresh budget.
 
-This is useful for SLA-sensitive tasks where you need to know that, regardless of transient failures, the workflow will either succeed or surface as failed within a bounded time window.
+This is useful for SLA-sensitive tasks where you need to know that, regardless of transient failures, the workflow will either succeed or end within a bounded time window.
 
 **Timeline example** (`retryDelaySeconds=5`, `totalTimeoutSeconds=30`):
 
@@ -147,7 +147,7 @@ t=15s  Attempt 4 → FAILED
 t=20s  Attempt 5 → FAILED
 t=25s  Attempt 6 → FAILED
 t=30s  totalTimeoutSeconds exceeded → workflow FAILED, no more retries
-        (10 retries still remained in retryCount)
+        (most of the 20 retries in retryCount still remained)
 ```
 
 ---

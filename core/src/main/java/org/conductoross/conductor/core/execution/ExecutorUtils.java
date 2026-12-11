@@ -134,7 +134,15 @@ public class ExecutorUtils {
                         long elapsedSeconds =
                                 Math.max(0, (currentTimeMillis - taskModel.getStartTime()) / 1000);
                         long remainingSeconds = responseTimeoutSeconds - elapsedSeconds + 1;
-                        candidateSeconds = Math.max(0, remainingSeconds);
+                        boolean alertOnly =
+                                taskDef != null
+                                        && taskDef.getTimeoutPolicy()
+                                                == TaskDef.TimeoutPolicy.ALERT_ONLY;
+                        // ALERT_ONLY leaves the task IN_PROGRESS, so a passed deadline stays passed
+                        candidateSeconds =
+                                (alertOnly && remainingSeconds <= 0)
+                                        ? workflowOffsetTimeoutSeconds
+                                        : Math.max(0, remainingSeconds);
                     } else {
                         candidateSeconds = workflowOffsetTimeoutSeconds;
                     }
