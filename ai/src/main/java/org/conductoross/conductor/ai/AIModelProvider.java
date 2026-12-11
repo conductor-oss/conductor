@@ -54,7 +54,10 @@ public class AIModelProvider {
                     providerToLLM.put(alias, llm);
                 }
             } catch (Throwable t) {
-                log.error("cannot init {} model, reason: {}", modelConfiguration, t.getMessage());
+                log.error(
+                        "cannot init {} model, reason: {}",
+                        modelConfiguration.getClass().getSimpleName(),
+                        t.getMessage());
             }
         }
     }
