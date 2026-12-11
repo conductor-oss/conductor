@@ -2749,7 +2749,7 @@ class MultiAgentCompilerTest {
                                                 .name("pii")
                                                 .guardrailType("custom")
                                                 .taskName("pii_worker")
-                                                .position("result")
+                                                .position("output")
                                                 .onFail("raise")
                                                 .build()))
                         .build();
@@ -2764,7 +2764,7 @@ class MultiAgentCompilerTest {
 
         assertThatThrownBy(() -> new MultiAgentCompiler(compiler).compile(harness))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("position=result")
+                .hasMessageContaining("position=output")
                 .hasMessageContaining("lookup:pii");
     }
 }

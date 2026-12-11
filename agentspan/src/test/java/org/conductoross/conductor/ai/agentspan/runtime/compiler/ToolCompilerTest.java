@@ -850,7 +850,7 @@ class ToolCompilerTest {
         assertThat((List<?>) ((Map<?, ?>) groups.get(1)).get("guards")).hasSize(2);
     }
 
-    // ── Tool result guardrails (position "result") ───────────────────────────
+    // ── Tool result guardrails (position "output") ───────────────────────────
 
     private static GuardrailConfig guardrailAt(String name, String position, String onFail) {
         return GuardrailConfig.builder()
@@ -880,7 +880,7 @@ class ToolCompilerTest {
                         "agent",
                         "agent_llm",
                         List.of(
-                                workerTool("customers", guardrailAt("redact", "result", "fix")),
+                                workerTool("customers", guardrailAt("redact", "output", "fix")),
                                 workerTool("stock")),
                         false,
                         "openai/gpt-4o");
@@ -929,8 +929,8 @@ class ToolCompilerTest {
                                 workerTool(
                                         "db",
                                         guardrailAt("no_sql", "input", "retry"),
-                                        guardrailAt("default_pos", "output", "retry"),
-                                        guardrailAt("redact", "result", "fix"))),
+                                        guardrailAt("default_pos", null, "retry"),
+                                        guardrailAt("redact", "output", "fix"))),
                         false,
                         "openai/gpt-4o");
         List<WorkflowTask> toolCall = result.getRouterTask().getDecisionCases().get("tool_call");
@@ -961,7 +961,7 @@ class ToolCompilerTest {
                         .inputSchema(Map.of("type", "object"))
                         .toolType("worker")
                         .approvalRequired(true)
-                        .guardrails(List.of(guardrailAt("redact", "result", "fix")))
+                        .guardrails(List.of(guardrailAt("redact", "output", "fix")))
                         .build();
         ToolCompiler tc = new ToolCompiler();
         for (ToolCompiler.ToolCallRoutingResult result :
