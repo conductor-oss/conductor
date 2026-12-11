@@ -52,10 +52,12 @@ import ExecutionSummary from "./ExecutionSummary";
 import { isAgentWorkflowExecution } from "./helpers";
 import LeftPanelTabs from "./LeftPanelTabs";
 import { ReasonForIncompletion } from "./ReasonForIncompletion";
+import RecordedValues from "./RecordedValues";
 import { RightPanel } from "./RightPanel";
 import { TaskList } from "./TaskList/TaskList";
 import Timeline from "./Timeline";
 import { FlowExecutionContextProvider } from "./state";
+import { failedTaskOf } from "./state/failedTask";
 import { useExecutionMachine } from "./state/hook";
 import { CountdownEvents, ExecutionTabs } from "./state/types";
 
@@ -498,6 +500,9 @@ export default function Execution() {
                 ]}
               />
             )}
+            {openedTab === ExecutionTabs.RECORDED_VALUES_TAB && (
+              <RecordedValues execution={execution} selectTask={selectTask} />
+            )}
             {openedTab === ExecutionTabs.TASKS_TO_DOMAIN_TAB && (
               <InputOutput
                 execution={execution as unknown as Record<string, unknown>}
@@ -576,12 +581,8 @@ export default function Execution() {
   );
 
   const failedTaskWithReason = useMemo(
-    () =>
-      execution?.tasks?.find(
-        (task) =>
-          task?.status === TaskStatus.FAILED && task?.reasonForIncompletion,
-      ),
-    [execution?.tasks],
+    () => failedTaskOf(execution?.tasks, execution?.failedTaskId),
+    [execution?.tasks, execution?.failedTaskId],
   );
 
   const handleJumpToTask = () => {
