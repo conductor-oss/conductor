@@ -53,16 +53,15 @@ public final class A2AResults {
      * A poll or terminal callback may carry only the newest messages. Keep earlier observations.
      */
     public static void retainHistory(A2ATask remote, Object prior, ObjectMapper mapper) {
-        if (prior == null) return;
+        if (prior == null || remote.getId() == null) return;
         A2ATask previous = mapper.convertValue(prior, A2ATask.class);
-        if (!java.util.Objects.equals(remote.getId(), previous.getId())
-                || previous.getHistory() == null) return;
+        if (!remote.getId().equals(previous.getId()) || previous.getHistory() == null) return;
         var messages = new LinkedHashMap<String, A2AMessage>();
         for (A2AMessage message : previous.getHistory())
-            messages.put(message.getMessageId(), message);
+            if (message.getMessageId() != null) messages.put(message.getMessageId(), message);
         if (remote.getHistory() != null) {
             for (A2AMessage message : remote.getHistory())
-                messages.put(message.getMessageId(), message);
+                if (message.getMessageId() != null) messages.put(message.getMessageId(), message);
         }
         remote.setHistory(new ArrayList<>(messages.values()));
     }
