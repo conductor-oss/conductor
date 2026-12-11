@@ -254,7 +254,7 @@ Neither one changes a recording.
 | D, #1992 | T3 pipeline, T6 for fixed calls, human edit as `fix`. | C2 |
 | F, #1993 | T5 retry budget, for tool and agent-level guardrails. | `main` |
 | B, #2007 | No "Please continue where you left off." after a tool result; re-recorded playback recordings. Not a guardrail change. | `main` |
-| E1 | A retried JSON-output call still asks for JSON: the call adds the instruction when it is missing. Not a guardrail change. | `main` |
+| E1, #2024 | A retried JSON-output call still asks for JSON: the call adds the instruction when it is missing. Not a guardrail change. | `main` |
 | E2 | A retried LLM task keeps its conversation. Proposal, see [E](#e-a-retried-llm-task-keeps-its-input). Earlier attempts: #1480, #1523. | `main` |
 | G, #2003 | D9: a blocked call gets a tool result (candidate (a)). The history mapper adds it from the output of the resolve step. For a provider without assistant prefill, the `[TOOL RESULTS]` block lists it too (M21). | D |
 | H, #2006 | D10: a custom guardrail output without a verdict ends the run. | `main` |
@@ -298,7 +298,7 @@ On `main`, an Anthropic agent sees its earlier tool results only as JSON in the 
 - **Earlier attempts.**
   - #1480 (closed): the mapper removes `messages` and `tools` from the task's own copy of the definition. Then the retry has nothing to write over them. Reviews: the fix is in the wrong layer (a cleanup after the fact; the retry path is upstream), and "does not look right". It was closed with "maybe roll this up into getHistory instead and have it propagate that way".
   - #1523 (closed): its description runs the task's mapper again in both retry paths. Its final code used the mechanism of #1480, and it was closed the same day as a duplicate. Nobody reviewed the retry-path idea.
-- **E1.** The call adds the JSON instruction when no user message mentions JSON (`LLMHelper.ensureJsonInstruction`). This fixes the HTTP 400 at call time. A first attempt does not change, because the mapper's message is there. The stored input of a retried task still lacks the message, so #1978's test stays red until E2.
+- **E1 (#2024).** The call adds the JSON instruction when no user message mentions JSON (`LLMHelper.ensureJsonInstruction`). This fixes the HTTP 400 at call time. Its live test retries a JSON-output call: without E1, the retry failed on all 4 OpenAI models (HTTP 400) and on `claude-opus-5-5` (an answer that is not JSON). With E1, every run passed on all 8 models. A first attempt does not change, because the mapper's message is there. The stored input of a retried task still lacks the message, so #1978's test stays red until E2.
 - **E2: proposal.** It needs agreement from the maintainers first. Two options:
   - **A. Run the mapper again on retry, opt-in.** In both retry paths, a task whose mapper builds its own input runs that mapper again. A new method on the task mapper interface opts in. The LLM mappers opt in; every other mapper keeps today's retry behavior.
     - The fix sits in the retry path, where review placed it. The conversation is built again through `getHistory`, which is close to the review's suggestion.
