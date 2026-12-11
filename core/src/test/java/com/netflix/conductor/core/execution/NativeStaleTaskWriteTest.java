@@ -33,6 +33,7 @@ import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
 import com.netflix.conductor.common.run.NativeState;
+import com.netflix.conductor.common.utils.ExternalPayloadStorage;
 import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
 import com.netflix.conductor.core.execution.mapper.TaskMapper;
@@ -473,7 +474,8 @@ public class NativeStaleTaskWriteTest {
                         Optional.empty(),
                         mock(SchemaService.class),
                         mock(NativeContinuationService.class),
-                        WorkflowDriversFixture.standardOnly());
+                        WorkflowDriversFixture.standardOnly(),
+                        mock(ExternalPayloadStorage.class));
         TaskResult result = new TaskResult();
         result.setWorkflowInstanceId(WF);
         result.setTaskId("id-a");
