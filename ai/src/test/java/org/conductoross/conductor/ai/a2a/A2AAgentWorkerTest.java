@@ -14,11 +14,14 @@ package org.conductoross.conductor.ai.a2a;
 
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 import org.conductoross.conductor.ai.a2a.A2AService.SendResult;
 import org.conductoross.conductor.ai.a2a.model.A2AMessage;
 import org.conductoross.conductor.ai.a2a.model.A2ATask;
+import org.conductoross.conductor.ai.a2a.model.AgentCapabilities;
 import org.conductoross.conductor.ai.a2a.model.AgentCard;
+import org.conductoross.conductor.ai.a2a.model.AgentExtension;
 import org.conductoross.conductor.ai.a2a.model.Artifact;
 import org.conductoross.conductor.ai.a2a.model.Part;
 import org.conductoross.conductor.ai.a2a.model.TaskState;
@@ -214,6 +217,81 @@ class A2AAgentWorkerTest {
         when(service.getTask(anyString(), eq("agent-task-1"), any(), any()))
                 .thenReturn(agentTask(TaskState.COMPLETED, "done"));
         assertEquals("done", invokeOutput(workers, task).getText());
+    }
+
+    @Test
+    void resumesFromTheSavedCursorAndDrainsTerminalPages() {
+        AgentCard card = new AgentCard();
+        AgentCapabilities capabilities = new AgentCapabilities();
+        AgentExtension extension = new AgentExtension();
+        extension.setUri(A2AWorkers.TURN_HISTORY);
+        capabilities.setExtensions(List.of(extension));
+        card.setCapabilities(capabilities);
+        when(service.getAgentCard(anyString(), any())).thenReturn(card);
+        A2ATask started = turnPage(TaskState.WORKING, 1, 1, false);
+        when(service.sendMessage(anyString(), any(), any(), any()))
+                .thenReturn(SendResult.ofTask(started));
+        Task task = task(Map.of("agentUrl", "http://agent", "traceMode", "turns", "text", "test"));
+        assertEquals(1L, invokeOutput(workers, task).getTraceCursor());
+
+        when(service.getTask(
+                        anyString(),
+                        eq("agent-task-1"),
+                        any(),
+                        any(),
+                        eq(Map.of(A2AWorkers.TURN_HISTORY, Map.of("after", 1L)))))
+                .thenThrow(new A2AException("temporary disconnect"))
+                .thenReturn(turnPage(TaskState.COMPLETED, 2, 11, true));
+        assertEquals(1L, invokeOutput(workers, task).getTraceCursor());
+        TaskResult backlog = invoke(workers, task);
+        assertEquals(TaskResult.Status.IN_PROGRESS, backlog.getStatus());
+        assertEquals(10, backlog.getLogs().getFirst().getLog().lines().count());
+        assertEquals(11L, backlog.getOutputData().get("traceCursor"));
+
+        when(service.getTask(
+                        anyString(),
+                        eq("agent-task-1"),
+                        any(),
+                        any(),
+                        eq(Map.of(A2AWorkers.TURN_HISTORY, Map.of("after", 11L)))))
+                .thenReturn(turnPage(TaskState.COMPLETED, 12, 12, false));
+        TaskResult last = invoke(workers, task);
+        assertEquals(TaskResult.Status.COMPLETED, last.getStatus());
+        assertEquals(1, last.getLogs().getFirst().getLog().lines().count());
+        assertEquals(12L, last.getOutputData().get("traceCursor"));
+        assertEquals("done", last.getOutputData().get("text"));
+    }
+
+    @Test
+    void rejectsAGapWithoutWritingPartialLogsOrAdvancingTheCursor() {
+        Task task = task(Map.of("agentUrl", "http://agent", "traceMode", "turns"));
+        task.getOutputData().put("taskId", "agent-task-1");
+        task.getOutputData().put("traceCursor", 3L);
+        when(service.getTask(anyString(), anyString(), any(), any(), any()))
+                .thenReturn(turnPage(TaskState.COMPLETED, 5, 6, false));
+        TaskResult result = invoke(workers, task);
+        assertEquals(TaskResult.Status.FAILED_WITH_TERMINAL_ERROR, result.getStatus());
+        assertEquals(3L, result.getOutputData().get("traceCursor"));
+        assertEquals(0, result.getLogs().size());
+    }
+
+    private A2ATask turnPage(String state, int first, int last, boolean more) {
+        A2ATask task = agentTask(state, "done");
+        var events =
+                IntStream.rangeClosed(first, last)
+                        .mapToObj(
+                                seq ->
+                                        Map.of(
+                                                "sequence",
+                                                seq,
+                                                "text",
+                                                "Read file",
+                                                "timestamp",
+                                                "2026-01-01T00:00:00Z"))
+                        .toList();
+        task.setMetadata(
+                Map.of(A2AWorkers.TURN_HISTORY, Map.of("events", events, "hasMore", more)));
+        return task;
     }
 
     @Test

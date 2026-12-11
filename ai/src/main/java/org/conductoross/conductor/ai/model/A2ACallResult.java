@@ -49,6 +49,9 @@ public class A2ACallResult {
     /** Latest or final text produced by either agent type. */
     private String text;
 
+    /** Last sequence consumed from the negotiated remote turn history. */
+    private Long traceCursor;
+
     /** Latest user-facing status text received while polling a remote A2A task. */
     private String progress;
 

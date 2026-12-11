@@ -14,8 +14,8 @@ package com.netflix.conductor.core.execution
 
 import java.time.Duration
 
-import com.netflix.conductor.common.metadata.tasks.TaskExecLog
 import com.netflix.conductor.common.metadata.tasks.TaskDef
+import com.netflix.conductor.common.metadata.tasks.TaskExecLog
 import com.netflix.conductor.core.config.ConductorProperties
 import com.netflix.conductor.core.dal.ExecutionDAOFacade
 import com.netflix.conductor.core.execution.tasks.SubWorkflow

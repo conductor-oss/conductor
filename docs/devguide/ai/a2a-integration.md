@@ -127,6 +127,18 @@ sequenceDiagram
 
 While an A2A task is running, the polling worker reads the text parts of its status message. Open **Task Output** to see the latest message in `progress`, or **Task Logs** for the changes observed across polls. Each snapshot is limited to 2,048 characters. An agent can use the message to report its current step or tool. Only include text intended for people who can read the calling workflow.
 
+#### Record individual turns during polling
+
+Enable **Record agent turns in Task Logs** in the AGENT task editor or set `inputParameters.traceMode` to `turns`. The default is `summary`. Turns mode requires a remote agent advertising the optional `urn:conductor:a2a:turn-history:v1` extension and the polling transport. The worker checks support before sending work.
+
+Conductor activates the extension in `X-A2A-Extensions` and sends `{"after":0}` under that URI in the initial message metadata. Subsequent `tasks/get` requests pass the same object in query metadata with the last persisted `traceCursor`. The agent returns a page in task metadata under the URI:
+
+```json
+{"events":[{"sequence":1,"timestamp":"2026-01-01T00:00:00Z","text":"Turn 1 · Read greeting.go"}],"hasMore":false}
+```
+
+Sequences start at 1, are contiguous per task, and address immutable events. Return at most 100 events strictly after the requested sequence, in order. Return an empty page when caught up. A terminal task retains its pages for callers catching up. Conductor records a numbered line per event, groups each page into one task log, and drains remaining pages before completing the caller. The task log follows the server's configured indexing and retention policy. Standard A2A `historyLength` still requests recent messages independently.
+
 Downstream tasks read these with `${agent.output.text}`, `${agent.output.taskId}`, etc.
 
 #### Three execution modes

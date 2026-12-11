@@ -12,6 +12,8 @@
  */
 package org.conductoross.conductor.ai.tasks.worker;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -74,6 +76,7 @@ public class A2AWorkers implements AnnotatedSystemTaskWorker, TaskCancellationHa
     public static final String GET_AGENT_CARD = "GET_AGENT_CARD";
     public static final String AGENT = "AGENT";
     public static final String CANCEL_AGENT = "CANCEL_AGENT";
+    public static final String TURN_HISTORY = "urn:conductor:a2a:turn-history:v1";
     public static final String CALLBACK_URL_PROPERTY = "conductor.a2a.callback.url";
 
     private static final long DEFAULT_POLL_SECONDS = 5;
@@ -311,7 +314,34 @@ public class A2AWorkers implements AnnotatedSystemTaskWorker, TaskCancellationHa
             if (StringUtils.isBlank(request.getAgentUrl())) {
                 return fail(result, "AGENT requires 'agentUrl'", true);
             }
+            if ("turns".equals(request.getTraceMode())) {
+                if (request.isStreaming() || request.isPushNotification()) {
+                    return fail(result, "traceMode turns requires polling", true);
+                }
+                Map<String, String> headers =
+                        new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+                if (request.getHeaders() != null) {
+                    headers.putAll(request.getHeaders());
+                }
+                headers.merge("X-A2A-Extensions", TURN_HISTORY, (old, uri) -> old + ", " + uri);
+                request.setHeaders(headers);
+            } else if (request.getTraceMode() != null
+                    && !"summary".equals(request.getTraceMode())) {
+                return fail(result, "traceMode must be summary or turns", true);
+            }
             try {
+                if ("turns".equals(request.getTraceMode())
+                        && result.getOutputData().get(A2AResults.KEY_TASK_ID) == null) {
+                    AgentCard card =
+                            a2aService.getAgentCard(request.getAgentUrl(), request.getHeaders());
+                    if (card == null
+                            || card.getCapabilities() == null
+                            || card.getCapabilities().getExtensions() == null
+                            || card.getCapabilities().getExtensions().stream()
+                                    .noneMatch(e -> TURN_HISTORY.equals(e.getUri()))) {
+                        return fail(result, "Agent does not advertise " + TURN_HISTORY, true);
+                    }
+                }
                 request.setAgentUrl(
                         resolveRemoteEndpoint(task, request.getAgentUrl(), request.getHeaders()));
             } catch (NonRetryableException e) {
@@ -431,12 +461,24 @@ public class A2AWorkers implements AnnotatedSystemTaskWorker, TaskCancellationHa
             return;
         }
         try {
-            A2ATask agentTask =
-                    a2aService.getTask(
-                            request.getAgentUrl(),
-                            remoteTaskId,
-                            request.getHistoryLength(),
-                            request.getHeaders());
+            A2ATask agentTask;
+            if ("turns".equals(request.getTraceMode())) {
+                long after = asLong(result.getOutputData().get("traceCursor"), 0);
+                agentTask =
+                        a2aService.getTask(
+                                request.getAgentUrl(),
+                                remoteTaskId,
+                                request.getHistoryLength(),
+                                request.getHeaders(),
+                                Map.of(TURN_HISTORY, Map.of("after", after)));
+            } else {
+                agentTask =
+                        a2aService.getTask(
+                                request.getAgentUrl(),
+                                remoteTaskId,
+                                request.getHistoryLength(),
+                                request.getHeaders());
+            }
             result.getOutputData().put(A2AResults.KEY_POLL_FAILURES, 0);
             handleTaskState(result, request, agentTask);
         } catch (NonRetryableException e) {
@@ -480,6 +522,17 @@ public class A2AWorkers implements AnnotatedSystemTaskWorker, TaskCancellationHa
     }
 
     private void handleTaskState(TaskResult result, A2ACallRequest request, A2ATask agentTask) {
+        if ("turns".equals(request.getTraceMode())) {
+            boolean more = recordTurns(result, agentTask);
+            if (more) {
+                result.getOutputData().put(A2AResults.KEY_TASK_ID, agentTask.getId());
+                result.getOutputData().put(A2AResults.KEY_CONTEXT_ID, agentTask.getContextId());
+                result.getOutputData().put(A2AResults.KEY_STATE, TaskState.WORKING);
+                result.setStatus(TaskResult.Status.IN_PROGRESS);
+                result.setCallbackAfterSeconds(1);
+                return;
+            }
+        }
         String state = A2AResults.stateOf(agentTask);
         if (TaskState.isTerminal(state)) {
             applyTaskResult(result, agentTask);
@@ -498,11 +551,71 @@ public class A2AWorkers implements AnnotatedSystemTaskWorker, TaskCancellationHa
                 if (StringUtils.isNotBlank(progress)
                         && !progress.equals(result.getOutputData().get("progress"))) {
                     result.getOutputData().put("progress", progress);
-                    result.log(progress);
+                    if (!"turns".equals(request.getTraceMode()) || result.getLogs().isEmpty()) {
+                        result.log(progress);
+                    }
                 }
             }
             keepPolling(result, request);
         }
+    }
+
+    /** Validate the whole page before advancing the persisted cursor or emitting any log. */
+    private boolean recordTurns(TaskResult result, A2ATask remote) {
+        Map<String, Object> metadata = remote.getMetadata();
+        if (metadata == null || metadata.get(TURN_HISTORY) == null) {
+            throw new NonRetryableException("Missing turn-history page");
+        }
+        String expectedId = asString(result.getOutputData().get(A2AResults.KEY_TASK_ID));
+        if (StringUtils.isBlank(remote.getId())
+                || (expectedId != null && !expectedId.equals(remote.getId()))) {
+            throw new NonRetryableException("Turn-history page has an unexpected task ID");
+        }
+        JsonNode page = objectMapper.valueToTree(metadata.get(TURN_HISTORY));
+        JsonNode events = page.path("events");
+        if (!events.isArray() || events.size() > 100 || !page.path("hasMore").isBoolean()) {
+            throw new NonRetryableException("Invalid turn-history page");
+        }
+        long cursor = asLong(result.getOutputData().get("traceCursor"), 0);
+        List<String> logs = new ArrayList<>();
+        for (JsonNode event : events) {
+            JsonNode seq = event.path("sequence");
+            if (!seq.isIntegralNumber()
+                    || !seq.canConvertToLong()
+                    || seq.asLong() != cursor + 1
+                    || !event.path("text").isTextual()
+                    || event.path("text").asText().isBlank()) {
+                throw new NonRetryableException(
+                        "Invalid turn-history sequence or text after " + cursor);
+            }
+            cursor++;
+            Instant timestamp;
+            try {
+                timestamp = Instant.parse(event.path("timestamp").asText(""));
+            } catch (DateTimeParseException e) {
+                throw new NonRetryableException(
+                        "Invalid timestamp for turn-history event " + cursor);
+            }
+            String text =
+                    StringUtils.abbreviate(event.path("text").asText(), 2048)
+                            .replaceAll("[\\p{Cntrl}\\p{Zl}\\p{Zp}]", " ");
+            logs.add("#" + cursor + " " + timestamp + " " + text);
+        }
+        boolean more = page.path("hasMore").asBoolean();
+        if (more && logs.isEmpty()) {
+            throw new NonRetryableException("Empty turn-history continuation page");
+        }
+        // The indexer caps the number of log entries in one update. Group one bounded
+        // page into one entry so rapid calls survive even a single-entry indexing limit.
+        if (!logs.isEmpty()) {
+            result.log(String.join("\n", logs));
+        }
+        result.getOutputData().put("traceCursor", cursor);
+        // The indexed log already holds this page. Keep ordinary terminal artifacts and metadata.
+        Map<String, Object> remaining = new HashMap<>(metadata);
+        remaining.remove(TURN_HISTORY);
+        remote.setMetadata(remaining);
+        return more;
     }
 
     private void applyTaskResult(TaskResult result, A2ATask agentTask) {
@@ -576,6 +689,12 @@ public class A2AWorkers implements AnnotatedSystemTaskWorker, TaskCancellationHa
         }
         if (message.getMetadata() == null && request.getMetadata() != null) {
             message.setMetadata(request.getMetadata());
+        }
+        if ("turns".equals(request.getTraceMode())) {
+            Map<String, Object> metadata =
+                    new HashMap<>(message.getMetadata() == null ? Map.of() : message.getMetadata());
+            metadata.put(TURN_HISTORY, Map.of("after", 0));
+            message.setMetadata(metadata);
         }
         return message;
     }
