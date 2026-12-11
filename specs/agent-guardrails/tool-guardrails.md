@@ -180,6 +180,7 @@ Migration: an agent that uses `output` to check tool results moves to `result`, 
 
 - **Agent-level output guardrails do not form a pipeline (M18).** A second fix drops the first, and no guardrail checks a fix. Deferred: a follow-up can use the pipeline of D. The JavaScript SDK e2e suite 17 has one guardrail in each agent-level case, so this does not affect it.
 - **Agent-level `input` guardrails run only in the client-side check of the Python SDK (M19).** Proposed: an issue to check them on the server before the first LLM call; until then, correct the user guide. They cannot become a deploy error like `result` on an agent, because the Python SDK sends them for its own check.
+- **An empty human answer fails the run.** The human-review pipeline (`HumanTaskBuilder`) validates the answer. An answer that does not validate goes to an LLM normalizer. For `{}`, the normalizer gets nothing to normalize, and the run fails. Proposed: treat an empty answer as no answer, or fail the human step with a clear message. Found through the Go `runWithApproval` bug (see [SDK follow-up work](#sdk-follow-up-work)).
 - **A custom guardrail output without a verdict passes (M17).** Decided: fail closed (D10), in #2006.
 - **Anthropic agents do not see their own earlier tool calls (M21).** Moved into this split: see [PR I](#pr-i-anthropic-agents-keep-their-tool-calls-m21).
 
@@ -218,6 +219,13 @@ Found while re-recording for B (#2007). Not a guardrail change.
   2. After a Conductor release, each SDK changes the example and moves its pin to that release.
   3. A Conductor PR deletes the old recording.
 - No other playback example has a free-form tool argument. In the Go SDK, `formatIn` is the only tool input with `map[string]any` (`examples/agents/inputs.go:84`).
+
+### Other example bugs found while re-recording for B
+
+Neither one changes a recording.
+
+- **Go: `runWithApproval` can send an empty answer** (`examples/agents/agents.go`). It reads the run's status, then asks if the run waits for a human. If the human step starts between the two calls, it answers from the old status and sends `{}`. The server then fails the run (see [Known issues](#known-issues-outside-this-split)). Fix: read the status after `Waiting` returns true. Seen once while recording `09c_hitl_streaming`.
+- **Ruby: example 21 raises when a guardrail rejects its run** (`examples/agents/21_regex_guardrails.rb`). It calls `execution.result`, which raises for a failed run. The Go example and `check-playback.sh` count a guardrail rejection as a valid outcome. So a recording of `21_regex_guardrails` that ends in a rejection fails only the Ruby replay. Fix: report the rejection as an outcome, as Go does.
 
 ## Failure handling
 
