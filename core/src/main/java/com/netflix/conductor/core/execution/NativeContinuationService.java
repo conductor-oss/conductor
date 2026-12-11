@@ -36,6 +36,7 @@ import com.netflix.conductor.common.utils.TaskUtils;
 import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
 import com.netflix.conductor.core.exception.ConflictException;
+import com.netflix.conductor.core.execution.NativeFragmentValidator.DefinitionSize;
 import com.netflix.conductor.core.execution.NativeFragmentValidator.RejectedFragmentException;
 import com.netflix.conductor.core.execution.NativeFragmentValidator.Run;
 import com.netflix.conductor.core.execution.NativeWorkflows.Id;
@@ -701,9 +702,15 @@ public class NativeContinuationService {
             List<WorkflowTask> fragment = fragmentValidator.readFragment(out);
             List<Run> runs = runs(fragment, awaited);
             WorkflowDef definition = workflow.getWorkflowDefinition();
+            DefinitionSize size = null;
             if (!fragment.isEmpty()) {
-                fragmentValidator.validateFragment(
-                        definition, fragment, runs, codeType(workflow), thrownRef(done, error, id));
+                size =
+                        fragmentValidator.validateFragment(
+                                definition,
+                                fragment,
+                                runs,
+                                codeType(workflow),
+                                thrownRef(done, error, id));
             }
             fragmentValidator.checkVariablesSize(workflow, changedVariables);
 
@@ -722,6 +729,7 @@ public class NativeContinuationService {
                         throw new IllegalStateException("anchor " + run.anchor() + " not found");
                     }
                 }
+                fragmentValidator.warnIfNearLimit(workflow, size);
             }
             workflow.getVariables().putAll(changedVariables);
             // every handled message, by the sender's id: an update's reply, or just when it ran

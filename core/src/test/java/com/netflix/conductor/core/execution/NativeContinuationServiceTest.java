@@ -45,6 +45,7 @@ import com.netflix.conductor.core.metadata.MetadataMapperService;
 import com.netflix.conductor.dao.MetadataDAO;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.dao.WorkflowMessageQueueDAO;
+import com.netflix.conductor.metrics.Monitors;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
@@ -981,6 +982,31 @@ public class NativeContinuationServiceTest {
         assertTrue(
                 completion.reason, completion.reason.contains("6 tasks, more than the limit of 5"));
         assertTrue(workflow.getWorkflowDefinition().getTasks().isEmpty());
+    }
+
+    @Test
+    public void anAppliedFragmentThatCrossesTheWarningShareIsCounted() {
+        properties.getNativeWorkflow().setMaxDefinitionTasks(10);
+        List<Map<String, Object>> fragment = new ArrayList<>();
+        for (int i = 0; i < 7; i++) {
+            fragment.add(entry("c" + i, "SIMPLE", "main", null, 0));
+        }
+        fragment.add(entry("pause", "SIMPLE", "main", "main", 2));
+        WorkflowModel workflow = freshWorkflow(false);
+        lease(workflow.getNativeState().getBootstrap(), 1);
+        double before = nearLimitCount();
+
+        NativeContinuationService.Completion completion =
+                completeHoldingSlot(workflow, null, result("wf-1|main", output(1, 1, fragment)));
+
+        assertFalse(completion.reason, completion.finished);
+        assertEquals(8, workflow.getWorkflowDefinition().getTasks().size());
+        assertEquals(before + 1, nearLimitCount(), 0.0);
+    }
+
+    private static double nearLimitCount() {
+        return Monitors.getCounter("native_definition_near_limit", "workflowName", "kitchensink")
+                .count();
     }
 
     @Test
