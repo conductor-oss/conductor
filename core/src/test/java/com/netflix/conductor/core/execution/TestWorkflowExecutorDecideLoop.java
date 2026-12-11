@@ -25,6 +25,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
+import com.netflix.conductor.common.utils.ExternalPayloadStorage;
 import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
@@ -105,7 +106,8 @@ public class TestWorkflowExecutorDecideLoop {
                         Optional.empty(),
                         mock(SchemaService.class),
                         mock(NativeContinuationService.class),
-                        WorkflowDriversFixture.standardOnly(executionDAOFacade, queueDAO));
+                        WorkflowDriversFixture.standardOnly(executionDAOFacade, queueDAO),
+                        mock(ExternalPayloadStorage.class));
     }
 
     /**

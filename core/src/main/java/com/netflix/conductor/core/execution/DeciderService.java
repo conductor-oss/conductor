@@ -64,6 +64,10 @@ public class DeciderService {
     private final SystemTaskRegistry systemTaskRegistry;
     private final long taskPendingTimeThresholdMins;
 
+    // false: a response timeout times out the attempt only, whatever the timeout policy
+    @Value("${conductor.app.responseTimeoutFollowsTimeoutPolicy:false}")
+    private boolean responseTimeoutFollowsTimeoutPolicy;
+
     private final Map<String, TaskMapper> taskMappers;
     private final WorkflowDrivers drivers;
 
@@ -561,13 +565,22 @@ public class DeciderService {
             throw new TerminateWorkflowException(errMsg, status, task);
         }
 
-        // Guard: stop retrying if the total time budget across all attempts is exhausted.
-        // This is checked here (not only in checkTotalTimeout) so that a task timed out by a
-        // per-attempt policy with RETRY does not get re-queued once the total budget is gone.
+        // Guard: stop retrying if the total time budget across all attempts is exhausted. This is
+        // checked here (not only in checkTotalTimeout) so that a task that failed or timed out
+        // does not get re-queued once the total budget is gone. The budget is a hard limit under
+        // every timeout policy. No attempt follows, so the task ends like one with no retries
+        // left and keeps its status.
         if (taskDefinition.getTotalTimeoutSeconds() > 0 && task.getFirstScheduledTime() > 0) {
             long totalElapsedSeconds =
                     (System.currentTimeMillis() - task.getFirstScheduledTime()) / 1000;
             if (totalElapsedSeconds >= taskDefinition.getTotalTimeoutSeconds()) {
+                boolean timeOutWorkflow =
+                        taskDefinition.getTimeoutPolicy() == TaskDef.TimeoutPolicy.TIME_OUT_WF;
+                if (!timeOutWorkflow
+                        && workflowTask != null
+                        && (workflowTask.isOptional() || workflowTask.isPermissive())) {
+                    return Optional.empty();
+                }
                 final String errMsg =
                         String.format(
                                 "Task %s/%s exceeded total timeout of %d seconds "
@@ -833,7 +846,10 @@ public class DeciderService {
 
     void timeoutTaskWithTimeoutPolicy(String reason, TaskDef taskDef, TaskModel task) {
         Monitors.recordTaskTimeout(task.getTaskDefName());
+        applyTimeoutPolicy(reason, taskDef, task);
+    }
 
+    private void applyTimeoutPolicy(String reason, TaskDef taskDef, TaskModel task) {
         switch (taskDef.getTimeoutPolicy()) {
             case ALERT_ONLY:
                 LOGGER.info(reason);
@@ -908,7 +924,8 @@ public class DeciderService {
         return true;
     }
 
-    private void timeoutTask(TaskDef taskDef, TaskModel task) {
+    @VisibleForTesting
+    void timeoutTask(TaskDef taskDef, TaskModel task) {
         String reason =
                 "responseTimeout: "
                         + taskDef.getResponseTimeoutSeconds()
@@ -917,8 +934,18 @@ public class DeciderService {
                         + " with Task Definition: "
                         + task.getTaskDefName();
         LOGGER.debug(reason);
-        task.setStatus(TIMED_OUT);
-        task.setReasonForIncompletion(reason);
+        if (!responseTimeoutFollowsTimeoutPolicy) {
+            task.setStatus(TIMED_OUT);
+            task.setReasonForIncompletion(reason);
+            return;
+        }
+        // isResponseTimedOut already counted task_response_timeout
+        applyTimeoutPolicy(reason, taskDef, task);
+    }
+
+    @VisibleForTesting
+    void setResponseTimeoutFollowsTimeoutPolicy(boolean responseTimeoutFollowsTimeoutPolicy) {
+        this.responseTimeoutFollowsTimeoutPolicy = responseTimeoutFollowsTimeoutPolicy;
     }
 
     public List<TaskModel> getTasksToBeScheduled(
