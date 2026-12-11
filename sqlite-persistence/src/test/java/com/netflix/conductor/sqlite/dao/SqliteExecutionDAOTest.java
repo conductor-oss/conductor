@@ -93,8 +93,11 @@ public class SqliteExecutionDAOTest extends ExecutionDAOTest {
 
     @Test
     public void testRemoveWorkflowWithExpiry() {
+        // A name of its own: the removal runs on another thread after this test has ended, the
+        // tests share one database, and testRemoveWorkflow, which runs next, counts the
+        // executions of its name while that removal may not have committed.
         WorkflowDef def = new WorkflowDef();
-        def.setName("workflow");
+        def.setName("workflow_with_expiry");
 
         WorkflowModel workflow = createTestWorkflow();
         workflow.setWorkflowDefinition(def);
@@ -102,7 +105,7 @@ public class SqliteExecutionDAOTest extends ExecutionDAOTest {
         List<String> ids = generateWorkflows(workflow, 1);
 
         final ExecutionDAO execDao = Mockito.spy(getExecutionDAO());
-        assertEquals(1, execDao.getPendingWorkflowCount("workflow"));
+        assertEquals(1, execDao.getPendingWorkflowCount("workflow_with_expiry"));
         ids.forEach(wfId -> execDao.removeWorkflowWithExpiry(wfId, 1));
         Mockito.verify(execDao, Mockito.timeout(10 * 1000)).removeWorkflow(Iterables.getLast(ids));
     }

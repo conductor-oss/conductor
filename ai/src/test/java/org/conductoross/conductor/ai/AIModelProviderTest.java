@@ -13,12 +13,22 @@
 package org.conductoross.conductor.ai;
 
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.LoggerConfig;
+import org.apache.logging.log4j.core.config.Property;
 import org.conductoross.conductor.ai.model.ChatCompletion;
+import org.conductoross.conductor.ai.providers.openai.OpenAI;
+import org.conductoross.conductor.ai.providers.openai.OpenAIConfiguration;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.env.Environment;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -135,6 +145,31 @@ class AIModelProviderTest {
         assertNotNull(provider.getModel(input));
     }
 
+    /** A provider that fails to start must not write its API key to the server log. */
+    @Test
+    void providerInitFailureDoesNotLogTheApiKey() {
+        String apiKey = "sk-test-not-a-real-key-0123456789";
+        FailingOpenAIConfiguration config = new FailingOpenAIConfiguration();
+        config.setApiKey(apiKey);
+
+        LoggerContext context = (LoggerContext) LogManager.getContext(false);
+        LoggerConfig loggerConfig =
+                context.getConfiguration().getLoggerConfig(AIModelProvider.class.getName());
+        CapturingAppender appender = new CapturingAppender();
+        appender.start();
+        loggerConfig.addAppender(appender, null, null);
+        context.updateLoggers();
+        try {
+            new AIModelProvider(List.of(config), mockEnv);
+        } finally {
+            loggerConfig.removeAppender(appender.getName());
+            context.updateLoggers();
+        }
+
+        assertThat(appender.messages).as("log messages").isNotEmpty();
+        assertThat(appender.messages).noneMatch(message -> message.contains(apiKey));
+    }
+
     @Test
     void testGetTokenUsageLogger_returnsConsumer() {
         AIModelProvider provider = new AIModelProvider(List.of(), mockEnv);
@@ -159,5 +194,27 @@ class AIModelProviderTest {
         AIModelProvider provider = new AIModelProvider(List.of(mockConfig), envWithDefault);
 
         assertEquals(defaultPath, provider.getPayloadStoreLocation());
+    }
+
+    /** Collects the formatted messages that reach it. */
+    static class CapturingAppender extends AbstractAppender {
+        final List<String> messages = new CopyOnWriteArrayList<>();
+
+        CapturingAppender() {
+            super("api-key-log-capture", null, null, true, Property.EMPTY_ARRAY);
+        }
+
+        @Override
+        public void append(LogEvent event) {
+            messages.add(event.getMessage().getFormattedMessage());
+        }
+    }
+
+    /** An OpenAI configuration whose model cannot start. */
+    static class FailingOpenAIConfiguration extends OpenAIConfiguration {
+        @Override
+        public OpenAI get() {
+            throw new IllegalStateException("cannot reach the provider");
+        }
     }
 }

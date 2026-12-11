@@ -14,6 +14,7 @@ package com.netflix.conductor.core.execution;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -296,6 +297,9 @@ public class NativeDriver implements WorkflowDriver {
     @Override
     public List<TaskModel> undoAfter(WorkflowModel workflow, TaskModel rerunFrom) {
         NativeRerunPlanner.RerunPlan plan = nativeRerunPlanner.planRerun(workflow, rerunFrom);
+        if (!plan.variables().isEmpty()) {
+            workflow.setVariables(new HashMap<>(plan.variables()));
+        }
         standard.removeTasks(workflow, task -> plan.dropTaskIds().contains(task.getTaskId()));
         List<TaskModel> touched = new ArrayList<>();
         List<TaskModel> reopenedJoins =

@@ -393,7 +393,7 @@ public class NativeDriverTest {
         var a2 = task("a2", 3, TaskModel.Status.COMPLETED);
         var join = task("join", 4, TaskModel.Status.COMPLETED);
         workflow.getTasks().addAll(List.of(a1, b1, a2, join));
-        var plan = new NativeRerunPlanner.RerunPlan(Set.of("id-a2"), Set.of(), Set.of());
+        var plan = new NativeRerunPlanner.RerunPlan(Set.of("id-a2"), Set.of(), Set.of(), Map.of());
         doReturn(plan).when(planner).planRerun(workflow, a1);
         doAnswer(
                         call -> {
@@ -413,6 +413,39 @@ public class NativeDriverTest {
         inOrder.verify(planner).adjustRerun(eq(workflow), eq(a1), eq(plan), anyList());
         inOrder.verify(executionDAOFacade).updateTasks(List.of(b1));
         inOrder.verify(executionDAOFacade).updateWorkflow(workflow);
+    }
+
+    @Test
+    public void aRerunRunsTheCodeAgainFromTheVariablesOfItsPlan() {
+        var workflow = nativeWorkflow();
+        var a1 = task("a1", 1, TaskModel.Status.COMPLETED);
+        workflow.getTasks().add(a1);
+        workflow.getVariables().putAll(Map.of("periodsBilled", 3, "setLater", true));
+        doReturn(
+                        new NativeRerunPlanner.RerunPlan(
+                                Set.of(), Set.of(), Set.of("main#2"), Map.of("periodsBilled", 2)))
+                .when(planner)
+                .planRerun(workflow, a1);
+
+        driver.undoAfter(workflow, a1);
+
+        assertEquals(Map.of("periodsBilled", 2), workflow.getVariables());
+        verify(executionDAOFacade).updateWorkflow(workflow);
+    }
+
+    @Test
+    public void aRerunKeepsTheVariablesWhenItsPlanHasNone() {
+        var workflow = nativeWorkflow();
+        var a1 = task("a1", 1, TaskModel.Status.COMPLETED);
+        workflow.getTasks().add(a1);
+        workflow.getVariables().put("periodsBilled", 3);
+        doReturn(new NativeRerunPlanner.RerunPlan(Set.of(), Set.of(), Set.of(), Map.of()))
+                .when(planner)
+                .planRerun(workflow, a1);
+
+        driver.undoAfter(workflow, a1);
+
+        assertEquals(Map.of("periodsBilled", 3), workflow.getVariables());
     }
 
     @Test
