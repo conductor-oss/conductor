@@ -860,15 +860,51 @@ class AgentChatCompleteTaskMapperTest {
                 .singleElement()
                 .satisfies(
                         c -> assertThat(c.getInputParameters()).containsEntry("body", "ssn [SSN]"));
+        String noted = "[A guardrail changed the arguments of this call before it ran.]\nsent";
         assertThat(completion.getMessages())
                 .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
                 .singleElement()
                 .satisfies(
-                        m ->
-                                assertThat(m.getMessage())
-                                        .isEqualTo(
-                                                "[A guardrail changed the arguments of this call"
-                                                        + " before it ran.]\nsent"));
+                        m -> {
+                            assertThat(m.getMessage()).isEqualTo(noted);
+                            // The provider gets the output of the tool call, not the message
+                            // text (LLMHelper), so the note must be in the output.
+                            assertThat(m.getToolCalls())
+                                    .singleElement()
+                                    .satisfies(
+                                            c ->
+                                                    assertThat(c.getOutput())
+                                                            .containsEntry("result", noted));
+                        });
         assertThat(String.valueOf(completion.getMessages())).doesNotContain("123-45-6789");
+    }
+
+    @Test
+    void fixedCallNoteGoesInFrontOfATextResult() {
+        assertThat(AgentChatCompleteTaskMapper.withFixedCallNote(Map.of("result", "sent", "id", 7)))
+                .containsExactly(
+                        Map.entry("result", AgentChatCompleteTaskMapper.FIXED_CALL_NOTE + "sent"),
+                        Map.entry("id", 7));
+    }
+
+    @Test
+    void fixedCallNoteKeepsAResultThatIsNotText() {
+        assertThat(
+                        AgentChatCompleteTaskMapper.withFixedCallNote(
+                                Map.of("result", Map.of("rows", 2))))
+                .containsExactly(
+                        Map.entry(
+                                "guardrail_note",
+                                "[A guardrail changed the arguments of this call before it ran.]"),
+                        Map.entry("result", Map.of("rows", 2)));
+    }
+
+    @Test
+    void fixedCallNoteIsTheResultOfAnEmptyOutput() {
+        assertThat(AgentChatCompleteTaskMapper.withFixedCallNote(Map.of()))
+                .containsExactly(
+                        Map.entry(
+                                "result",
+                                "[A guardrail changed the arguments of this call before it ran.]"));
     }
 }
