@@ -117,7 +117,7 @@ public class GuardrailCompiler {
         // can short-circuit tool-call turns. Only output guardrails get this binding.
         String toolCallsRef = contentRef.replace(".output.result", ".output.toolCalls");
         return compileGuardrailTasksInternal(
-                outputGuardrails, agentName, contentRef, iterationRef, toolCallsRef);
+                outputGuardrails, agentName, contentRef, iterationRef, toolCallsRef, false);
     }
 
     /**
@@ -161,16 +161,21 @@ public class GuardrailCompiler {
         // toolCallsRef is null: tool guardrails are supposed to evaluate tool calls, so they must
         // not short-circuit on them.
         String iterationRef = "${" + agentName + "_loop.output.iteration}";
-        return compileGuardrailTasksInternal(guardrails, refPrefix, contentRef, iterationRef, null);
+        return compileGuardrailTasksInternal(
+                guardrails, refPrefix, contentRef, iterationRef, null, true);
     }
 
-    /** Internal helper that compiles guardrails without position filtering. */
+    /**
+     * Internal helper that compiles guardrails without position filtering. {@code onTool} is true
+     * for the guardrails of a tool.
+     */
     private List<GuardrailTaskResult> compileGuardrailTasksInternal(
             List<GuardrailConfig> guardrails,
             String prefix,
             String contentRef,
             String iterationRef,
-            String toolCallsRef) {
+            String toolCallsRef,
+            boolean onTool) {
 
         List<GuardrailTaskResult> results = new ArrayList<>();
 
@@ -188,7 +193,12 @@ public class GuardrailCompiler {
                 case "llm" ->
                         results.add(
                                 compileLlmGuardrail(
-                                        guard, prefix, contentRef, iterationRef, toolCallsRef));
+                                        guard,
+                                        prefix,
+                                        contentRef,
+                                        iterationRef,
+                                        toolCallsRef,
+                                        onTool && "output".equals(guard.getPosition())));
                 case "custom" ->
                         results.add(
                                 compileCustomGuardrail(
@@ -246,13 +256,24 @@ public class GuardrailCompiler {
         return new GuardrailTaskResult(List.of(task), refName, true);
     }
 
+    /**
+     * The message of a failed LLM check of a tool result: its policy, which the developer wrote.
+     */
+    static String toolResultFailMessage(GuardrailConfig guard) {
+        String policy = guard.getPolicy();
+        return policy == null || policy.isBlank()
+                ? "the result breaks the guardrail's policy"
+                : "the result breaks this policy: " + policy.strip();
+    }
+
     /** Compile an LLMGuardrail into an LlmChatComplete task + InlineTask parser. */
     private GuardrailTaskResult compileLlmGuardrail(
             GuardrailConfig guard,
             String agentName,
             String contentRef,
             String iterationRef,
-            String toolCallsRef) {
+            String toolCallsRef,
+            boolean checksToolResult) {
 
         String refName = agentName + "_llm_guardrail_" + guard.getName();
         String llmRef = refName + "_llm";
@@ -291,8 +312,14 @@ public class GuardrailCompiler {
         int maxRetries = guard.getMaxRetries();
         String guardrailName = guard.getName();
 
+        // A check of a tool result shows the model the policy, not the judge's reason: the reason
+        // can quote the result that the guardrail keeps from the model.
         String parserScript =
-                JavaScriptBuilder.llmGuardrailParserScript(onFail, maxRetries, guardrailName);
+                JavaScriptBuilder.llmGuardrailParserScript(
+                        onFail,
+                        maxRetries,
+                        guardrailName,
+                        checksToolResult ? toolResultFailMessage(guard) : null);
 
         WorkflowTask parserTask = new WorkflowTask();
         parserTask.setTaskReferenceName(refName);

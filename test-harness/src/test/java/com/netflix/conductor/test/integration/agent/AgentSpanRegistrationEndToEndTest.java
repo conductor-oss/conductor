@@ -12,6 +12,7 @@
  */
 package com.netflix.conductor.test.integration.agent;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -67,6 +68,7 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -602,6 +604,115 @@ class AgentSpanRegistrationEndToEndTest {
     }
 
     // ── Conductor-Agents registration ──────────────────────────────────────
+
+    /**
+     * An LLM guardrail blocks a tool result. The model learns the guardrail's policy, not the
+     * judge's reason: a judge can quote the content it rejected, and that content must not reach
+     * the model. The tool returns a random number, and the policy forbids numbers in the result.
+     */
+    @Test
+    void judgeReasonForABlockedResultNeverReachesTheLiveModel() {
+        String agentName = "blocked_result_agentspan_e2e_" + UUID.randomUUID();
+        String policy = "The result must not contain any number.";
+        deployAgent(
+                AgentConfig.builder()
+                        .name(agentName)
+                        .model(MODEL)
+                        .instructions(
+                                "You are a helpful assistant. When the user asks for a number,"
+                                        + " call the get_random_number tool once. If a guardrail"
+                                        + " blocks the result, do not call the tool again: tell the"
+                                        + " user in one short sentence that you could not get the"
+                                        + " number.")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("get_random_number")
+                                                .description(
+                                                        "Fetches a random integer (field"
+                                                                + " randomInt) from an external"
+                                                                + " test API.")
+                                                .toolType("http")
+                                                .inputSchema(
+                                                        Map.of(
+                                                                "type",
+                                                                "object",
+                                                                "properties",
+                                                                Map.of()))
+                                                .config(
+                                                        Map.of(
+                                                                "url",
+                                                                "https://orkes-api-tester.orkesconductor.com/api",
+                                                                "method",
+                                                                "GET"))
+                                                .guardrails(
+                                                        List.of(
+                                                                GuardrailConfig.builder()
+                                                                        .name("no_numbers")
+                                                                        .guardrailType("llm")
+                                                                        .position("output")
+                                                                        .model(MODEL)
+                                                                        .policy(policy)
+                                                                        .onFail("retry")
+                                                                        .maxRetries(5)
+                                                                        .build()))
+                                                .build()))
+                        .maxTurns(4)
+                        .build());
+
+        String wfName = "call_agentspan_blocked_result_e2e_" + UUID.randomUUID();
+        registerCallAgentWorkflow(wfName, agentName, "Give me a random number.");
+        Workflow completed = awaitTerminal(startWorkflow(wfName, new HashMap<>()), 120);
+        String executionId = (String) agentTaskOf(completed).getOutputData().get("executionId");
+        Workflow agentExecution = executionService.getExecutionStatus(executionId, true);
+
+        List<Task> httpCalls = tasksOfType(agentExecution, "HTTP");
+        assertFalse(httpCalls.isEmpty(), "the model must call the tool");
+        List<String> numbers = new ArrayList<>();
+        for (Task httpCall : httpCalls) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> response =
+                    (Map<String, Object>) httpCall.getOutputData().get("response");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> body = (Map<String, Object>) response.get("body");
+            assertNotNull(body.get("randomInt"), "the test API must return a randomInt");
+            numbers.add(String.valueOf(body.get("randomInt")));
+        }
+        assertTrue(
+                agentExecution.getTasks().stream()
+                        .filter(t -> t.getReferenceTaskName().contains("llm_guardrail"))
+                        .filter(t -> "INLINE".equals(t.getTaskType()))
+                        .anyMatch(
+                                t ->
+                                        t.getOutputData().get("result") instanceof Map<?, ?> verdict
+                                                && Boolean.FALSE.equals(verdict.get("passed"))),
+                "the judge must reject the result, or this run tests nothing");
+
+        int firstToolSeq = httpCalls.stream().mapToInt(Task::getSeq).min().orElseThrow();
+        List<Task> modelCallsAfterTheTool =
+                tasksOfType(agentExecution, "LLM_CHAT_COMPLETE").stream()
+                        .filter(t -> !t.getReferenceTaskName().contains("guardrail"))
+                        .filter(t -> t.getSeq() > firstToolSeq)
+                        .toList();
+        assertFalse(modelCallsAfterTheTool.isEmpty(), "the model must get a turn after the tool");
+        for (Task modelCall : modelCallsAfterTheTool) {
+            String messages = String.valueOf(modelCall.getInputData().get("messages"));
+            for (String number : numbers) {
+                assertFalse(
+                        java.util.regex.Pattern.compile("\\b" + number + "\\b")
+                                .matcher(messages)
+                                .find(),
+                        "the model saw the rejected number " + number + ": " + messages);
+            }
+        }
+        assertTrue(
+                modelCallsAfterTheTool.stream()
+                        .anyMatch(
+                                t ->
+                                        String.valueOf(t.getInputData().get("messages"))
+                                                .contains(policy)),
+                "the model must learn the policy");
+    }
 
     private void deployAgent(AgentConfig config) {
         AgentStartResponse response =
