@@ -649,6 +649,27 @@ public class NativeContinuationServiceTest {
     }
 
     @Test
+    public void aCompletionWhileTheWorkflowIsPausedIsDeferredUntilItIsResumed() {
+        WorkflowModel workflow = freshWorkflow(false);
+        applied(workflow.getNativeState().getBootstrap());
+        TaskModel awaited = awaitedTask(workflow, "task_1", "main", 2, 1);
+        workflow.setStatus(WorkflowModel.Status.PAUSED);
+        Map<String, Object> out = output(2, 1, List.of());
+        out.put("done", true);
+        out.put("result", Map.of("answer", 42));
+
+        NativeContinuationService.Completion completion =
+                completeHoldingSlot(workflow, awaited, result("id-task_1", out));
+
+        assertTrue(completion.deferred);
+        assertTrue(completion.waitsForResume); // offered by the decide of the resume
+        assertFalse(completion.finished);
+        assertFalse(marker(workflow, awaited).isDone());
+        assertFalse(marker(workflow, awaited).isLeased());
+        assertNull(workflow.getOutput().get("answer"));
+    }
+
+    @Test
     public void theMainLaneThrowingFailsTheWorkflowWithTheCause() {
         WorkflowModel workflow = freshWorkflow(false);
         applied(workflow.getNativeState().getBootstrap());
