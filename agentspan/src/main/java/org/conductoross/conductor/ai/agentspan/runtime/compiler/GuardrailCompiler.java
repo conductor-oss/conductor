@@ -59,6 +59,34 @@ public class GuardrailCompiler {
     }
 
     /**
+     * Name of the workflow variable that counts the retries a guardrail caused in the run. The
+     * routing of the guardrail adds one on each retry. The check reads the count as {@code
+     * iteration} and escalates {@code retry} to {@code raise} once the count reaches {@code
+     * maxRetries}, so {@code maxRetries} counts the failures of the guardrail, not the turns of the
+     * agent loop (rule T5 of specs/agent-guardrails/tool-guardrails.md).
+     */
+    static String retriesVariable(String guardrailRef) {
+        return "_guardrail_retries_" + guardrailRef;
+    }
+
+    private static String retriesRef(String guardrailRef) {
+        return "${workflow.variables." + retriesVariable(guardrailRef) + "}";
+    }
+
+    /** An INLINE task that gives the retry count of a guardrail as an integer (0 before any). */
+    private static WorkflowTask buildRetriesTask(String guardrailRef) {
+        WorkflowTask task = new WorkflowTask();
+        task.setTaskReferenceName(guardrailRef + "_retries");
+        task.setType("INLINE");
+        Map<String, Object> inputs = new LinkedHashMap<>();
+        inputs.put("evaluatorType", "graaljs");
+        inputs.put("expression", JavaScriptBuilder.guardrailRetriesScript());
+        inputs.put("retries", retriesRef(guardrailRef));
+        task.setInputParameters(inputs);
+        return task;
+    }
+
+    /**
      * Compile output guardrails into workflow tasks.
      *
      * <p>Filters to {@code position == "output"} guardrails, then partitions by type and compiles
@@ -86,19 +114,13 @@ public class GuardrailCompiler {
             return new ArrayList<>();
         }
 
-        // live loop counter:
-        // - lives under DO_WHILE task's OUTPUT ({input, output} per task ref)
-        // - must read as ${<loop>.output.iteration}
-        // - bare ${<loop>.iteration} = null mid-loop -> escalation below silently disabled
-        String iterationRef = "${" + agentName + "_loop.output.iteration}";
         // Output guardrails must only judge final replies. On a tool-call turn the LLM task's
         // output.result is empty (only non-tool turns produce a result), so a content guardrail
         // would misfire every healthy tool round. Derive a reference to the agent LLM task's
         // output.toolCalls (from the same task the content ref points at) so the generated scripts
         // can short-circuit tool-call turns. Only output guardrails get this binding.
         String toolCallsRef = contentRef.replace(".output.result", ".output.toolCalls");
-        return compileGuardrailTasksInternal(
-                outputGuardrails, agentName, contentRef, iterationRef, toolCallsRef);
+        return compileGuardrailTasksInternal(outputGuardrails, agentName, contentRef, toolCallsRef);
     }
 
     /**
@@ -120,15 +142,9 @@ public class GuardrailCompiler {
             return new ArrayList<>();
         }
 
-        // tool-guardrail gate runs inside the agent's DoWhile turn loop
-        // - wire live loop counter (1-based turn number, from loop task ref's output)
-        // - lets retry->raise escalation at maxRetries fire (SDK worker + regex/llm scripts)
-        // - fixed "1" pinned the counter forever -> onFail=retry never escalated
         // toolCallsRef is null: tool guardrails are supposed to evaluate tool calls, so they must
         // not short-circuit on them.
-        String iterationRef = "${" + agentName + "_loop.output.iteration}";
-        return compileGuardrailTasksInternal(
-                guardrails, agentName + "_tool", contentRef, iterationRef, null);
+        return compileGuardrailTasksInternal(guardrails, agentName + "_tool", contentRef, null);
     }
 
     /** Internal helper that compiles guardrails without position filtering. */
@@ -136,7 +152,6 @@ public class GuardrailCompiler {
             List<GuardrailConfig> guardrails,
             String prefix,
             String contentRef,
-            String iterationRef,
             String toolCallsRef) {
 
         List<GuardrailTaskResult> results = new ArrayList<>();
@@ -149,21 +164,15 @@ public class GuardrailCompiler {
 
             switch (type) {
                 case "regex" ->
-                        results.add(
-                                compileRegexGuardrail(
-                                        guard, prefix, contentRef, iterationRef, toolCallsRef));
+                        results.add(compileRegexGuardrail(guard, prefix, contentRef, toolCallsRef));
                 case "llm" ->
-                        results.add(
-                                compileLlmGuardrail(
-                                        guard, prefix, contentRef, iterationRef, toolCallsRef));
+                        results.add(compileLlmGuardrail(guard, prefix, contentRef, toolCallsRef));
                 case "custom" ->
                         results.add(
-                                compileCustomGuardrail(
-                                        guard, prefix, contentRef, iterationRef, toolCallsRef));
+                                compileCustomGuardrail(guard, prefix, contentRef, toolCallsRef));
                 case "external" ->
                         results.add(
-                                compileExternalGuardrail(
-                                        guard, prefix, contentRef, iterationRef, toolCallsRef));
+                                compileExternalGuardrail(guard, prefix, contentRef, toolCallsRef));
             }
         }
 
@@ -172,11 +181,7 @@ public class GuardrailCompiler {
 
     /** Compile a RegexGuardrail into an InlineTask. */
     private GuardrailTaskResult compileRegexGuardrail(
-            GuardrailConfig guard,
-            String agentName,
-            String contentRef,
-            String iterationRef,
-            String toolCallsRef) {
+            GuardrailConfig guard, String agentName, String contentRef, String toolCallsRef) {
 
         String refName = agentName + "_regex_guardrail_" + guard.getName();
         String patternsJson = JavaScriptBuilder.toJson(guard.getPatterns());
@@ -204,7 +209,9 @@ public class GuardrailCompiler {
         inputs.put("evaluatorType", "graaljs");
         inputs.put("expression", script);
         inputs.put("content", contentRef);
-        inputs.put("iteration", iterationRef);
+        // The check escalates retry -> raise when iteration >= maxRetries: iteration is the number
+        // of retries this guardrail caused in the run (see retriesVariable).
+        inputs.put("iteration", retriesRef(refName));
         if (toolCallsRef != null) {
             inputs.put("toolCalls", toolCallsRef);
         }
@@ -215,11 +222,7 @@ public class GuardrailCompiler {
 
     /** Compile an LLMGuardrail into an LlmChatComplete task + InlineTask parser. */
     private GuardrailTaskResult compileLlmGuardrail(
-            GuardrailConfig guard,
-            String agentName,
-            String contentRef,
-            String iterationRef,
-            String toolCallsRef) {
+            GuardrailConfig guard, String agentName, String contentRef, String toolCallsRef) {
 
         String refName = agentName + "_llm_guardrail_" + guard.getName();
         String llmRef = refName + "_llm";
@@ -269,7 +272,7 @@ public class GuardrailCompiler {
         parserInputs.put("evaluatorType", "graaljs");
         parserInputs.put("expression", parserScript);
         parserInputs.put("llm_result", "${" + llmRef + ".output.result}");
-        parserInputs.put("iteration", iterationRef);
+        parserInputs.put("iteration", retriesRef(refName));
         if (toolCallsRef != null) {
             parserInputs.put("toolCalls", toolCallsRef);
         }
@@ -280,14 +283,14 @@ public class GuardrailCompiler {
 
     /** Compile a custom guardrail into a SimpleTask referencing the worker task. */
     private GuardrailTaskResult compileCustomGuardrail(
-            GuardrailConfig guard,
-            String agentName,
-            String contentRef,
-            String iterationRef,
-            String toolCallsRef) {
+            GuardrailConfig guard, String agentName, String contentRef, String toolCallsRef) {
 
         String refName = agentName + "_output_guardrail_" + guard.getName();
         String workerRef = refName + "_worker";
+        // The worker gets the retry count of this guardrail as an integer: SDK workers escalate
+        // retry -> raise on it, and the Python SDK falls back to the loop turn when it is not one.
+        WorkflowTask retries = buildRetriesTask(refName);
+        String iterationRef = "${" + retries.getTaskReferenceName() + ".output.result}";
 
         WorkflowTask task = new WorkflowTask();
         task.setName(guard.getTaskName());
@@ -314,8 +317,8 @@ public class GuardrailCompiler {
         normalizeInputs.put("worker_output", "${" + workerRef + ".output}");
         normalizeInputs.put("guardrail_name", guard.getName());
         normalizeInputs.put("default_on_fail", guard.getOnFail());
-        // iteration + max_retries -> normalize script can escalate retry -> raise
-        // (parity with regex/llm guardrails)
+        // iteration (the retry count of this guardrail) + max_retries -> normalize script can
+        // escalate retry -> raise (parity with regex/llm guardrails)
         normalizeInputs.put("iteration", iterationRef);
         normalizeInputs.put("max_retries", guard.getMaxRetries());
         if (toolCallsRef != null) {
@@ -323,18 +326,18 @@ public class GuardrailCompiler {
         }
         normalizeTask.setInputParameters(normalizeInputs);
 
-        return new GuardrailTaskResult(List.of(task, normalizeTask), refName, true);
+        return new GuardrailTaskResult(List.of(retries, task, normalizeTask), refName, true);
     }
 
     /** Compile an external guardrail into a SimpleTask referencing the remote worker. */
     private GuardrailTaskResult compileExternalGuardrail(
-            GuardrailConfig guard,
-            String agentName,
-            String contentRef,
-            String iterationRef,
-            String toolCallsRef) {
+            GuardrailConfig guard, String agentName, String contentRef, String toolCallsRef) {
 
         String refName = agentName + "_ext_guardrail_" + guard.getName();
+        // The remote worker escalates retry -> raise on iteration: the retry count of this
+        // guardrail, as an integer.
+        WorkflowTask retries = buildRetriesTask(refName);
+        String iterationRef = "${" + retries.getTaskReferenceName() + ".output.result}";
 
         WorkflowTask task = new WorkflowTask();
         task.setName(guard.getName());
@@ -356,7 +359,7 @@ public class GuardrailCompiler {
         }
         task.setInputParameters(inputs);
 
-        return new GuardrailTaskResult(List.of(task), refName, false);
+        return new GuardrailTaskResult(List.of(retries, task), refName, false);
     }
 
     /**
@@ -448,7 +451,25 @@ public class GuardrailCompiler {
             retryInputs.put("llm_output", contentRef);
             retryTask.setInputParameters(retryInputs);
 
-            decisionCases.put("retry", List.of(retryTask));
+            // Count this retry for the budget (rule T5): the next check reads the count.
+            WorkflowTask countUp = new WorkflowTask();
+            countUp.setTaskReferenceName(agentName + "_guardrail_retry_count" + s);
+            countUp.setType("INLINE");
+            Map<String, Object> countUpInputs = new LinkedHashMap<>();
+            countUpInputs.put("evaluatorType", "graaljs");
+            countUpInputs.put("expression", JavaScriptBuilder.guardrailRetriesUpScript());
+            countUpInputs.put("retries", retriesRef(guardrailRef));
+            countUp.setInputParameters(countUpInputs);
+            WorkflowTask saveCount = new WorkflowTask();
+            saveCount.setType("SET_VARIABLE");
+            saveCount.setTaskReferenceName(agentName + "_guardrail_retry_count_set" + s);
+            Map<String, Object> saveInputs = new LinkedHashMap<>();
+            saveInputs.put(
+                    retriesVariable(guardrailRef),
+                    "${" + countUp.getTaskReferenceName() + ".output.result}");
+            saveCount.setInputParameters(saveInputs);
+
+            decisionCases.put("retry", List.of(retryTask, countUp, saveCount));
         }
 
         // --- "raise" case (always emitted): terminate workflow ---

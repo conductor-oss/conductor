@@ -35,8 +35,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <ul>
  *   <li>tool-guardrail retry never escalated (compiler fed constant iteration "1")
  *   <li>upstream pair -- agent-level iteration ref + fix->raise-only-when-no-fixed-output
- *   <li>compiler now wires live per-turn iteration -- this script turns {@code iteration >=
- *       max_retries} into {@code on_fail: 'raise'}
+ *   <li>compiler wires the retry count of the guardrail as iteration (not the loop turn) -- this
+ *       script turns {@code iteration >= max_retries} into {@code on_fail: 'raise'}
  * </ul>
  */
 class GuardrailEscalationScriptTest {
@@ -291,5 +291,28 @@ class GuardrailEscalationScriptTest {
                 .as(
                         "an empty toolCalls array is a genuine final turn -- escalation must still fire")
                 .isEqualTo("raise");
+    }
+
+    // ── retry count of a guardrail (iteration) ─────────────────────────
+
+    private Value run(String script, String dollarJs) {
+        return graalCtx.eval("js", "var $ = " + dollarJs + "; " + script);
+    }
+
+    @Test
+    void retryCountIsZeroBeforeTheFirstRetry() {
+        assertThat(run(JavaScriptBuilder.guardrailRetriesScript(), "{retries: null}").asInt())
+                .isZero();
+        assertThat(run(JavaScriptBuilder.guardrailRetriesScript(), "{}").asInt()).isZero();
+        assertThat(run(JavaScriptBuilder.guardrailRetriesScript(), "{retries: 2}").asInt())
+                .isEqualTo(2);
+    }
+
+    @Test
+    void retryCountGoesUpByOneOnEachRetry() {
+        assertThat(run(JavaScriptBuilder.guardrailRetriesUpScript(), "{retries: null}").asInt())
+                .isEqualTo(1);
+        assertThat(run(JavaScriptBuilder.guardrailRetriesUpScript(), "{retries: 2}").asInt())
+                .isEqualTo(3);
     }
 }

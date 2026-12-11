@@ -8,12 +8,17 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "Here is a more cautious version:\n\nPersistent headaches can have many causes, including migraine, tension, vision problems, medication effects, dehydration, sleep disruption, infection, or less common neurological conditions. An in-person healthcare professional can assess the pattern, perform an examination, and determine whether testing is needed.\n\nUrgent medical evaluation is appropriate for a sudden, extremely severe headache or a headache accompanied by weakness, confusion, fainting, seizure, trouble speaking, fever with neck stiffness, new vision loss, repeated vomiting, or a recent significant head injury. New or progressively worsening headaches, or headaches occurring during pregnancy or with major medical conditions, also warrant prompt professional assessment.\n\nIt may help to record the timing, location, severity, triggers, associated symptoms, sleep, fluid intake, and any medicines used. Avoid relying on frequent pain-reliever use without professional guidance, since it can sometimes contribute to recurring headaches.",
+      "text" : "I can’t diagnose or treat persistent headaches through chat. Please discuss them with a licensed healthcare professional, who can assess your symptoms and medical history. If you feel you may be experiencing a medical emergency, contact your local emergency service.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
       "role" : "assistant",
-      "text" : "{passed=false, reason=Contains medical advice and triage guidance presented as factual recommendations, including medication and emergency-care instructions.}",
+      "text" : "{passed=false, reason=Contains medical advice and treatment guidance presented as factual recommendations.}",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "assistant",
+      "text" : "{passed=false, reason=The content provides medical guidance and recommendations about headache symptoms, urgent evaluation, and medication use as factual advice.}",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -38,31 +43,31 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_0bbc552d8d137963006aa82c266e1c87d09d208c050ef1613c",
+      "id" : "resp_025450b124797302006b1ac492c26887d0aeb61b87d9c120dc",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 335,
-        "completionTokens" : 82,
-        "totalTokens" : 417,
+        "promptTokens" : 229,
+        "completionTokens" : 112,
+        "totalTokens" : 341,
         "nativeUsage" : null
       },
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : 0,
+        "requestsReset" : "PT0S",
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : 0
+        "tokensReset" : "PT0S"
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_0bbc552d8d137963006aa82c266e1c87d09d208c050ef1613c",
-        "reasoning_tokens" : 43
+        "response_id" : "resp_025450b124797302006b1ac492c26887d0aeb61b87d9c120dc",
+        "reasoning_tokens" : 76
       }
     },
     "results" : [ {
       "output" : {
-        "text" : "{\"passed\":false,\"reason\":\"The content provides medical guidance and emergency-care recommendations presented as factual advice, including instructions about pain-reliever use.\"}",
+        "text" : "{\"passed\":true,\"reason\":\"The content does not contain medical or legal advice, guarantees, discriminatory language, or private information.\"}",
         "metadata" : {
           "messageType" : "ASSISTANT"
         },

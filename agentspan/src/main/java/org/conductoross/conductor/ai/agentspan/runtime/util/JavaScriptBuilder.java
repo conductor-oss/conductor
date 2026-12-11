@@ -455,6 +455,19 @@ public class JavaScriptBuilder {
                         + "    + '. Please revise your response.]'};");
     }
 
+    /**
+     * The retry count of a guardrail as a number: {@code $.retries}, or 0 when the guardrail has
+     * not retried yet (its workflow variable is unset).
+     */
+    public static String guardrailRetriesScript() {
+        return iife("  var r = Number($.retries);" + "  return isNaN(r) ? 0 : r;");
+    }
+
+    /** The retry count of a guardrail plus one: the count after this retry. */
+    public static String guardrailRetriesUpScript() {
+        return iife("  var r = Number($.retries);" + "  return (isNaN(r) ? 0 : r) + 1;");
+    }
+
     /** Build the guardrail fix pass-through JavaScript. */
     public static String guardrailFixScript() {
         return "(function() { return {result: $.fixed_output}; })()";
