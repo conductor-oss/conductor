@@ -12,9 +12,15 @@
  */
 package com.netflix.conductor.core.execution;
 
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.sql.SQLRecoverableException;
+import java.sql.SQLTransientException;
 import java.time.Duration;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -39,6 +45,7 @@ import com.netflix.conductor.common.metadata.SchemaDef;
 import com.netflix.conductor.common.metadata.tasks.*;
 import com.netflix.conductor.common.metadata.workflow.*;
 import com.netflix.conductor.common.run.Workflow;
+import com.netflix.conductor.common.utils.ExternalPayloadStorage;
 import com.netflix.conductor.common.utils.TaskUtils;
 import com.netflix.conductor.core.WorkflowContext;
 import com.netflix.conductor.core.config.ConductorProperties;
@@ -107,6 +114,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
     private final ExecutionLockService executionLockService;
     private final Optional<WorkflowMessageQueueDAO> workflowMessageQueueDAO;
     private final SchemaService schemaService;
+    private final ExternalPayloadStorage externalPayloadStorage;
 
     private final Predicate<PollData> validateLastPolledTime =
             pollData ->
@@ -129,7 +137,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             Optional<WorkflowMessageQueueDAO> workflowMessageQueueDAO,
             SchemaService schemaService,
             NativeContinuationService nativeContinuationService,
-            WorkflowDrivers drivers) {
+            WorkflowDrivers drivers,
+            ExternalPayloadStorage externalPayloadStorage) {
         this.deciderService = deciderService;
         this.nativeContinuationService = nativeContinuationService;
         this.drivers = drivers;
@@ -147,6 +156,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         this.systemTaskRegistry = systemTaskRegistry;
         this.workflowMessageQueueDAO = workflowMessageQueueDAO;
         this.schemaService = schemaService;
+        this.externalPayloadStorage = externalPayloadStorage;
     }
 
     /**
@@ -798,10 +808,30 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             expediteLazyWorkflowEvaluation(workflow.getParentWorkflowId());
         }
 
-        workflowMessageQueueDAO.ifPresent(dao -> dao.delete(workflow.getWorkflowId()));
+        discardWorkflowMessages(workflow);
         executionLockService.releaseLock(workflow.getWorkflowId());
         executionLockService.deleteLock(workflow.getWorkflowId());
         return workflow;
+    }
+
+    /**
+     * Deletes the messages of an execution that has ended. Messages still queued were accepted but
+     * will never be handled, so the loss is logged and counted rather than silent.
+     */
+    private void discardWorkflowMessages(WorkflowModel workflow) {
+        workflowMessageQueueDAO.ifPresent(
+                dao -> {
+                    long left = dao.size(workflow.getWorkflowId());
+                    if (left > 0) {
+                        LOGGER.warn(
+                                "Workflow {} ended with status {} and {} undelivered message(s); discarding them",
+                                workflow.getWorkflowId(),
+                                workflow.getStatus(),
+                                left);
+                        Monitors.recordWorkflowMessagesDiscarded(workflow.getWorkflowName());
+                    }
+                    dao.delete(workflow.getWorkflowId());
+                });
     }
 
     @Override
@@ -967,7 +997,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             executionDAOFacade.removeFromPendingWorkflow(
                     workflow.getWorkflowName(), workflow.getWorkflowId());
 
-            workflowMessageQueueDAO.ifPresent(dao -> dao.delete(workflow.getWorkflowId()));
+            discardWorkflowMessages(workflow);
             return workflow;
         } finally {
             executionLockService.releaseLock(workflow.getWorkflowId());
@@ -1218,9 +1248,9 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
 
     /**
      * Applies a native continuation's completion, under the workflow lock the caller holds: the
-     * fragment is appended, the marker recorded, the workflow row saved before the tasks, the queue
-     * message acknowledged, and the execution completed or failed when its code returned. Returns
-     * the task the code paused on (or a stand-in for the bootstrap and handler lanes).
+     * fragment is appended, the marker recorded, the touched tasks saved before the workflow row,
+     * the queue message acknowledged, and the execution completed or failed when its code returned.
+     * Returns the task the code paused on (or a stand-in for the bootstrap and handler lanes).
      */
     private TaskModel completeContinuation(
             TaskResult taskResult, TaskModel awaited, WorkflowModel workflow) {
@@ -1268,9 +1298,15 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                                 completion.ackId,
                                 completion.retryDelaySeconds)
                         : null;
-        // the definition that holds the fragment and the marker that says it applied, together
-        executionDAOFacade.updateWorkflow(workflow);
+        // The tasks first, then the workflow row: the definition that holds the fragment and the
+        // marker that says it applied, together. A server that dies between the two writes has
+        // saved only that the awaited task is to be evaluated again (and the WAITs a handler run
+        // released as completed): the marker is still leased, so the completion applies when the
+        // worker sends it again, or when the continuation is redelivered and run again. The
+        // other way round, the row said the continuation applied while the task said it was
+        // evaluated, and no decide ever scheduled what the fragment appended.
         executionDAOFacade.updateTasks(completion.touchedTasks);
+        executionDAOFacade.updateWorkflow(workflow);
         if (completion.ackQueue != null) {
             queueDAO.remove(completion.ackQueue, completion.ackId);
         }
@@ -1779,6 +1815,30 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
     }
 
     @Override
+    public WorkflowModel decide(String workflowId, Consumer<WorkflowModel> change) {
+        if (!executionLockService.acquireLock(workflowId)) {
+            throw new TransientException("Workflow " + workflowId + " is busy; retry");
+        }
+        try {
+            WorkflowModel workflow = executionDAOFacade.getWorkflowModel(workflowId, true);
+            if (workflow == null) {
+                throw new NotFoundException("No such workflow found by id: %s", workflowId);
+            }
+            change.accept(workflow);
+            try {
+                return decide(workflow);
+            } catch (RuntimeException e) {
+                // the change is made; the sweeper decides again
+                LOGGER.warn("Decide after a change to workflow {} failed", workflowId, e);
+                queueDAO.push(DECIDER_QUEUE, workflowId, workflow.getPriority(), 0);
+                return workflow;
+            }
+        } finally {
+            executionLockService.releaseLock(workflowId);
+        }
+    }
+
+    @Override
     public WorkflowModel decideWithLock(WorkflowModel workflow) {
         if (!executionLockService.acquireLock(workflow.getWorkflowId())) {
             LOGGER.debug(
@@ -1829,6 +1889,11 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
 
         try {
             boolean continueLoop = true;
+            // Set when an iteration changed the workflow but continued the loop without persisting
+            // it. A later iteration with nothing to schedule or update must still write the
+            // workflow row, or in-memory changes such as variables applied from a task completion
+            // are lost.
+            boolean workflowDirty = false;
             while (continueLoop) {
                 continueLoop = false;
 
@@ -1876,6 +1941,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
 
                 if (stateChanged) {
                     if (decideWatch.getTime() < maxRuntime) {
+                        workflowDirty = true;
                         continueLoop = true;
                         continue;
                     }
@@ -1891,8 +1957,11 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     return workflow;
                 }
 
-                if (!outcome.tasksToBeUpdated.isEmpty() || !tasksToBeScheduled.isEmpty()) {
+                if (workflowDirty
+                        || !outcome.tasksToBeUpdated.isEmpty()
+                        || !tasksToBeScheduled.isEmpty()) {
                     executionDAOFacade.updateWorkflow(workflow);
+                    workflowDirty = false;
                 }
 
                 Duration timeout = properties.getWorkflowOffsetTimeout();
@@ -2518,6 +2587,40 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         return s + getTaskDuration(s, executionDAOFacade.getTaskModel(task.getRetriedTaskId()));
     }
 
+    /**
+     * Whether a failure came from storage being briefly unavailable rather than from the workflow:
+     * a transient exception, or an SQL state for a lost connection (08), a rolled-back transaction
+     * (40, including deadlocks and serialization failures), exhausted resources (53) or a database
+     * shutting down (57P), anywhere in the cause chain.
+     */
+    @VisibleForTesting
+    static boolean isTransientStorageFailure(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof TransientException
+                    || t instanceof SQLTransientException
+                    || t instanceof SQLRecoverableException
+                    || t instanceof SocketException
+                    || t instanceof SocketTimeoutException) {
+                return true;
+            }
+            if (t instanceof SQLException sql) {
+                String state = sql.getSQLState();
+                if (state != null
+                        && (state.startsWith("08")
+                                || state.startsWith("40")
+                                || state.startsWith("53")
+                                || state.startsWith("57P"))) {
+                    return true;
+                }
+                // HikariCP reports a connection closed under it with no SQL state
+                if (state == null && "Connection is closed".equals(sql.getMessage())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     @VisibleForTesting
     boolean scheduleTask(WorkflowModel workflow, List<TaskModel> tasks) {
         List<TaskModel> tasksToBeQueued;
@@ -2601,6 +2704,12 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                         throw new NonTransientException(errorMsg, e);
                     }
                     startedSystemTasks = true;
+                    // Synchronous system tasks (e.g. HUMAN) transition their own status inside
+                    // start(...) here in the decide loop, and never reach the
+                    // updateTask(TaskResult) hand-off path that notifies the listener. Notify
+                    // explicitly below so status changes such as IN_PROGRESS are not silently
+                    // dropped. See issue #1176.
+                    boolean notifyListener = true;
                     if (!canBeCompletedMeanwhile) {
                         executionDAOFacade.updateTask(task);
                     } else if (!executionDAOFacade.updateTaskIfNotTerminal(task)) {
@@ -2619,6 +2728,23 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                             BeanUtils.copyProperties(stored, task);
                             // the copy does not carry an output kept in external storage
                             executionDAOFacade.populateTaskData(task);
+                            // The update that finished this task already notified the listener
+                            // via its own updateTask(TaskResult) path; don't double-notify.
+                            notifyListener = false;
+                        }
+                    }
+                    // notifyTaskStatusListener dispatches by the task's current status, so this
+                    // fires IN_PROGRESS for a HUMAN task, the terminal event for a sync task that
+                    // completes inside start(), and stays a no-op while still SCHEDULED.
+                    if (notifyListener) {
+                        try {
+                            notifyTaskStatusListener(task);
+                        } catch (Exception e) {
+                            String errorMsg =
+                                    String.format(
+                                            "Error while notifying TaskStatusListener: %s for workflow: %s",
+                                            task.getTaskId(), workflow.getWorkflowId());
+                            LOGGER.error(errorMsg, e);
                         }
                     }
                 } else {
@@ -2635,6 +2761,13 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                             taskIds, workflow.getWorkflowId());
             LOGGER.error(errorMsg, e);
             Monitors.error(CLASS_NAME, "scheduleTask");
+            if (isTransientStorageFailure(e)) {
+                // A lost database connection or a rolled-back transaction says nothing about the
+                // workflow. Creating tasks is idempotent, so abort this decide and let the
+                // sweeper run it again instead of terminating a healthy workflow.
+                throw new TransientException(
+                        errorMsg + " (transient storage failure; will retry)", e);
+            }
             throw new TerminateWorkflowException(errorMsg);
         }
 
@@ -2808,8 +2941,32 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         if (failureWorkflow != null) {
             if (failureWorkflow.startsWith("$")) {
                 String[] paramPathComponents = failureWorkflow.split("\\.");
-                String name = paramPathComponents[2]; // name of the input parameter
-                failureWorkflow = (String) workflow.getInput().get(name);
+                // The parameter path must carry at least the "$", the source and the parameter
+                // name (e.g. "$.workflow.paramName"). A malformed path cannot be resolved to a
+                // failure workflow, so it is dropped instead of failing the termination (#789).
+                if (paramPathComponents.length < 3) {
+                    LOGGER.warn(
+                            "Invalid failureWorkflow format: {}. Expected format: $.workflow.paramName",
+                            failureWorkflow);
+                    failureWorkflow = null;
+                } else {
+                    String name = paramPathComponents[2]; // name of the input parameter
+                    // The workflow input may be absent and the parameter may carry any type, so
+                    // the value is only usable as a failure workflow name when it is a String.
+                    // Anything else is dropped instead of failing the termination (#789).
+                    Map<String, Object> workflowInput = workflow.getInput();
+                    Object resolved = workflowInput != null ? workflowInput.get(name) : null;
+                    if (resolved instanceof String) {
+                        failureWorkflow = (String) resolved;
+                    } else {
+                        LOGGER.warn(
+                                "failureWorkflow parameter '{}' of workflow {} did not resolve to a"
+                                        + " workflow name, no failure workflow is started",
+                                name,
+                                workflow.getWorkflowId());
+                        failureWorkflow = null;
+                    }
+                }
             }
         }
         if (terminateWorkflowException.getTask() != null) {
@@ -3295,15 +3452,11 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             Monitors.recordWorkflowStartError(
                     workflowDefinition.getName(), WorkflowContext.get().getClientApp());
             LOGGER.error("Unable to start workflow: {}", workflowDefinition.getName(), e);
-
-            // It's possible the remove workflow call hits an exception as well, in that
-            // case we
-            // want to log both errors to help diagnosis.
-            try {
-                executionDAOFacade.removeWorkflow(workflowId, false);
-            } catch (Exception rwe) {
-                LOGGER.error("Could not remove the workflowId: " + workflowId, rwe);
-            }
+            // The workflow is not removed. Only taking the lock or writing the workflow can fail
+            // here, so the write may or may not have happened: the outcome is indefinite, and
+            // deleting could remove a workflow that was committed, queued and seen by others
+            // (Jepsen's "lost workflows" in Orkes Conductor 5.3.2). If it exists, its decider
+            // queue entry gets it evaluated; if not, the sweeper drops the entry.
             throw e;
         }
     }
@@ -3321,7 +3474,6 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             throw new TransientException("Error acquiring lock when creating workflow: {}");
         }
 
-        boolean createAttempted = false;
         try {
             try {
                 WorkflowModel existingWorkflow =
@@ -3336,7 +3488,6 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
 
             WorkflowModel workflow = createWorkflowModel(input, workflowDefinition, workflowId);
             validateSchema(inputSchemaOf(workflow.getWorkflowDefinition()), workflow.getInput());
-            createAttempted = true;
             createAndQueueEvaluationWithLock(workflow);
 
             Monitors.recordWorkflowStartSuccess(
@@ -3350,13 +3501,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             LOGGER.error(
                     "Unable to start workflow idempotently: {}", workflowDefinition.getName(), e);
 
-            try {
-                if (createAttempted) {
-                    executionDAOFacade.removeWorkflow(workflowId, false);
-                }
-            } catch (Exception rwe) {
-                LOGGER.error("Could not remove the workflowId: " + workflowId, rwe);
-            }
+            // Not removed, for the reason given in startWorkflow: a repeat of this start with the
+            // same key finds the workflow if it was written.
             throw e;
         } finally {
             executionLockService.releaseLock(workflowId);
@@ -3403,9 +3549,18 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 "A new instance of workflow: {} created with id: {}",
                 workflow.getWorkflowName(),
                 workflow.getWorkflowId());
-        executionDAOFacade.populateWorkflowAndTaskPayloadData(workflow);
-        notifyWorkflowStatusListener(workflow, WorkflowEventType.STARTED);
-        decide(workflow);
+        // From here the workflow exists and is in the decider queue, so the start has happened:
+        // a failure in the first evaluation is left to the sweeper instead of failing the start.
+        try {
+            executionDAOFacade.populateWorkflowAndTaskPayloadData(workflow);
+            notifyWorkflowStatusListener(workflow, WorkflowEventType.STARTED);
+            decide(workflow);
+        } catch (Exception e) {
+            LOGGER.error(
+                    "Workflow {} was created but its first evaluation failed; the sweeper will retry it",
+                    workflow.getWorkflowId(),
+                    e);
+        }
     }
 
     private void createAndQueueEvaluationWithLock(WorkflowModel workflow) {
@@ -3414,9 +3569,9 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 "A new instance of workflow: {} created with id: {}",
                 workflow.getWorkflowName(),
                 workflow.getWorkflowId());
-        executionDAOFacade.populateWorkflowAndTaskPayloadData(workflow);
-        notifyWorkflowStatusListener(workflow, WorkflowEventType.STARTED);
         try {
+            executionDAOFacade.populateWorkflowAndTaskPayloadData(workflow);
+            notifyWorkflowStatusListener(workflow, WorkflowEventType.STARTED);
             expediteLazyWorkflowEvaluation(workflow.getWorkflowId());
         } catch (Exception e) {
             LOGGER.warn(
@@ -3492,6 +3647,16 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     workflowDef.getName(), WorkflowContext.get().getClientApp());
 
             throw new IllegalArgumentException("NULL input passed when starting workflow");
+        }
+
+        // External input is used only when no inline input was supplied. Reject it before the
+        // workflow is persisted so an unavailable backend is reported as a client error instead of
+        // failing later as a payload download error.
+        if ((workflowInput == null || workflowInput.isEmpty())
+                && StringUtils.isNotBlank(externalStoragePath)
+                && !externalPayloadStorage.isConfigured()) {
+            throw new IllegalArgumentException(
+                    "External payload storage is not configured on this server");
         }
     }
 

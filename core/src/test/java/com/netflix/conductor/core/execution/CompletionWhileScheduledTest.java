@@ -29,6 +29,7 @@ import com.netflix.conductor.common.metadata.tasks.TaskResult;
 import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.common.utils.ExternalPayloadStorage;
 import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
 import com.netflix.conductor.core.execution.tasks.Human;
@@ -192,7 +193,8 @@ public class CompletionWhileScheduledTest {
                         Optional.empty(),
                         mock(SchemaService.class),
                         mock(NativeContinuationService.class),
-                        WorkflowDriversFixture.standardOnly());
+                        WorkflowDriversFixture.standardOnly(),
+                        mock(ExternalPayloadStorage.class));
     }
 
     /** The person's answer, through the task update API (as {@code POST /tasks/...} sends it). */
