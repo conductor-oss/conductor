@@ -2235,4 +2235,88 @@ public class TestDeciderService {
             workflow.getNativeState().getMarkers().put(task.getTaskId(), marker);
         }
     }
+
+    @Test
+    public void aNativeTaskReleasedAsSkippedSchedulesWhatTheCodeCalledAfterIt() {
+        assertSchedulesWhatFollows(TaskType.TASK_TYPE_HUMAN, TaskModel.Status.SKIPPED);
+        assertSchedulesWhatFollows(TaskType.TASK_TYPE_WAIT, TaskModel.Status.SKIPPED);
+        assertSchedulesWhatFollows(TaskType.TASK_TYPE_HUMAN, TaskModel.Status.COMPLETED);
+    }
+
+    /**
+     * A native task the code paused on, after another, has ended with the given status and its
+     * continuation has applied: the entry it appended is scheduled.
+     */
+    private void assertSchedulesWhatFollows(String type, TaskModel.Status status) {
+        WorkflowDef def = new WorkflowDef();
+        def.setName("native");
+        def.setSchemaVersion(2);
+        def.getMetadata()
+                .put(
+                        "native",
+                        Map.of(
+                                "protocol", 2,
+                                "codeType", "native.v1.code",
+                                "continuationTimeoutSeconds", 30));
+        WorkflowTask first = nativeEntry("lookup", TaskType.TASK_TYPE_SIMPLE, 2);
+        WorkflowTask paused = nativeEntry("approval", type, 3);
+        WorkflowTask next = nativeEntry("charge", TaskType.TASK_TYPE_SIMPLE, 4);
+        def.getTasks().addAll(List.of(first, paused, next));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("wf-1");
+        workflow.setStatus(WorkflowModel.Status.RUNNING);
+        workflow.setWorkflowDefinition(def);
+        TaskContinuation bootstrap = new TaskContinuation();
+        bootstrap.setEndTime(1);
+        NativeState state = new NativeState();
+        state.setBootstrap(bootstrap);
+        workflow.setNativeState(state);
+
+        TaskModel lookup = new TaskModel();
+        lookup.setTaskId("lookup-id");
+        lookup.setReferenceTaskName("lookup");
+        lookup.setTaskType(TaskType.TASK_TYPE_SIMPLE);
+        lookup.setTaskDefName("lookup");
+        lookup.setWorkflowTask(first);
+        lookup.setStatus(TaskModel.Status.COMPLETED);
+        lookup.setExecuted(true);
+        workflow.getTasks().add(lookup);
+        TaskContinuation lookupDone = new TaskContinuation();
+        lookupDone.setEndTime(2);
+        setMarker(workflow, lookup, lookupDone);
+
+        TaskModel task = new TaskModel();
+        task.setTaskId("approval-id");
+        task.setReferenceTaskName("approval");
+        task.setTaskType(type);
+        task.setTaskDefName("approval");
+        task.setWorkflowTask(paused);
+        task.setStatus(status);
+        task.setExecuted(false); // the applied continuation leaves it for the decider
+        workflow.getTasks().add(task);
+        TaskContinuation applied = new TaskContinuation();
+        applied.setEndTime(3);
+        setMarker(workflow, task, applied);
+
+        DeciderOutcome outcome = deciderService.decide(workflow);
+
+        assertEquals(
+                type + " " + status,
+                List.of("charge"),
+                outcome.tasksToBeScheduled.stream()
+                        .map(TaskModel::getReferenceTaskName)
+                        .collect(Collectors.toList()));
+        assertTrue(task.isExecuted());
+        assertFalse(outcome.isComplete);
+    }
+
+    private static WorkflowTask nativeEntry(String ref, String type, int continuation) {
+        WorkflowTask entry = new WorkflowTask();
+        entry.setName(ref);
+        entry.setTaskReferenceName(ref);
+        entry.setType(type);
+        entry.getMetadata().put("lane", "main");
+        entry.getMetadata().put("continuation", continuation);
+        return entry;
+    }
 }

@@ -113,7 +113,7 @@ public class DeciderService {
         // For a new workflow, the list of unprocessedTasks will be empty
         List<TaskModel> unprocessedTasks =
                 tasks.stream()
-                        .filter(t -> !t.getStatus().equals(SKIPPED) && !t.isExecuted())
+                        .filter(t -> !isPassedOver(t) && !t.isExecuted())
                         .collect(Collectors.toList());
 
         List<TaskModel> tasksToBeScheduled = new LinkedList<>();
@@ -158,7 +158,7 @@ public class DeciderService {
             // marked to be skipped and not part of System tasks that is DECISION, FORK,
             // JOIN
             // This list will be empty for a new workflow being started
-            if (!task.isRetried() && !task.getStatus().equals(SKIPPED) && !task.isExecuted()) {
+            if (!task.isRetried() && !isPassedOver(task) && !task.isExecuted()) {
                 pendingTasks.add(task);
             }
 
@@ -1026,6 +1026,15 @@ public class DeciderService {
             task = workflow.getWorkflowDefinition().getNextTask(task.getTaskReferenceName());
         }
         return task;
+    }
+
+    /**
+     * Whether the decider passes over a task: one an operator skipped. A native task the code
+     * paused on that a release ended SKIPPED is evaluated like a completed one, so what the code
+     * called after it is scheduled.
+     */
+    private static boolean isPassedOver(TaskModel task) {
+        return task.getStatus().equals(SKIPPED) && !NativeWorkflows.isAwaited(task);
     }
 
     private boolean isTaskSkipped(WorkflowTask taskToSchedule, WorkflowModel workflow) {
