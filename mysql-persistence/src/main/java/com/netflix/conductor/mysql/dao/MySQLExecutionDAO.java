@@ -221,13 +221,58 @@ public class MySQLExecutionDAO extends MySQLBaseDAO
     }
 
     /**
-     * This is a dummy implementation and this feature is not for Mysql backed Conductor
-     *
-     * @param task: which needs to be evaluated whether it is rateLimited or not
+     * A sliding window per task definition: the executions let in during the last {@code
+     * rateLimitFrequencyInSeconds}, at most {@code rateLimitPerFrequency} of them. The values are
+     * the definition's, or the task's when there is no definition.
      */
     @Override
     public boolean exceedsRateLimitPerFrequency(TaskModel task, TaskDef taskDef) {
-        return false;
+        int perFrequency =
+                taskDef != null
+                        ? taskDef.getRateLimitPerFrequency()
+                        : task.getRateLimitPerFrequency();
+        int frequencyInSeconds =
+                taskDef != null
+                        ? taskDef.getRateLimitFrequencyInSeconds()
+                        : task.getRateLimitFrequencyInSeconds();
+        if (perFrequency <= 0 || frequencyInSeconds <= 0) {
+            return false;
+        }
+        String taskDefName = task.getTaskDefName();
+        long now = System.currentTimeMillis();
+        long windowStart = now - frequencyInSeconds * 1000L;
+        boolean limited =
+                getWithRetriedTransactions(
+                        tx -> {
+                            execute(
+                                    tx,
+                                    "DELETE FROM task_rate_limit WHERE task_def_name = ? AND created_on_ms <= ?",
+                                    q ->
+                                            q.addParameter(taskDefName)
+                                                    .addParameter(windowStart)
+                                                    .executeDelete());
+                            long inWindow =
+                                    query(
+                                            tx,
+                                            "SELECT COUNT(*) FROM task_rate_limit WHERE task_def_name = ?",
+                                            q -> q.addParameter(taskDefName).executeCount());
+                            if (inWindow >= perFrequency) {
+                                return true;
+                            }
+                            execute(
+                                    tx,
+                                    "INSERT INTO task_rate_limit (task_def_name, entry_id, created_on_ms) VALUES (?, ?, ?)",
+                                    q ->
+                                            q.addParameter(taskDefName)
+                                                    .addParameter(UUID.randomUUID().toString())
+                                                    .addParameter(now)
+                                                    .executeUpdate());
+                            return false;
+                        });
+        if (limited) {
+            Monitors.recordTaskRateLimited(taskDefName, perFrequency);
+        }
+        return limited;
     }
 
     @Override

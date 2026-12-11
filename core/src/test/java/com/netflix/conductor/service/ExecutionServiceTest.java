@@ -117,6 +117,49 @@ public class ExecutionServiceTest {
         taskWorkflow2.setWorkflowInstanceId("wf2");
     }
 
+    /** A task its rate limit refuses waits for the limit's window to free a place, not longer. */
+    @Test
+    public void aRateLimitedTaskIsPostponedForTheLimitsWindow() {
+        TaskModel task = rateLimitedTask(5);
+        when(queueDAO.pop("limited", 1, 100)).thenReturn(List.of("t1"));
+        when(executionDAOFacade.getTaskModel("t1")).thenReturn(task);
+        when(executionDAOFacade.exceedsRateLimitPerFrequency(eq(task), any())).thenReturn(true);
+
+        executionService.poll("limited", "worker", 1, 100);
+
+        verify(queueDAO).postpone("limited", "t1", 0, 5L);
+    }
+
+    /** A window longer than the usual postpone keeps the usual postpone. */
+    @Test
+    public void aRateLimitedTaskWaitsNoLongerThanTheUsualPostpone() {
+        TaskModel task = rateLimitedTask(600);
+        when(queueDAO.pop("limited", 1, 100)).thenReturn(List.of("t1"));
+        when(executionDAOFacade.getTaskModel("t1")).thenReturn(task);
+        when(executionDAOFacade.exceedsRateLimitPerFrequency(eq(task), any())).thenReturn(true);
+
+        executionService.poll("limited", "worker", 1, 100);
+
+        verify(queueDAO).postpone("limited", "t1", 0, 60L);
+    }
+
+    private static TaskModel rateLimitedTask(int windowSeconds) {
+        TaskDef definition = new TaskDef("limited");
+        definition.setRateLimitPerFrequency(1);
+        definition.setRateLimitFrequencyInSeconds(windowSeconds);
+        WorkflowTask workflowTask = new WorkflowTask();
+        workflowTask.setTaskDefinition(definition);
+        TaskModel task = new TaskModel();
+        task.setTaskId("t1");
+        task.setTaskType("limited");
+        task.setTaskDefName("limited");
+        task.setStatus(TaskModel.Status.SCHEDULED);
+        task.setRateLimitPerFrequency(1);
+        task.setRateLimitFrequencyInSeconds(windowSeconds);
+        task.setWorkflowTask(workflowTask);
+        return task;
+    }
+
     @Test
     public void workflowSearchTest() {
         when(executionDAOFacade.searchWorkflowSummary("query", "*", 0, 2, sort))

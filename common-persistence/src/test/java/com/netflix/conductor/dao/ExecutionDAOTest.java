@@ -44,6 +44,45 @@ public abstract class ExecutionDAOTest {
         return (ConcurrentExecutionLimitDAO) getExecutionDAO();
     }
 
+    /** The rate limiting the execution DAO does; null where another DAO does it. */
+    protected RateLimitingDAO getRateLimitingDAO() {
+        return null;
+    }
+
+    /** A task definition's rate limit lets in at most its count in each window, per definition. */
+    @Test
+    public void aRateLimitLetsInAtMostItsCountPerWindow() throws InterruptedException {
+        RateLimitingDAO rateLimits = getRateLimitingDAO();
+        org.junit.Assume.assumeNotNull(rateLimits);
+        String name = "rate_limited_" + UUID.randomUUID();
+        TaskDef definition = new TaskDef(name);
+        definition.setRateLimitPerFrequency(2);
+        definition.setRateLimitFrequencyInSeconds(2);
+        TaskModel task = new TaskModel();
+        task.setTaskId(UUID.randomUUID().toString());
+        task.setTaskDefName(name);
+
+        assertFalse(rateLimits.exceedsRateLimitPerFrequency(task, definition));
+        assertFalse(rateLimits.exceedsRateLimitPerFrequency(task, definition));
+        assertTrue(rateLimits.exceedsRateLimitPerFrequency(task, definition));
+
+        // another definition has a window of its own
+        TaskDef other = new TaskDef(name + "_other");
+        other.setRateLimitPerFrequency(1);
+        other.setRateLimitFrequencyInSeconds(2);
+        TaskModel otherTask = new TaskModel();
+        otherTask.setTaskId(UUID.randomUUID().toString());
+        otherTask.setTaskDefName(other.getName());
+        assertFalse(rateLimits.exceedsRateLimitPerFrequency(otherTask, other));
+
+        // once the window has passed, the definition lets tasks in again
+        Thread.sleep(2_100);
+        assertFalse(rateLimits.exceedsRateLimitPerFrequency(task, definition));
+
+        // no limit set: never limited
+        assertFalse(rateLimits.exceedsRateLimitPerFrequency(task, new TaskDef(name + "_free")));
+    }
+
     @Rule public ExpectedException expectedException = ExpectedException.none();
 
     @Test

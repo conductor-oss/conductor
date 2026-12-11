@@ -193,12 +193,19 @@ public class ExecutionService {
                                 : null;
                 if (taskModel.getRateLimitPerFrequency() > 0
                         && executionDAOFacade.exceedsRateLimitPerFrequency(taskModel, taskDef)) {
-                    // Postpone this message, so that it would be available for poll again.
+                    // Postpone this message, so that it would be available for poll again: within
+                    // the rate limit's window, which frees a place, and never longer than usual
+                    int window =
+                            taskDef != null
+                                    ? taskDef.getRateLimitFrequencyInSeconds()
+                                    : taskModel.getRateLimitFrequencyInSeconds();
                     queueDAO.postpone(
                             queueName,
                             taskId,
                             taskModel.getWorkflowPriority(),
-                            queueTaskMessagePostponeSecs);
+                            window > 0
+                                    ? Math.min(queueTaskMessagePostponeSecs, window)
+                                    : queueTaskMessagePostponeSecs);
                     LOGGER.debug(
                             "RateLimit Execution limited for {}:{}, limit:{}",
                             taskId,
