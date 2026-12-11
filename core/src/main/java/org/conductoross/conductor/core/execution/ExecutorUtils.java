@@ -198,7 +198,9 @@ public class ExecutorUtils {
                 earliest =
                         earlier(
                                 earliest,
-                                task.getScheduledTime() + startDelayMillis + callbackMillis,
+                                // a delay is set as both: the task is queued once, for it
+                                task.getScheduledTime()
+                                        + Math.max(startDelayMillis, callbackMillis),
                                 decidedAt);
             }
             TaskDef taskDef = resolveTaskDef(workflowModel, task);
@@ -207,8 +209,9 @@ public class ExecutorUtils {
                     earliest =
                             earlier(
                                     earliest,
-                                    task.getStartTime()
-                                            + startDelayMillis
+                                    Math.max(
+                                                    task.getStartTime(),
+                                                    task.getScheduledTime() + startDelayMillis)
                                             + 1000L * taskDef.getTimeoutSeconds(),
                                     decidedAt);
                 }
@@ -224,13 +227,15 @@ public class ExecutorUtils {
                 if (status == TaskModel.Status.SCHEDULED
                         && pollTimeoutSeconds != null
                         && pollTimeoutSeconds > 0) {
+                    long pollableSince = task.getScheduledTime() + startDelayMillis;
+                    if (task.getStartTime() > 0) {
+                        pollableSince =
+                                Math.max(pollableSince, task.getUpdateTime() + callbackMillis);
+                    }
                     earliest =
                             earlier(
                                     earliest,
-                                    task.getScheduledTime()
-                                            + startDelayMillis
-                                            + 1000L * pollTimeoutSeconds
-                                            + callbackMillis,
+                                    pollableSince + 1000L * pollTimeoutSeconds,
                                     decidedAt);
                 }
                 if (status == TaskModel.Status.IN_PROGRESS

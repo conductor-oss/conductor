@@ -349,12 +349,18 @@ class ExecutorUtilsTest {
     }
 
     @Test
-    @DisplayName("task timeout runs from startTime plus startDelay, as in checkTaskTimeout")
+    @DisplayName(
+            "task timeout runs from the start, not before the start delay, as in checkTaskTimeout")
     void taskTimeout_fromStartTime() {
         TaskModel t = withDef(inProgress("WORKER"), 0, 100, 0);
         t.setStartTime(now() - 40_000);
         assertAbout(60, postpone(workflow(t)));
+        // polled after its delay: the delay is not added again
+        t.setScheduledTime(now() - 70_000);
         t.setStartDelayInSeconds(20);
+        assertAbout(60, postpone(workflow(t)));
+        // started when scheduled: runs once the delay is over
+        t.setScheduledTime(now() - 40_000);
         assertAbout(80, postpone(workflow(t)));
     }
 
@@ -375,6 +381,17 @@ class ExecutorUtilsTest {
         TaskModel t = withDef(task("WORKER", TaskModel.Status.SCHEDULED), 0, 0, 40);
         t.setScheduledTime(now() - 30_000);
         assertAbout(10, postpone(workflow(t)));
+    }
+
+    @Test
+    @DisplayName("poll timeout of a task a worker put back runs from its callback")
+    void pollTimeout_fromAWorkersCallback() {
+        TaskModel t = withDef(task("WORKER", TaskModel.Status.SCHEDULED), 0, 0, 20);
+        t.setScheduledTime(now() - 300_000);
+        t.setStartTime(now() - 290_000);
+        t.setUpdateTime(now() - 10_000);
+        t.setCallbackAfterSeconds(5);
+        assertAbout(15, postpone(workflow(t)));
     }
 
     @Test
@@ -485,8 +502,9 @@ class ExecutorUtilsTest {
         t.setScheduledTime(now());
         t.setCallbackAfterSeconds(45);
         assertAbout(45, postpone(workflow(t)));
-        t.setStartDelayInSeconds(15);
-        assertAbout(60, postpone(workflow(t)));
+        // a retry delay is set as both the start delay and the callback: counted once
+        t.setStartDelayInSeconds(45);
+        assertAbout(45, postpone(workflow(t)));
     }
 
     // ---- several pending tasks: the earliest wins ---------------------------------------------
