@@ -290,8 +290,10 @@ public abstract class CassandraBaseDAO {
     }
 
     /**
-     * Schema definitions, partitioned by name and clustered by version, so every per-name read — a
-     * single version, the latest, or all versions — stays within one partition and off the index.
+     * Schema definitions, partitioned by name and clustered by version descending, so every
+     * per-name read — a single version, the latest, or all versions — stays within one partition
+     * and off the index. The descending order puts the newest version first, so the latest is the
+     * first row.
      */
     private String getCreateSchemaDefsTableStatement() {
         return SchemaBuilder.createTable(properties.getKeyspace(), TABLE_SCHEMA_DEFS)
@@ -299,6 +301,8 @@ public abstract class CassandraBaseDAO {
                 .addPartitionKey(SCHEMA_NAME_KEY, DataType.text())
                 .addClusteringColumn(SCHEMA_VERSION_KEY, DataType.cint())
                 .addColumn(SCHEMA_DEFINITION_KEY, DataType.text())
+                .withOptions()
+                .clusteringOrder(SCHEMA_VERSION_KEY, SchemaBuilder.Direction.DESC)
                 .getQueryString();
     }
 

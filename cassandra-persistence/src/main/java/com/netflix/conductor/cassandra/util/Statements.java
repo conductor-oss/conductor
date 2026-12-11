@@ -361,6 +361,19 @@ public class Statements {
     }
 
     /**
+     * @return cql query statement to fetch the latest version of a schema by name from the
+     *     "schema_defs" table. The table clusters by version descending, so the first row is the
+     *     newest version.
+     */
+    public String getSelectLatestSchemaDefByNameStatement() {
+        return QueryBuilder.select(SCHEMA_DEFINITION_KEY)
+                .from(keyspace, TABLE_SCHEMA_DEFS)
+                .where(eq(SCHEMA_NAME_KEY, bindMarker()))
+                .limit(1)
+                .getQueryString();
+    }
+
+    /**
      * @return cql query statement to fetch all schema names and versions from the
      *     "schema_defs_index" table
      */

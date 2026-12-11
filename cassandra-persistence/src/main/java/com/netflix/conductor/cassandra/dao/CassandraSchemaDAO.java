@@ -13,7 +13,6 @@
 package com.netflix.conductor.cassandra.dao;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -60,6 +59,7 @@ public class CassandraSchemaDAO extends CassandraBaseDAO implements SchemaDAO {
     private final PreparedStatement insertSchemaDefIndexStatement;
 
     private final PreparedStatement selectSchemaDefStatement;
+    private final PreparedStatement selectLatestSchemaDefByNameStatement;
     private final PreparedStatement selectAllSchemaDefVersionsByNameStatement;
     private final PreparedStatement selectAllSchemaDefsStatement;
 
@@ -84,6 +84,9 @@ public class CassandraSchemaDAO extends CassandraBaseDAO implements SchemaDAO {
 
         this.selectSchemaDefStatement =
                 session.prepare(statements.getSelectSchemaDefStatement())
+                        .setConsistencyLevel(properties.getReadConsistencyLevel());
+        this.selectLatestSchemaDefByNameStatement =
+                session.prepare(statements.getSelectLatestSchemaDefByNameStatement())
                         .setConsistencyLevel(properties.getReadConsistencyLevel());
         this.selectAllSchemaDefVersionsByNameStatement =
                 session.prepare(statements.getSelectAllSchemaDefVersionsByNameStatement())
@@ -150,9 +153,19 @@ public class CassandraSchemaDAO extends CassandraBaseDAO implements SchemaDAO {
 
     @Override
     public SchemaDef findLatestVersionByName(String name) {
-        return getAllVersions(name).stream()
-                .max(Comparator.comparingInt(SchemaDef::getVersion))
-                .orElse(null);
+        // schema_defs clusters by version descending, so the first row is the newest version.
+        try {
+            recordCassandraDaoRequests("findLatestSchemaByName", "n/a", name);
+            ResultSet resultSet = session.execute(selectLatestSchemaDefByNameStatement.bind(name));
+            return Optional.ofNullable(resultSet.one())
+                    .map(row -> readValue(row.getString(SCHEMA_DEFINITION_KEY), SchemaDef.class))
+                    .orElse(null);
+        } catch (DriverException e) {
+            Monitors.error(CLASS_NAME, "findLatestVersionByName");
+            String errorMsg = String.format("Error fetching latest schema definition: %s", name);
+            LOGGER.error(errorMsg, e);
+            throw new TransientException(errorMsg, e);
+        }
     }
 
     @Override
@@ -160,6 +173,7 @@ public class CassandraSchemaDAO extends CassandraBaseDAO implements SchemaDAO {
         // Walk the index in (name, version) order and re-fetch each payload from schema_defs, the
         // same name-then-version ordering the SQL-backed DAOs return.
         try {
+            recordCassandraDaoRequests("getAllSchemas");
             ResultSet resultSet =
                     session.execute(selectAllSchemaDefsStatement.bind(SCHEMA_DEF_INDEX_KEY));
             List<SchemaDef> schemas = new ArrayList<>();
@@ -230,9 +244,9 @@ public class CassandraSchemaDAO extends CassandraBaseDAO implements SchemaDAO {
 
     @Override
     public List<SchemaDef> findAllVersionsByName(String name) {
-        return getAllVersions(name).stream()
-                .sorted(Comparator.comparingInt(SchemaDef::getVersion).reversed())
-                .toList();
+        // schema_defs clusters by version descending, so getAllVersions already returns
+        // newest-first.
+        return getAllVersions(name);
     }
 
     @Override
@@ -240,6 +254,7 @@ public class CassandraSchemaDAO extends CassandraBaseDAO implements SchemaDAO {
         // The index carries name and version as columns, so a registry listing never reads a
         // payload.
         try {
+            recordCassandraDaoRequests("getAllShortenedSchemas");
             ResultSet resultSet =
                     session.execute(selectAllSchemaDefsStatement.bind(SCHEMA_DEF_INDEX_KEY));
             List<SchemaDef> schemas = new ArrayList<>();
