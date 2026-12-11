@@ -26,6 +26,20 @@ public class JavaScriptBuilder {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * JavaScript {@code toPlain(v)}: converts Java collection proxies to native JS values. GraalJS
+     * serializes a Java List of Java Maps as {@code [{}, ...]}, and a Java List has no native array
+     * methods, so call it on INLINE inputs before using them as JS data.
+     */
+    private static final String TO_PLAIN =
+            "var toPlain=function(v){"
+                    + " if(v==null||typeof v!=='object')return v;"
+                    + " if(Array.isArray(v)){var nativeArray=[];for(var ai=0;ai<v.length;ai++)nativeArray.push(toPlain(v[ai]));return nativeArray;}"
+                    + " if(v.entrySet){var obj={};var it=v.entrySet().iterator();while(it.hasNext()){var entry=it.next();obj[String(entry.getKey())]=toPlain(entry.getValue());}return obj;}"
+                    + " if(v.size&&v.get){var javaArray=[];var count=Number(v.size());for(var li=0;li<count;li++)javaArray.push(toPlain(v.get(li)));return javaArray;}"
+                    + " return v;"
+                    + "};";
+
     /** Convert a Java object to a JSON string suitable for embedding in JavaScript. */
     public static String toJson(Object value) {
         try {
@@ -458,6 +472,97 @@ public class JavaScriptBuilder {
     /** Build the guardrail fix pass-through JavaScript. */
     public static String guardrailFixScript() {
         return "(function() { return {result: $.fixed_output}; })()";
+    }
+
+    /**
+     * Decide which tool calls run after the tool guardrails of a turn.
+     *
+     * <p>Input: {@code $.toolCalls} (the calls of the model), {@code $.guards} (the result of each
+     * guardrail, in order) and {@code $.humans} (for each guardrail, its human review result {@code
+     * {action, result, reason}}, or an empty value). Output: {@code {run, toolCalls, blocked}},
+     * where {@code blocked} lists one reason for each guardrail that blocked the calls.
+     *
+     * <p>The rules (specs/agent-guardrails/tool-guardrails.md, verdict table):
+     *
+     * <ul>
+     *   <li>{@code retry} blocks the calls: they do not run.
+     *   <li>A human approval passes. A human edit blocks the calls: an edited call is not applied
+     *       yet. A human reject or {@code raise} ended the run before this script.
+     *   <li>One {@code fix} runs the call with the fixed arguments: the {@code Arguments:} line of
+     *       the fixed text (see {@link #formatToolCallsScript()}). The fix blocks the calls when
+     *       the turn has more than one call, when the fixed text has not exactly one {@code
+     *       Arguments:} line with a JSON object, or when its {@code Tool:} line names another tool.
+     *   <li>More than one {@code fix} blocks the calls: fixes made from the same original text can
+     *       undo each other.
+     *   <li>Any other failed verdict blocks the calls.
+     * </ul>
+     */
+    public static String resolveToolCallsScript() {
+        return iife(
+                TO_PLAIN
+                        + "  var calls = toPlain($.toolCalls) || [];"
+                        + "  var guards = toPlain($.guards) || [];"
+                        + "  var humans = toPlain($.humans) || [];"
+                        + "  var blocked = [];"
+                        + "  var fixes = [];"
+                        + "  for (var i = 0; i < guards.length; i++) {"
+                        + "    var g = guards[i];"
+                        + "    if (!g || g.passed !== false) continue;"
+                        + "    var reason = (g.guardrail_name || ('guardrail ' + (i + 1)))"
+                        + "      + (g.message ? ': ' + g.message : '');"
+                        + "    if (g.on_fail === 'fix') { fixes.push({reason: reason, text: g.fixed_output}); continue; }"
+                        + "    if (g.on_fail === 'human' && (humans[i] || {}).action === 'approve') continue;"
+                        + "    blocked.push(reason);"
+                        + "  }"
+                        + "  function applyFix(text) {"
+                        + "    if (calls.length !== 1 || typeof text !== 'string') return false;"
+                        + "    var tools = [], args = [];"
+                        + "    var lines = text.split('\\n');"
+                        + "    for (var l = 0; l < lines.length; l++) {"
+                        + "      var t = /^\\s*Tool\\s*:\\s*(.*?)\\s*$/.exec(lines[l]);"
+                        + "      if (t) tools.push(t[1]);"
+                        + "      var a = /^\\s*Arguments\\s*:\\s*(.*)$/.exec(lines[l]);"
+                        + "      if (a) args.push(a[1]);"
+                        + "    }"
+                        + "    if (args.length !== 1 || tools.length > 1) return false;"
+                        + "    if (tools.length === 1 && tools[0] !== calls[0].name) return false;"
+                        + "    var parsed;"
+                        + "    try { parsed = JSON.parse(args[0]); } catch (e) { return false; }"
+                        + "    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false;"
+                        + "    var call = calls[0];"
+                        + "    var old = call.inputParameters || call.input || {};"
+                        + "    if (old.method !== undefined) parsed.method = old.method;"
+                        + "    if (call.inputParameters === undefined && call.input !== undefined) call.input = parsed;"
+                        + "    else call.inputParameters = parsed;"
+                        + "    return true;"
+                        + "  }"
+                        + "  if (blocked.length === 0 && fixes.length > 1) {"
+                        + "    for (var f = 0; f < fixes.length; f++) blocked.push(fixes[f].reason);"
+                        + "  }"
+                        + "  if (blocked.length === 0 && fixes.length === 1 && !applyFix(fixes[0].text)) {"
+                        + "    blocked.push(fixes[0].reason);"
+                        + "  }"
+                        + "  if (blocked.length > 0) return {run: false, toolCalls: [], blocked: blocked};"
+                        + "  return {run: true, toolCalls: calls, blocked: []};");
+    }
+
+    /**
+     * Build the message that tells the model that its tool calls were blocked and why. It does not
+     * repeat the arguments, which can hold the content a guardrail rejected.
+     *
+     * <p>Input: {@code $.blocked}, the reasons from {@link #resolveToolCallsScript()}.
+     */
+    public static String blockedToolCallsScript() {
+        return iife(
+                TO_PLAIN
+                        + "  var reasons = toPlain($.blocked) || [];"
+                        + "  var parts = [];"
+                        + "  for (var i = 0; i < reasons.length; i++) {"
+                        + "    parts.push(String(reasons[i]).replace(/[\\s.]+$/, ''));"
+                        + "  }"
+                        + "  return {result: '[Your tool calls were blocked by a guardrail and did not run: '"
+                        + "    + parts.join('; ')"
+                        + "    + '. Call the tools again with arguments that comply, or answer without them.]'};");
     }
 
     /**
@@ -1972,13 +2077,7 @@ public class JavaScriptBuilder {
                         // serializes a Java List of Java Maps as [{}, ...], which hides the
                         // completed observation from the next ReAct turn and can cause repeated
                         // tool calls.
-                        + "var toPlain=function(v){"
-                        + " if(v==null||typeof v!=='object')return v;"
-                        + " if(Array.isArray(v)){var nativeArray=[];for(var ai=0;ai<v.length;ai++)nativeArray.push(toPlain(v[ai]));return nativeArray;}"
-                        + " if(v.entrySet){var obj={};var it=v.entrySet().iterator();while(it.hasNext()){var entry=it.next();obj[String(entry.getKey())]=toPlain(entry.getValue());}return obj;}"
-                        + " if(v.size&&v.get){var javaArray=[];var count=Number(v.size());for(var li=0;li<count;li++)javaArray.push(toPlain(v.get(li)));return javaArray;}"
-                        + " return v;"
-                        + "};"
+                        + TO_PLAIN
                         + "if (toolResults) {"
                         + "  var renderedTools = '';"
                         + "  try { renderedTools = JSON.stringify(toPlain(toolResults)); } catch (e) {}"

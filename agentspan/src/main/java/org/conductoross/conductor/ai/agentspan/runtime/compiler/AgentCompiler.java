@@ -580,7 +580,11 @@ public class AgentCompiler {
         if (afterTool != null) {
             // This remains after the dynamic fork/JOIN/state merge chain and is never reached for
             // an approval rejection because that branch deliberately TERMINATEs the agent run.
-            toolCallTasks.add(buildCallbackTask(afterTool, config.getName(), llmRef));
+            // It goes where the tools run, so it does not run when a tool guardrail blocked the
+            // calls of the turn.
+            toolRoutingResult
+                    .getExecutionTasks()
+                    .add(buildCallbackTask(afterTool, config.getName(), llmRef));
         }
 
         // Build loop body
@@ -637,8 +641,10 @@ public class AgentCompiler {
 
         loopTasks.add(toolRouter);
 
-        // Merge tool-level guardrail refs (from tool routing) into tracking lists
-        guardrailRefs.addAll(toolRoutingResult.getToolGuardrailRefs());
+        // The message for blocked tool calls goes to the LLM. Tool guardrail refs stay out of the
+        // loop condition: tool guardrails only run in tool-call turns, which continue the loop
+        // anyway, and in a later turn without tool calls the condition would read a stale result
+        // from an earlier turn.
         retryRefs.addAll(toolRoutingResult.getToolGuardrailRetryRefs());
 
         // Wire all retry refs (agent + tool guardrails) into LLM participants
@@ -1030,8 +1036,8 @@ public class AgentCompiler {
         loopTasks.add(checkTransferTask);
         loopTasks.add(toolRouter);
 
-        // Merge tool-level guardrail refs
-        guardrailRefs.addAll(toolRoutingResult.getToolGuardrailRefs());
+        // The message for blocked tool calls goes to the LLM; tool guardrail refs stay out of the
+        // loop condition (see compileWithTools).
         retryRefs.addAll(toolRoutingResult.getToolGuardrailRetryRefs());
 
         // Wire all retry refs into LLM participants

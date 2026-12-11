@@ -12,6 +12,7 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.compiler;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -598,5 +599,173 @@ class ToolCompilerTest {
 
         assertThat(script).contains("\"url\":\"https://api.weather.com\"");
         assertThat(script).doesNotContain("\"weather\":{\"pathTemplate\"");
+    }
+
+    // ── Tool guardrail gate: the calls that run come from the guardrail verdicts ──
+
+    private static ToolConfig guardedTool(boolean approval, GuardrailConfig... guards) {
+        return ToolConfig.builder()
+                .name("run_command")
+                .description("Run a CLI command")
+                .inputSchema(Map.of("type", "object"))
+                .toolType("worker")
+                .guardrails(List.of(guards))
+                .approvalRequired(approval)
+                .build();
+    }
+
+    private static GuardrailConfig customGuardrail(String name, String onFail) {
+        return GuardrailConfig.builder()
+                .name(name)
+                .guardrailType("custom")
+                .taskName(name + "_worker")
+                .position("input")
+                .onFail(onFail)
+                .build();
+    }
+
+    /** All tasks of a task list, with the tasks nested in SWITCH cases and loops. */
+    private static List<WorkflowTask> flatten(List<WorkflowTask> tasks) {
+        List<WorkflowTask> all = new ArrayList<>();
+        for (WorkflowTask t : tasks) {
+            all.add(t);
+            if (t.getDecisionCases() != null) {
+                t.getDecisionCases().values().forEach(c -> all.addAll(flatten(c)));
+            }
+            if (t.getDefaultCase() != null) {
+                all.addAll(flatten(t.getDefaultCase()));
+            }
+            if (t.getLoopOver() != null) {
+                all.addAll(flatten(t.getLoopOver()));
+            }
+        }
+        return all;
+    }
+
+    @Test
+    void guardedToolCallsReachTheForkAndTheApprovalOnlyThroughTheResolveStep() {
+        GuardrailConfig guard = customGuardrail("no_sql", "retry");
+        ToolCompiler tc = new ToolCompiler();
+        for (ToolCompiler.ToolCallRoutingResult result :
+                List.of(
+                        tc.buildToolCallRoutingWithResult(
+                                "agent",
+                                "agent_llm",
+                                List.of(guardedTool(true, guard)),
+                                true,
+                                "openai/gpt-4o"),
+                        tc.buildToolCallRoutingDynamicWithResult(
+                                "agent",
+                                "agent_llm",
+                                List.of(guardedTool(true, guard)),
+                                true,
+                                "openai/gpt-4o",
+                                "${mcp.output}",
+                                null))) {
+            List<WorkflowTask> all =
+                    flatten(result.getRouterTask().getDecisionCases().get("tool_call"));
+            String resolved = "${agent_resolve_tool_calls.output.result.toolCalls}";
+
+            List<WorkflowTask> enrich =
+                    all.stream()
+                            .filter(t -> t.getTaskReferenceName().endsWith("enrich_tools"))
+                            .toList();
+            assertThat(enrich).isNotEmpty();
+            assertThat(enrich)
+                    .allSatisfy(
+                            t ->
+                                    assertThat(t.getInputParameters())
+                                            .containsEntry("toolCalls", resolved));
+            assertThat(findTaskByRef(all, "agent_check_approval").getInputParameters())
+                    .containsEntry("tool_calls", resolved);
+            assertThat(
+                            all.stream()
+                                    .filter(t -> "HUMAN".equals(t.getType()))
+                                    .filter(t -> t.getTaskReferenceName().contains("approval"))
+                                    .map(t -> String.valueOf(t.getInputParameters())))
+                    .allMatch(input -> !input.contains("agent_llm.output.toolCalls"));
+        }
+    }
+
+    @Test
+    void blockedToolCallsGiveTheModelAMessageInsteadOfRunning() {
+        ToolCompiler tc = new ToolCompiler();
+        ToolCompiler.ToolCallRoutingResult result =
+                tc.buildToolCallRoutingWithResult(
+                        "agent",
+                        "agent_llm",
+                        List.of(guardedTool(false, customGuardrail("no_sql", "retry"))),
+                        false,
+                        "openai/gpt-4o");
+
+        WorkflowTask runSwitch =
+                findTaskByRef(
+                        result.getRouterTask().getDecisionCases().get("tool_call"),
+                        "agent_run_tool_calls");
+        assertThat(runSwitch.getInputParameters())
+                .containsEntry("run", "${agent_resolve_tool_calls.output.result.run}");
+        assertThat(runSwitch.getDefaultCase())
+                .extracting(WorkflowTask::getTaskReferenceName)
+                .containsExactly("agent_tool_calls_blocked");
+        assertThat(flatten(runSwitch.getDefaultCase()))
+                .noneMatch(t -> t.getTaskReferenceName().contains("fork"));
+        assertThat(result.getToolGuardrailRetryRefs()).containsExactly("agent_tool_calls_blocked");
+        assertThat(result.getExecutionTasks()).isSameAs(runSwitch.getDecisionCases().get("run"));
+    }
+
+    @Test
+    void toolGuardrailsNeverWriteTheAgentsFinalAnswer() {
+        ToolCompiler tc = new ToolCompiler();
+        ToolCompiler.ToolCallRoutingResult result =
+                tc.buildToolCallRoutingWithResult(
+                        "agent",
+                        "agent_llm",
+                        List.of(
+                                guardedTool(
+                                        false,
+                                        customGuardrail("cleaner", "fix"),
+                                        customGuardrail("review", "human"))),
+                        false,
+                        "openai/gpt-4o");
+
+        List<WorkflowTask> all =
+                flatten(result.getRouterTask().getDecisionCases().get("tool_call"));
+        assertThat(all)
+                .filteredOn(t -> "SET_VARIABLE".equals(t.getType()))
+                .noneMatch(
+                        t ->
+                                t.getInputParameters().containsKey("_fixed_output")
+                                        || t.getInputParameters()
+                                                .containsKey("_human_edited_output"));
+        // The resolve step reads the human review of the human guardrail only.
+        List<?> humans =
+                (List<?>)
+                        findTaskByRef(all, "agent_resolve_tool_calls")
+                                .getInputParameters()
+                                .get("humans");
+        assertThat(humans).hasSize(2);
+        assertThat(humans.get(0)).isEqualTo("");
+        assertThat(String.valueOf(humans.get(1))).startsWith("${").contains("human");
+    }
+
+    @Test
+    void withoutToolGuardrailsTheToolsRunTheModelsCalls() {
+        ToolConfig tool =
+                ToolConfig.builder()
+                        .name("search")
+                        .description("Search")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .build();
+        ToolCompiler tc = new ToolCompiler();
+        ToolCompiler.ToolCallRoutingResult result =
+                tc.buildToolCallRoutingWithResult(
+                        "agent", "agent_llm", List.of(tool), false, "openai/gpt-4o");
+
+        List<WorkflowTask> toolCall = result.getRouterTask().getDecisionCases().get("tool_call");
+        assertThat(result.getExecutionTasks()).isSameAs(toolCall);
+        assertThat(findTaskByRef(toolCall, "agent_enrich_tools").getInputParameters())
+                .containsEntry("toolCalls", "${agent_llm.output.toolCalls}");
+        assertThat(findTaskByRef(toolCall, "agent_resolve_tool_calls")).isNull();
     }
 }
