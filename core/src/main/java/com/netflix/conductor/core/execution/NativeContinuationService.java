@@ -618,7 +618,7 @@ public class NativeContinuationService {
     /**
      * Applies a continuation's completion to the execution, in memory, under the workflow's lock.
      * {@code awaited} is the task the code paused on, or null for the bootstrap and handler lanes.
-     * The caller saves the workflow row first, then the touched tasks, acknowledges the queue
+     * The caller saves the touched tasks first, then the workflow row, acknowledges the queue
      * message, and acts on {@link Completion#finished} or {@link Completion#deferred}.
      *
      * @throws ConflictException when the completion is stale: its lease was superseded or the

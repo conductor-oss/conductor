@@ -297,7 +297,8 @@ public class TaskDef extends Auditable {
      * @param timeoutPolicy the timeoutPolicy to set
      */
     public void setTimeoutPolicy(TimeoutPolicy timeoutPolicy) {
-        this.timeoutPolicy = timeoutPolicy;
+        // null keeps the default
+        this.timeoutPolicy = timeoutPolicy == null ? TimeoutPolicy.TIME_OUT_WF : timeoutPolicy;
     }
 
     /**

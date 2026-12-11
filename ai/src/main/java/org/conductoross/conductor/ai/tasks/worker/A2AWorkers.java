@@ -74,6 +74,7 @@ public class A2AWorkers implements AnnotatedSystemTaskWorker, TaskCancellationHa
     public static final String GET_AGENT_CARD = "GET_AGENT_CARD";
     public static final String AGENT = "AGENT";
     public static final String CANCEL_AGENT = "CANCEL_AGENT";
+    public static final String TURN_HISTORY = "urn:conductor:a2a:turn-history:v1";
     public static final String CALLBACK_URL_PROPERTY = "conductor.a2a.callback.url";
 
     private static final long DEFAULT_POLL_SECONDS = 5;
@@ -311,7 +312,34 @@ public class A2AWorkers implements AnnotatedSystemTaskWorker, TaskCancellationHa
             if (StringUtils.isBlank(request.getAgentUrl())) {
                 return fail(result, "AGENT requires 'agentUrl'", true);
             }
+            if ("turns".equals(request.getTraceMode())) {
+                if (request.isStreaming() || request.isPushNotification()) {
+                    return fail(result, "traceMode turns requires polling", true);
+                }
+                Map<String, String> headers =
+                        new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+                if (request.getHeaders() != null) {
+                    headers.putAll(request.getHeaders());
+                }
+                headers.merge("X-A2A-Extensions", TURN_HISTORY, (old, uri) -> old + ", " + uri);
+                request.setHeaders(headers);
+            } else if (request.getTraceMode() != null
+                    && !"summary".equals(request.getTraceMode())) {
+                return fail(result, "traceMode must be summary or turns", true);
+            }
             try {
+                if ("turns".equals(request.getTraceMode())
+                        && result.getOutputData().get(A2AResults.KEY_TASK_ID) == null) {
+                    AgentCard card =
+                            a2aService.getAgentCard(request.getAgentUrl(), request.getHeaders());
+                    if (card == null
+                            || card.getCapabilities() == null
+                            || card.getCapabilities().getExtensions() == null
+                            || card.getCapabilities().getExtensions().stream()
+                                    .noneMatch(e -> TURN_HISTORY.equals(e.getUri()))) {
+                        return fail(result, "Agent does not advertise " + TURN_HISTORY, true);
+                    }
+                }
                 request.setAgentUrl(
                         resolveRemoteEndpoint(task, request.getAgentUrl(), request.getHeaders()));
             } catch (NonRetryableException e) {
@@ -431,12 +459,24 @@ public class A2AWorkers implements AnnotatedSystemTaskWorker, TaskCancellationHa
             return;
         }
         try {
-            A2ATask agentTask =
-                    a2aService.getTask(
-                            request.getAgentUrl(),
-                            remoteTaskId,
-                            request.getHistoryLength(),
-                            request.getHeaders());
+            A2ATask agentTask;
+            if ("turns".equals(request.getTraceMode())) {
+                long after = asLong(result.getOutputData().get("traceCursor"), 0);
+                agentTask =
+                        a2aService.getTask(
+                                request.getAgentUrl(),
+                                remoteTaskId,
+                                request.getHistoryLength(),
+                                request.getHeaders(),
+                                Map.of(TURN_HISTORY, Map.of("after", after)));
+            } else {
+                agentTask =
+                        a2aService.getTask(
+                                request.getAgentUrl(),
+                                remoteTaskId,
+                                request.getHistoryLength(),
+                                request.getHeaders());
+            }
             result.getOutputData().put(A2AResults.KEY_POLL_FAILURES, 0);
             handleTaskState(result, request, agentTask);
         } catch (NonRetryableException e) {
@@ -480,6 +520,23 @@ public class A2AWorkers implements AnnotatedSystemTaskWorker, TaskCancellationHa
     }
 
     private void handleTaskState(TaskResult result, A2ACallRequest request, A2ATask agentTask) {
+        boolean more =
+                "turns".equals(request.getTraceMode())
+                        && A2ATurnOutput.append(result.getOutputData(), agentTask, objectMapper);
+        A2AResults.retainHistory(
+                agentTask, result.getOutputData().get(A2AResults.KEY_TASK), objectMapper);
+        if (agentTask.getHistory() != null && !agentTask.getHistory().isEmpty()) {
+            result.getOutputData()
+                    .put(A2AResults.KEY_TASK, objectMapper.convertValue(agentTask, Map.class));
+        }
+        if (more) {
+            result.getOutputData().put(A2AResults.KEY_TASK_ID, agentTask.getId());
+            result.getOutputData().put(A2AResults.KEY_CONTEXT_ID, agentTask.getContextId());
+            result.getOutputData().put(A2AResults.KEY_STATE, TaskState.WORKING);
+            result.setStatus(TaskResult.Status.IN_PROGRESS);
+            result.setCallbackAfterSeconds(1);
+            return;
+        }
         String state = A2AResults.stateOf(agentTask);
         if (TaskState.isTerminal(state)) {
             applyTaskResult(result, agentTask);
@@ -490,6 +547,16 @@ public class A2AWorkers implements AnnotatedSystemTaskWorker, TaskCancellationHa
             result.getOutputData().put(A2AResults.KEY_STATE, TaskState.normalize(state));
             result.getOutputData().put(A2AResults.KEY_TASK_ID, agentTask.getId());
             result.getOutputData().put(A2AResults.KEY_CONTEXT_ID, agentTask.getContextId());
+            A2AMessage message =
+                    agentTask.getStatus() == null ? null : agentTask.getStatus().getMessage();
+            if (message != null) {
+                String progress =
+                        StringUtils.abbreviate(A2AResults.partsText(message.getParts()), 2048);
+                if (StringUtils.isNotBlank(progress)
+                        && !progress.equals(result.getOutputData().get("progress"))) {
+                    result.getOutputData().put("progress", progress);
+                }
+            }
             keepPolling(result, request);
         }
     }
@@ -565,6 +632,12 @@ public class A2AWorkers implements AnnotatedSystemTaskWorker, TaskCancellationHa
         }
         if (message.getMetadata() == null && request.getMetadata() != null) {
             message.setMetadata(request.getMetadata());
+        }
+        if ("turns".equals(request.getTraceMode())) {
+            Map<String, Object> metadata =
+                    new HashMap<>(message.getMetadata() == null ? Map.of() : message.getMetadata());
+            metadata.put(TURN_HISTORY, Map.of("after", 0));
+            message.setMetadata(metadata);
         }
         return message;
     }
