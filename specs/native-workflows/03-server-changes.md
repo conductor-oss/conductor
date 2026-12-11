@@ -250,8 +250,11 @@ one only if one is already there.
    every other nested entry; nothing marks them special on the server.
 7. **Apply the rest.** The completion's `variables` are merged into the workflow's variables,
    `replies` replaces `nativeState.replies`, and
-   `release` completes each `releases[].ref` task that is not terminal with `COMPLETED`, `endTime`,
-   `executed false` and the given `output`.
+   `release` ends each `releases[].ref` task that is not terminal with `endTime` and the given
+   `output`: `COMPLETED` and `executed false`, or, when the entry's `status` is `SKIPPED` and the
+   task is a `HUMAN` or `WAIT`, `SKIPPED` and `executed true`, since the decider passes over
+   `SKIPPED` tasks and the continuation awaiting the task runs only once it is executed. Any other
+   `status` completes the task and logs a warning.
 8. **Record.** `endTime` (`endTimeNow`: now, but after the latest `endTime` of every marker, the
    bootstrap's included, replay's order), which makes the marker applied; `leased` false; `recorded`, `resumedWith`, `done`; the workflow's
    `reasonForIncompletion` null (what held the code back no longer does); a main lane that

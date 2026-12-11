@@ -903,7 +903,11 @@ public class NativeContinuationService {
         return null;
     }
 
-    /** Completes the WAIT tasks a handler run found satisfied ({@code releases}). */
+    /**
+     * Ends the tasks a handler run found satisfied ({@code releases}): COMPLETED, or SKIPPED when
+     * the entry asks for it and the task is a HUMAN or WAIT. A skipped task is marked executed
+     * here, since the decider passes over SKIPPED tasks.
+     */
     private void release(WorkflowModel workflow, Map<String, Object> out, Completion completion) {
         if (!(out.get(OUTPUT_RELEASES) instanceof List<?>)) {
             return;
@@ -919,12 +923,33 @@ public class NativeContinuationService {
             if (task == null || task.getStatus().isTerminal()) {
                 continue;
             }
-            task.setStatus(TaskModel.Status.COMPLETED);
+            Object status = release.get("status");
+            if (releasesAsSkipped(status, task)) {
+                task.setStatus(TaskModel.Status.SKIPPED);
+                task.setExecuted(true);
+            } else {
+                if (status != null && !TaskModel.Status.COMPLETED.name().equals(status)) {
+                    LOGGER.warn(
+                            "Release of {} in workflow {} asked for status {} on a {} task; completing it instead",
+                            ref,
+                            workflow.getWorkflowId(),
+                            status,
+                            task.getTaskType());
+                }
+                task.setStatus(TaskModel.Status.COMPLETED);
+                task.setExecuted(false);
+            }
             task.setEndTime(System.currentTimeMillis());
-            task.setExecuted(false);
             task.setOutputData(mapOrEmpty(release.get("output")));
             completion.touchedTasks.add(task);
         }
+    }
+
+    /** Whether a release's status ends its task SKIPPED: only SKIPPED, on a HUMAN or WAIT. */
+    private static boolean releasesAsSkipped(Object status, TaskModel task) {
+        return TaskModel.Status.SKIPPED.name().equals(status)
+                && (TaskType.HUMAN.name().equals(task.getTaskType())
+                        || TaskType.WAIT.name().equals(task.getTaskType()));
     }
 
     /**
