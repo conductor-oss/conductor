@@ -40,12 +40,18 @@ import static com.netflix.conductor.cassandra.util.Constants.JSON_DATA_KEY;
 import static com.netflix.conductor.cassandra.util.Constants.MESSAGE_ID_KEY;
 import static com.netflix.conductor.cassandra.util.Constants.PAYLOAD_KEY;
 import static com.netflix.conductor.cassandra.util.Constants.RATE_LIMIT_BUCKET_ID_KEY;
+import static com.netflix.conductor.cassandra.util.Constants.SCHEMA_DEFINITION_KEY;
+import static com.netflix.conductor.cassandra.util.Constants.SCHEMA_DEF_INDEX_KEY;
+import static com.netflix.conductor.cassandra.util.Constants.SCHEMA_NAME_KEY;
+import static com.netflix.conductor.cassandra.util.Constants.SCHEMA_VERSION_KEY;
 import static com.netflix.conductor.cassandra.util.Constants.SHARD_ID_KEY;
 import static com.netflix.conductor.cassandra.util.Constants.TABLE_EVENT_EXECUTIONS;
 import static com.netflix.conductor.cassandra.util.Constants.TABLE_EVENT_HANDLERS;
 import static com.netflix.conductor.cassandra.util.Constants.TABLE_FILE_METADATA;
 import static com.netflix.conductor.cassandra.util.Constants.TABLE_FILE_METADATA_BY_TASK;
 import static com.netflix.conductor.cassandra.util.Constants.TABLE_FILE_METADATA_BY_WORKFLOW;
+import static com.netflix.conductor.cassandra.util.Constants.TABLE_SCHEMA_DEFS;
+import static com.netflix.conductor.cassandra.util.Constants.TABLE_SCHEMA_DEFS_INDEX;
 import static com.netflix.conductor.cassandra.util.Constants.TABLE_TASK_DEFS;
 import static com.netflix.conductor.cassandra.util.Constants.TABLE_TASK_DEF_LIMIT;
 import static com.netflix.conductor.cassandra.util.Constants.TABLE_TASK_LOOKUP;
@@ -141,6 +147,8 @@ public abstract class CassandraBaseDAO {
                 session.execute(getCreateWorkflowDefsTableStatement());
                 session.execute(getCreateWorkflowDefsIndexTableStatement());
                 session.execute(getCreateTaskDefsTableStatement());
+                session.execute(getCreateSchemaDefsTableStatement());
+                session.execute(getCreateSchemaDefsIndexTableStatement());
                 session.execute(getCreateEventHandlersTableStatement());
                 session.execute(getCreateEventExecutionsTableStatement());
                 session.execute(getCreateFileMetadataTableStatement());
@@ -278,6 +286,32 @@ public abstract class CassandraBaseDAO {
                 .addPartitionKey(TASK_DEFS_KEY, DataType.text())
                 .addClusteringColumn(TASK_DEF_NAME_KEY, DataType.text())
                 .addColumn(TASK_DEFINITION_KEY, DataType.text())
+                .getQueryString();
+    }
+
+    /**
+     * Schema definitions, partitioned by name and clustered by version, so every per-name read — a
+     * single version, the latest, or all versions — stays within one partition and off the index.
+     */
+    private String getCreateSchemaDefsTableStatement() {
+        return SchemaBuilder.createTable(properties.getKeyspace(), TABLE_SCHEMA_DEFS)
+                .ifNotExists()
+                .addPartitionKey(SCHEMA_NAME_KEY, DataType.text())
+                .addClusteringColumn(SCHEMA_VERSION_KEY, DataType.cint())
+                .addColumn(SCHEMA_DEFINITION_KEY, DataType.text())
+                .getQueryString();
+    }
+
+    /**
+     * Index of every registered schema name and version under one partition, holding no payload, so
+     * listing the registry does not fan out across partitions. Mirrors {@code workflow_defs_index}.
+     */
+    private String getCreateSchemaDefsIndexTableStatement() {
+        return SchemaBuilder.createTable(properties.getKeyspace(), TABLE_SCHEMA_DEFS_INDEX)
+                .ifNotExists()
+                .addPartitionKey(SCHEMA_DEF_INDEX_KEY, DataType.text())
+                .addClusteringColumn(SCHEMA_NAME_KEY, DataType.text())
+                .addClusteringColumn(SCHEMA_VERSION_KEY, DataType.cint())
                 .getQueryString();
     }
 
