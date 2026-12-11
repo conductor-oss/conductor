@@ -307,8 +307,10 @@ public abstract class CassandraBaseDAO {
     }
 
     /**
-     * Index of every registered schema name and version under one partition, holding no payload, so
-     * listing the registry does not fan out across partitions. Mirrors {@code workflow_defs_index}.
+     * Index of every registered schema under one partition, clustered by name then version, so the
+     * whole registry lists without a cross-partition scan. Carries each schema's payload alongside
+     * its name and version, so {@code getAll} is a single read and {@code getAllShortenedSchemas}
+     * reads only the two key columns. Mirrors {@code workflow_defs_index}.
      */
     private String getCreateSchemaDefsIndexTableStatement() {
         return SchemaBuilder.createTable(properties.getKeyspace(), TABLE_SCHEMA_DEFS_INDEX)
@@ -316,6 +318,7 @@ public abstract class CassandraBaseDAO {
                 .addPartitionKey(SCHEMA_DEF_INDEX_KEY, DataType.text())
                 .addClusteringColumn(SCHEMA_NAME_KEY, DataType.text())
                 .addClusteringColumn(SCHEMA_VERSION_KEY, DataType.cint())
+                .addColumn(SCHEMA_DEFINITION_KEY, DataType.text())
                 .getQueryString();
     }
 

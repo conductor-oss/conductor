@@ -326,14 +326,15 @@ public class Statements {
     }
 
     /**
-     * @return cql query statement to index a schema name and version in the "schema_defs_index"
-     *     table
+     * @return cql query statement to index a schema (name, version, and its payload) in the
+     *     "schema_defs_index" table
      */
     public String getInsertSchemaDefIndexStatement() {
         return QueryBuilder.insertInto(keyspace, TABLE_SCHEMA_DEFS_INDEX)
                 .value(SCHEMA_DEF_INDEX_KEY, SCHEMA_DEF_INDEX_KEY)
                 .value(SCHEMA_NAME_KEY, bindMarker())
                 .value(SCHEMA_VERSION_KEY, bindMarker())
+                .value(SCHEMA_DEFINITION_KEY, bindMarker())
                 .getQueryString();
     }
 
@@ -379,6 +380,17 @@ public class Statements {
      */
     public String getSelectAllSchemaDefsStatement() {
         return QueryBuilder.select(SCHEMA_NAME_KEY, SCHEMA_VERSION_KEY)
+                .from(keyspace, TABLE_SCHEMA_DEFS_INDEX)
+                .where(eq(SCHEMA_DEF_INDEX_KEY, bindMarker()))
+                .getQueryString();
+    }
+
+    /**
+     * @return cql query statement to fetch every schema's payload from the "schema_defs_index"
+     *     table in one read, ordered by name then version
+     */
+    public String getSelectAllSchemaDefPayloadsStatement() {
+        return QueryBuilder.select(SCHEMA_DEFINITION_KEY)
                 .from(keyspace, TABLE_SCHEMA_DEFS_INDEX)
                 .where(eq(SCHEMA_DEF_INDEX_KEY, bindMarker()))
                 .getQueryString();

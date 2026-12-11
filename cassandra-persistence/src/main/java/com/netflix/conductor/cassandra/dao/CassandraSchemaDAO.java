@@ -28,6 +28,8 @@ import com.netflix.conductor.common.metadata.SchemaDef;
 import com.netflix.conductor.core.exception.TransientException;
 import com.netflix.conductor.metrics.Monitors;
 
+import com.datastax.driver.core.BatchStatement;
+import com.datastax.driver.core.BoundStatement;
 import com.datastax.driver.core.PreparedStatement;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.Row;
@@ -42,9 +44,13 @@ import static com.netflix.conductor.cassandra.util.Constants.SCHEMA_VERSION_KEY;
 
 /**
  * Cassandra {@link SchemaDAO}. Mirrors {@link CassandraMetadataDAO}: schemas live in a {@code
- * schema_defs} table partitioned by name and clustered by version, and a single-partition {@code
- * schema_defs_index} table carries just the name and version of each so the registry can be listed
- * without a cross-partition scan.
+ * schema_defs} table partitioned by name and clustered by version descending, so every per-name
+ * read stays in one partition and the newest version is the first row. A single-partition {@code
+ * schema_defs_index} table carries each schema's payload alongside its name and version, so the
+ * whole registry lists in one read without a cross-partition scan.
+ *
+ * <p>A schema and its index entry are written (and deleted) in one {@code LOGGED} batch, so the two
+ * tables never drift apart on a partial failure.
  *
  * <p>Cassandra has no row-exists signal on a plain write or delete, so the delete methods read what
  * they are about to remove to return an accurate count, matching the SQL-backed DAOs.
@@ -62,6 +68,7 @@ public class CassandraSchemaDAO extends CassandraBaseDAO implements SchemaDAO {
     private final PreparedStatement selectLatestSchemaDefByNameStatement;
     private final PreparedStatement selectAllSchemaDefVersionsByNameStatement;
     private final PreparedStatement selectAllSchemaDefsStatement;
+    private final PreparedStatement selectAllSchemaDefPayloadsStatement;
 
     private final PreparedStatement deleteSchemaDefStatement;
     private final PreparedStatement deleteSchemaDefIndexStatement;
@@ -94,6 +101,9 @@ public class CassandraSchemaDAO extends CassandraBaseDAO implements SchemaDAO {
         this.selectAllSchemaDefsStatement =
                 session.prepare(statements.getSelectAllSchemaDefsStatement())
                         .setConsistencyLevel(properties.getReadConsistencyLevel());
+        this.selectAllSchemaDefPayloadsStatement =
+                session.prepare(statements.getSelectAllSchemaDefPayloadsStatement())
+                        .setConsistencyLevel(properties.getReadConsistencyLevel());
 
         this.deleteSchemaDefStatement =
                 session.prepare(statements.getDeleteSchemaDefStatement())
@@ -113,12 +123,11 @@ public class CassandraSchemaDAO extends CassandraBaseDAO implements SchemaDAO {
     public void save(SchemaDef schemaDef) {
         try {
             String schemaDefinition = toJson(schemaDef);
-            session.execute(
+            executeBatch(
                     insertSchemaDefStatement.bind(
-                            schemaDef.getName(), schemaDef.getVersion(), schemaDefinition));
-            session.execute(
+                            schemaDef.getName(), schemaDef.getVersion(), schemaDefinition),
                     insertSchemaDefIndexStatement.bind(
-                            schemaDef.getName(), schemaDef.getVersion()));
+                            schemaDef.getName(), schemaDef.getVersion(), schemaDefinition));
             recordCassandraDaoRequests("saveSchema");
             recordCassandraDaoPayloadSize(
                     "saveSchema", schemaDefinition.length(), "n/a", schemaDef.getName());
@@ -170,20 +179,15 @@ public class CassandraSchemaDAO extends CassandraBaseDAO implements SchemaDAO {
 
     @Override
     public List<SchemaDef> getAll() {
-        // Walk the index in (name, version) order and re-fetch each payload from schema_defs, the
-        // same name-then-version ordering the SQL-backed DAOs return.
+        // The index carries each payload, so the whole registry reads in one query, ordered by name
+        // then version -- the same ordering the SQL-backed DAOs return.
         try {
             recordCassandraDaoRequests("getAllSchemas");
             ResultSet resultSet =
-                    session.execute(selectAllSchemaDefsStatement.bind(SCHEMA_DEF_INDEX_KEY));
+                    session.execute(selectAllSchemaDefPayloadsStatement.bind(SCHEMA_DEF_INDEX_KEY));
             List<SchemaDef> schemas = new ArrayList<>();
             for (Row row : resultSet) {
-                SchemaDef schema =
-                        findByNameAndVersion(
-                                row.getString(SCHEMA_NAME_KEY), row.getInt(SCHEMA_VERSION_KEY));
-                if (schema != null) {
-                    schemas.add(schema);
-                }
+                schemas.add(readValue(row.getString(SCHEMA_DEFINITION_KEY), SchemaDef.class));
             }
             return schemas;
         } catch (DriverException e) {
@@ -199,8 +203,8 @@ public class CassandraSchemaDAO extends CassandraBaseDAO implements SchemaDAO {
         Objects.requireNonNull(version, "Schema version cannot be null");
         try {
             int removed = findByNameAndVersion(name, version) == null ? 0 : 1;
-            session.execute(deleteSchemaDefStatement.bind(name, version));
-            session.execute(
+            executeBatch(
+                    deleteSchemaDefStatement.bind(name, version),
                     deleteSchemaDefIndexStatement.bind(SCHEMA_DEF_INDEX_KEY, name, version));
             recordCassandraDaoRequests("deleteSchema");
             return removed;
@@ -217,8 +221,8 @@ public class CassandraSchemaDAO extends CassandraBaseDAO implements SchemaDAO {
     public int deleteAllByName(String name) {
         try {
             int removed = getAllVersions(name).size();
-            session.execute(deleteAllSchemaDefByNameStatement.bind(name));
-            session.execute(
+            executeBatch(
+                    deleteAllSchemaDefByNameStatement.bind(name),
                     deleteAllSchemaDefIndexByNameStatement.bind(SCHEMA_DEF_INDEX_KEY, name));
             recordCassandraDaoRequests("deleteAllSchemaByName");
             return removed;
@@ -270,6 +274,19 @@ public class CassandraSchemaDAO extends CassandraBaseDAO implements SchemaDAO {
             LOGGER.error(errorMsg, e);
             throw new TransientException(errorMsg, e);
         }
+    }
+
+    /**
+     * Runs the given statements as one {@code LOGGED} batch, so the schema row and its index entry
+     * commit together or not at all.
+     */
+    private void executeBatch(BoundStatement... boundStatements) {
+        BatchStatement batch = new BatchStatement();
+        for (BoundStatement boundStatement : boundStatements) {
+            batch.add(boundStatement);
+        }
+        batch.setConsistencyLevel(properties.getWriteConsistencyLevel());
+        session.execute(batch);
     }
 
     private List<SchemaDef> getAllVersions(String name) {
