@@ -1,14 +1,14 @@
 # Tool guardrails: behavior contract
 
-Status: proposal, 2026-12-09; decisions D7-D11 added 2026-12-10. Ticket: CCOR-13801. Code references are to `main` at `27989da47` unless a line names another repository.
+Status: proposal, 2026-12-09; decisions D7-D11 added 2026-12-10; D1, D2 and D7 revised 2026-12-11. Ticket: CCOR-13801. Code references are to `main` at `27989da47` unless a line names another repository.
 
 This note defines what a guardrail attached to a tool must guarantee in a Conductor agent. It replaces the approach of #1977. The PRs in [Work split](#work-split) implement it one step at a time.
 
 ## Summary
 
 - A tool guardrail checks one tool. It never checks, blocks or changes the calls or results of another tool.
-- Position `input` and position `output` (the default) check the tool call before the tool runs. `main` does this today, and it does not change.
-- A new position, `result`, checks the tool result after the tool runs.
+- Position `input` checks the tool call before the tool runs. A tool guardrail without a position does the same, so it never runs after a side effect.
+- Position `output` checks the tool result after the tool runs. On `main`, `output` checked the call (M3): this changes.
 - The guardrails of one tool run in their configured order. Each guardrail checks the content as the guardrails before it left it.
 - When the server cannot apply a verdict correctly, it blocks the call or the result. Content that a guardrail rejected never reaches a tool, and the server does not send it to the model.
 - Tool guardrails never change the agent's final answer.
@@ -57,17 +57,17 @@ These facts come from the code. Each one is a reason for an invariant below.
 
 | # | Decision | Choice | Reason |
 |---|---|---|---|
-| D1 | Meaning of `input` and `output` on a tool guardrail | Both check the call before the tool runs, as on `main`. | `output` is the default (M14). Existing agents block calls without a position: python-sdk `examples/agents/62_cli_tool_guardrails.py` blocks `rm -rf` this way. #1977 moved `output` checks after the tool, and `toolLevelLlmGuardrailGatesWorkerExecutionAndFailsClosedOnRejection` failed. |
-| D2 | How to check a tool result | A new, explicit position: `result`. | Only an explicit opt-in may move a check after the side effect. |
+| D1 | Meaning of `input`, `output` and no position on a tool guardrail | `input` and no position check the call before the tool runs. `output` checks the result after the tool runs. On an agent, no position still means `output`. | The user guide (M16), the tool workers of the Python and Go SDKs (M15) and python-sdk example 31 (`position=Position.INPUT  # Check BEFORE tool execution`) already read `output` as a result check. Only the server did not. No position must stay a call check, so that it never runs after a side effect: #1977 read the default `output` as a result check, and `toolLevelLlmGuardrailGatesWorkerExecutionAndFailsClosedOnRejection` failed. The server can tell "not set" from `output` only if nothing fills in a default: `GuardrailConfig.position` has no default, and the SDKs stop sending one (M14). Revised 2026-12-11; see [Alternatives considered](#alternatives-considered). |
+| D2 | How to check a tool result | Position `output`. | It is the name that the guide and the SDKs already use. Older SDKs send `output` for a guardrail without a position, so their tool guardrails become result checks: see [Compatibility](#compatibility). |
 | D3 | Scope | Per tool (T1). | The SDKs attach guardrails to one tool. The user guide says to put a tool guardrail "closest to the side effect it protects". |
 | D4 | Several guardrails on one tool | A pipeline (T3). | Fixes made independently from the same original text undo each other. #1977 showed this. |
 | D5 | Unit of evaluation | One evaluation for all calls to one tool in one turn. | One evaluation for each call needs a sub-workflow for each call, because a dynamic fork branch is one task. |
 | D6 | A verdict the server cannot apply correctly | Block. | A guardrail must never let content it rejected through. |
-| D7 | Name of the result position | `result`. | It is short, and it does not look like `output`. `after` does not say what is checked. Was open question 1. |
+| D7 | Name of the result position | `output` (D2). | Decided as a new name, `result`, on 2026-12-10; replaced on 2026-12-11, because `input` and `output` then meant the same on a tool, and `output` did not mean what the guide and the SDKs say. Was open question 1. |
 | D8 | Check the content again after a fix | No. Guardrails that change content go first in the list. | Only custom guardrails and human edits change content (M11), so the order of the list closes most of the gap. A re-check costs one more evaluation of each guardrail for each fix, and it needs a rule for a re-check that fails. Was open question 3. |
 | D9 | How the model learns about a blocked call | Candidate (a): a tool result for each blocked call. | Candidate (b) removes the model's own call from its history (M20) and gives the guardrail text the authority of the user. (a) also works with response chaining (M20). C1 ships (b); #2003 (G) moves to (a). |
 | D10 | A custom guardrail output without a verdict (M17) | Fail closed: `raise`, with the message "guardrail returned no verdict". | A broken worker, or a worker that returns another shape, must not let content through. A retry gets the same answer. Before the change, check what each SDK sends for a pass. |
-| D11 | The client-side checks of the Python and Go tool workers (M15) | Remove them in an SDK follow-up, after the SDK can send `result`. | See [Client-side checks in the SDKs](#client-side-checks-in-the-sdks). Was open question 4. |
+| D11 | The client-side checks of the Python and Go tool workers (M15) | Remove them in an SDK follow-up. With #1991 the server checks both the call and the result. | See [Client-side checks in the SDKs](#client-side-checks-in-the-sdks). Was open question 4. |
 
 ## Invariants
 
@@ -75,7 +75,7 @@ Each invariant has a real-engine test (see [Tests](#tests)).
 
 **T1 Scope.** The guardrails of a tool are evaluated only in turns in which the model calls that tool. They see only the calls (call check) or the results (result check) of that tool. A verdict on one tool never blocks, runs or changes the calls or results of another tool. `raise` and human reject are the exceptions: they end the run.
 
-**T2 Position.** `input` and `output` are call checks. `result` is a result check: it runs before any later task or LLM call uses the result. `result` on an agent-level guardrail is a deploy error.
+**T2 Position.** On a tool, `input` and no position are call checks. `output` is a result check: it runs before any later task or LLM call uses the result.
 
 **T3 Order.** The guardrails of one tool at one position run in their configured order. Each guardrail checks the content as the guardrails before it left it: the original, or the latest fix. Earlier guardrails do not check a later fix again (D8), so guardrails that change content go first.
 
@@ -97,14 +97,14 @@ Each invariant has a real-engine test (see [Tests](#tests)).
 
 **T9 Every compile path.** The LLM loop, the swarm compiler and plan-and-compile apply T1-T8. A path that cannot apply a rule fails closed and says so:
 
-- Plan-and-compile has no loop to retry in. It can keep ending the run on every verdict except pass (M13). It must reject `result` at deploy until it supports result checks.
+- Plan-and-compile has no loop to retry in. It can keep ending the run on every verdict except pass (M13). It must reject `output` on a tool guardrail at deploy until it supports result checks.
 - The swarm compiler must send tool guardrail retry feedback to the model, as the other loops do (M12).
 
 ## Verdict table
 
 Only custom guardrails can return `fix` (M11).
 
-| Verdict | Call check (`input`, `output`) | Result check (`result`) |
+| Verdict | Call check (`input`, no position) | Result check (`output`) |
 |---|---|---|
 | pass | The call runs, unless another guardrail of that tool blocks it. | The result stays. |
 | `fix` | The calls run with the fixed arguments. The server blocks the calls when the tool has more than one call in the turn, or when the fixed text does not give exactly one `Arguments:` object. | The fixed content replaces the result. The server blocks the results when the tool has more than one call in the turn. |
@@ -156,10 +156,11 @@ Rules for the implementation:
 
 | Case | Effect |
 |---|---|
-| Any SDK sends `input` or `output` to a new server | The same as `main`, plus the defect fixes. |
-| A new SDK sends `result` to a new server | A result check. The SDK must not also check `result` in the tool worker. |
-| A new SDK sends `result` to an old server | The old server ignores `position` on tool guardrails (M3). The guardrail checks the call text, and nothing checks the result. SDKs must state the minimum server version for `result`. |
-| `result` on an agent-level guardrail | New server: deploy error. Old server: the server drops the guardrail without an error (M3). |
+| An SDK sends `input`, or no position, on a tool guardrail to a new server | A call check, as on `main`, plus the defect fixes. |
+| An SDK sends `output` on a tool guardrail to a new server | A result check. **Breaking:** on `main` this is a call check. Older SDKs send `output` for a guardrail without a position (M14), so their tool guardrails move after the tool. To keep a call check, set `input`. In plan-and-compile, `output` on a tool guardrail is a deploy error. |
+| A new SDK sends no position on a tool guardrail to an old server | The old server reads it as `output` (M14) and checks the call (M3). The same as `main`. |
+| A new SDK sends `output` on a tool guardrail to an old server | The old server checks the call (M3), and nothing checks the result. SDKs state the minimum server version for result checks. |
+| No position on an agent-level guardrail | `output`, on every server. |
 
 The SDK changes are in [SDK follow-up work](#sdk-follow-up-work).
 
@@ -167,19 +168,19 @@ The SDK changes are in [SDK follow-up work](#sdk-follow-up-work).
 
 The Python and Go tool workers check tool guardrails themselves (M15). The SDK follow-up removes these checks (D11), for these reasons:
 
-- One guardrail checks two different things. A tool guardrail with `output`, the default, runs twice: the server checks the call before the tool runs, and the worker checks the result after it. A rule written for one is applied to the other.
+- One guardrail runs twice. On `main`, the server checks a tool guardrail with `output` (the default) on the call, and the worker checks it on the result: a rule written for one is applied to the other. With #1991 the server checks the result itself, so the worker check repeats it.
 - The worker applies verdicts differently. In Python, `fix` replaces the result and `raise` fails the tool task. `retry` and `human` become an error result: there is no retry budget (T5) and no human review.
 - An LLM guardrail makes two judge calls for each tool call.
 - The server does not see the worker's verdict. The execution shows a changed tool result, but no guardrail task.
 - Only Python and Go do this, so the same agent behaves differently with the other SDKs.
 - The worker's `input` check repeats the server's call check on different text: the arguments as JSON, not the `Tool:` and `Arguments:` lines.
 
-Migration: an agent that uses `output` to check tool results moves to `result`, which needs a server with C2. The SDKs document that `output` on a tool guardrail checks the call, and they state the minimum server version for `result`.
+Migration: an agent that uses `output` to check tool results needs no change; with #1991 the server does it. An agent that relies on `output` to block tool calls sets `input`.
 
 ## Known issues outside this split
 
 - **Agent-level output guardrails do not form a pipeline (M18).** A second fix drops the first, and no guardrail checks a fix. Deferred: a follow-up can use the pipeline of D. The JavaScript SDK e2e suite 17 has one guardrail in each agent-level case, so this does not affect it.
-- **Agent-level `input` guardrails run only in the client-side check of the Python SDK (M19).** Proposed: an issue to check them on the server before the first LLM call; until then, correct the user guide. They cannot become a deploy error like `result` on an agent, because the Python SDK sends them for its own check.
+- **Agent-level `input` guardrails run only in the client-side check of the Python SDK (M19).** Proposed: an issue to check them on the server before the first LLM call; until then, correct the user guide. They cannot become a deploy error, because the Python SDK sends them for its own check.
 - **The thinking settings of an agent do not reach Anthropic 5.x models as set.** Found while probing PR I; not caused by it. The compiler states the rule "thinking is used ONLY when thinkingConfig is set" (`AgentCompiler`, near the forwarding of `reasoningEffort`). On Anthropic it does not hold:
   - Without `thinkingConfig`, the request has no thinking field. Sonnet 5, Sonnet 5.5, Haiku 5.x and Opus 5 and later then think by default, and the model decides how much (`AnthropicChatModel`, comment on `thinkingOff`).
   - The off switch does not arrive. The adapter turns thinking off for `reasoningEffort: "none"`, but for Anthropic the compiler drops `reasoningEffort` unless `thinkingConfig` is on.
@@ -196,11 +197,12 @@ The server PRs of this split do not need SDK changes to keep working. These SDK 
 
 | SDK | Work | Why |
 |---|---|---|
-| All | Accept `result` on tool guardrails only, send it, and document it. State the minimum server version for `result`. | D2, #1991. An old server ignores `position` on tool guardrails, so `result` there checks the call. |
-| Python, Go | Skip `result` in the client-side checks of the tool worker, then remove those checks. Document that `output` on a tool guardrail checks the call. | D11, M15. |
+| All | Leave `position` unset when the user does not set it; do not fill in `output`. Document: on a tool, `input` and no position check the call, `output` checks the result; on an agent, no position means `output`. State the minimum server version for result checks. | D1, D2, M14. A default `output` would move every tool guardrail without a position after the tool. JavaScript: done on javascript-sdk branch `test/suite17-workflow-assertions` (111f0d9). |
+| Python, Go | Remove the client-side checks of the tool worker. | D11, M15. |
 | JavaScript | The wrapper of a custom guardrail counts a function result without `passed` as a pass (`result.passed ?? true` in `src/agents/runtime.ts`). Make it fail closed, as the server does. | D10, #2006. The server cannot see this case: the wrapper sends `passed: true`. |
-| Go | Update the comment of `PositionInput` (`sdk/ai/guardrail.go:24`): on a tool guardrail, `input` and `output` check the call, and `result` checks the result. | D1, D2. |
-| JavaScript (e2e suite 17) | Update the tool-output cases: `output` checks the call, and a result check needs `result`. Check the cases with a blocked call against #2003. | D1, D2, D9. |
+| Go | Update the comment of `PositionInput` (`sdk/ai/guardrail.go:24`): on a tool guardrail, `input` checks the call and `output` checks the result. | D1, D2. |
+| JavaScript (e2e suite 17) | The tool-output cases use `output` for result checks, which is now correct. Check the cases with a blocked call against #2003. | D2, D9. |
+| Python, JavaScript | Example 62 (`62_cli_tool_guardrails`) attaches its `rm -rf` and `sudo` guardrails to the agent, not to the CLI tool, so they check the final answer and never block a command. Its comments say they gate the command. Attach them to the CLI tool with position `input`, or correct the comments. | Found 2026-12-11. Until then D1 cited this example as a call check; it never was one. |
 
 Every SDK wrapper of a custom guardrail sends `passed` and `on_fail: "pass"` for a pass (checked on `main` of all seven SDKs, 2026-12-10). So #2006 does not change SDK guardrails.
 
@@ -248,7 +250,7 @@ Neither one changes a recording.
 | this PR | This note. | `main` |
 | C1, #1989 | Call-side T4 (blocked calls do not run; fixes apply or block), T6 for blocked calls, T7, T8, the loop condition (M8), swarm retry feedback (M12). The `after_tool` callback runs only when the tools ran. | `main` |
 | S, #1990 | T1 per-tool scope. | C1 |
-| C2, #1991 | T2 `result`: result-side T4; deploy errors for `result` on agent level and in plan-and-compile; correct the user guide (M16). | S |
+| C2, #1991 | T2: `output` on a tool is a result check, `input` and no position are call checks (`GuardrailConfig.position` has no default); result-side T4; deploy error for `output` tool guardrails in plan-and-compile; correct the user guide (M16). | S |
 | D, #1992 | T3 pipeline, T6 for fixed calls, human edit as `fix`. | C2 |
 | F, #1993 | T5 retry budget, for tool and agent-level guardrails. | `main` |
 | B, #2007 | No "Please continue where you left off." after a tool result; re-recorded playback recordings. Not a guardrail change. | `main` |
@@ -287,7 +289,7 @@ The tests run the real engine in `AgentSpanDeploymentContractEndToEndTest`: `./g
 
 | Test | Checks | Green after |
 |---|---|---|
-| A tool guardrail with the default position runs before the tool. | D1 | `main` (a pin) |
+| A tool guardrail without a position, or with `input`, runs before the tool. | D1 | `main` (a pin) |
 | A blocked call never reaches the worker. | T4 | C1 |
 | One fix on one call: the worker gets the fixed arguments. | T4 | C1 |
 | A tool guardrail fix does not replace the final answer of an agent that also has an output guardrail. | T7 | C1 |
@@ -295,7 +297,7 @@ The tests run the real engine in `AgentSpanDeploymentContractEndToEndTest`: `./g
 | Two fixes on one call: the worker gets both fixes. | T3 | D |
 | The guardrail of tool A is not evaluated for a call to tool B, alone or in the same turn. | T1 | S |
 | A blocked call to one tool does not stop a call to another tool in the same turn. | T1 | S |
-| A `result` guardrail sees the result, and only the result of that tool changes. | T2 | C2 |
+| An `output` tool guardrail sees the result, and only the result of that tool changes. | T2 | C2 |
 | A result fix, then a failing result guardrail: the rejected content never reaches the next LLM call. | T3, D6 | C2 (by blocking), D |
 | Human review of a tool guardrail: a reviewer approves or rejects a call; a human edit of a call does not change the final answer; the reviewer of a result guardrail sees the result; an edited call or result applies. | T2, T4, T7 | `main` (approve and reject, pins), C1 (final answer), C2 (result review), D (edits) |
 | A verdict from an earlier turn does not act in a later turn. | T8 | C1 |
@@ -306,9 +308,10 @@ The tests run the real engine in `AgentSpanDeploymentContractEndToEndTest`: `./g
 
 ## Alternatives considered
 
-- **Read `output` as a result check** (#1977). Rejected: it moves existing checks after the side effect without notice (D1).
+- **Keep `output` as a call check and add a new position `result`** (the choice from 2026-12-09 to 2026-12-11). Replaced: on a tool, `input` and `output` meant the same, and `output` did not mean what the guide and the Python and Go SDKs say. It protected agents that block calls with `output`; the only example found (python-sdk example 62) does not do that (see [SDK follow-up work](#sdk-follow-up-work)).
+- **Read `output` as a result check and keep `output` as the default** (#1977). Rejected: a tool guardrail without a position then runs after the side effect.
 - **Check `output` twice**, on the call before the tool and on the result after it. Rejected: it doubles the cost of LLM judges, and a guardrail written for results also fires on arguments.
-- **Make `input` the SDK default for tool guardrails.** Rejected as the only fix: seven SDKs change, and old clients still send `output`.
+- **Make `input` the SDK default for tool guardrails.** Not possible as such: a guardrail object does not know if it goes on an agent or a tool. The SDKs leave the position unset, and the server picks.
 - **One evaluation for each call, with a sub-workflow for each guarded call.** Deferred: it is heavier and nests the UI. One evaluation per tool with blocking covers the common case of one call per tool per turn.
 - **A structured fix contract**, where a custom guardrail returns arguments for each call id. Deferred: it changes the custom guardrail contract in every SDK.
 - **Check the final content again after every fix.** Rejected (D8): it costs one more evaluation of each guardrail for each fix, and the order of the list closes most of the gap.
@@ -317,4 +320,4 @@ The tests run the real engine in `AgentSpanDeploymentContractEndToEndTest`: `./g
 
 1. Agent-level `input` guardrails (M19): should the server check them before the first LLM call? Proposed: an issue outside this split (see [Known issues](#known-issues-outside-this-split)).
 
-Decided on 2026-12-10: the name `result` (D7), no re-check after a fix (D8), candidate (a) for blocked calls (D9), fail closed without a verdict (D10), and removal of the client-side checks (D11).
+Decided on 2026-12-10: the name `result` (D7), no re-check after a fix (D8), candidate (a) for blocked calls (D9), fail closed without a verdict (D10), and removal of the client-side checks (D11). Revised on 2026-12-11: `output` checks the tool result and no position checks the call (D1, D2); `result` is gone (D7).
