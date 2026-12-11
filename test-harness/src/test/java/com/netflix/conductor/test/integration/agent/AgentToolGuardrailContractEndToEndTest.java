@@ -258,6 +258,94 @@ class AgentToolGuardrailContractEndToEndTest {
         }
     }
 
+    // ── T1: scope ──────────────────────────────────────────────────────────────
+
+    /**
+     * T1: the guardrail of a tool runs only in turns that call that tool, and it sees only the
+     * calls of that tool.
+     */
+    @Test
+    void toolGuardrailChecksOnlyTheCallsOfItsOwnTool() {
+        String guarded = makeName("guarded");
+        String other = makeName("other");
+        String guard = makeName("guard");
+        Workers workers =
+                new Workers()
+                        .add(guard, passAlways())
+                        .add(guarded, returnResult("guarded done"))
+                        .add(other, returnResult("other done"));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(guarded, buildGuardrail(guard, null, "raise")),
+                                buildWorkerTool(other)),
+                        "Use the tools");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", other, Map.of("x", "other-only"))));
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_2", guarded, Map.of("x", "guarded-arg")),
+                        buildToolCall("call_3", other, Map.of("x", "other-arg"))));
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("Done."));
+        assertNull(runToNextLlmCall(run, workers), "the run must end");
+
+        List<String> checked =
+                workers.inputsOf(guard).stream()
+                        .map(AgentToolGuardrailContractEndToEndTest::readContent)
+                        .toList();
+        assertEquals(1, checked.size(), "the guardrail must run in one turn only: " + checked);
+        assertTrue(checked.get(0).contains("guarded-arg"), "checked: " + checked);
+        assertFalse(
+                checked.get(0).contains("other-arg"),
+                "the guardrail must not see the call to the other tool: " + checked);
+    }
+
+    /**
+     * T1: in one turn, a guardrail blocks the call to one tool. The call to another tool still
+     * runs, and the model reads why the first call did not run.
+     */
+    @Test
+    void blockedCallToOneToolDoesNotStopTheCallToAnotherTool() {
+        String guarded = makeName("db");
+        String other = makeName("report");
+        String guard = makeName("no_drop");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("DROP TABLE", "no destructive SQL"))
+                        .add(guarded, returnResult("dropped"))
+                        .add(other, returnResult("report ready"));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(guarded, buildGuardrail(guard, null, "retry")),
+                                buildWorkerTool(other)),
+                        "Clean up and report");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", guarded, Map.of("q", "DROP TABLE users")),
+                        buildToolCall("call_2", other, Map.of("period", "today"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get another turn");
+        assertEquals(List.of(), workers.inputsOf(guarded), "the rejected call must not run");
+        assertEquals(1, workers.inputsOf(other).size(), "the call to the other tool must run");
+        String messages = readMessages(next);
+        assertTrue(
+                messages.contains("report ready"),
+                "the model must get the result of the other call: " + messages);
+        assertTrue(
+                messages.contains("no destructive SQL"),
+                "the model must read why the call was blocked: " + messages);
+        assertFalse(
+                messages.contains("DROP TABLE"),
+                "the next call must not send the rejected arguments again: " + messages);
+    }
+
     // ── T8: no stale verdicts ──────────────────────────────────────────────────
 
     /** T8: after a retried call, the run ends on the next turn without tool calls. */

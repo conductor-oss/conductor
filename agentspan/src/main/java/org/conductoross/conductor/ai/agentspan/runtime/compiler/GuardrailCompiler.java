@@ -124,6 +124,21 @@ public class GuardrailCompiler {
      */
     public List<GuardrailTaskResult> compileToolGuardrailTasks(
             List<GuardrailConfig> guardrails, String agentName, String contentRef) {
+        return compileToolGuardrailTasks(
+                guardrails, agentName, contentRef, AgentCompiler.toRef(agentName) + "_tool");
+    }
+
+    /**
+     * Same as {@link #compileToolGuardrailTasks(List, String, String)}, with {@code refPrefix} at
+     * the start of the task reference names. The guardrails of each tool use their own prefix, so
+     * two tools can have guardrails with the same name. The retry counter still reads the loop of
+     * {@code agentName}.
+     */
+    public List<GuardrailTaskResult> compileToolGuardrailTasks(
+            List<GuardrailConfig> guardrails,
+            String agentName,
+            String contentRef,
+            String refPrefix) {
         agentName = AgentCompiler.toRef(agentName);
 
         if (guardrails == null || guardrails.isEmpty()) {
@@ -137,8 +152,7 @@ public class GuardrailCompiler {
         // toolCallsRef is null: tool guardrails are supposed to evaluate tool calls, so they must
         // not short-circuit on them.
         String iterationRef = "${" + agentName + "_loop.output.iteration}";
-        return compileGuardrailTasksInternal(
-                guardrails, agentName + "_tool", contentRef, iterationRef, null);
+        return compileGuardrailTasksInternal(guardrails, refPrefix, contentRef, iterationRef, null);
     }
 
     /** Internal helper that compiles guardrails without position filtering. */

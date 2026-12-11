@@ -374,10 +374,13 @@ class ToolCompilerTest {
                 result.getRouterTask().getDecisionCases().get("tool_call");
         assertThat(toolCallTasks).isNotEmpty();
 
-        // First task should be the format_tool_calls INLINE
+        // First task: the guardrail block of the guarded tool, which formats its calls first
         assertThat(toolCallTasks.get(0).getTaskReferenceName())
-                .isEqualTo("agent_format_tool_calls");
-        assertThat(toolCallTasks.get(0).getType()).isEqualTo("INLINE");
+                .isEqualTo("agent_run_command_guard");
+        assertThat(toolCallTasks.get(0).getType()).isEqualTo("SWITCH");
+        WorkflowTask format = toolCallTasks.get(0).getDecisionCases().get("called").get(0);
+        assertThat(format.getTaskReferenceName()).isEqualTo("agent_run_command_format_calls");
+        assertThat(format.getType()).isEqualTo("INLINE");
     }
 
     @Test
@@ -434,9 +437,9 @@ class ToolCompilerTest {
         List<WorkflowTask> toolCallTasks =
                 result.getRouterTask().getDecisionCases().get("tool_call");
 
-        // First task: format_tool_calls (guardrails come first)
+        // First task: the guardrail block of the guarded tool (guardrails come first)
         assertThat(toolCallTasks.get(0).getTaskReferenceName())
-                .isEqualTo("agent_format_tool_calls");
+                .isEqualTo("agent_run_command_guard");
 
         // Approval tasks should come after guardrail tasks
         WorkflowTask checkApproval = findTaskByRef(toolCallTasks, "agent_check_approval");
@@ -704,11 +707,16 @@ class ToolCompilerTest {
                         "agent_run_tool_calls");
         assertThat(runSwitch.getInputParameters())
                 .containsEntry("run", "${agent_resolve_tool_calls.output.result.run}");
-        assertThat(runSwitch.getDefaultCase())
+        assertThat(runSwitch.getDefaultCase()).isEmpty();
+        WorkflowTask blockedCheck =
+                findTaskByRef(
+                        result.getRouterTask().getDecisionCases().get("tool_call"),
+                        "agent_tool_calls_blocked_check");
+        assertThat(blockedCheck.getInputParameters())
+                .containsEntry("blocked", "${agent_resolve_tool_calls.output.result.blocked}");
+        assertThat(blockedCheck.getDecisionCases().get("blocked"))
                 .extracting(WorkflowTask::getTaskReferenceName)
                 .containsExactly("agent_tool_calls_blocked");
-        assertThat(flatten(runSwitch.getDefaultCase()))
-                .noneMatch(t -> t.getTaskReferenceName().contains("fork"));
         assertThat(result.getToolGuardrailRetryRefs()).containsExactly("agent_tool_calls_blocked");
         assertThat(result.getExecutionTasks()).isSameAs(runSwitch.getDecisionCases().get("run"));
     }
@@ -738,11 +746,13 @@ class ToolCompilerTest {
                                         || t.getInputParameters()
                                                 .containsKey("_human_edited_output"));
         // The resolve step reads the human review of the human guardrail only.
-        List<?> humans =
+        List<?> groups =
                 (List<?>)
                         findTaskByRef(all, "agent_resolve_tool_calls")
                                 .getInputParameters()
-                                .get("humans");
+                                .get("groups");
+        assertThat(groups).hasSize(1);
+        List<?> humans = (List<?>) ((Map<?, ?>) groups.get(0)).get("humans");
         assertThat(humans).hasSize(2);
         assertThat(humans.get(0)).isEqualTo("");
         assertThat(String.valueOf(humans.get(1))).startsWith("${").contains("human");
@@ -767,5 +777,76 @@ class ToolCompilerTest {
         assertThat(findTaskByRef(toolCall, "agent_enrich_tools").getInputParameters())
                 .containsEntry("toolCalls", "${agent_llm.output.toolCalls}");
         assertThat(findTaskByRef(toolCall, "agent_resolve_tool_calls")).isNull();
+    }
+
+    @Test
+    void eachToolGuardrailChecksOnlyTheCallsOfItsOwnTool() {
+        GuardrailConfig pii = customGuardrail("pii", "retry");
+        ToolConfig mail =
+                ToolConfig.builder()
+                        .name("mail")
+                        .description("Send mail")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .guardrails(List.of(pii))
+                        .build();
+        ToolConfig db =
+                ToolConfig.builder()
+                        .name("db")
+                        .description("Query")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .guardrails(List.of(pii, customGuardrail("no_sql", "retry")))
+                        .build();
+        ToolConfig search =
+                ToolConfig.builder()
+                        .name("search")
+                        .description("Search")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .build();
+        ToolCompiler tc = new ToolCompiler();
+        ToolCompiler.ToolCallRoutingResult result =
+                tc.buildToolCallRoutingWithResult(
+                        "agent", "agent_llm", List.of(mail, db, search), false, "openai/gpt-4o");
+        List<WorkflowTask> toolCall = result.getRouterTask().getDecisionCases().get("tool_call");
+
+        // One block for each tool with guardrails, in tool order, then resolve
+        assertThat(toolCall)
+                .extracting(WorkflowTask::getTaskReferenceName)
+                .startsWith("agent_mail_guard", "agent_db_guard", "agent_resolve_tool_calls");
+        for (String tool : List.of("mail", "db")) {
+            WorkflowTask block = findTaskByRef(toolCall, "agent_" + tool + "_guard");
+            assertThat(block.getExpression()).contains("\"" + tool + "\"");
+            assertThat(block.getDefaultCase()).isEmpty();
+            WorkflowTask format = block.getDecisionCases().get("called").get(0);
+            assertThat(format.getInputParameters()).containsEntry("tool", tool);
+        }
+
+        // The same guardrail on two tools: unique task refs, and the retry counter of the agent
+        List<WorkflowTask> all = flatten(toolCall);
+        List<String> refs = all.stream().map(WorkflowTask::getTaskReferenceName).toList();
+        assertThat(refs).doesNotHaveDuplicates();
+        List<WorkflowTask> piiWorkers =
+                all.stream().filter(t -> "pii_worker".equals(t.getName())).toList();
+        assertThat(piiWorkers).hasSize(2);
+        assertThat(piiWorkers)
+                .allSatisfy(
+                        t ->
+                                assertThat(t.getInputParameters())
+                                        .containsEntry(
+                                                "iteration", "${agent_loop.output.iteration}"));
+
+        // The resolve step gets one group for each tool with guardrails
+        List<?> groups =
+                (List<?>)
+                        findTaskByRef(toolCall, "agent_resolve_tool_calls")
+                                .getInputParameters()
+                                .get("groups");
+        assertThat(groups).hasSize(2);
+        assertThat(((Map<?, ?>) groups.get(0)).get("tool")).isEqualTo("mail");
+        assertThat((List<?>) ((Map<?, ?>) groups.get(0)).get("guards")).hasSize(1);
+        assertThat(((Map<?, ?>) groups.get(1)).get("tool")).isEqualTo("db");
+        assertThat((List<?>) ((Map<?, ?>) groups.get(1)).get("guards")).hasSize(2);
     }
 }
