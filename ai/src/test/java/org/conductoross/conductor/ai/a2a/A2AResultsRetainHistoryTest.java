@@ -24,7 +24,6 @@ import com.netflix.conductor.common.config.ObjectMapperProvider;
 import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 
 class A2AResultsRetainHistoryTest {
 
@@ -54,8 +53,9 @@ class A2AResultsRetainHistoryTest {
 
         A2AResults.retainHistory(remote, storedTask(prior), MAPPER);
 
-        assertEquals(List.of("a", "b", "c"), remote.getHistory().stream()
-                .map(A2AMessage::getMessageId).toList());
+        assertEquals(
+                List.of("a", "b", "c"),
+                remote.getHistory().stream().map(A2AMessage::getMessageId).toList());
     }
 
     @Test
@@ -70,8 +70,8 @@ class A2AResultsRetainHistoryTest {
 
         A2AResults.retainHistory(remote, storedTask(prior), MAPPER);
 
-        assertEquals(List.of("b"), remote.getHistory().stream()
-                .map(A2AMessage::getMessageId).toList());
+        assertEquals(
+                List.of("b"), remote.getHistory().stream().map(A2AMessage::getMessageId).toList());
     }
 
     @Test
@@ -86,8 +86,8 @@ class A2AResultsRetainHistoryTest {
 
         A2AResults.retainHistory(remote, storedTask(prior), MAPPER);
 
-        assertEquals(List.of("b"), remote.getHistory().stream()
-                .map(A2AMessage::getMessageId).toList());
+        assertEquals(
+                List.of("b"), remote.getHistory().stream().map(A2AMessage::getMessageId).toList());
     }
 
     @Test
@@ -104,8 +104,9 @@ class A2AResultsRetainHistoryTest {
         A2AResults.retainHistory(remote, storedTask(prior), MAPPER);
 
         // null-ID message from prior is dropped; "a" and "b" survive
-        assertEquals(List.of("a", "b"), remote.getHistory().stream()
-                .map(A2AMessage::getMessageId).toList());
+        assertEquals(
+                List.of("a", "b"),
+                remote.getHistory().stream().map(A2AMessage::getMessageId).toList());
     }
 
     @Test
@@ -116,8 +117,8 @@ class A2AResultsRetainHistoryTest {
 
         A2AResults.retainHistory(remote, null, MAPPER);
 
-        assertEquals(List.of("a"), remote.getHistory().stream()
-                .map(A2AMessage::getMessageId).toList());
+        assertEquals(
+                List.of("a"), remote.getHistory().stream().map(A2AMessage::getMessageId).toList());
     }
 
     @Test
@@ -132,7 +133,7 @@ class A2AResultsRetainHistoryTest {
 
         A2AResults.retainHistory(remote, storedTask(prior), MAPPER);
 
-        assertEquals(List.of("a"), remote.getHistory().stream()
-                .map(A2AMessage::getMessageId).toList());
+        assertEquals(
+                List.of("a"), remote.getHistory().stream().map(A2AMessage::getMessageId).toList());
     }
 }

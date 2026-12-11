@@ -436,11 +436,12 @@ class A2AAgentWorkerTest {
     @Test
     void turnsModeWithStreamingIsRejectedTerminally() {
         Task task =
-                task(Map.of(
-                        "agentUrl", "http://agent",
-                        "text", "hi",
-                        "traceMode", "turns",
-                        "streaming", true));
+                task(
+                        Map.of(
+                                "agentUrl", "http://agent",
+                                "text", "hi",
+                                "traceMode", "turns",
+                                "streaming", true));
         TaskResult result = invoke(workers, task);
         assertEquals(TaskResult.Status.FAILED_WITH_TERMINAL_ERROR, result.getStatus());
     }
@@ -448,11 +449,12 @@ class A2AAgentWorkerTest {
     @Test
     void turnsModeWithPushNotificationIsRejectedTerminally() {
         Task task =
-                task(Map.of(
-                        "agentUrl", "http://agent",
-                        "text", "hi",
-                        "traceMode", "turns",
-                        "pushNotification", true));
+                task(
+                        Map.of(
+                                "agentUrl", "http://agent",
+                                "text", "hi",
+                                "traceMode", "turns",
+                                "pushNotification", true));
         TaskResult result = invoke(workers, task);
         assertEquals(TaskResult.Status.FAILED_WITH_TERMINAL_ERROR, result.getStatus());
     }
