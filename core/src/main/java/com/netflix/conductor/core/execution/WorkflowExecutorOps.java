@@ -1019,7 +1019,15 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             return null;
         }
         if (NativeWorkflows.isSyntheticId(taskResult.getTaskId())) {
-            // the bootstrap or handler continuation of a native workflow: no task row
+            // the bootstrap or handler continuation of a native workflow: no task row. The id
+            // names the execution; a completion that names another one would apply there
+            String owner = NativeWorkflows.workflowIdOf(taskResult.getTaskId());
+            if (!owner.equals(taskResult.getWorkflowInstanceId())) {
+                throw new IllegalArgumentException(
+                        String.format(
+                                "Continuation %s belongs to workflow %s, not %s",
+                                taskResult.getTaskId(), owner, taskResult.getWorkflowInstanceId()));
+            }
             return completeContinuationLocked(taskResult, null);
         }
 
@@ -1034,10 +1042,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                                                 "No such task found by id: %s",
                                                 taskResult.getTaskId()));
         if (NativeWorkflows.isAwaited(task)
-                && taskResult.getOutputData() != null
-                && taskResult
-                        .getOutputData()
-                        .containsKey(NativeContinuationService.OUTPUT_PROTOCOL)) {
+                && NativeWorkflows.isContinuationCompletion(taskResult.getOutputData())) {
             // the code paused on this task and its continuation finished: the result is the
             // code's, not the task's, whose own status stays what its worker set (a stale one is
             // refused, never applied to the task)

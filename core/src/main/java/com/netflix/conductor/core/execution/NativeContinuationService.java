@@ -106,8 +106,8 @@ public class NativeContinuationService {
     private static final String OUTPUT_VARIABLES = "variables";
     private static final String OUTPUT_RESUMED_WITH = "resumedWith";
     private static final String OUTPUT_RECORDED = "recorded";
-    private static final String OUTPUT_RETRY_COUNT = "retryCount";
-    private static final String OUTPUT_N = "n";
+    static final String OUTPUT_RETRY_COUNT = "retryCount";
+    static final String OUTPUT_N = "n";
     private static final String OUTPUT_DONE = "done";
     private static final String OUTPUT_RESULT = "result";
     private static final String OUTPUT_ERROR = "error";
