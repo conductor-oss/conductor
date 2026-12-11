@@ -988,4 +988,91 @@ class ToolCompilerTest {
                             "agent_direct_apply_tool_results");
         }
     }
+
+    // ── Pipeline: the guardrails of one tool check the content in order ────────
+
+    @Test
+    void eachGuardrailOfAToolChecksTheContentThatTheOneBeforeItLeft() {
+        ToolCompiler tc = new ToolCompiler();
+        ToolCompiler.ToolCallRoutingResult result =
+                tc.buildToolCallRoutingWithResult(
+                        "agent",
+                        "agent_llm",
+                        List.of(
+                                workerTool(
+                                        "mailer",
+                                        guardrailAt("pii", "input", "fix"),
+                                        guardrailAt("polite", "input", "fix"))),
+                        false,
+                        "openai/gpt-4o");
+        List<WorkflowTask> toolCall = result.getRouterTask().getDecisionCases().get("tool_call");
+        List<WorkflowTask> all = flatten(toolCall);
+
+        WorkflowTask pii =
+                all.stream()
+                        .filter(t -> "pii_worker".equals(t.getName()))
+                        .findFirst()
+                        .orElseThrow();
+        WorkflowTask polite =
+                all.stream()
+                        .filter(t -> "polite_worker".equals(t.getName()))
+                        .findFirst()
+                        .orElseThrow();
+        WorkflowTask firstCarry = findTaskByRef(toolCall, "agent_mailer_tool_carry_0");
+        WorkflowTask lastCarry = findTaskByRef(toolCall, "agent_mailer_tool_carry_1");
+
+        assertThat(pii.getInputParameters())
+                .containsEntry("content", "${agent_mailer_format_calls.output.result.formatted}");
+        assertThat(polite.getInputParameters())
+                .containsEntry("content", "${agent_mailer_tool_carry_0.output.result.content}");
+        assertThat(firstCarry.getInputParameters()).containsEntry("changed", false);
+        assertThat(lastCarry.getInputParameters())
+                .containsEntry("content", "${agent_mailer_tool_carry_0.output.result.content}")
+                .containsEntry("changed", "${agent_mailer_tool_carry_0.output.result.changed}");
+
+        Map<?, ?> group =
+                (Map<?, ?>)
+                        ((List<?>)
+                                        findTaskByRef(toolCall, "agent_resolve_tool_calls")
+                                                .getInputParameters()
+                                                .get("groups"))
+                                .get(0);
+        assertThat(group.get("content"))
+                .isEqualTo("${agent_mailer_tool_carry_1.output.result.content}");
+        assertThat(group.get("changed"))
+                .isEqualTo("${agent_mailer_tool_carry_1.output.result.changed}");
+    }
+
+    @Test
+    void aGuardrailWithoutAKnownTypeDoesNotShiftTheRoutingOfTheNextOne() {
+        GuardrailConfig untyped =
+                GuardrailConfig.builder().name("untyped").position("input").onFail("raise").build();
+        ToolCompiler tc = new ToolCompiler();
+        ToolCompiler.ToolCallRoutingResult result =
+                tc.buildToolCallRoutingWithResult(
+                        "agent",
+                        "agent_llm",
+                        List.of(workerTool("db", untyped, guardrailAt("no_sql", "input", "retry"))),
+                        false,
+                        "openai/gpt-4o");
+        List<WorkflowTask> all =
+                flatten(result.getRouterTask().getDecisionCases().get("tool_call"));
+
+        // The routing of no_sql reads the verdict of no_sql and has its retry case.
+        WorkflowTask routing =
+                all.stream()
+                        .filter(t -> "SWITCH".equals(t.getType()))
+                        .filter(t -> String.valueOf(t.getInputParameters()).contains("no_sql"))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(routing.getDecisionCases()).containsKey("retry");
+        Map<?, ?> group =
+                (Map<?, ?>)
+                        ((List<?>)
+                                        findTaskByRef(all, "agent_resolve_tool_calls")
+                                                .getInputParameters()
+                                                .get("groups"))
+                                .get(0);
+        assertThat((List<?>) group.get("guards")).hasSize(1);
+    }
 }

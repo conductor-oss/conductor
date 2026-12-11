@@ -1999,6 +1999,98 @@ public class ToolCompiler {
 
     // ── Private helpers ──────────────────────────────────────────────────
 
+    /**
+     * Add the guardrails of one tool to {@code block} as a pipeline: each guardrail checks the
+     * content as the guardrails before it left it (rule T3 of
+     * specs/agent-guardrails/tool-guardrails.md). After each guardrail and its routing, a carry
+     * task passes on the fixed or edited content, or the content unchanged (see {@link
+     * JavaScriptBuilder#carryGuardrailContentScript()}).
+     *
+     * <p>Fills the group of the tool for the resolve or apply task: {@code guards} and {@code
+     * humans} (the result and the human review of each guardrail), and {@code content} and {@code
+     * changed} (the output of the last carry task).
+     *
+     * @param firstContentRef {@code ${...}} expression for the content that the first guardrail
+     *     checks
+     * @param outGuardrailRefs mutable: {@code [refName, isInline]} of each guardrail is added; may
+     *     be null
+     */
+    private void addGuardrailPipeline(
+            String agentRef,
+            List<GuardrailConfig> guardrails,
+            String firstContentRef,
+            String refPrefix,
+            String suffixBase,
+            GuardrailCompiler gc,
+            List<WorkflowTask> block,
+            Map<String, Object> group,
+            List<String[]> outGuardrailRefs) {
+        String contentRef = firstContentRef;
+        Object changed = Boolean.FALSE;
+        List<String> verdicts = new ArrayList<>();
+        List<String> humanReviews = new ArrayList<>();
+        for (int idx = 0; idx < guardrails.size(); idx++) {
+            GuardrailConfig guardrail = guardrails.get(idx);
+            // Compile one guardrail at a time: each one checks its own content. A guardrail with
+            // no known type compiles to no task, so it does not run.
+            List<GuardrailCompiler.GuardrailTaskResult> compiled =
+                    gc.compileToolGuardrailTasks(
+                            List.of(guardrail), agentRef, contentRef, refPrefix);
+            if (compiled.isEmpty()) {
+                logger.warn(
+                        "Tool guardrail '{}' has no known type ({}); it does not run",
+                        guardrail.getName(),
+                        guardrail.getGuardrailType());
+                continue;
+            }
+            GuardrailCompiler.GuardrailTaskResult gr = compiled.get(0);
+            String suffix = suffixBase + (guardrails.size() > 1 ? "_" + idx : "");
+            GuardrailCompiler.GuardrailRoutingResult routing =
+                    gc.compileToolGuardrailRouting(
+                            guardrail,
+                            gr.getRefName(),
+                            contentRef,
+                            agentRef,
+                            suffix,
+                            gr.isInline());
+            block.addAll(gr.getTasks());
+            block.add(routing.getSwitchTask());
+            if (outGuardrailRefs != null) {
+                outGuardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
+            }
+            String verdict =
+                    "${" + gr.getRefName() + (gr.isInline() ? ".output.result}" : ".output}");
+            // The resolve and carry scripts read a human review only when this turn's verdict is
+            // "human", that is, when the review ran in this turn.
+            String human =
+                    routing.getHumanOutputRef() != null
+                            ? "${" + routing.getHumanOutputRef() + "}"
+                            : "";
+            verdicts.add(verdict);
+            humanReviews.add(human);
+
+            String carryRef = refPrefix + "_carry_" + idx;
+            WorkflowTask carry = new WorkflowTask();
+            carry.setTaskReferenceName(carryRef);
+            carry.setType("INLINE");
+            Map<String, Object> carryInputs = new LinkedHashMap<>();
+            carryInputs.put("evaluatorType", "graaljs");
+            carryInputs.put("expression", JavaScriptBuilder.carryGuardrailContentScript());
+            carryInputs.put("content", contentRef);
+            carryInputs.put("changed", changed);
+            carryInputs.put("verdict", verdict);
+            carryInputs.put("human", human);
+            carry.setInputParameters(carryInputs);
+            block.add(carry);
+            contentRef = "${" + carryRef + ".output.result.content}";
+            changed = "${" + carryRef + ".output.result.changed}";
+        }
+        group.put("guards", verdicts);
+        group.put("humans", humanReviews);
+        group.put("content", contentRef);
+        group.put("changed", changed);
+    }
+
     /** A tool guardrail with position {@code output} checks the result of its tool. */
     private static boolean isResultCheck(GuardrailConfig guardrail) {
         return "output".equals(guardrail.getPosition());
@@ -2108,39 +2200,20 @@ public class ToolCompiler {
         formatTask.setInputParameters(formatInputs);
         block.add(formatTask);
 
-        // The result checks of this tool and their routing. raise and a human reject end the run;
+        // The result checks of this tool, as a pipeline. raise and a human reject end the run;
         // the tool already ran.
-        String contentRef = "${" + formatRef + ".output.result.formatted}";
-        List<GuardrailConfig> guardrails = resultChecksOf(tool);
-        List<GuardrailCompiler.GuardrailTaskResult> results =
-                gc.compileToolGuardrailTasks(
-                        guardrails, agentRef, contentRef, blockRef + "_result");
-        List<String> verdicts = new ArrayList<>();
-        List<String> humanReviews = new ArrayList<>();
-        for (int idx = 0; idx < results.size(); idx++) {
-            GuardrailCompiler.GuardrailTaskResult gr = results.get(idx);
-            String suffix = "_tr_" + p + toolRef + (results.size() > 1 ? "_" + idx : "");
-            GuardrailCompiler.GuardrailRoutingResult routing =
-                    gc.compileToolGuardrailRouting(
-                            guardrails.get(idx),
-                            gr.getRefName(),
-                            contentRef,
-                            agentRef,
-                            suffix,
-                            gr.isInline());
-            block.addAll(gr.getTasks());
-            block.add(routing.getSwitchTask());
-            verdicts.add("${" + gr.getRefName() + (gr.isInline() ? ".output.result}" : ".output}"));
-            humanReviews.add(
-                    routing.getHumanOutputRef() != null
-                            ? "${" + routing.getHumanOutputRef() + "}"
-                            : "");
-        }
-
         Map<String, Object> group = new LinkedHashMap<>();
         group.put("tool", tool.getName());
-        group.put("guards", verdicts);
-        group.put("humans", humanReviews);
+        addGuardrailPipeline(
+                agentRef,
+                resultChecksOf(tool),
+                "${" + formatRef + ".output.result.formatted}",
+                blockRef + "_result",
+                "_tr_" + p + toolRef,
+                gc,
+                block,
+                group,
+                null);
         outGroups.add(group);
 
         WorkflowTask ranSwitch = new WorkflowTask();
@@ -2312,40 +2385,19 @@ public class ToolCompiler {
         formatTask.setInputParameters(formatInputs);
         block.add(formatTask);
 
-        // The call checks of this tool and their routing. raise and a human reject end the run.
-        String contentRef = "${" + formatRef + ".output.result.formatted}";
-        List<GuardrailConfig> guardrails = callChecksOf(tool);
-        List<GuardrailCompiler.GuardrailTaskResult> results =
-                gc.compileToolGuardrailTasks(guardrails, agentName, contentRef, blockRef + "_tool");
-        List<String> verdicts = new ArrayList<>();
-        List<String> humanReviews = new ArrayList<>();
-        for (int idx = 0; idx < results.size(); idx++) {
-            GuardrailCompiler.GuardrailTaskResult gr = results.get(idx);
-            String suffix = "_tg_" + toolRef + (results.size() > 1 ? "_" + idx : "");
-            GuardrailCompiler.GuardrailRoutingResult routing =
-                    gc.compileToolGuardrailRouting(
-                            guardrails.get(idx),
-                            gr.getRefName(),
-                            contentRef,
-                            agentName,
-                            suffix,
-                            gr.isInline());
-            block.addAll(gr.getTasks());
-            block.add(routing.getSwitchTask());
-            outGuardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
-            verdicts.add("${" + gr.getRefName() + (gr.isInline() ? ".output.result}" : ".output}"));
-            // The resolve step reads a human review only when this turn's verdict is "human",
-            // that is, when the review ran in this turn.
-            humanReviews.add(
-                    routing.getHumanOutputRef() != null
-                            ? "${" + routing.getHumanOutputRef() + "}"
-                            : "");
-        }
-
+        // The call checks of this tool, as a pipeline. raise and a human reject end the run.
         Map<String, Object> group = new LinkedHashMap<>();
         group.put("tool", tool.getName());
-        group.put("guards", verdicts);
-        group.put("humans", humanReviews);
+        addGuardrailPipeline(
+                agentName,
+                callChecksOf(tool),
+                "${" + formatRef + ".output.result.formatted}",
+                blockRef + "_tool",
+                "_tg_" + toolRef,
+                gc,
+                block,
+                group,
+                outGuardrailRefs);
         outGroups.add(group);
 
         // Run the block only in a turn that calls this tool
