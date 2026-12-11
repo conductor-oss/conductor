@@ -12,6 +12,7 @@
  */
 package com.netflix.conductor.test.integration.agent;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -637,7 +638,10 @@ class AgentToolGuardrailContractEndToEndTest {
                 "the next call must not send the rejected arguments again: " + messages);
     }
 
-    /** T6: after a fixed call, the next model call shows the arguments that ran. */
+    /**
+     * T6: after a fixed call, the next model call shows the arguments that ran, and the tool result
+     * that the provider gets says that a guardrail changed them.
+     */
     @Test
     void nextModelCallShowsTheArgumentsThatRan() {
         String tool = makeName("mailer");
@@ -663,6 +667,11 @@ class AgentToolGuardrailContractEndToEndTest {
                 messages.contains("123-45-6789"),
                 "the next call must not show the removed content: " + messages);
         assertTrue(messages.contains("[SSN]"), "the next call must show the fix: " + messages);
+        String results = String.valueOf(readToolResultsForProvider(next));
+        assertTrue(
+                results.contains("[A guardrail changed the arguments of this call before it ran.]"),
+                "the tool result that the provider gets must say that a guardrail changed the call: "
+                        + results);
     }
 
     // ── T4, T7: human review ───────────────────────────────────────────────────
@@ -1178,6 +1187,28 @@ class AgentToolGuardrailContractEndToEndTest {
     private static List<Map<String, Object>> readToolCalls(Map<String, Object> message) {
         Object calls = message.get("toolCalls");
         return calls == null ? List.of() : (List<Map<String, Object>>) calls;
+    }
+
+    /**
+     * The tool results that the provider gets in the scheduled LLM call: the output of each tool
+     * call in a tool message. LLMHelper sends that output, not the text of the message.
+     */
+    private static List<Object> readToolResultsForProvider(Task llm) {
+        List<Object> outputs = new ArrayList<>();
+        if (llm.getInputData().get("messages") instanceof List<?> messages) {
+            for (Object m : messages) {
+                if (m instanceof Map<?, ?> message
+                        && "tool".equals(String.valueOf(message.get("role")))
+                        && message.get("toolCalls") instanceof List<?> calls) {
+                    for (Object c : calls) {
+                        if (c instanceof Map<?, ?> call) {
+                            outputs.add(call.get("output"));
+                        }
+                    }
+                }
+            }
+        }
+        return outputs;
     }
 
     /** The tool and guardrail tasks the test serves, and the input of each task it ran. */
