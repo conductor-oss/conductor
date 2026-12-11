@@ -401,7 +401,7 @@ export const AgentTaskForm = ({ task, onChange }: TaskFormProps) => {
                   }
                 />
               }
-              label="Record agent turns in Task Logs"
+              label="Include agent turns in Task Output"
             />
           </Box>
           <Grid container spacing={3} sx={{ width: "100%" }}>

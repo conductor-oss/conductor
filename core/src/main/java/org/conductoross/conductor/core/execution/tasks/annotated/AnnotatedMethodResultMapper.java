@@ -110,7 +110,6 @@ public class AnnotatedMethodResultMapper {
     }
 
     private void applyLifecycle(TaskResult result, TaskModel task) {
-        task.setPendingExecutionLogs(result.getLogs());
         TaskResult.Status status = result.getStatus();
         if (result.getCallbackAfterSeconds() > 0
                 && status != TaskResult.Status.FAILED

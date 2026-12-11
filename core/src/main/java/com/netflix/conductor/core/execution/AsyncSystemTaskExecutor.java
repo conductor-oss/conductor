@@ -270,15 +270,6 @@ public class AsyncSystemTaskExecutor {
                         task.getTaskId(),
                         task.getStatus());
                 shouldRemoveTaskFromQueue = true;
-            } else if (task.getPendingExecutionLogs() != null
-                    && !task.getPendingExecutionLogs().isEmpty()) {
-                try {
-                    var logs = task.getPendingExecutionLogs();
-                    logs.forEach(entry -> entry.setTaskId(taskId));
-                    executionDAOFacade.addTaskExecLog(logs);
-                } catch (RuntimeException e) {
-                    LOGGER.warn("Could not index execution logs for task {}", taskId, e);
-                }
             }
             if (shouldRemoveTaskFromQueue) {
                 queueDAO.remove(queueName, task.getTaskId());
