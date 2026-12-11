@@ -3071,7 +3071,15 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 if (task.getTaskType().equalsIgnoreCase(TaskType.TASK_TYPE_SUB_WORKFLOW)) {
                     String subWorkflowId = task.getSubWorkflowId();
                     if (rerunWF(subWorkflowId, taskId, taskInput, null, null)) {
-                        rerunFromTask = task;
+                        // the child's rerun reopened this workflow and saved it: go on from that,
+                        // not from the copy read before, which would write the old state back
+                        workflow = executionDAOFacade.getWorkflowModel(workflowId, true);
+                        String subTaskId = task.getTaskId();
+                        rerunFromTask =
+                                workflow.getTasks().stream()
+                                        .filter(t -> t.getTaskId().equals(subTaskId))
+                                        .findFirst()
+                                        .orElse(task);
                         break;
                     }
                 }

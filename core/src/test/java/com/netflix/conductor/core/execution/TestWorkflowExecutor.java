@@ -3329,6 +3329,84 @@ public class TestWorkflowExecutor {
         assertEquals("the rerun saved the task after queueing it", List.of(), savedAfterQueued);
     }
 
+    /**
+     * A rerun of the parent from a task inside its child: the child's rerun reopens the parent and
+     * saves it (for a native parent, with its code rewound). The parent's rerun goes on from that,
+     * and never writes back the copy it read before, which holds the old state.
+     */
+    @Test
+    public void testRerunFromATaskInsideAChildGoesOnFromTheReopenedParent() {
+        IDGenerator idGenerator = new IDGenerator();
+        String parentWorkflowId = idGenerator.generate();
+        String subWorkflowId = idGenerator.generate();
+
+        TaskModel childTask = new TaskModel();
+        childTask.setTaskType(TaskType.SIMPLE.name());
+        childTask.setTaskDefName("child_task");
+        childTask.setReferenceTaskName("child_task_ref");
+        childTask.setWorkflowInstanceId(subWorkflowId);
+        childTask.setScheduledTime(System.currentTimeMillis());
+        childTask.setTaskId(idGenerator.generate());
+        childTask.setStatus(TaskModel.Status.COMPLETED);
+        childTask.setWorkflowTask(new WorkflowTask());
+        childTask.setOutputData(new HashMap<>());
+
+        WorkflowModel subWorkflow = new WorkflowModel();
+        subWorkflow.setParentWorkflowId(parentWorkflowId);
+        subWorkflow.setWorkflowId(subWorkflowId);
+        WorkflowDef subworkflowDef = new WorkflowDef();
+        subworkflowDef.setName("subworkflow");
+        subworkflowDef.setVersion(1);
+        subWorkflow.setWorkflowDefinition(subworkflowDef);
+        subWorkflow.setStatus(WorkflowModel.Status.COMPLETED);
+        subWorkflow.getTasks().add(childTask);
+
+        TaskModel subTask = new TaskModel();
+        subTask.setWorkflowInstanceId(parentWorkflowId);
+        subTask.setScheduledTime(System.currentTimeMillis());
+        subTask.setTaskId(idGenerator.generate());
+        subTask.setStatus(TaskModel.Status.COMPLETED);
+        subTask.setOutputData(new HashMap<>(Map.of("result", "old child result")));
+        subTask.setSubWorkflowId(subWorkflowId);
+        subTask.setTaskType(TaskType.SUB_WORKFLOW.name());
+        subTask.setWorkflowTask(new WorkflowTask());
+        subWorkflow.setParentWorkflowTaskId(subTask.getTaskId());
+
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("parentworkflow");
+        workflowDef.setVersion(1);
+        WorkflowModel readBefore = new WorkflowModel();
+        readBefore.setWorkflowId(parentWorkflowId);
+        readBefore.setWorkflowDefinition(workflowDef);
+        readBefore.setStatus(WorkflowModel.Status.COMPLETED);
+        readBefore.getTasks().add(subTask);
+        // what the child's rerun saved: the parent reopened, its sub workflow task waiting again
+        WorkflowModel reopened = new WorkflowModel();
+        reopened.setWorkflowId(parentWorkflowId);
+        reopened.setWorkflowDefinition(workflowDef);
+        reopened.setStatus(WorkflowModel.Status.RUNNING);
+        TaskModel reopenedSubTask = subTask.copy();
+        reopenedSubTask.setStatus(TaskModel.Status.IN_PROGRESS);
+        reopenedSubTask.setOutputData(new HashMap<>());
+        reopened.setTasks(new ArrayList<>(List.of(reopenedSubTask)));
+
+        when(executionDAOFacade.getWorkflowModel(parentWorkflowId, true))
+                .thenReturn(readBefore, reopened);
+        when(executionDAOFacade.getWorkflowModel(subWorkflowId, true)).thenReturn(subWorkflow);
+        when(executionDAOFacade.getTaskModel(subTask.getTaskId())).thenReturn(subTask.copy());
+        when(executionDAOFacade.getWorkflowModel(parentWorkflowId, false)).thenReturn(reopened);
+
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(parentWorkflowId);
+        request.setReRunFromTaskId(childTask.getTaskId());
+        workflowExecutor.rerun(request);
+
+        verify(executionDAOFacade, never()).updateWorkflow(same(readBefore));
+        verify(executionDAOFacade, never()).updateTask(same(subTask));
+        assertEquals(TaskModel.Status.IN_PROGRESS, reopenedSubTask.getStatus());
+        assertTrue(reopenedSubTask.getOutputData().isEmpty());
+    }
+
     @Test
     public void testRerunSubWorkflowWithTaskId() {
         IDGenerator idGenerator = new IDGenerator();
