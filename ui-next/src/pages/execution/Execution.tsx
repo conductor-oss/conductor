@@ -52,6 +52,7 @@ import ExecutionSummary from "./ExecutionSummary";
 import { isAgentWorkflowExecution } from "./helpers";
 import LeftPanelTabs from "./LeftPanelTabs";
 import { ReasonForIncompletion } from "./ReasonForIncompletion";
+import RecordedValues from "./RecordedValues";
 import { RightPanel } from "./RightPanel";
 import { TaskList } from "./TaskList/TaskList";
 import Timeline from "./Timeline";
@@ -497,6 +498,9 @@ export default function Execution() {
                   },
                 ]}
               />
+            )}
+            {openedTab === ExecutionTabs.RECORDED_VALUES_TAB && (
+              <RecordedValues execution={execution} selectTask={selectTask} />
             )}
             {openedTab === ExecutionTabs.TASKS_TO_DOMAIN_TAB && (
               <InputOutput

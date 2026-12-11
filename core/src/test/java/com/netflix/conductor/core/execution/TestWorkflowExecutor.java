@@ -674,11 +674,8 @@ public class TestWorkflowExecutor {
         verify(queueDAO).setUnackTimeoutIfShorter(DECIDER_QUEUE, "native-postpone-1", 30_000L);
     }
 
-    @Test
-    public void aContinuationCompletionAppendsTheFragmentAndSavesTheWorkflowFirst() {
-        // The code paused on task t0 (its marker is leased); its completion arrives through the
-        // ordinary task update with the next piece of the definition in the output.
-        when(metadataDAO.getTaskDef(anyString())).thenAnswer(i -> new TaskDef(i.getArgument(0)));
+    /** A native workflow whose code paused on the completed task t0: its marker is leased. */
+    private WorkflowModel nativeOrderPausedOnT0() {
         WorkflowDef def = new WorkflowDef();
         def.setName("native-order");
         def.setSchemaVersion(2);
@@ -710,6 +707,39 @@ public class TestWorkflowExecutor {
         marker.setRetryCount(4);
         setMarker(workflow, awaited, marker);
         workflow.getTasks().add(awaited);
+        return workflow;
+    }
+
+    /** The completion of the continuation after t0: the code called t1 next. */
+    private static TaskResult completionThatAppendsT1() {
+        TaskResult result = new TaskResult();
+        result.setWorkflowInstanceId("native-1");
+        result.setTaskId("t0-id");
+        result.setWorkerId("w1");
+        result.setStatus(TaskResult.Status.COMPLETED);
+        result.getOutputData().put("protocol", 2);
+        result.getOutputData().put("n", 2);
+        result.getOutputData().put("retryCount", 4L);
+        result.getOutputData()
+                .put(
+                        "fragment",
+                        List.of(
+                                Map.of(
+                                        "name", "t1",
+                                        "taskReferenceName", "t1",
+                                        "type", "SIMPLE",
+                                        "metadata", Map.of("lane", "main", "continuation", 3))));
+        return result;
+    }
+
+    @Test
+    public void aContinuationCompletionAppendsTheFragmentAndSavesTheAwaitedTaskFirst() {
+        // The code paused on task t0 (its marker is leased); its completion arrives through the
+        // ordinary task update with the next piece of the definition in the output.
+        when(metadataDAO.getTaskDef(anyString())).thenAnswer(i -> new TaskDef(i.getArgument(0)));
+        WorkflowModel workflow = nativeOrderPausedOnT0();
+        TaskModel awaited = workflow.getTasks().get(0);
+        TaskContinuation marker = marker(workflow, awaited);
 
         when(executionLockService.acquireLock(anyString())).thenReturn(true);
         when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
@@ -729,33 +759,29 @@ public class TestWorkflowExecutor {
                 .updateWorkflow(any());
         doAnswer(
                         i -> {
-                            writes.add("tasks");
+                            List<TaskModel> saved = i.getArgument(0);
+                            writes.add(
+                                    "tasks:"
+                                            + saved.stream()
+                                                    .map(
+                                                            t ->
+                                                                    t.getReferenceTaskName()
+                                                                            + (t.isExecuted()
+                                                                                    ? ""
+                                                                                    : " to evaluate"))
+                                                    .toList());
                             return null;
                         })
                 .when(executionDAOFacade)
                 .updateTasks(any());
 
-        TaskResult result = new TaskResult();
-        result.setWorkflowInstanceId("native-1");
-        result.setTaskId("t0-id");
-        result.setWorkerId("w1");
-        result.setStatus(TaskResult.Status.COMPLETED);
-        result.getOutputData().put("protocol", 2);
-        result.getOutputData().put("n", 2);
-        result.getOutputData().put("retryCount", 4L);
-        result.getOutputData()
-                .put(
-                        "fragment",
-                        List.of(
-                                Map.of(
-                                        "name", "t1",
-                                        "taskReferenceName", "t1",
-                                        "type", "SIMPLE",
-                                        "metadata", Map.of("lane", "main", "continuation", 3))));
-        workflowExecutor.updateTask(result);
+        workflowExecutor.updateTask(completionThatAppendsT1());
 
-        assertTrue(writes.toString(), writes.indexOf("workflow:true") >= 0);
-        assertTrue(writes.toString(), writes.indexOf("workflow:true") < writes.indexOf("tasks"));
+        // t0 is saved as a task to evaluate again before the row that says its continuation
+        // applied: a server that dies between the two leaves a continuation that is still
+        // leased, not one that applied with nothing to schedule what it appended
+        assertEquals(writes.toString(), 0, writes.indexOf("tasks:[t0 to evaluate]"));
+        assertEquals(writes.toString(), 1, writes.indexOf("workflow:true"));
         assertTrue(marker.isApplied());
         // the decide that follows re-evaluates t0 and schedules the appended t1 after it
         assertTrue(awaited.isExecuted());
@@ -764,6 +790,61 @@ public class TestWorkflowExecutor {
         assertEquals(
                 TaskModel.Status.COMPLETED, awaited.getStatus()); // the task's own result stands
         verify(queueDAO).remove("native-order.v1.code", "t0-id");
+    }
+
+    /**
+     * A server is killed between the two writes of a continuation's completion. What it saved is
+     * t0, to be evaluated again; the row still says the continuation is leased. A decide then (the
+     * sweeper's) finds nothing after t0 and offers the continuation again, and the completion the
+     * worker sends again applies and runs what it appended.
+     */
+    @Test
+    public void aContinuationCompletionCutShortBetweenItsWritesAppliesWhenItIsSentAgain() {
+        when(metadataDAO.getTaskDef(anyString())).thenAnswer(i -> new TaskDef(i.getArgument(0)));
+        when(executionLockService.acquireLock(anyString())).thenReturn(true);
+        nativeService.setQueueDAO(queueDAO);
+        WorkflowModel dying = nativeOrderPausedOnT0();
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(dying);
+        when(executionDAOFacade.getTaskModel("t0-id")).thenReturn(dying.getTasks().get(0));
+        List<Boolean> savedExecuted = new ArrayList<>();
+        doAnswer(
+                        i -> {
+                            List<TaskModel> saved = i.getArgument(0);
+                            saved.forEach(t -> savedExecuted.add(t.isExecuted()));
+                            return null;
+                        })
+                .when(executionDAOFacade)
+                .updateTasks(any());
+        doThrow(new IllegalStateException("killed")).when(executionDAOFacade).updateWorkflow(any());
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> workflowExecutor.updateTask(completionThatAppendsT1()));
+        assertEquals("what was saved: t0, to evaluate again", List.of(false), savedExecuted);
+
+        // the execution as the database has it: the row as it was, t0 to evaluate again
+        WorkflowModel stored = nativeOrderPausedOnT0();
+        TaskModel t0 = stored.getTasks().get(0);
+        t0.setExecuted(false);
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(stored);
+        when(executionDAOFacade.getTaskModel("t0-id")).thenReturn(t0);
+        when(executionDAOFacade.getTask("t0-id")).thenReturn(t0.toTask());
+        doReturn(null).when(executionDAOFacade).updateWorkflow(any());
+
+        workflowExecutor.decide("native-1");
+
+        assertTrue("evaluated, with nothing after it yet", t0.isExecuted());
+        assertEquals(1, stored.getTasks().size());
+        assertTrue("still the execution's slot", marker(stored, t0).isLeased());
+        verify(queueDAO)
+                .pushIfNotExists(eq("native-order.v1.code"), eq("t0-id"), anyInt(), anyLong());
+
+        workflowExecutor.updateTask(completionThatAppendsT1());
+
+        assertTrue(marker(stored, t0).isApplied());
+        assertTrue(
+                "what the continuation appended is scheduled",
+                stored.getTasks().stream().anyMatch(t -> "t1".equals(t.getReferenceTaskName())));
     }
 
     /** A native workflow whose code paused on t0, with t0's marker leased or not. */
@@ -848,8 +929,8 @@ public class TestWorkflowExecutor {
         workflowExecutor.updateTask(continuationResult(TaskResult.Status.FAILED));
 
         InOrder order = inOrder(executionDAOFacade, queueDAO);
-        order.verify(executionDAOFacade).updateWorkflow(any());
         order.verify(executionDAOFacade).updateTasks(any());
+        order.verify(executionDAOFacade).updateWorkflow(any());
         order.verify(queueDAO).remove("native-route.v1.code", "t0-id");
         // offered after the ack is saved; the decide that follows pushes it again, idempotently
         order.verify(queueDAO, atLeastOnce())
