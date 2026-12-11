@@ -90,4 +90,9 @@ public interface WorkflowMessageQueueDAO {
             String workflowId, int maxCount, String claimant, long ordinal) {
         return pop(workflowId, maxCount);
     }
+
+    /** Whether {@link #claim} can be repeated safely. */
+    default boolean supportsClaims() {
+        return false;
+    }
 }

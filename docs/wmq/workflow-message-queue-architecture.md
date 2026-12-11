@@ -102,7 +102,17 @@ Every message is a JSON object with the following fields:
 
 **Feature flag guard:** The REST controller bean is only registered when the WMQ feature is enabled (see [Feature flag](#6-feature-flag)). When disabled, the endpoint does not exist at all — it is absent from Swagger UI and returns 404.
 
-**Side effect after push:** After storing the message, the endpoint calls `workflowExecutor.decide(workflowId)`. This triggers an immediate workflow evaluation cycle, allowing an in-progress `PULL_WORKFLOW_MESSAGES` task to be woken up without waiting for the next SystemTaskWorker poll interval. See [Interaction with WorkflowSweeper](#interaction-with-workflowsweeper).
+**Push inside a decide:** The endpoint pushes the message inside `workflowExecutor.decide(workflowId, change)`, which acquires the workflow's execution lock once, loads the workflow, runs the `RUNNING` check and `dao.push()` as the change, and then evaluates the workflow under the same lock. A message is therefore either queued while the workflow is `RUNNING`, or refused because it is not; a push can never pass the check, be acknowledged, and then be discarded by a completion that commits in between. The same evaluation wakes an in-progress `PULL_WORKFLOW_MESSAGES` task without waiting for the next SystemTaskWorker poll interval. See [Interaction with WorkflowSweeper](#interaction-with-workflowsweeper).
+
+**Responses:**
+
+| Status | Condition |
+|---|---|
+| `200 OK` | The message was queued. Body: the message ID. |
+| `404 Not Found` | The workflow does not exist, or the WMQ feature is disabled. |
+| `409 Conflict` | The workflow is not `RUNNING`. |
+| `429 Too Many Requests` | `dao.push()` refused the message because the queue is at `maxQueueSize`. |
+| `503 Service Unavailable` | The workflow is busy: another decide holds its execution lock. Nothing was queued; the caller should retry. |
 
 
 ### 4. PULL_WORKFLOW_MESSAGES system task
@@ -163,7 +173,7 @@ With the feature disabled, no WMQ bean is created and existing deployments behav
 
 ### 7. Lifecycle cleanup
 
-When a workflow ends, `WorkflowExecutor` deletes its queue (`dao.delete(workflowId)`) as part of completing or terminating it (terminating also covers `FAILED` and `TIMED_OUT`). Messages still queued at that point are deleted.
+When a workflow ends, `WorkflowExecutor` deletes its queue (`dao.delete(workflowId)`) as part of completing or terminating it (terminating also covers `FAILED` and `TIMED_OUT`). Messages still queued at that point were accepted but will never be handled, so Conductor logs a warning with the count and records the `workflow_messages_discarded` counter, tagged with `workflowName`. The counter increases by one for each workflow that ends with queued messages. This is done in the executor, not through a `WorkflowStatusListener`, so it does not conflict with other listener implementations such as the archiving listener.
 
 The Redis TTL configured via `conductor.workflow-message-queue.ttlSeconds` (default 24 hours) is a backstop: any orphaned queue (e.g., after a server crash before a workflow completes) expires automatically. The TTL is reset on every `push`, so active queues are never prematurely expired. The SQL store has no TTL: Conductor deletes a workflow's queue when the workflow ends or is removed.
 
@@ -176,13 +186,17 @@ The Redis TTL configured via `conductor.workflow-message-queue.ttlSeconds` (defa
 External caller
   └─ POST /api/workflow/{wfId}/messages  (JSON payload)
        └─ WorkflowMessageQueueResource
-            ├─ Validate workflow exists and is RUNNING
             ├─ Generate message ID (UUID v4)
-            ├─ Serialize message to JSON
-            ├─ dao.push(workflowId, message)
-            │    └─ RPUSH wmq:{workflowId} <json>
-            │    └─ EXPIRE wmq:{workflowId} <ttlSeconds>
-            ├─ workflowExecutor.decide(workflowId)   ← triggers immediate re-evaluation
+            ├─ workflowExecutor.decide(workflowId, change)
+            │    ├─ acquire execution lock          ← busy: 503, nothing queued
+            │    ├─ load workflow                   ← unknown: 404
+            │    ├─ change:
+            │    │    ├─ check workflow is RUNNING  ← not RUNNING: 409
+            │    │    └─ dao.push(workflowId, message)   ← queue full: 429
+            │    │         └─ RPUSH wmq:{workflowId} <json>
+            │    │         └─ EXPIRE wmq:{workflowId} <ttlSeconds>
+            │    ├─ decide (wakes a waiting PULL_WORKFLOW_MESSAGES task)
+            │    └─ release execution lock
             └─ Return message ID to caller
 ```
 
@@ -212,7 +226,7 @@ PullWorkflowMessages.execute()
                       └─ [repeat until message arrives]
 
 [Meanwhile, external caller pushes a message via POST /api/workflow/{wfId}/messages]
-  └─ workflowExecutor.decide(workflowId) called after push
+  └─ the push's own decide (under the execution lock) evaluates the workflow
        └─ AsyncSystemTaskExecutor.execute() triggered
             └─ PullWorkflowMessages.execute()
                  └─ dao.claim(...) → [message]
@@ -221,7 +235,7 @@ PullWorkflowMessages.execute()
 
 ### Cleanup
 
-When the workflow ends, the executor deletes its queue (see [Lifecycle cleanup](#7-lifecycle-cleanup)). Queue keys left behind otherwise expire via Redis TTL (default 24 hours, reset on every push).
+When the workflow ends, the executor deletes its queue and logs and counts any messages it discards (see [Lifecycle cleanup](#7-lifecycle-cleanup)). Queue keys left behind otherwise expire via Redis TTL (default 24 hours, reset on every push).
 
 
 ## Interaction with WorkflowSweeper
@@ -232,7 +246,7 @@ When the workflow ends, the executor deletes its queue (see [Lifecycle cleanup](
 2. `SystemTaskWorkerCoordinator` registers the task with `SystemTaskWorker` at startup, which begins polling its queue.
 3. `AsyncSystemTaskExecutor.execute()` is called for each poll. It calls `start()` on first execution and `execute()` on subsequent calls.
 4. When `execute()` returns `false` (queue empty), `AsyncSystemTaskExecutor` re-pushes the task ID into the system task queue with a delay of `systemTaskCallbackTime` seconds (configured via `conductor.app.systemTaskWorkerCallbackDuration`).
-5. When a message is pushed via the REST API, `workflowExecutor.decide(workflowId)` is called immediately. The sweeper re-evaluates the workflow and triggers `AsyncSystemTaskExecutor` for any `IN_PROGRESS` async tasks. This reduces wake-up latency to near-real-time rather than waiting for the full poll interval.
+5. When a message is pushed via the REST API, the push runs inside `workflowExecutor.decide(workflowId, change)`, so the workflow is evaluated immediately. The sweeper re-evaluates the workflow and triggers `AsyncSystemTaskExecutor` for any `IN_PROGRESS` async tasks. This reduces wake-up latency to near-real-time rather than waiting for the full poll interval.
 
 `PULL_WORKFLOW_MESSAGES` overrides `getEvaluationOffset()` to return `Optional.of(1L)`, so the task is re-evaluated every 1 second while waiting for messages instead of the default `systemTaskWorkerCallbackDuration` (30 seconds).
 
@@ -243,8 +257,9 @@ When the workflow ends, the executor deletes its queue (see [Lifecycle cleanup](
 |---|---|
 | **Store unavailable during push** | `dao.push()` throws an exception. The REST endpoint returns HTTP 500. No message is stored. The caller must retry. |
 | **Store unavailable during pull** | `dao.claim()` throws an exception. `PullWorkflowMessages.execute()` logs a warning and leaves the task `IN_PROGRESS`; the messages are still queued, and the next poll tries again. |
-| **Workflow terminates while PULL_WORKFLOW_MESSAGES is IN_PROGRESS** | Terminating cancels the pending tasks and deletes the queue. |
-| **Workflow is paused while PULL_WORKFLOW_MESSAGES is IN_PROGRESS** | The task stays `IN_PROGRESS`. Messages pushed during the pause queue up (subject to `maxQueueSize`). When the workflow is resumed, `workflowExecutor.decide()` is called, the sweeper re-evaluates, and the task picks up queued messages on the next poll. |
+| **Workflow terminates while PULL_WORKFLOW_MESSAGES is IN_PROGRESS** | Terminating cancels the pending tasks and deletes the queue key; any messages still queued are discarded, logged, and counted. |
+| **Workflow is paused while PULL_WORKFLOW_MESSAGES is IN_PROGRESS** | The task stays `IN_PROGRESS`. Pushes during the pause are refused with HTTP 409, because the workflow is not `RUNNING`; messages queued before the pause stay queued. When the workflow is resumed, `workflowExecutor.decide()` is called, the sweeper re-evaluates, and the task picks up queued messages on the next poll. |
+| **Workflow is busy during push** | Another decide holds the workflow's execution lock. The REST endpoint returns HTTP 503 and nothing is queued. The caller must retry. |
 | **Queue size exceeded** | `dao.push()` returns an error when the queue has reached `maxQueueSize`. The REST endpoint returns HTTP 429 (Too Many Requests). The caller must handle backpressure. |
 | **Very large message payloads** | Payloads are stored inline in the queue entry. For very large data, use an external storage reference pattern: store the data in an object store (S3, GCS, etc.) and put only the reference URL or key in the WMQ payload. This is the same pattern used for Conductor's external payload storage. |
 | **Duplicate delivery** | With a JDBC store, a claim is kept under the pull that made it, so a re-run of the same pull gets the same messages and no other pull gets them. The messages stay claimed until the same pull claims in a later loop iteration, or until the workflow ends. Redis and the in-memory store pop instead: a server that dies after popping and before saving the task's output loses those messages. Treat consumed messages as idempotent where possible. |
