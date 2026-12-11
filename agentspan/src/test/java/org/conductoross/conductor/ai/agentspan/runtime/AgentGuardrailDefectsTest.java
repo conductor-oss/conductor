@@ -70,14 +70,14 @@ class AgentGuardrailDefectsTest {
     // ── 1. Tool-result guardrails ────────────────────────────────────────────
 
     /**
-     * A tool guardrail with position {@code result} must check what the tool returned. It can only
-     * do that if it runs after the tool, on data that comes from the tool's JOIN. Positions {@code
-     * input} and {@code output} keep checking the call before the tool runs (see
+     * A tool guardrail with position {@code output} must check what the tool returned. It can only
+     * do that if it runs after the tool, on data that comes from the tool's JOIN. Position {@code
+     * input}, and a tool guardrail without a position, check the call before the tool runs (see
      * specs/agent-guardrails/tool-guardrails.md, decision D1).
      */
     @Test
     void toolResultGuardrailChecksTheToolResult() {
-        WorkflowDef wf = compile(agentWithToolGuardrail(regex("no_secret", "result", "fix")));
+        WorkflowDef wf = compile(agentWithToolGuardrail(regex("no_secret", "output", "fix")));
         List<WorkflowTask> branch = toolCallBranch(wf);
 
         WorkflowTask check = guardrailCheck(branch, "no_secret");
