@@ -78,11 +78,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
             "conductor.app.sweeperThreadCount=1",
             "conductor.app.sweeper.sweepBatchSize=10",
             "conductor.app.sweeper.queuePopTimeout=10",
-            "conductor.integrations.ai.enabled=true"
+            "conductor.integrations.ai.enabled=true",
+            // Registers the Anthropic provider, which has no assistant prefill. The test scripts
+            // the model, so no request reaches Anthropic.
+            "conductor.ai.anthropic.apiKey=contract-test-placeholder"
         })
 class AgentToolGuardrailContractEndToEndTest {
 
     private static final String MODEL = "openai/gpt-4o-mini";
+    private static final String ANTHROPIC_MODEL = "anthropic/claude-haiku-4-5";
     private static final String WORKER_ID = "tool-guardrail-contract-test";
 
     @SuppressWarnings("resource")
@@ -534,6 +538,107 @@ class AgentToolGuardrailContractEndToEndTest {
     }
 
     /**
+     * T6, D9: after a blocked call, the next model call shows the call, without its arguments, and
+     * a tool result that says why. The reason does not come as a message from the user.
+     */
+    @Test
+    void nextModelCallShowsABlockedCallAsAToolResult() {
+        String tool = makeName("db");
+        String guard = makeName("no_drop");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("DROP TABLE", "no destructive SQL"))
+                        .add(tool, returnResult("ok"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "retry"))),
+                        "Clean up the database");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("q", "DROP TABLE users"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "a blocked call must give the model another turn");
+        List<Map<String, Object>> messages = readMessageList(next);
+        List<Map<String, Object>> calls =
+                messages.stream()
+                        .filter(m -> "tool_call".equals(String.valueOf(m.get("role"))))
+                        .flatMap(m -> readToolCalls(m).stream())
+                        .toList();
+        assertEquals(1, calls.size(), "the next call must show the blocked call: " + messages);
+        assertEquals(tool, calls.get(0).get("name"));
+        Object arguments = calls.get(0).get("inputParameters");
+        assertTrue(
+                arguments == null || ((Map<?, ?>) arguments).isEmpty(),
+                "the blocked call must not show its arguments: " + arguments);
+        assertTrue(
+                messages.stream()
+                        .filter(m -> "tool".equals(String.valueOf(m.get("role"))))
+                        .anyMatch(
+                                m ->
+                                        String.valueOf(m.get("message"))
+                                                .contains("no destructive SQL")),
+                "the result of the blocked call must say why: " + messages);
+        List<String> userTexts =
+                messages.stream()
+                        .filter(m -> "user".equals(String.valueOf(m.get("role"))))
+                        .map(m -> String.valueOf(m.get("message")))
+                        .toList();
+        assertTrue(
+                userTexts.stream()
+                        .anyMatch(t -> readToolResultsBlock(t).contains("no destructive SQL")),
+                "the [TOOL RESULTS] block must show the blocked call: " + userTexts);
+        assertTrue(
+                userTexts.stream()
+                        .noneMatch(t -> withoutToolResultsBlock(t).contains("no destructive SQL")),
+                "the reason must not come as a message from the user: " + userTexts);
+    }
+
+    /**
+     * T6, D9: a provider without assistant prefill (Anthropic) gets no earlier tool calls in its
+     * history. After a blocked call, the [TOOL RESULTS] block of the next model call still says
+     * why.
+     */
+    @Test
+    void agentWithoutAssistantPrefillReadsWhyACallWasBlocked() {
+        String tool = makeName("db");
+        String guard = makeName("no_drop");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("DROP TABLE", "no destructive SQL"))
+                        .add(tool, returnResult("ok"));
+        String run =
+                startAgent(
+                        ANTHROPIC_MODEL,
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "retry"))),
+                        List.of(),
+                        "Clean up the database");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("q", "DROP TABLE users"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "a blocked call must give the model another turn");
+        List<Map<String, Object>> messages = readMessageList(next);
+        assertTrue(
+                messages.stream().noneMatch(m -> "tool_call".equals(String.valueOf(m.get("role")))),
+                "this provider must get no earlier tool calls in its history: " + messages);
+        assertTrue(
+                messages.stream()
+                        .filter(m -> "user".equals(String.valueOf(m.get("role"))))
+                        .anyMatch(
+                                m ->
+                                        readToolResultsBlock(String.valueOf(m.get("message")))
+                                                .contains("no destructive SQL")),
+                "the [TOOL RESULTS] block must say why the call was blocked: " + messages);
+        assertFalse(
+                String.valueOf(messages).contains("DROP TABLE"),
+                "the next call must not send the rejected arguments again: " + messages);
+    }
+
+    /**
      * T6: after a fixed call, the next model call shows the arguments that ran, and the tool result
      * that the provider gets says that a guardrail changed them.
      */
@@ -801,13 +906,19 @@ class AgentToolGuardrailContractEndToEndTest {
      */
     private String startAgent(
             List<ToolConfig> tools, List<GuardrailConfig> guardrails, String prompt) {
+        return startAgent(MODEL, tools, guardrails, prompt);
+    }
+
+    /** Deploys and starts an agent on {@code model}. Returns the execution id. */
+    private String startAgent(
+            String model, List<ToolConfig> tools, List<GuardrailConfig> guardrails, String prompt) {
         String name = makeName("agent");
         agentService.deploy(
                 AgentStartRequest.builder()
                         .agentConfig(
                                 AgentConfig.builder()
                                         .name(name)
-                                        .model(MODEL)
+                                        .model(model)
                                         .tools(tools)
                                         .guardrails(guardrails)
                                         .maxTurns(10)
@@ -1051,6 +1162,31 @@ class AgentToolGuardrailContractEndToEndTest {
     /** The messages that the scheduled LLM call will send to the model. */
     private static String readMessages(Task llm) {
         return String.valueOf(llm.getInputData().get("messages"));
+    }
+
+    /** The messages that the scheduled LLM call will send to the model, one map each. */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> readMessageList(Task llm) {
+        return (List<Map<String, Object>>) llm.getInputData().get("messages");
+    }
+
+    /** The text between {@code [TOOL RESULTS]} and {@code [/TOOL RESULTS]}, or empty. */
+    private static String readToolResultsBlock(String text) {
+        int start = text.indexOf("[TOOL RESULTS]");
+        int end = text.indexOf("[/TOOL RESULTS]");
+        return start < 0 || end < start ? "" : text.substring(start, end);
+    }
+
+    /** The text without its {@code [TOOL RESULTS]} block. */
+    private static String withoutToolResultsBlock(String text) {
+        String block = readToolResultsBlock(text);
+        return block.isEmpty() ? text : text.replace(block, "");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> readToolCalls(Map<String, Object> message) {
+        Object calls = message.get("toolCalls");
+        return calls == null ? List.of() : (List<Map<String, Object>>) calls;
     }
 
     /**

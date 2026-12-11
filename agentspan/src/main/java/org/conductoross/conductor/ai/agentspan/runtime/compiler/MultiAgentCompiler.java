@@ -1668,14 +1668,6 @@ public class MultiAgentCompiler {
                 tc.buildToolCallRoutingWithResult(
                         agent.getName(), llmRef, allTools, hasApproval, agent.getModel());
         WorkflowTask toolRouter = toolRouting.getRouterTask();
-        // When a tool guardrail blocks the calls of a turn, the next LLM call must read why.
-        if (!toolRouting.getToolGuardrailRetryRefs().isEmpty()) {
-            Map<String, Object> participants = new LinkedHashMap<>();
-            for (String ref : toolRouting.getToolGuardrailRetryRefs()) {
-                participants.put(ref, "user");
-            }
-            llmTask.getInputParameters().put("participants", participants);
-        }
         toolRouter
                 .getInputParameters()
                 .put("isTransfer", ref(checkTransferRef + ".output.result.is_transfer"));

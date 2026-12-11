@@ -362,27 +362,61 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
     }
 
     /**
-     * The arguments of the tool calls that a tool guardrail fixed, by loop iteration and then by
-     * tool call reference. The task that resolves the tool calls of each turn records them in its
-     * output (see {@link JavaScriptBuilder#resolveToolCallsScript()}). A tool call reference is
-     * unique only within its turn, so the iteration is part of the key.
+     * A map that the task resolving the tool calls of each turn records in its output (see {@link
+     * JavaScriptBuilder#resolveToolCallsScript()}), by loop iteration and then by tool call
+     * reference. A tool call reference is unique only within its turn, so the iteration is part of
+     * the key.
+     *
+     * @param key {@link JavaScriptBuilder#TOOL_CALL_OVERRIDES}: the arguments of each call that a
+     *     tool guardrail fixed; {@link JavaScriptBuilder#BLOCKED_CALLS}: the message for each call
+     *     that a tool guardrail blocked
      */
-    private static Map<Integer, Map<String, Object>> collectToolCallOverrides(
-            WorkflowModel workflow) {
+    private static Map<Integer, Map<String, Object>> collectResolvedCalls(
+            WorkflowModel workflow, String key) {
         Map<Integer, Map<String, Object>> overrides = new HashMap<>();
         for (TaskModel task : workflow.getTasks()) {
             if (!"INLINE".equals(task.getTaskType()) || task.getOutputData() == null) {
                 continue;
             }
             if (task.getOutputData().get("result") instanceof Map<?, ?> result
-                    && result.get(JavaScriptBuilder.TOOL_CALL_OVERRIDES) instanceof Map<?, ?> fixed
-                    && !fixed.isEmpty()) {
+                    && result.get(key) instanceof Map<?, ?> calls
+                    && !calls.isEmpty()) {
                 Map<String, Object> turn =
                         overrides.computeIfAbsent(task.getIteration(), i -> new HashMap<>());
-                fixed.forEach((ref, arguments) -> turn.put(String.valueOf(ref), arguments));
+                calls.forEach((ref, value) -> turn.put(String.valueOf(ref), value));
             }
         }
         return overrides;
+    }
+
+    /**
+     * Adds a tool call that a tool guardrail blocked: the call without its arguments, which the
+     * guardrail rejected, and a result that says why the call did not run (rule T6).
+     */
+    private static void addBlockedCall(
+            ToolCall toolCall,
+            String message,
+            List<ToolCall> assistantToolCalls,
+            List<ChatMessage> toolResponses) {
+        assistantToolCalls.add(
+                ToolCall.builder()
+                        .inputParameters(new HashMap<>())
+                        .name(toolCall.getName())
+                        .taskReferenceName(toolCall.getTaskReferenceName())
+                        .type(toolCall.getType())
+                        .build());
+        ChatMessage result =
+                new ChatMessage(
+                        ChatMessage.Role.tool,
+                        ToolCall.builder()
+                                .inputParameters(new HashMap<>())
+                                .name(toolCall.getName())
+                                .taskReferenceName(toolCall.getTaskReferenceName())
+                                .type(toolCall.getType())
+                                .output(new HashMap<>(Map.of("result", message)))
+                                .build());
+        result.setMessage(message);
+        toolResponses.add(result);
     }
 
     private static Map<String, Object> toStringKeyMap(Map<?, ?> map) {
@@ -461,7 +495,11 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         // Tool results that a tool result guardrail replaced: the model sees the replacement.
         Map<String, Object> resultOverrides = collectToolResultOverrides(workflow);
         // Tool calls that a tool guardrail fixed: the model sees the arguments that ran.
-        Map<Integer, Map<String, Object>> callOverrides = collectToolCallOverrides(workflow);
+        Map<Integer, Map<String, Object>> callOverrides =
+                collectResolvedCalls(workflow, JavaScriptBuilder.TOOL_CALL_OVERRIDES);
+        // Tool calls that a tool guardrail blocked: the model sees why, as the result of the call.
+        Map<Integer, Map<String, Object>> blockedCalls =
+                collectResolvedCalls(workflow, JavaScriptBuilder.BLOCKED_CALLS);
 
         for (TaskModel task : workflow.getTasks()) {
             if (!task.getStatus().isTerminal()) {
@@ -544,9 +582,23 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
 
                 Map<String, Object> fixedCalls =
                         callOverrides.getOrDefault(task.getIteration(), Map.of());
+                Map<String, Object> blockedInTurn =
+                        blockedCalls.getOrDefault(task.getIteration(), Map.of());
                 for (ToolCall toolCall : response.getToolCalls()) {
                     Object fixedArguments = fixedCalls.get(toolCall.getTaskReferenceName());
                     String toolRefName = toolCall.getTaskReferenceName();
+                    Object blockedMessage =
+                            toolRefName == null ? null : blockedInTurn.get(toolRefName);
+                    if (blockedMessage != null) {
+                        // No task ran for this call in this turn. A task with the same reference
+                        // from another turn must not answer it.
+                        addBlockedCall(
+                                toolCall,
+                                String.valueOf(blockedMessage),
+                                assistantToolCalls,
+                                toolResponses);
+                        continue;
+                    }
                     List<TaskModel> toolModels =
                             refNameToTask.getOrDefault(toolRefName, new ArrayList<>());
                     // Conductor-Agents dispatches tool calls with FORK_JOIN_DYNAMIC. The LLM gives

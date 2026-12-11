@@ -641,13 +641,12 @@ public class AgentCompiler {
 
         loopTasks.add(toolRouter);
 
-        // The message for blocked tool calls goes to the LLM. Tool guardrail refs stay out of the
-        // loop condition: tool guardrails only run in tool-call turns, which continue the loop
-        // anyway, and in a later turn without tool calls the condition would read a stale result
-        // from an earlier turn.
-        retryRefs.addAll(toolRoutingResult.getToolGuardrailRetryRefs());
+        // Tool guardrail refs stay out of the loop condition: tool guardrails only run in
+        // tool-call turns, which continue the loop anyway, and in a later turn without tool calls
+        // the condition would read a stale result from an earlier turn. The model learns about a
+        // blocked tool call from the result of that call (see AgentChatCompleteTaskMapper).
 
-        // Wire all retry refs (agent + tool guardrails) into LLM participants
+        // Wire the retry refs of the agent guardrails into LLM participants
         if (!retryRefs.isEmpty()) {
             Map<String, Object> participants = new LinkedHashMap<>();
             for (String rr : retryRefs) {
@@ -1036,11 +1035,9 @@ public class AgentCompiler {
         loopTasks.add(checkTransferTask);
         loopTasks.add(toolRouter);
 
-        // The message for blocked tool calls goes to the LLM; tool guardrail refs stay out of the
-        // loop condition (see compileWithTools).
-        retryRefs.addAll(toolRoutingResult.getToolGuardrailRetryRefs());
+        // Tool guardrail refs stay out of the loop condition (see compileWithTools).
 
-        // Wire all retry refs into LLM participants
+        // Wire the retry refs of the agent guardrails into LLM participants
         if (!retryRefs.isEmpty()) {
             Map<String, Object> participants = new LinkedHashMap<>();
             for (String rr : retryRefs) participants.put(rr, "user");
@@ -1839,6 +1836,9 @@ public class AgentCompiler {
         inputs.put("state", "${workflow.variables._agent_state}");
         inputs.put("signals", "${workflow.variables._signal_injection}");
         inputs.put("toolResults", "${workflow.variables._last_tool_results}");
+        inputs.put(
+                "blockedToolResults",
+                "${workflow.variables." + JavaScriptBuilder.BLOCKED_TOOL_RESULTS + "}");
         inputs.put("maxSize", contextMaxSizeBytes);
         inputs.put("maxValueSize", contextMaxValueSizeBytes);
         inputs.put("expression", JavaScriptBuilder.contextInjectionScript());

@@ -352,21 +352,65 @@ class ToolGuardrailScriptTest {
         assertThat(out.get("run")).isEqualTo(false);
     }
 
-    // ── blockedToolCallsScript ─────────────────────────────────────────────────
+    // ── resolveToolCallsScript: blocked calls ──────────────────────────────────
 
     @Test
-    void blockedMessageListsEachBlockedTool() {
+    void eachBlockedCallGetsAMessageThatSaysWhyWithoutTheArguments() {
+        Map<String, Object> out =
+                resolve(
+                        List.of(
+                                callWithRef("call_1", "db", "q", "DROP TABLE x"),
+                                callWithRef("call_2", "db", "q", "DROP TABLE y"),
+                                callWithRef("call_3", "mail", "to", "a@b.c")),
+                        group("db", failed("no_sql", "retry", "no destructive SQL.", null)),
+                        group("mail", passed()));
+
+        Map<String, Object> blocked = blockedCallsOf(out);
+        assertThat(blocked).containsOnlyKeys("call_1", "call_2");
+        assertThat(String.valueOf(blocked.get("call_1")))
+                .isEqualTo(
+                        "[A guardrail blocked this call, so it did not run: no_sql: no"
+                                + " destructive SQL. Call the tool again with arguments that"
+                                + " comply, or answer without it.]");
+        assertThat(String.valueOf(blocked)).doesNotContain("DROP TABLE");
+        assertThat(namesOf(out)).containsExactly("mail");
+        assertThat((List<?>) out.get("blockedResults"))
+                .hasSize(2)
+                .allSatisfy(
+                        r ->
+                                assertThat(String.valueOf(r))
+                                        .contains("name=db", "A guardrail blocked this call")
+                                        .doesNotContain("DROP TABLE"));
+    }
+
+    @Test
+    void blockedResultsOfATurnAreAppendedToTheEarlierOnes() {
         Map<String, Object> input = new HashMap<>();
-        input.put(
-                "blocked",
-                new ArrayList<>(List.of("db (no_sql: no SQL.)", "mail (pii: personal data)")));
+        input.put("previous", new ArrayList<>(List.of(Map.of("name", "db", "output", "first"))));
+        input.put("current", new ArrayList<>(List.of(Map.of("name", "db", "output", "second"))));
 
-        Map<String, Object> out = eval(JavaScriptBuilder.blockedToolCallsScript(), input);
+        Map<String, Object> out = eval(JavaScriptBuilder.appendBlockedToolResultsScript(), input);
 
-        assertThat(String.valueOf(out.get("result")))
-                .startsWith("[A guardrail blocked your calls to these tools, so they did not run: ")
-                .contains("db (no_sql: no SQL.); mail (pii: personal data).")
-                .endsWith("or answer without them.]");
+        assertThat(String.valueOf(out.get("results"))).containsSubsequence("first", "second");
+    }
+
+    @Test
+    void firstBlockedResultsStartTheList() {
+        Map<String, Object> input = new HashMap<>();
+        input.put("previous", null);
+        input.put("current", new ArrayList<>(List.of(Map.of("name", "db", "output", "only"))));
+
+        Map<String, Object> out = eval(JavaScriptBuilder.appendBlockedToolResultsScript(), input);
+
+        assertThat((List<?>) out.get("results")).hasSize(1);
+    }
+
+    @Test
+    void callsThatRunGetNoBlockedMessage() {
+        Map<String, Object> out =
+                resolve(List.of(call("db", "q", "SELECT 1")), group("db", passed()));
+
+        assertThat(blockedCallsOf(out)).isEmpty();
     }
 
     // ── formatToolResultsScript / applyToolResultsScript ───────────────────────
@@ -582,6 +626,18 @@ class ToolGuardrailScriptTest {
         call.put("type", "SIMPLE");
         call.put("inputParameters", arguments);
         return call;
+    }
+
+    /** A tool call with its own reference, for a turn with more than one call to a tool. */
+    private static Map<String, Object> callWithRef(String reference, String name, String... args) {
+        Map<String, Object> call = call(name, args);
+        call.put("taskReferenceName", reference);
+        return call;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> blockedCallsOf(Map<String, Object> out) {
+        return (Map<String, Object>) out.get(JavaScriptBuilder.BLOCKED_CALLS);
     }
 
     private static Map<String, Object> passed() {
