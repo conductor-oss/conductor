@@ -322,6 +322,83 @@ class AgentSpanRegistrationEndToEndTest {
     }
 
     /**
+     * After a tool result, the request to the model ends with that result: the server adds no user
+     * prompt after it. The live provider must accept that request, and the model must answer with
+     * the result. It must not read an added prompt as a new request and call the tool again.
+     */
+    @Test
+    void modelAnswersRightAfterAToolResult() {
+        String agentName = "tool_result_last_agentspan_e2e_" + UUID.randomUUID();
+        deployAgent(
+                AgentConfig.builder()
+                        .name(agentName)
+                        .model(MODEL)
+                        .instructions(
+                                "You are a helpful assistant. When the user asks for a lucky number,"
+                                        + " call the get_random_number tool once. Then answer in one"
+                                        + " short sentence that includes the randomInt value from the"
+                                        + " tool result.")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("get_random_number")
+                                                .description(
+                                                        "Fetches a random integer (field"
+                                                                + " randomInt) from an external"
+                                                                + " test API.")
+                                                .toolType("http")
+                                                .inputSchema(
+                                                        Map.of(
+                                                                "type", "object",
+                                                                "properties", Map.of(),
+                                                                "required", List.of()))
+                                                .config(
+                                                        Map.of(
+                                                                "url",
+                                                                "https://orkes-api-tester.orkesconductor.com/api",
+                                                                "method",
+                                                                "GET"))
+                                                .build()))
+                        .maxTurns(4)
+                        .build());
+
+        String wfName = "call_agentspan_tool_result_last_e2e_" + UUID.randomUUID();
+        registerCallAgentWorkflow(wfName, agentName, "Give me a lucky number for today.");
+        String workflowId = startWorkflow(wfName, new HashMap<>());
+
+        Workflow completed = awaitTerminal(workflowId, 120);
+        assertEquals(
+                Workflow.WorkflowStatus.COMPLETED,
+                completed.getStatus(),
+                "the agent must finish: " + completed.getReasonForIncompletion());
+        Task chat = agentTaskOf(completed);
+        Workflow agentExecution =
+                executionService.getExecutionStatus(
+                        (String) chat.getOutputData().get("executionId"), true);
+        List<Task> httpCalls = tasksOfType(agentExecution, "HTTP");
+        List<Task> llmCalls = tasksOfType(agentExecution, "LLM_CHAT_COMPLETE");
+        assertEquals(1, httpCalls.size(), "the model must call the tool exactly once");
+        assertEquals(2, llmCalls.size(), "one model call for the tool, one for the answer");
+        Object secondCalls = llmCalls.get(1).getOutputData().get("toolCalls");
+        assertTrue(
+                secondCalls == null || ((List<?>) secondCalls).isEmpty(),
+                "after the tool result the model must answer in text: " + secondCalls);
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> response =
+                (Map<String, Object>) httpCalls.get(0).getOutputData().get("response");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = (Map<String, Object>) response.get("body");
+        String number = String.valueOf(body.get("randomInt"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> output = (Map<String, Object>) chat.getOutputData().get("output");
+        String answer = String.valueOf(output.get("result"));
+        assertTrue(
+                answer.replaceAll("[^0-9-]", "").contains(number),
+                "the answer must use the tool result " + number + ": " + answer);
+    }
+
+    /**
      * Proves the full loop this feature exists for: a real, LLM-driven agent that (1) calls a slow
      * HTTP tool (a genuine multi-poll {@code AGENT} task, not a hardcoded {@code WAIT}), and (2)
      * pauses twice via a {@code toolType: "human"} tool, each time resumed through a second {@code
