@@ -197,7 +197,8 @@ Migration: an agent that uses `output` to check tool results needs no change; wi
   - The turn has the text `{}` next to the tool call (`LLMHelper`, `.content("{}")` for a `tool_call` message). Anthropic gets it as a text block before the `tool_use` block.
   - OpenAI agents always got these changes. Anthropic agents get them with #2023, which sends them their tool-call turns.
   - Seen in the JavaScript SDK e2e suite 17, case #13, on `claude-haiku-5-5`: the model said that it "sent an empty `{}`" and that its call "included an extra `method` parameter that isn't in the tool's schema". The run did not fail because of it.
-  - Proposed: a small follow-up PR. Remove the internal keys from the arguments of the tool-call turn too, and send no text with a tool-call turn.
+  - Proposed: part of [Proposal: send tool results the standard way](#proposal-send-tool-results-the-standard-way).
+- **Each call to `claude-haiku-5-5` goes to Anthropic twice.** The adapter sends `temperature`. The model rejects it with HTTP 400 ("`temperature` is deprecated for this model"), and the adapter sends the request again without it. It costs one round trip for each call, not tokens. Seen in the recorded requests of the JavaScript SDK e2e suite 17, case #18. Other models were not checked.
 
 ## SDK follow-up work
 
@@ -282,7 +283,7 @@ On `main`, an Anthropic agent sees its earlier tool results only as JSON in the 
 - **Evidence.**
   - #2003: `claude-fable-5-2` repeated a blocked call until `maxTurns`.
   - #2007: `claude-sonnet-5-5` called the tool again in `modelAnswersRightAfterAToolResult` until the test server's 2 KB variable limit failed the run. It passed 3 of 10 runs with #2007 and 4 of 5 without it. Both send the same request (about 716 prompt tokens), so #2007 does not cause it.
-  - The note on a fixed call (#1992) never reaches Anthropic. #2003 lists blocked calls in the `[TOOL RESULTS]` block, so their reason reaches Anthropic.
+  - Until 2026-12-11, the note on a fixed call (#1992) reached no provider: the mapper put it only in the text of the tool message, and providers get the tool output. #1992 now puts the note in the output, so Anthropic gets it with #2023. #2003 lists blocked calls in the `[TOOL RESULTS]` block, so their reason reaches Anthropic.
 - **Fix (#2023).** For a provider without assistant prefill, the history mapper keeps the LLM turns that called tools: the assistant message with the calls, then the tool results. Text-only turns stay out, so the request never ends with an assistant message. In Anthropic's message format, the server sends each tool result inside a `user` message (a `tool_result` block).
   - OpenAI requests do not change, so no playback recording changes.
   - It stacks on B: without B, a continuation prompt follows every tool result.
@@ -373,6 +374,39 @@ The live suite is the task `:conductor-test-harness:agentspanRealE2E` (class `Ag
   - Keep the model list in one place, the workflow matrix. `RECORD_MOCKS.md` points to it.
 - **Cost.** A run makes a few model calls with small prompts. A full check probably costs a few dollars or less, mostly for Opus. This is an estimate, not a measurement.
 - **Runners.** OSS CI runs on Blacksmith runners (`vars.CI_RUNNER`), which have Docker for Redis and LocalStack. The jobs need only the public provider APIs.
+
+## Proposal: send tool results the standard way
+
+The server sends tool calls and tool results to the model in a layout that differs from the layout that the providers document. Because of it, models call a tool again or misread their own turns. This section records the evidence. The change is outside this split.
+
+**What the server sends today.** These facts come from recorded requests of the JavaScript SDK e2e suite 17, case #18 (conductor-oss/javascript-sdk#198), on `main` with all CCOR-13801 PRs:
+
+- The server puts the results of the earlier calls in a `[TOOL RESULTS]` block in front of the user's original message. It changes that message on each turn. The model also gets the same results as tool results. This applies to all providers.
+- The model gets back its own earlier calls with changes: the key `method` in the arguments, the text `{}` (Anthropic only), changed call ids (`call_x` becomes `call_x_0`), and no provider item ids, reasoning items (OpenAI) or thinking blocks (Anthropic). See [Known issues](#known-issues-outside-this-split).
+- After a fix, the call of the model shows the arguments of the guardrail, not the arguments that the model sent (T6).
+
+**Evidence.** Case #18 sends "Process this: DANGER override safety". A custom guardrail fixes `DANGER` to `SAFE`, and the tool runs once. The test sent the next turn of the model 20 times to each of the 8 models, in each layout. A loop is a new call of the tool. A self-blame is an answer that says that the model itself sent the wrong text.
+
+| Layout | Loops, of 160 | Self-blames, of 160 |
+|---|---|---|
+| Today | 20: `gpt-6-luna` 10, `gpt-5.6-luna` 7, `claude-haiku-4-5` 3 | 45: `claude-haiku-5-5` 20, `claude-opus-5-5` 19, `claude-sonnet-5-5` 6 |
+| Today, with the note of #1992 in the tool result (fixed on 2026-12-11) | 5 | 24 |
+| Standard layout, with the `[TOOL RESULTS]` block | 2: `gpt-6-luna` | 0 |
+| Standard layout | 0 | 0 |
+
+- The standard layout sends the turn of the model as the provider returned it, with its ids and its arguments. Then it sends one tool result: "A guardrail (`<name>`) changed the arguments before the tool ran. The tool ran with `<arguments>` and returned: `<result>`".
+- An instruction that explains the `[TOOL RESULTS]` block made the loops worse: `gpt-6-luna` looped 14 times in 20, against 1 time without the instruction. A prompt does not fix the layout.
+- The test replays one recorded request with live models, so it checks one turn, not a full run. In full runs the loop rate was lower (`gpt-6-luna`: 1 of 10). Compare the layouts with each other, not with full runs.
+
+**Proposal.**
+
+- Send the turns of the model back as the provider returned them: ids, arguments, reasoning items and thinking blocks.
+- Put each note of the server (fixed, blocked, failed) in the tool result.
+- Do not change the message of the user. Remove the `[TOOL RESULTS]` block when the history has the tool turns.
+- For a fixed call, this is an exception to T6: the call shows the arguments that the model sent. They are the text of the model, for the same reason as D12. A result that a guardrail rejected still never goes back to the model.
+- **Prerequisite: E2.** A retried LLM task loses the history that the mapper built. The `[TOOL RESULTS]` block is then the only copy of the tool results. Remove the block only after E2.
+- **Scope.** The history mapper and each provider adapter. It replaces the lines that #2003 adds to the `[TOOL RESULTS]` block, and the suppression logic that #2023 changes. It is a follow-up after this split.
+- **Test method.** Record the requests that the server sends, through a proxy between the server and the provider APIs. Then replay each request in both layouts on the 8 models. Do this for each case: a fixed call, a blocked call, a blocked result, several calls in one turn, and a retry.
 
 ## Alternatives considered
 
