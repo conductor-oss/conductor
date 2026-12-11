@@ -113,6 +113,17 @@ export default function LeftPanelTabs({
           onClick: () => onChangeExecutionTab(ExecutionTabs.VARIABLES_TAB),
           value: ExecutionTabs.VARIABLES_TAB,
         },
+        // native workflows: what once(), now() and random() returned, recorded on the execution
+        ...(execution.nativeState
+          ? [
+              {
+                label: "Recorded Values",
+                onClick: () =>
+                  onChangeExecutionTab(ExecutionTabs.RECORDED_VALUES_TAB),
+                value: ExecutionTabs.RECORDED_VALUES_TAB,
+              },
+            ]
+          : []),
         {
           label: "Tasks to Domain",
           onClick: () =>
