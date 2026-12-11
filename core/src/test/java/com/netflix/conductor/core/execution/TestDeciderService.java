@@ -60,6 +60,7 @@ import com.netflix.conductor.core.utils.IDGenerator;
 import com.netflix.conductor.core.utils.ParametersUtils;
 import com.netflix.conductor.dao.MetadataDAO;
 import com.netflix.conductor.dao.QueueDAO;
+import com.netflix.conductor.metrics.Monitors;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
@@ -1300,31 +1301,142 @@ public class TestDeciderService {
                 task.getStatus());
     }
 
-    /**
-     * When a worker explicitly fails a task and the total budget is already exhausted, the retry()
-     * guard throws TerminateWorkflowException regardless of the per-attempt policy. This documents
-     * the intended behavior: totalTimeoutSeconds is a hard budget; the per-attempt timeoutPolicy
-     * controls single-attempt timeouts, not the total limit.
-     */
-    @Test(expected = com.netflix.conductor.core.exception.TerminateWorkflowException.class)
-    public void testRetry_totalTimeoutExceeded_alertOnlyPolicy_stillTerminates() {
-        WorkflowModel workflow = createDefaultWorkflow();
+    private TaskModel failedOverBudget() {
         TaskModel task = new TaskModel();
-        task.setStatus(TaskModel.Status.FAILED); // worker explicitly failed it
+        task.setStatus(TaskModel.Status.FAILED);
         task.setTaskId("t1");
+        task.setTaskType("SIMPLE");
         task.setReasonForIncompletion("worker failure");
         task.setFirstScheduledTime(System.currentTimeMillis() - 200_000);
+        return task;
+    }
 
+    private TaskDef budgetOf60Seconds(TaskDef.TimeoutPolicy policy) {
         TaskDef taskDef = new TaskDef();
         taskDef.setRetryCount(10);
         taskDef.setRetryDelaySeconds(1);
         taskDef.setRetryLogic(TaskDef.RetryLogic.FIXED);
         taskDef.setTotalTimeoutSeconds(60);
-        taskDef.setTimeoutPolicy(TaskDef.TimeoutPolicy.ALERT_ONLY);
-        WorkflowTask workflowTask = new WorkflowTask();
+        taskDef.setTimeoutPolicy(policy);
+        return taskDef;
+    }
 
-        // Must throw — total budget exhausted regardless of ALERT_ONLY policy
-        deciderService.retry(taskDef, workflowTask, task, workflow);
+    private TaskModel silentAttempt() {
+        TaskModel task = new TaskModel();
+        task.setStatus(TaskModel.Status.IN_PROGRESS);
+        task.setTaskId("t1");
+        return task;
+    }
+
+    private TaskDef responseTimeoutOf(TaskDef.TimeoutPolicy policy) {
+        TaskDef taskDef = new TaskDef();
+        taskDef.setResponseTimeoutSeconds(10);
+        taskDef.setTimeoutPolicy(policy);
+        return taskDef;
+    }
+
+    @Test
+    public void testResponseTimeout_default_timesOutTheAttemptOnly() {
+        TaskModel task = silentAttempt();
+        deciderService.timeoutTask(responseTimeoutOf(TaskDef.TimeoutPolicy.TIME_OUT_WF), task);
+        assertEquals(TaskModel.Status.TIMED_OUT, task.getStatus());
+    }
+
+    @Test
+    public void testResponseTimeout_default_ignoresAlertOnly() {
+        TaskModel task = silentAttempt();
+        deciderService.timeoutTask(responseTimeoutOf(TaskDef.TimeoutPolicy.ALERT_ONLY), task);
+        assertEquals(TaskModel.Status.TIMED_OUT, task.getStatus());
+    }
+
+    @Test
+    public void testResponseTimeout_alertOnly_leavesTheAttemptRunning() {
+        deciderService.setResponseTimeoutFollowsTimeoutPolicy(true);
+        TaskModel task = silentAttempt();
+        deciderService.timeoutTask(responseTimeoutOf(TaskDef.TimeoutPolicy.ALERT_ONLY), task);
+        assertEquals(TaskModel.Status.IN_PROGRESS, task.getStatus());
+    }
+
+    @Test
+    public void testResponseTimeout_retry_timesOutTheAttempt() {
+        deciderService.setResponseTimeoutFollowsTimeoutPolicy(true);
+        TaskModel task = silentAttempt();
+        deciderService.timeoutTask(responseTimeoutOf(TaskDef.TimeoutPolicy.RETRY), task);
+        assertEquals(TaskModel.Status.TIMED_OUT, task.getStatus());
+    }
+
+    @Test(expected = TerminateWorkflowException.class)
+    public void testResponseTimeout_timeOutWf_timesOutTheWorkflow() {
+        deciderService.setResponseTimeoutFollowsTimeoutPolicy(true);
+        deciderService.timeoutTask(
+                responseTimeoutOf(TaskDef.TimeoutPolicy.TIME_OUT_WF), silentAttempt());
+    }
+
+    @Test(expected = TerminateWorkflowException.class)
+    public void testResponseTimeout_nullPolicy_usesTheDefaultPolicy() {
+        deciderService.setResponseTimeoutFollowsTimeoutPolicy(true);
+        deciderService.timeoutTask(responseTimeoutOf(null), silentAttempt());
+    }
+
+    @Test
+    public void testResponseTimeout_doesNotCountAsTaskTimeout() {
+        deciderService.setResponseTimeoutFollowsTimeoutPolicy(true);
+        TaskModel task = silentAttempt();
+        task.setTaskDefName("response_timeout_metric_task");
+        deciderService.timeoutTask(responseTimeoutOf(TaskDef.TimeoutPolicy.RETRY), task);
+        assertEquals(
+                0.0,
+                Monitors.getCounter("task_timeout", "taskType", "response_timeout_metric_task")
+                        .count(),
+                0.001);
+    }
+
+    /** The total budget is a hard limit: ALERT_ONLY does not allow a retry after it. */
+    @Test
+    public void testRetry_totalTimeoutExceeded_alertOnlyPolicy_stillTerminates() {
+        try {
+            deciderService.retry(
+                    budgetOf60Seconds(TaskDef.TimeoutPolicy.ALERT_ONLY),
+                    new WorkflowTask(),
+                    failedOverBudget(),
+                    createDefaultWorkflow());
+            fail("expected the workflow to end");
+        } catch (TerminateWorkflowException e) {
+            assertEquals(WorkflowModel.Status.FAILED, e.getWorkflowStatus());
+        }
+    }
+
+    /** Under RETRY a spent budget allows no attempt, so an optional task completes with errors. */
+    @Test
+    public void testRetry_totalTimeoutExceeded_retryPolicy_optionalNotRetried() {
+        WorkflowTask workflowTask = new WorkflowTask();
+        workflowTask.setOptional(true);
+        Optional<TaskModel> retried =
+                deciderService.retry(
+                        budgetOf60Seconds(TaskDef.TimeoutPolicy.RETRY),
+                        workflowTask,
+                        failedOverBudget(),
+                        createDefaultWorkflow());
+        assertFalse(retried.isPresent());
+    }
+
+    /** A task that its worker failed stays FAILED over the budget, and the workflow ends FAILED. */
+    @Test
+    public void testRetry_totalTimeoutExceeded_timeOutWfPolicy_failedTaskFailsWorkflow() {
+        WorkflowTask workflowTask = new WorkflowTask();
+        workflowTask.setOptional(true);
+        TaskModel task = failedOverBudget();
+        try {
+            deciderService.retry(
+                    budgetOf60Seconds(TaskDef.TimeoutPolicy.TIME_OUT_WF),
+                    workflowTask,
+                    task,
+                    createDefaultWorkflow());
+            fail("expected the workflow to end");
+        } catch (TerminateWorkflowException e) {
+            assertEquals(WorkflowModel.Status.FAILED, e.getWorkflowStatus());
+            assertEquals(TaskModel.Status.FAILED, task.getStatus());
+        }
     }
 
     @Test(expected = com.netflix.conductor.core.exception.TerminateWorkflowException.class)
