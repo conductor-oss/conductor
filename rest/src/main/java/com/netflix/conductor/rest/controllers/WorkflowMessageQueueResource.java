@@ -29,6 +29,7 @@ import com.netflix.conductor.common.model.WorkflowMessage;
 import com.netflix.conductor.core.exception.ConflictException;
 import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.core.exception.TransientException;
+import com.netflix.conductor.core.execution.NativeWorkflows;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.dao.WorkflowMessageQueueDAO;
 import com.netflix.conductor.model.WorkflowModel;
@@ -72,7 +73,8 @@ public class WorkflowMessageQueueResource {
     @Operation(
             summary = "Push a message into a running workflow's message queue",
             description =
-                    "The workflow must be in RUNNING state. The message payload is arbitrary JSON. "
+                    "The workflow must be in RUNNING state and, for a native workflow, its code "
+                            + "must not have returned. The message payload is arbitrary JSON. "
                             + "Returns the generated message ID. "
                             + "If a PULL_WORKFLOW_MESSAGES task is waiting, it will be woken up immediately.")
     public ResponseEntity<String> pushMessage(
@@ -94,6 +96,12 @@ public class WorkflowMessageQueueResource {
                             throw new ConflictException(
                                     "Workflow %s is not in RUNNING state (current: %s)",
                                     workflowId, workflow.getStatus());
+                        }
+                        // a native workflow's code reads messages only until it returns
+                        if (NativeWorkflows.isNative(workflow)
+                                && NativeWorkflows.codeReturned(workflow)) {
+                            throw new ConflictException(
+                                    "Workflow %s is ending: its code has returned", workflowId);
                         }
                         dao.push(
                                 workflowId,

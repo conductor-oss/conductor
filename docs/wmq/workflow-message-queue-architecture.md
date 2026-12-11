@@ -99,6 +99,7 @@ Every message is a JSON object with the following fields:
 **Validation:**
 - The target workflow must exist.
 - The workflow must be in `RUNNING` status. Pushes to workflows in `PAUSED`, `COMPLETED`, `FAILED`, `TIMED_OUT`, or `TERMINATED` states are rejected with an appropriate HTTP error.
+- For a native workflow, its code must not have returned. A message accepted after that would never be handled, so it is rejected with 409.
 
 **Feature flag guard:** The REST controller bean is only registered when the WMQ feature is enabled (see [Feature flag](#6-feature-flag)). When disabled, the endpoint does not exist at all — it is absent from Swagger UI and returns 404.
 
@@ -110,7 +111,7 @@ Every message is a JSON object with the following fields:
 |---|---|
 | `200 OK` | The message was queued. Body: the message ID. |
 | `404 Not Found` | The workflow does not exist, or the WMQ feature is disabled. |
-| `409 Conflict` | The workflow is not `RUNNING`. |
+| `409 Conflict` | The workflow is not `RUNNING`, or it is a native workflow whose code has returned. |
 | `429 Too Many Requests` | `dao.push()` refused the message because the queue is at `maxQueueSize`. |
 | `503 Service Unavailable` | The workflow is busy: another decide holds its execution lock. Nothing was queued; the caller should retry. |
 
@@ -192,6 +193,7 @@ External caller
             │    ├─ load workflow                   ← unknown: 404
             │    ├─ change:
             │    │    ├─ check workflow is RUNNING  ← not RUNNING: 409
+            │    │    ├─ native: check code has not returned  ← returned: 409
             │    │    └─ dao.push(workflowId, message)   ← queue full: 429
             │    │         └─ RPUSH wmq:{workflowId} <json>
             │    │         └─ EXPIRE wmq:{workflowId} <ttlSeconds>

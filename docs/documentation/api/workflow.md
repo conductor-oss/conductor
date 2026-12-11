@@ -25,7 +25,7 @@ curl -X POST 'http://localhost:8080/api/workflow/3a5b8c2d-1234-5678-9abc-def0123
 | Status | Condition |
 |---|---|
 | `404 Not Found` | The WMQ feature is disabled, or the workflow does not exist. |
-| `409 Conflict` | The workflow is not `RUNNING`. |
+| `409 Conflict` | The workflow is not `RUNNING`, or it is a native workflow whose code has returned. |
 | `429 Too Many Requests` | The workflow queue has reached `maxQueueSize`. |
 | `503 Service Unavailable` | The workflow is busy: another evaluation holds its execution lock. The message was not queued; retry the push. |
 
