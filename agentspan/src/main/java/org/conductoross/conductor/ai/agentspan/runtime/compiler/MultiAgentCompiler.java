@@ -2662,12 +2662,12 @@ public class MultiAgentCompiler {
         List<ToolConfig> parentTools = config.getTools() != null ? config.getTools() : List.of();
 
         // Plan mode checks every tool guardrail before its tool runs (PlanAndCompileTask), so a
-        // guardrail with position ``result`` would check the call instead of the result.
+        // tool guardrail with position ``output`` would check the call instead of the result.
         List<String> resultChecks = new ArrayList<>();
         for (ToolConfig t : parentTools) {
             if (t.getGuardrails() == null) continue;
             for (GuardrailConfig g : t.getGuardrails()) {
-                if ("result".equals(g.getPosition())) {
+                if ("output".equals(g.getPosition())) {
                     resultChecks.add(t.getName() + ":" + g.getName());
                 }
             }
@@ -2676,10 +2676,11 @@ public class MultiAgentCompiler {
             throw new IllegalStateException(
                     "PLAN_EXECUTE harness '"
                             + config.getName()
-                            + "' has tool guardrails with position=result: "
+                            + "' has tool guardrails with position=output: "
                             + String.join(", ", resultChecks)
-                            + ". Plan mode checks every tool guardrail before the tool runs and"
-                            + " does not support result checks yet.");
+                            + ". On a tool, position output checks the result of the tool, and plan"
+                            + " mode does not support result checks yet. To check the call before"
+                            + " the tool runs, use position input.");
         }
 
         // Warn when a tool's guardrail uses a non-RAISE on_fail and there's

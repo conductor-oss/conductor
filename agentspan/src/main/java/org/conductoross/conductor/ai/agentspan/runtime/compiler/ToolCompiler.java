@@ -1999,22 +1999,21 @@ public class ToolCompiler {
 
     // ── Private helpers ──────────────────────────────────────────────────
 
-    /** A guardrail with position {@code result} checks the result of its tool. */
+    /** A tool guardrail with position {@code output} checks the result of its tool. */
     private static boolean isResultCheck(GuardrailConfig guardrail) {
-        return "result".equals(guardrail.getPosition());
+        return "output".equals(guardrail.getPosition());
     }
 
     /**
-     * The guardrails of a tool that check its calls before it runs: every position except {@code
-     * result}, so also {@code output}, the default (decision D1 of
-     * specs/agent-guardrails/tool-guardrails.md).
+     * The guardrails of a tool that check its calls before it runs: position {@code input} or no
+     * position (decision D1 of specs/agent-guardrails/tool-guardrails.md).
      */
     private static List<GuardrailConfig> callChecksOf(ToolConfig tool) {
         if (tool.getGuardrails() == null) return List.of();
         return tool.getGuardrails().stream().filter(g -> !isResultCheck(g)).toList();
     }
 
-    /** The guardrails of a tool with position {@code result}. */
+    /** The guardrails of a tool with position {@code output}. */
     private static List<GuardrailConfig> resultChecksOf(ToolConfig tool) {
         if (tool.getGuardrails() == null) return List.of();
         return tool.getGuardrails().stream().filter(ToolCompiler::isResultCheck).toList();

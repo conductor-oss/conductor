@@ -117,16 +117,15 @@ class AgentToolGuardrailContractEndToEndTest {
     @Qualifier(SystemTaskRegistry.ASYNC_SYSTEM_TASKS_QUALIFIER)
     private Set<WorkflowSystemTask> asyncSystemTasks;
 
-    // ── D1: input and output are call checks ───────────────────────────────────
+    // ── D1: input and no position are call checks ──────────────────────────────
 
     /**
-     * D1: a tool guardrail with position {@code input}, {@code output} or no position (the default
-     * is {@code output}) checks the call before the tool runs. A rejected call never reaches the
-     * tool.
+     * D1: a tool guardrail with position {@code input} or without a position checks the call before
+     * the tool runs. A rejected call never reaches the tool.
      */
     @Test
     void toolGuardrailWithTheDefaultPositionChecksTheCallBeforeTheToolRuns() {
-        for (String position : Arrays.asList(null, "input", "output")) {
+        for (String position : Arrays.asList(null, "input")) {
             String tool = makeName("shell");
             String guard = makeName("no_destructive");
             Workers workers =
@@ -349,8 +348,8 @@ class AgentToolGuardrailContractEndToEndTest {
     // ── T2: result checks ──────────────────────────────────────────────────────
 
     /**
-     * T2: a guardrail with position {@code result} checks the result of its tool. Its fix replaces
-     * that result only, before the model sees it.
+     * T2: a tool guardrail with position {@code output} checks the result of its tool. Its fix
+     * replaces that result only, before the model sees it.
      */
     @Test
     void resultGuardrailChecksTheResultOfItsOwnTool() {
@@ -365,7 +364,7 @@ class AgentToolGuardrailContractEndToEndTest {
         String run =
                 startAgent(
                         List.of(
-                                buildWorkerTool(customers, buildGuardrail(redact, "result", "fix")),
+                                buildWorkerTool(customers, buildGuardrail(redact, "output", "fix")),
                                 buildWorkerTool(inventory)),
                         "Look up the customer and the stock");
 
@@ -409,8 +408,8 @@ class AgentToolGuardrailContractEndToEndTest {
                         List.of(
                                 buildWorkerTool(
                                         lookup,
-                                        buildGuardrail(redact, "result", "fix"),
-                                        buildGuardrail(polite, "result", "retry"))),
+                                        buildGuardrail(redact, "output", "fix"),
+                                        buildGuardrail(polite, "output", "retry"))),
                         "Look it up");
 
         completeScriptedLlm(

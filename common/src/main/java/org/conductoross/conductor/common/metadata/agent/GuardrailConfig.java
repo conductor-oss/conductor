@@ -34,11 +34,12 @@ public class GuardrailConfig {
     private String guardrailType;
 
     /**
-     * Position. On an agent: {@code input} or {@code output}. On a tool: {@code input} and {@code
-     * output} check the tool call before the tool runs, and {@code result} checks the result of the
-     * tool after it runs.
+     * Position. On an agent: {@code input} or {@code output}; not set means {@code output}. On a
+     * tool: {@code input} checks the tool call before the tool runs, {@code output} checks the
+     * result of the tool after it runs; not set means {@code input}, so a tool guardrail without a
+     * position never runs after the side effect of its tool.
      */
-    @Builder.Default private String position = "output";
+    private String position;
 
     /** Action on failure: retry, raise, fix, human. */
     @Builder.Default private String onFail = "retry";
