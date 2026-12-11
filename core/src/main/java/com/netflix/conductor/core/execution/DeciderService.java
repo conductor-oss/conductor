@@ -1029,9 +1029,8 @@ public class DeciderService {
     }
 
     /**
-     * Whether the decider passes over a task: one an operator skipped. A native task the code
-     * paused on that a release ended SKIPPED is evaluated like a completed one, so what the code
-     * called after it is scheduled.
+     * Whether the decider passes over a task: a SKIPPED one, unless native code paused on it (a
+     * release ended it), which is evaluated like a completed task.
      */
     private static boolean isPassedOver(TaskModel task) {
         return task.getStatus().equals(SKIPPED) && !NativeWorkflows.isAwaited(task);

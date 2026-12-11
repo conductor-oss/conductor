@@ -914,7 +914,7 @@ public class NativeContinuationService {
     /**
      * Ends the tasks a handler run found satisfied ({@code releases}): COMPLETED, or SKIPPED when
      * the entry asks for it and the task is a HUMAN or WAIT. A skipped task is marked executed
-     * here, so the code awaiting it is offered without waiting for a decide to evaluate it.
+     * here, so its continuation can be offered at once.
      */
     private void release(WorkflowModel workflow, Map<String, Object> out, Completion completion) {
         if (!(out.get(OUTPUT_RELEASES) instanceof List<?>)) {

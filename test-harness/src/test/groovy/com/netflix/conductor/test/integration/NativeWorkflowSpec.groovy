@@ -318,7 +318,7 @@ class NativeWorkflowSpec extends AbstractSpecification {
         def afterFirst = workflowExecutionService.poll(HANDLERS_CODE_TYPE, 'worker-a')
         complete(afterFirst, 'worker-a', completion(afterFirst,
                 [paused(new WorkflowTask(name: 'approval', taskReferenceName: 'approval', type: type,
-                        inputParameters: wait), 'main', 3)], null))
+                        inputParameters: inputs), 'main', 3)], null))
 
         when: 'a message arrives and the handler run releases the task as SKIPPED'
         pushMessage(workflowId, [decision: 'cancel'])
@@ -359,7 +359,7 @@ class NativeWorkflowSpec extends AbstractSpecification {
         }
 
         where:
-        type    | wait
+        type    | inputs
         'HUMAN' | [:]
         'WAIT'  | [duration: '1 hour']
     }
