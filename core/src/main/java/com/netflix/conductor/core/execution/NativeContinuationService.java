@@ -96,6 +96,9 @@ public class NativeContinuationService {
     /** How the run's reason for incompletion starts while the handler lane has to run first. */
     private static final String WAITING_FOR_HANDLERS_PREFIX = "waiting for handlers: ";
 
+    private static final String PAUSED_REASON =
+            "paused: the continuation runs again when the workflow is resumed";
+
     /** The longest wait before a continuation that diverged or failed is offered again. */
     private static final int MAX_RETRY_DELAY_SECONDS = 60;
 
@@ -611,6 +614,10 @@ public class NativeContinuationService {
         public boolean deferred;
         public int retryDelaySeconds;
         public boolean waitsForHandlers;
+
+        /** Deferred because the workflow is paused: offered again by the decide of its resume. */
+        public boolean waitsForResume;
+
         public boolean finished;
         public String reason;
         public TaskModel causeTask;
@@ -654,6 +661,12 @@ public class NativeContinuationService {
         completion.ackId = messageId;
         String workflowName = workflow.getWorkflowName();
         try {
+            if (workflow.getStatus() == WorkflowModel.Status.PAUSED) {
+                // A paused workflow runs no code. The continuation was running when the
+                // workflow was paused: it runs again, from the same recording, after the resume
+                completion.waitsForResume = true;
+                return defer(workflow, marker, completion, PAUSED_REASON, "paused");
+            }
             if (result.getStatus() == TaskResult.Status.FAILED_WITH_TERMINAL_ERROR) {
                 // The code diverged from its recording. Hold the execution rather than fail it:
                 // the usual cause is a deploy, and a rollback (or a fixed build) lets it continue.

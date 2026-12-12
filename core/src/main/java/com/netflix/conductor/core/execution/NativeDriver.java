@@ -138,6 +138,10 @@ public class NativeDriver implements WorkflowDriver {
      */
     @Override
     public void continueCode(WorkflowModel workflow) {
+        if (workflow.getStatus() == WorkflowModel.Status.PAUSED) {
+            // a paused workflow runs no code; the decide of its resume offers what is runnable
+            return;
+        }
         NativeContinuationService.Wakeups wakeups =
                 nativeContinuationService.repairAndWake(workflow);
         if (wakeups.workflowTouched) {

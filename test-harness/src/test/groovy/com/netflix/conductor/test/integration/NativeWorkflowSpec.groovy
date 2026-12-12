@@ -308,6 +308,74 @@ class NativeWorkflowSpec extends AbstractSpecification {
         next.continuation.leased
     }
 
+    def "a paused workflow runs no code: a continuation running when it was paused applies after resume"() {
+        given: 'a workflow whose continuation after its first task a worker is running'
+        def workflowId = startWorkflow(SKELETON, 1, 'native-pause-leased', [:], null)
+        def bootstrap = workflowExecutionService.poll(CODE_TYPE, 'worker-a')
+        complete(bootstrap, 'worker-a', completion(bootstrap, [paused(simple('integration_task_1', [:]), 'main', 2)], null))
+        workflowTestUtil.pollAndCompleteTask('integration_task_1', 'task1.worker', [result: 'ok'])
+        def running = workflowExecutionService.poll(CODE_TYPE, 'worker-a')
+        running != null
+
+        when: 'the workflow is paused, then the code returns'
+        workflowExecutor.pauseWorkflow(workflowId)
+        complete(running, 'worker-a', completion(running, [], [stage: 'done'], true, [answer: 42]))
+
+        then: 'the workflow stays paused and the completion is not applied'
+        with(workflowExecutionService.getExecutionStatus(workflowId, true)) { Workflow wf ->
+            wf.status == Workflow.WorkflowStatus.PAUSED
+            !wf.tasks[0].continuation.applied
+            !wf.tasks[0].continuation.leased
+            !wf.variables.containsKey('stage')
+        }
+
+        and: 'no continuation is offered while it is paused'
+        workflowExecutionService.poll(CODE_TYPE, 'worker-b') == null
+
+        when: 'the workflow is resumed'
+        workflowExecutor.resumeWorkflow(workflowId)
+        sweep(workflowId)
+        def again = workflowExecutionService.poll(CODE_TYPE, 'worker-b')
+
+        then: 'the continuation is offered again'
+        again != null
+        again.referenceTaskName == 'integration_task_1'
+        again.continuation.retryCount == running.continuation.retryCount + 1
+
+        when: 'the code returns'
+        complete(again, 'worker-b', completion(again, [], [stage: 'done'], true, [answer: 42]))
+
+        then: 'the workflow completes'
+        with(workflowExecutionService.getExecutionStatus(workflowId, true)) { Workflow wf ->
+            wf.status == Workflow.WorkflowStatus.COMPLETED
+            wf.output == [answer: 42]
+        }
+    }
+
+    def "a continuation whose task ends while the workflow is paused is offered after resume"() {
+        given: 'a paused workflow, paused on a task that is still running'
+        def workflowId = startWorkflow(SKELETON, 1, 'native-pause-task', [:], null)
+        def bootstrap = workflowExecutionService.poll(CODE_TYPE, 'worker-a')
+        complete(bootstrap, 'worker-a', completion(bootstrap, [paused(simple('integration_task_1', [:]), 'main', 2)], null))
+        workflowExecutor.pauseWorkflow(workflowId)
+
+        when: 'the task ends'
+        workflowTestUtil.pollAndCompleteTask('integration_task_1', 'task1.worker', [result: 'ok'])
+
+        then: 'no continuation is offered while it is paused'
+        workflowExecutionService.poll(CODE_TYPE, 'worker-a') == null
+        workflowExecutionService.getExecutionStatus(workflowId, true).status == Workflow.WorkflowStatus.PAUSED
+
+        when: 'the workflow is resumed'
+        workflowExecutor.resumeWorkflow(workflowId)
+        sweep(workflowId)
+
+        then: 'the continuation is offered'
+        def next = workflowExecutionService.poll(CODE_TYPE, 'worker-a')
+        next != null
+        next.referenceTaskName == 'integration_task_1'
+    }
+
     def "a #type task a handler run releases as SKIPPED lets the code call the next task"() {
         given: 'code that ran one task and now waits on a #type task'
         def workflowId = startWorkflow(WITH_HANDLERS, 1, "native-skipped-${type}", [:], null)
