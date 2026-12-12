@@ -427,7 +427,11 @@ public class OpenAIResponsesApi {
     public record OutputContent(
             String type, // "output_text"
             String text,
-            List<Object> annotations) {}
+            List<Annotation> annotations) {}
+
+    /** A note on output text; a url_citation names a page that web search found. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Annotation(String type, String url, String title) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Usage(

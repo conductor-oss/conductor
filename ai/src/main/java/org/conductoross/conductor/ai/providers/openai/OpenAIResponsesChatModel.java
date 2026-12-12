@@ -14,9 +14,13 @@ package org.conductoross.conductor.ai.providers.openai;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
+import org.conductoross.conductor.ai.model.WebSource;
 import org.conductoross.conductor.ai.providers.openai.api.OpenAIResponsesApi;
+import org.conductoross.conductor.ai.providers.openai.api.OpenAIResponsesApi.Annotation;
 import org.conductoross.conductor.ai.providers.openai.api.OpenAIResponsesApi.ContentPart;
 import org.conductoross.conductor.ai.providers.openai.api.OpenAIResponsesApi.InputItem;
 import org.conductoross.conductor.ai.providers.openai.api.OpenAIResponsesApi.OutputContent;
@@ -202,6 +206,7 @@ public class OpenAIResponsesChatModel implements ChatModel {
         Usage usage = result.usage();
 
         StringBuilder reasoningBuilder = new StringBuilder();
+        Map<String, WebSource> sources = new LinkedHashMap<>();
         if (result.output() != null) {
             // Collect text from message outputs and tool calls separately
             StringBuilder textBuilder = new StringBuilder();
@@ -217,6 +222,7 @@ public class OpenAIResponsesChatModel implements ChatModel {
                                     textBuilder.append("\n");
                                 }
                                 textBuilder.append(content.text());
+                                addCitedPages(content.annotations(), sources);
                             }
                         }
                     }
@@ -286,8 +292,25 @@ public class OpenAIResponsesChatModel implements ChatModel {
                 && usage.outputTokensDetails().reasoningTokens() != null) {
             metaBuilder.keyValue("reasoning_tokens", usage.outputTokensDetails().reasoningTokens());
         }
+        if (!sources.isEmpty()) {
+            metaBuilder.keyValue(WebSource.METADATA_KEY, List.copyOf(sources.values()));
+        }
 
         return new ChatResponse(generations, metaBuilder.build());
+    }
+
+    /** Adds the pages that web search citations in the text point to. */
+    private static void addCitedPages(
+            List<Annotation> annotations, Map<String, WebSource> sources) {
+        if (annotations == null) {
+            return;
+        }
+        annotations.stream()
+                .filter(a -> "url_citation".equals(a.type()) && a.url() != null)
+                .forEach(
+                        a ->
+                                sources.putIfAbsent(
+                                        a.url(), new WebSource(a.title(), a.url(), null, null)));
     }
 
     private String mapFinishReason(String status) {
