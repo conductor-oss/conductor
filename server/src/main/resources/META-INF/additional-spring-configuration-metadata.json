@@ -129,7 +129,7 @@
       "values": [
         {
           "value": "elasticsearch",
-          "description": "Use Elasticsearch as the indexing backend."
+          "description": "Use Elasticsearch 8.x as the indexing backend (alias of elasticsearch8)."
         },
         {
           "value": "elasticsearch8",

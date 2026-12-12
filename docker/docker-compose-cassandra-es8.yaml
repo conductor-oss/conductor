@@ -1,19 +1,24 @@
-version: '2.3'
-
 services:
   conductor-server:
     environment:
-      - CONFIG_PROP=config-redis.properties
+      - CONFIG_PROP=config-cassandra-es8.properties
       - JAVA_OPTS=-Dpolyglot.engine.WarnInterpreterOnly=false
       - conductor.app.ownerEmailMandatory=false
     image: conductor:server
     container_name: conductor-server
+    # Cassandra can pass its healthcheck and still drop connections moments later on a loaded
+    # runner (512M heap); without a restart policy one boot-time "session is closed" kills the
+    # whole e2e job even though a retry would boot fine.
+    restart: on-failure:3
     build:
       context: ../
       dockerfile: docker/server/Dockerfile
       args:
-        # ES7 is no longer the build default; pin it so this legacy stack keeps building es7-persistence.
-        INDEXING_BACKEND: elasticsearch7
+        INDEXING_BACKEND: elasticsearch8
+        # CI builds the elasticsearch8 server jar once and sets PREBUILT=true, so the image
+        # build copies it instead of building it again.
+        PREBUILT: "${PREBUILT:-false}"
+        SKIP_UI: "${SKIP_UI:-false}"
     networks:
       - internal
     ports:
@@ -25,13 +30,36 @@ services:
       timeout: 30s
       retries: 12
     links:
-      - conductor-elasticsearch:es
+      - conductor-cassandra:cassandradb
       - conductor-redis:rs
+      - conductor-elasticsearch:es
     depends_on:
-      conductor-elasticsearch:
+      conductor-cassandra:
         condition: service_healthy
       conductor-redis:
         condition: service_healthy
+      conductor-elasticsearch:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "1k"
+        max-file: "3"
+
+  conductor-cassandra:
+    image: cassandra:4
+    environment:
+      - CASSANDRA_CLUSTER_NAME=conductor
+      - CASSANDRA_NUM_TOKENS=4
+      - MAX_HEAP_SIZE=512M
+      - HEAP_NEWSIZE=128M
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "cqlsh", "-e", "describe keyspaces"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
     logging:
       driver: "json-file"
       options:
@@ -45,16 +73,14 @@ services:
     networks:
       - internal
     healthcheck:
-      test: [ "CMD", "redis-cli","ping" ]
+      test: ["CMD", "redis-cli", "ping"]
 
   conductor-elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:7.17.29
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.11
     environment:
       - "ES_JAVA_OPTS=-Xms512m -Xmx1024m"
       - xpack.security.enabled=false
       - discovery.type=single-node
-    volumes:
-      - esdata-conductor:/usr/share/elasticsearch/data
     networks:
       - internal
     healthcheck:
@@ -67,10 +93,6 @@ services:
       options:
         max-size: "1k"
         max-file: "3"
-
-volumes:
-  esdata-conductor:
-    driver: local
 
 networks:
   internal:

@@ -521,9 +521,8 @@ jobs:
           # redis-es8, postgres and mysql run on every trigger, so every push and pull
           # request covers the three primary backend stacks end-to-end. The remaining
           # flavors run nightly (schedule) and on workflow_dispatch.
-          # redis-es7 and cassandra-es7 are disabled: ES7 coverage is superseded by the
-          # redis-es8 flavor and cassandra support is partial. Re-enable by adding them back
-          # to the optional list (scripts remain in e2e/).
+          # cassandra-es8 is disabled: cassandra support is partial. Re-enable by adding it
+          # to the optional list (the script remains in e2e/).
           always='[{"name":"redis-es8","script":"./e2e/run_tests-es8.sh"},
                    {"name":"postgres","script":"./e2e/run_tests-postgres.sh"},
                    {"name":"mysql","script":"./e2e/run_tests-mysql.sh"}]'

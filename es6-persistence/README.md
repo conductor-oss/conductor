@@ -6,7 +6,7 @@
 
 Elasticsearch 6.x reached end-of-life in November 2020 and is no longer supported.
 
-The `conductor.indexing.type=elasticsearch_v6` configuration has been deprecated. Users should migrate to Elasticsearch 7.x.
+The `conductor.indexing.type=elasticsearch_v6` configuration has been deprecated. Users should migrate to Elasticsearch 8.x.
 
 ## Migration
 
@@ -20,7 +20,7 @@ conductor.elasticsearch.url=http://localhost:9200
 To:
 
 ```properties
-conductor.indexing.type=elasticsearch
+conductor.indexing.type=elasticsearch8
 conductor.elasticsearch.url=http://localhost:9200
 ```
 
@@ -30,7 +30,7 @@ All other `conductor.elasticsearch.*` properties remain the same.
 
 - Elasticsearch 6.x reached end-of-life in November 2020
 - Security vulnerabilities are no longer patched
-- Elasticsearch 7.x provides better performance and features
+- Elasticsearch 8.x provides better performance and features
 - Reduces maintenance burden of supporting legacy versions
 
 ## Legacy Code Reference
@@ -44,4 +44,4 @@ https://github.com/conductor-oss/conductor-es6-persistence
 ## See Also
 
 - Legacy Elasticsearch 6.x Module: https://github.com/conductor-oss/conductor-es6-persistence
-- Elasticsearch 7.x Support: Use `conductor.indexing.type=elasticsearch` instead
+- Elasticsearch 8.x Support: Use `conductor.indexing.type=elasticsearch8` instead
