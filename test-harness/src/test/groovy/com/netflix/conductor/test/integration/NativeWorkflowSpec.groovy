@@ -308,6 +308,57 @@ class NativeWorkflowSpec extends AbstractSpecification {
         next.continuation.leased
     }
 
+    def "a task whose own output has a key named protocol completes as its worker set it"() {
+        given: 'a workflow paused on a task'
+        def workflowId = startWorkflow(SKELETON, 1, 'native-protocol-key', [:], null)
+        def bootstrap = workflowExecutionService.poll(CODE_TYPE, 'worker-a')
+        complete(bootstrap, 'worker-a', completion(bootstrap, [paused(simple('integration_task_1', [:]), 'main', 2)], null))
+
+        when: "the task's worker returns an object with a field named protocol (a URL's scheme)"
+        def polled = workflowTestUtil.pollAndCompleteTask('integration_task_1', 'task1.worker',
+                [host: 'example.com', protocol: 'https'])
+
+        then: 'the task completes with that output'
+        workflowTestUtil.verifyPolledAndAcknowledgedTask(polled)
+        with(workflowExecutionService.getExecutionStatus(workflowId, true)) { Workflow wf ->
+            wf.tasks.size() == 1
+            wf.tasks[0].status == Task.Status.COMPLETED
+            wf.tasks[0].outputData == [host: 'example.com', protocol: 'https']
+        }
+
+        and: 'the continuation that waits on it is offered'
+        def next = workflowExecutionService.poll(CODE_TYPE, 'worker-a')
+        next != null
+        next.referenceTaskName == 'integration_task_1'
+        next.continuation.leased
+    }
+
+    def "a first continuation's completion applies only to the execution its id names"() {
+        given: 'two executions, each waiting for its first continuation'
+        def a = startWorkflow(SKELETON, 1, 'native-synthetic-a', [:], null)
+        def b = startWorkflow(SKELETON, 1, 'native-synthetic-b', [:], null)
+
+        when: "a completion names A's first continuation but B's workflow id"
+        def result = new TaskResult()
+        result.taskId = "${a}|main"
+        result.workflowInstanceId = b
+        result.status = TaskResult.Status.COMPLETED
+        result.workerId = 'worker-a'
+        result.outputData = [protocol: 2, n: 1, retryCount: 0, fragment: [], done: true, result: [from: 'a']]
+        workflowExecutionService.updateTask(result)
+
+        then: 'it is refused, and neither execution changed'
+        thrown(IllegalArgumentException)
+        with(workflowExecutionService.getExecutionStatus(b, true)) { Workflow wf ->
+            wf.status == Workflow.WorkflowStatus.RUNNING
+            !wf.nativeState.bootstrap.applied
+        }
+        with(workflowExecutionService.getExecutionStatus(a, true)) { Workflow wf ->
+            wf.status == Workflow.WorkflowStatus.RUNNING
+            !wf.nativeState.bootstrap.applied
+        }
+    }
+
     def "a paused workflow runs no code: a continuation running when it was paused applies after resume"() {
         given: 'a workflow whose continuation after its first task a worker is running'
         def workflowId = startWorkflow(SKELETON, 1, 'native-pause-leased', [:], null)
