@@ -164,8 +164,11 @@ public class NativeRerunPlanner {
         List<TaskModel> runAgain = new ArrayList<>(touched);
         List<TaskModel> joins = new ArrayList<>();
         for (TaskModel task : workflow.getTasks()) {
+            // a native lane's tasks are optional, so a lane that failed ends its JOIN
+            // COMPLETED_WITH_ERRORS: it waits again as one that COMPLETED does
             if (TaskType.TASK_TYPE_JOIN.equals(task.getTaskType())
-                    && task.getStatus() == TaskModel.Status.COMPLETED
+                    && (task.getStatus() == TaskModel.Status.COMPLETED
+                            || task.getStatus() == TaskModel.Status.COMPLETED_WITH_ERRORS)
                     && task.getWorkflowTask() != null) {
                 WorkflowTask fork =
                         NativeDefinitionEdits.previousTask(def, task.getReferenceTaskName());
@@ -176,6 +179,7 @@ public class NativeRerunPlanner {
                     task.setStatus(TaskModel.Status.IN_PROGRESS);
                     task.setExecuted(false);
                     task.setEndTime(0);
+                    task.setReasonForIncompletion(null);
                     task.clearOutput();
                     touched.add(task);
                     joins.add(task);

@@ -12,15 +12,21 @@
  */
 package com.netflix.conductor.test.integration
 
+import java.time.Instant
+
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.test.context.TestPropertySource
 
 import com.netflix.conductor.common.metadata.tasks.Task
 import com.netflix.conductor.common.metadata.tasks.TaskDef
 import com.netflix.conductor.common.metadata.tasks.TaskResult
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask
+import com.netflix.conductor.common.model.WorkflowMessage
 import com.netflix.conductor.common.run.Workflow
 import com.netflix.conductor.core.exception.ConflictException
+import com.netflix.conductor.core.execution.WorkflowExecutor
 import com.netflix.conductor.dao.QueueDAO
+import com.netflix.conductor.dao.WorkflowMessageQueueDAO
 import com.netflix.conductor.test.base.AbstractSpecification
 
 /**
@@ -32,16 +38,26 @@ import com.netflix.conductor.test.base.AbstractSpecification
  * <p>The execution holds exactly the tasks the code called: a continuation is a marker on the
  * task the code paused on, not a task of its own.
  */
+@TestPropertySource(properties = ["conductor.workflow-message-queue.enabled=true"])
 class NativeWorkflowSpec extends AbstractSpecification {
 
     static final String SKELETON = 'native_skeleton'
     static final String CODE_TYPE = 'native_skeleton.v1.code'
+    static final String WITH_HANDLERS = 'native_handlers'
+    static final String HANDLERS_CODE_TYPE = 'native_handlers.v1.code'
 
     @Autowired
     QueueDAO queueDAO
 
+    @Autowired
+    WorkflowMessageQueueDAO messageQueueDAO
+
+    @Autowired
+    WorkflowExecutor workflowExecutor
+
     def setup() {
-        workflowTestUtil.registerWorkflows('native_skeleton_integration_test.json')
+        workflowTestUtil.registerWorkflows('native_skeleton_integration_test.json',
+                'native_handlers_integration_test.json')
     }
 
     def "a linear native workflow grows its definition one continuation at a time and holds only the tasks the code called"() {
@@ -343,6 +359,130 @@ class NativeWorkflowSpec extends AbstractSpecification {
         }
     }
 
+    def "a paused workflow runs no code: a continuation running when it was paused applies after resume"() {
+        given: 'a workflow whose continuation after its first task a worker is running'
+        def workflowId = startWorkflow(SKELETON, 1, 'native-pause-leased', [:], null)
+        def bootstrap = workflowExecutionService.poll(CODE_TYPE, 'worker-a')
+        complete(bootstrap, 'worker-a', completion(bootstrap, [paused(simple('integration_task_1', [:]), 'main', 2)], null))
+        workflowTestUtil.pollAndCompleteTask('integration_task_1', 'task1.worker', [result: 'ok'])
+        def running = workflowExecutionService.poll(CODE_TYPE, 'worker-a')
+        running != null
+
+        when: 'the workflow is paused, then the code returns'
+        workflowExecutor.pauseWorkflow(workflowId)
+        complete(running, 'worker-a', completion(running, [], [stage: 'done'], true, [answer: 42]))
+
+        then: 'the workflow stays paused and the completion is not applied'
+        with(workflowExecutionService.getExecutionStatus(workflowId, true)) { Workflow wf ->
+            wf.status == Workflow.WorkflowStatus.PAUSED
+            !wf.tasks[0].continuation.applied
+            !wf.tasks[0].continuation.leased
+            !wf.variables.containsKey('stage')
+        }
+
+        and: 'no continuation is offered while it is paused'
+        workflowExecutionService.poll(CODE_TYPE, 'worker-b') == null
+
+        when: 'the workflow is resumed'
+        workflowExecutor.resumeWorkflow(workflowId)
+        sweep(workflowId)
+        def again = workflowExecutionService.poll(CODE_TYPE, 'worker-b')
+
+        then: 'the continuation is offered again'
+        again != null
+        again.referenceTaskName == 'integration_task_1'
+        again.continuation.retryCount == running.continuation.retryCount + 1
+
+        when: 'the code returns'
+        complete(again, 'worker-b', completion(again, [], [stage: 'done'], true, [answer: 42]))
+
+        then: 'the workflow completes'
+        with(workflowExecutionService.getExecutionStatus(workflowId, true)) { Workflow wf ->
+            wf.status == Workflow.WorkflowStatus.COMPLETED
+            wf.output == [answer: 42]
+        }
+    }
+
+    def "a continuation whose task ends while the workflow is paused is offered after resume"() {
+        given: 'a paused workflow, paused on a task that is still running'
+        def workflowId = startWorkflow(SKELETON, 1, 'native-pause-task', [:], null)
+        def bootstrap = workflowExecutionService.poll(CODE_TYPE, 'worker-a')
+        complete(bootstrap, 'worker-a', completion(bootstrap, [paused(simple('integration_task_1', [:]), 'main', 2)], null))
+        workflowExecutor.pauseWorkflow(workflowId)
+
+        when: 'the task ends'
+        workflowTestUtil.pollAndCompleteTask('integration_task_1', 'task1.worker', [result: 'ok'])
+
+        then: 'no continuation is offered while it is paused'
+        workflowExecutionService.poll(CODE_TYPE, 'worker-a') == null
+        workflowExecutionService.getExecutionStatus(workflowId, true).status == Workflow.WorkflowStatus.PAUSED
+
+        when: 'the workflow is resumed'
+        workflowExecutor.resumeWorkflow(workflowId)
+        sweep(workflowId)
+
+        then: 'the continuation is offered'
+        def next = workflowExecutionService.poll(CODE_TYPE, 'worker-a')
+        next != null
+        next.referenceTaskName == 'integration_task_1'
+    }
+
+    def "a #type task a handler run releases as SKIPPED lets the code call the next task"() {
+        given: 'code that ran one task and now waits on a #type task'
+        def workflowId = startWorkflow(WITH_HANDLERS, 1, "native-skipped-${type}", [:], null)
+        def bootstrap = workflowExecutionService.poll(HANDLERS_CODE_TYPE, 'worker-a')
+        complete(bootstrap, 'worker-a', completion(bootstrap,
+                [paused(simple('integration_task_1', [:]), 'main', 2)], null))
+        workflowTestUtil.pollAndCompleteTask('integration_task_1', 'task1.worker', [:])
+        def afterFirst = workflowExecutionService.poll(HANDLERS_CODE_TYPE, 'worker-a')
+        complete(afterFirst, 'worker-a', completion(afterFirst,
+                [paused(new WorkflowTask(name: 'approval', taskReferenceName: 'approval', type: type,
+                        inputParameters: inputs), 'main', 3)], null))
+
+        when: 'a message arrives and the handler run releases the task as SKIPPED'
+        pushMessage(workflowId, [decision: 'cancel'])
+        def handlerRun = workflowExecutionService.poll(HANDLERS_CODE_TYPE, 'worker-a')
+        def handled = completion(handlerRun, [], null)
+        handled.releases = [[ref: 'approval', status: 'SKIPPED', output: [endedBy: 'condition']]]
+        complete(handlerRun, 'worker-a', handled)
+
+        then: 'the task ends SKIPPED and the code waiting on it resumes'
+        with(workflowExecutionService.getExecutionStatus(workflowId, true)) { Workflow wf ->
+            wf.getTaskByRefName('approval').status == Task.Status.SKIPPED
+        }
+        def resumed = workflowExecutionService.poll(HANDLERS_CODE_TYPE, 'worker-a')
+        resumed != null
+        resumed.referenceTaskName == 'approval'
+        nOf(resumed) == 3
+
+        when: 'the code calls another task'
+        complete(resumed, 'worker-a', completion(resumed,
+                [paused(simple('integration_task_2', [:]), 'main', 4)], null))
+
+        then: 'that task is scheduled'
+        with(workflowExecutionService.getExecutionStatus(workflowId, true)) { Workflow wf ->
+            wf.status == Workflow.WorkflowStatus.RUNNING
+            wf.tasks*.referenceTaskName == ['integration_task_1', 'approval', 'integration_task_2']
+            wf.getTaskByRefName('integration_task_2').status == Task.Status.SCHEDULED
+        }
+
+        when: 'it completes and the code returns'
+        workflowTestUtil.pollAndCompleteTask('integration_task_2', 'task2.worker', [:])
+        def last = workflowExecutionService.poll(HANDLERS_CODE_TYPE, 'worker-a')
+        complete(last, 'worker-a', completion(last, [], null, true, [answer: 'done']))
+
+        then: 'the workflow completes'
+        with(workflowExecutionService.getExecutionStatus(workflowId, true)) { Workflow wf ->
+            wf.status == Workflow.WorkflowStatus.COMPLETED
+            wf.output == [answer: 'done']
+        }
+
+        where:
+        type    | inputs
+        'HUMAN' | [:]
+        'WAIT'  | [duration: '1 hour']
+    }
+
     // ------------------------------------------------------------------ the SDK, in miniature
 
     private void complete(Task task, String workerId, Map<String, Object> output) {
@@ -351,6 +491,14 @@ class NativeWorkflowSpec extends AbstractSpecification {
         result.workerId = workerId
         result.outputData = output
         workflowExecutionService.updateTask(result)
+    }
+
+    /** Queues a message for the workflow's handler lane, under the workflow's lock. */
+    private void pushMessage(String workflowId, Map<String, Object> payload) {
+        workflowExecutor.decide(workflowId) { wf ->
+            messageQueueDAO.push(workflowId, new WorkflowMessage(UUID.randomUUID().toString(),
+                    workflowId, payload, Instant.now().toString()))
+        }
     }
 
     private static Map<String, Object> completion(Task task, List<WorkflowTask> fragment, Map<String, Object> variables,

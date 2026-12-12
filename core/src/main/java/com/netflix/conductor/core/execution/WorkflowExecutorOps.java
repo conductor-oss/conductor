@@ -1293,7 +1293,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 nativeContinuationService.complete(workflow, target, taskResult);
         // a deferred continuation is offered again after its backoff, saved with the rest
         NativeContinuationService.Offer offer =
-                completion.deferred && !completion.waitsForHandlers
+                completion.deferred && !completion.waitsForHandlers && !completion.waitsForResume
                         ? nativeContinuationService.offer(
                                 workflow,
                                 target != null
