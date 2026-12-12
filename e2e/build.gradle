@@ -22,6 +22,16 @@ dependencies {
     testImplementation 'com.squareup.okhttp3:okhttp:4.12.0'
 }
 
+sourceSets {
+    test {
+        resources {
+            // Agent definitions that an earlier server stored at deploy time. The agentspan unit
+            // test DeployedDefinitionCompatibilityTest reads the same files.
+            srcDir '../agentspan/src/test/resources/deployed-definitions'
+        }
+    }
+}
+
 test {
     doNotTrackState("e2e runs against an external server that Gradle cannot see")
     useJUnitPlatform()

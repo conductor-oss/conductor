@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"output\":{\"estimated_delivery\":\"2026-02-22\",\"order_id\":\"ORD-42\",\"tracking\":\"1Z999AA10123456784\",\"status\":\"shipped\"},\"name\":\"get_order_status\"},{\"output\":{\"card_on_file\":\"4532-0150-1234-5678\",\"name\":\"Alice Johnson\",\"membership\":\"gold\",\"customer_id\":\"CUST-7\",\"email\":\"alice@example.com\"},\"name\":\"get_customer_info\"}]\n[/TOOL RESULTS]\n\nI need a full summary: What's the status of order ORD-42, and what's the profile for customer CUST-7?",
+      "text" : "I need a full summary: What's the status of order ORD-42, and what's the profile for customer CUST-7?",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {

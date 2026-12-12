@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"output\":{\"isError\":false,\"content\":[{\"parsed\":{\"result\":\"dlrow olleh\"},\"text\":\"{\\\"result\\\": \\\"dlrow olleh\\\"}\",\"type\":\"text\"}]},\"name\":\"call_q6mH81CJRxTbFNHY8hJKw2fw_\"},{\"output\":{\"isError\":false,\"content\":[{\"parsed\":{\"result\":54},\"text\":\"{\\\"result\\\": 54.0}\",\"type\":\"text\"}]},\"name\":\"call_HNWq5ZGOjyFmmU43qTxfCemx_\"}]\n[/TOOL RESULTS]\n\nReverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
+      "text" : "Reverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {

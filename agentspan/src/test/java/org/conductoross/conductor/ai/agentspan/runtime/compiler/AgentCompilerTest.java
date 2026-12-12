@@ -125,10 +125,7 @@ class AgentCompilerTest {
         assertThat(loop.getLoopOver().size()).isGreaterThanOrEqualTo(3);
         WorkflowTask contextInjection = loop.getLoopOver().get(0);
         assertThat(contextInjection.getType()).isEqualTo("INLINE"); // ctx_inject
-        assertThat(contextInjection.getInputParameters())
-                .containsEntry("toolResults", "${workflow.variables._last_tool_results}");
-        assertThat(String.valueOf(contextInjection.getInputParameters().get("expression")))
-                .contains("[TOOL RESULTS]");
+        assertThat(contextInjection.getInputParameters()).doesNotContainKey("toolResults");
         assertThat(wf.getTasks().get(1).getInputParameters())
                 .containsEntry("_last_tool_results", List.of());
         WorkflowTask toolRouter =
@@ -142,7 +139,8 @@ class AgentCompilerTest {
                         .findFirst()
                         .orElseThrow();
         assertThat(toolStateMerge.getInputParameters())
-                .containsEntry("previousToolResults", "${workflow.variables._last_tool_results}");
+                .containsKey("joinOutput")
+                .doesNotContainKey("previousToolResults");
         assertThat(loop.getLoopOver().get(1).getType()).isEqualTo("LLM_CHAT_COMPLETE");
     }
 

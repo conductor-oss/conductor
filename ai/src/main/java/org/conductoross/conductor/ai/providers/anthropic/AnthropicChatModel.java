@@ -54,6 +54,9 @@ import tools.jackson.databind.ObjectMapper;
 @Slf4j
 public class AnthropicChatModel implements ChatModel {
 
+    /** The text LLMHelper gives a tool-call turn; it is not model output. */
+    private static final String TOOL_CALL_PLACEHOLDER_TEXT = "{}";
+
     private static final int DEFAULT_MAX_TOKENS = 8192;
     private static final int MIN_ANSWER_TOKENS = 8192;
 
@@ -228,8 +231,12 @@ public class AnthropicChatModel implements ChatModel {
                 if (assistantMsg.hasToolCalls()) {
                     // Convert tool calls to content blocks
                     List<ContentBlock> blocks = new ArrayList<>();
-                    if (assistantMsg.getText() != null && !assistantMsg.getText().isBlank()) {
-                        blocks.add(ContentBlock.text(assistantMsg.getText()));
+                    // A placeholder text block makes Claude Opus 5.5 refuse the request.
+                    String text = assistantMsg.getText();
+                    if (text != null
+                            && !text.isBlank()
+                            && !TOOL_CALL_PLACEHOLDER_TEXT.equals(text.trim())) {
+                        blocks.add(ContentBlock.text(text));
                     }
                     for (AssistantMessage.ToolCall tc : assistantMsg.getToolCalls()) {
                         Object input;
