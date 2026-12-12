@@ -36,7 +36,7 @@ Currently, Elasticsearch 8 and OpenSearch 2.x/3.x are supported.
 
 We welcome community contributions for other indexing backends.
 
-**Note:** Docker images use Elasticsearch 8 by default. Elasticsearch 6 and 7 are no longer supported, and OpenSearch 1.x is deprecated.
+**Note:** Docker images use Elasticsearch 8 by default. Elasticsearch 6 and 7 (removed in 4.0.0) are no longer supported, and OpenSearch 1.x is deprecated.
 
 ## Helm Charts
 TODO: Link to the helm charts

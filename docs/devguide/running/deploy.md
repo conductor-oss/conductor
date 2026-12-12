@@ -82,8 +82,8 @@ docker compose -f docker/docker-compose-redis-os3.yaml up
 ```
 
 Elasticsearch 8 is the default indexing backend. The default `docker-compose.yaml` runs ES8, and the
-default server image is built with the ES8 persistence module. Elasticsearch 7 is no longer supported
-by the server build (ES 7.x is EOL and its client carries the unpatchable CVE-2025-37731). The ES8
+default server image is built with the ES8 persistence module. Elasticsearch 7 was removed from the server
+build in 4.0.0 (ES 7.x is EOL and its client carries the unpatchable CVE-2025-37731). The ES8
 typed client cannot talk to a 7.17 server, so if you are still on ES 7.x, move your cluster to
 ES 8.x or to OpenSearch before upgrading Conductor.
 
