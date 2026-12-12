@@ -39,6 +39,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
+import org.springframework.core.env.Environment;
 import org.springframework.core.retry.RetryPolicy;
 import org.springframework.core.retry.RetryTemplate;
 
@@ -52,6 +53,28 @@ import tools.jackson.databind.ObjectMapper;
 public class ElasticSearchV8Configuration {
 
     private static final Logger log = LoggerFactory.getLogger(ElasticSearchV8Configuration.class);
+
+    static final String ES7_REMOVED_MESSAGE =
+            "conductor.elasticsearch.version=7 is no longer supported: Elasticsearch 7 was removed"
+                    + " from the Conductor server in 4.0.0. The ES8 client cannot talk to an ES 7.x"
+                    + " cluster. Move your cluster to Elasticsearch 8.x (then remove"
+                    + " conductor.elasticsearch.version or set it to 8) or to OpenSearch"
+                    + " (conductor.indexing.type=opensearch3). See"
+                    + " https://github.com/conductor-oss/conductor/issues/1725";
+
+    public ElasticSearchV8Configuration(Environment environment) {
+        rejectElasticSearch7(environment);
+    }
+
+    /**
+     * Fails startup when the config still targets ES7. Without this, an ES7 config on a 4.x server
+     * gets as far as the first ES8 client call and dies with an unrelated-looking error.
+     */
+    static void rejectElasticSearch7(Environment environment) {
+        if ("7".equals(environment.getProperty("conductor.elasticsearch.version", "").trim())) {
+            throw new IllegalStateException(ES7_REMOVED_MESSAGE);
+        }
+    }
 
     @Bean
     public RestClient restClient(RestClientBuilder restClientBuilder) {
