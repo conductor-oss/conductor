@@ -25,6 +25,8 @@ import java.util.stream.Collectors;
 
 import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
 import org.conductoross.conductor.common.metadata.agent.AgentStartResponse;
+import org.conductoross.conductor.core.execution.NativeContinuationService;
+import org.conductoross.conductor.core.execution.NativeWorkflows;
 import org.conductoross.conductor.service.SchemaService;
 import org.junit.Before;
 import org.junit.Test;

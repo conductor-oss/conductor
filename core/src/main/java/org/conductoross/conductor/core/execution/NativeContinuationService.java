@@ -10,7 +10,7 @@
  * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-package com.netflix.conductor.core.execution;
+package org.conductoross.conductor.core.execution;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -19,6 +19,10 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
+import org.conductoross.conductor.core.execution.NativeFragmentValidator.DefinitionSize;
+import org.conductoross.conductor.core.execution.NativeFragmentValidator.RejectedFragmentException;
+import org.conductoross.conductor.core.execution.NativeFragmentValidator.Run;
+import org.conductoross.conductor.core.execution.NativeWorkflows.Id;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,10 +40,6 @@ import com.netflix.conductor.common.utils.TaskUtils;
 import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
 import com.netflix.conductor.core.exception.ConflictException;
-import com.netflix.conductor.core.execution.NativeFragmentValidator.DefinitionSize;
-import com.netflix.conductor.core.execution.NativeFragmentValidator.RejectedFragmentException;
-import com.netflix.conductor.core.execution.NativeFragmentValidator.Run;
-import com.netflix.conductor.core.execution.NativeWorkflows.Id;
 import com.netflix.conductor.core.utils.QueueUtils;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.dao.WorkflowMessageQueueDAO;
@@ -51,24 +51,24 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
-import static com.netflix.conductor.core.execution.NativeFragmentValidator.runs;
-import static com.netflix.conductor.core.execution.NativeFragmentValidator.thrownRef;
-import static com.netflix.conductor.core.execution.NativeWorkflows.APPENDED_BY;
-import static com.netflix.conductor.core.execution.NativeWorkflows.HANDLER_LANE;
-import static com.netflix.conductor.core.execution.NativeWorkflows.MAIN_LANE;
-import static com.netflix.conductor.core.execution.NativeWorkflows.METADATA_CONTINUATION;
-import static com.netflix.conductor.core.execution.NativeWorkflows.METADATA_LANE;
-import static com.netflix.conductor.core.execution.NativeWorkflows.OUTPUT_FAILED_STATUS;
-import static com.netflix.conductor.core.execution.NativeWorkflows.codeType;
-import static com.netflix.conductor.core.execution.NativeWorkflows.idOf;
-import static com.netflix.conductor.core.execution.NativeWorkflows.isAwaited;
-import static com.netflix.conductor.core.execution.NativeWorkflows.isSyntheticId;
-import static com.netflix.conductor.core.execution.NativeWorkflows.laneOfSynthetic;
-import static com.netflix.conductor.core.execution.NativeWorkflows.latestAttempts;
-import static com.netflix.conductor.core.execution.NativeWorkflows.markerOf;
-import static com.netflix.conductor.core.execution.NativeWorkflows.syntheticId;
-import static com.netflix.conductor.core.execution.NativeWorkflows.syntheticMarker;
-import static com.netflix.conductor.core.execution.NativeWorkflows.workflowIdOf;
+import static org.conductoross.conductor.core.execution.NativeFragmentValidator.runs;
+import static org.conductoross.conductor.core.execution.NativeFragmentValidator.thrownRef;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.APPENDED_BY;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.HANDLER_LANE;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.MAIN_LANE;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.METADATA_CONTINUATION;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.METADATA_LANE;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.OUTPUT_FAILED_STATUS;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.codeType;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.idOf;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.isAwaited;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.isSyntheticId;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.laneOfSynthetic;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.latestAttempts;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.markerOf;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.syntheticId;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.syntheticMarker;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.workflowIdOf;
 
 /**
  * Drives the code of a native (code-defined) workflow with the tasks the code asked for and nothing

@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import org.conductoross.conductor.core.execution.NativeWorkflows;
 import org.conductoross.conductor.model.SignalResponse;
 import org.conductoross.conductor.model.WorkflowSignalReturnStrategy;
 import org.springframework.http.ResponseEntity;
@@ -38,7 +39,6 @@ import com.netflix.conductor.common.run.SearchResult;
 import com.netflix.conductor.common.run.TaskSummary;
 import com.netflix.conductor.common.run.Workflow;
 import com.netflix.conductor.core.exception.NotFoundException;
-import com.netflix.conductor.core.execution.NativeWorkflows;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.service.TaskService;
 import com.netflix.conductor.service.WorkflowService;

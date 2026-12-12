@@ -20,6 +20,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.conductoross.conductor.core.execution.NativeContinuationService;
 import org.conductoross.conductor.service.SchemaService;
 import org.junit.Before;
 import org.junit.Test;

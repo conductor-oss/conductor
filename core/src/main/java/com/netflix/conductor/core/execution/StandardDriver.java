@@ -190,7 +190,7 @@ public class StandardDriver implements WorkflowDriver {
     }
 
     /** Removes the tasks that match from the execution and from the store. */
-    void removeTasks(WorkflowModel workflow, Predicate<TaskModel> removed) {
+    public void removeTasks(WorkflowModel workflow, Predicate<TaskModel> removed) {
         List<TaskModel> filteredTasks = new ArrayList<>();
         for (TaskModel task : workflow.getTasks()) {
             if (removed.test(task)) {
