@@ -139,6 +139,7 @@ Built-in vector database integration enables RAG (retrieval-augmented generation
 | Pinecone | ✓ | ✓ | ✓ |
 | pgvector (PostgreSQL) | ✓ | ✓ | ✓ |
 | MongoDB Atlas Vector Search | ✓ | ✓ | ✓ |
+| Qdrant | ✓ | ✓ | ✓ |
 
 
 ### Example: RAG pipeline
