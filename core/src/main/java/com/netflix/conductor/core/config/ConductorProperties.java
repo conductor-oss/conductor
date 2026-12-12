@@ -653,14 +653,44 @@ public class ConductorProperties {
         this.taskExecLogSizeLimit = taskExecLogSizeLimit;
     }
 
+    static final String MASKED_VALUE = "********";
+
+    private static final String[] SENSITIVE_KEY_TOKENS = {
+        "password", "secret", "token", "key", "credential"
+    };
+
     /**
-     * @return Returns all the configurations in a map.
+     * Returns the {@code conductor.}-prefixed system properties, with sensitive values masked.
+     *
+     * <p>Only {@code conductor.}-prefixed properties are returned; unrelated JVM system properties
+     * (e.g. {@code sun.java.command}, {@code java.class.path}, {@code user.dir}) are omitted so
+     * that secrets passed via {@code -D} are not disclosed through {@code GET /api/admin/config}.
+     * Values whose key contains {@code password}, {@code secret}, {@code token}, {@code key}, or
+     * {@code credential} are masked.
+     *
+     * @return the filtered, masked configuration map.
      */
     public Map<String, Object> getAll() {
         Map<String, Object> map = new HashMap<>();
         Properties props = System.getProperties();
-        props.forEach((key, value) -> map.put(key.toString(), value));
+        props.forEach(
+                (key, value) -> {
+                    String name = key.toString();
+                    if (name.startsWith("conductor.")) {
+                        map.put(name, isSensitiveKey(name) ? MASKED_VALUE : value);
+                    }
+                });
         return map;
+    }
+
+    private static boolean isSensitiveKey(String key) {
+        String lower = key.toLowerCase();
+        for (String token : SENSITIVE_KEY_TOKENS) {
+            if (lower.contains(token)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void setSystemTaskPostponeThreshold(int systemTaskPostponeThreshold) {
