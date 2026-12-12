@@ -1175,8 +1175,11 @@ public class NativeContinuationServiceTest {
 
         assertEquals(TaskModel.Status.SKIPPED, approval.getStatus());
         assertEquals(released, approval.getOutputData());
-        assertTrue(approval.isExecuted());
+        assertFalse(approval.isExecuted()); // left for the decider, as a completed task is
         assertTrue(completion.touchedTasks.contains(approval));
+        assertEquals(List.of(), offered(service.repairAndWake(workflow)));
+
+        approval.setExecuted(true); // the decider evaluated it
         assertEquals(List.of("id-approval"), offered(service.repairAndWake(workflow)));
     }
 
@@ -1188,7 +1191,7 @@ public class NativeContinuationServiceTest {
         applyReleases(workflow, Map.of("ref", "pause", "status", "SKIPPED"));
 
         assertEquals(TaskModel.Status.SKIPPED, pause.getStatus());
-        assertTrue(pause.isExecuted());
+        assertFalse(pause.isExecuted());
     }
 
     @Test

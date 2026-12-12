@@ -913,8 +913,8 @@ public class NativeContinuationService {
 
     /**
      * Ends the tasks a handler run found satisfied ({@code releases}): COMPLETED, or SKIPPED when
-     * the entry asks for it and the task is a HUMAN or WAIT. A skipped task is marked executed
-     * here, since the decider passes over SKIPPED tasks.
+     * the entry asks for it and the task is a HUMAN or WAIT. Either way the task is left for the
+     * decider to evaluate.
      */
     private void release(WorkflowModel workflow, Map<String, Object> out, Completion completion) {
         if (!(out.get(OUTPUT_RELEASES) instanceof List<?>)) {
@@ -934,7 +934,6 @@ public class NativeContinuationService {
             Object status = release.get("status");
             if (releasesAsSkipped(status, task)) {
                 task.setStatus(TaskModel.Status.SKIPPED);
-                task.setExecuted(true);
             } else {
                 if (status != null && !TaskModel.Status.COMPLETED.name().equals(status)) {
                     LOGGER.warn(
@@ -945,8 +944,8 @@ public class NativeContinuationService {
                             task.getTaskType());
                 }
                 task.setStatus(TaskModel.Status.COMPLETED);
-                task.setExecuted(false);
             }
+            task.setExecuted(false);
             task.setEndTime(System.currentTimeMillis());
             task.setOutputData(mapOrEmpty(release.get("output")));
             completion.touchedTasks.add(task);
