@@ -74,9 +74,10 @@ A live agent is translated when it meets all of these conditions:
 - Its only model settings are `temperature` and `max_tokens`.
 - Its tools are `@tool` functions that are sync, importable by qualified name, and take no
   `ToolContext` or `agent`.
-- It has none of: hooks, plugins, middleware, interventions, a custom conversation manager or
-  session manager, MCP clients, structured output, a model router, pre-seeded messages, an
-  auxiliary model, a memory manager, background tasks, a sandbox, or sequential tool execution.
+- It has none of: hooks, plugins, middleware, a conversation manager other than the default
+  sliding window, a session manager, structured output, a model router, or pre-seeded messages.
+  Interventions, memory managers, background tasks, MCP clients and sandboxes need no check of
+  their own, because they show up as hooks, plugins or non-`@tool` tools.
 
 Otherwise serialization fails with every blocking feature listed and a pointer to
 `strands_agent(build_agent)`. A live agent holds clients that can't be pickled into a spawned
