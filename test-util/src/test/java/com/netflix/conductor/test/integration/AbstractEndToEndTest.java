@@ -48,7 +48,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 
 @TestPropertySource(
-        properties = {"conductor.indexing.enabled=true", "conductor.elasticsearch.version=7"})
+        properties = {"conductor.indexing.enabled=true", "conductor.elasticsearch.version=8"})
 public abstract class AbstractEndToEndTest {
 
     private static final Logger log = LoggerFactory.getLogger(AbstractEndToEndTest.class);
@@ -60,9 +60,9 @@ public abstract class AbstractEndToEndTest {
     protected static final String DEFAULT_EMAIL_ADDRESS = "test@harness.com";
 
     private static final ElasticsearchContainer container =
-            new ElasticsearchContainer(
-                    DockerImageName.parse("elasticsearch")
-                            .withTag("7.17.11")); // this should match the client version
+            new ElasticsearchContainer(DockerImageName.parse("elasticsearch").withTag("8.19.11"))
+                    .withEnv("xpack.security.enabled", "false")
+                    .withEnv("discovery.type", "single-node");
 
     private static RestClient restClient;
 

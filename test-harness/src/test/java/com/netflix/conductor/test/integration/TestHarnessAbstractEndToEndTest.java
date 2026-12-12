@@ -52,7 +52,7 @@ import static org.junit.Assert.assertNotNull;
         properties = {
             "conductor.indexing.enabled=true",
             "conductor.indexing.type=elasticsearch",
-            "conductor.elasticsearch.version=7",
+            "conductor.elasticsearch.version=8",
             "conductor.queue.type=redis_standalone",
             "conductor.db.type=redis_standalone",
             "conductor.app.ownerEmailMandatory=true"
@@ -69,9 +69,7 @@ public abstract class TestHarnessAbstractEndToEndTest {
     protected static final String DEFAULT_EMAIL_ADDRESS = "test@harness.com";
 
     private static final ElasticsearchContainer container =
-            new ElasticsearchContainer(
-                            DockerImageName.parse("elasticsearch")
-                                    .withTag("7.17.11")) // this should match the client version
+            new ElasticsearchContainer(DockerImageName.parse("elasticsearch").withTag("8.19.11"))
                     .withExposedPorts(9200, 9300)
                     .withEnv("xpack.security.enabled", "false")
                     .withEnv("discovery.type", "single-node");

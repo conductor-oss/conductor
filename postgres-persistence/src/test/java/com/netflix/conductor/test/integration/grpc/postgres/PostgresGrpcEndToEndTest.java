@@ -31,7 +31,7 @@ import com.netflix.conductor.test.integration.grpc.AbstractGrpcEndToEndTest;
             "conductor.integrations.ai.enabled=false",
             "conductor.postgres.experimentalQueueNotify=true",
             "conductor.app.asyncIndexingEnabled=false",
-            "conductor.elasticsearch.version=7",
+            "conductor.elasticsearch.version=8",
             "conductor.grpc-server.port=8098",
             "conductor.indexing.type=elasticsearch",
             "spring.datasource.url=jdbc:tc:postgresql:11.15-alpine:///conductor", // "tc" prefix
