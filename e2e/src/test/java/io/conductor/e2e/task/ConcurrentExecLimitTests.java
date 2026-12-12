@@ -315,4 +315,129 @@ public class ConcurrentExecLimitTests {
         }
         return List.of();
     }
+
+    /**
+     * Reproduces the bug fixed by PR conductor-oss/conductor#2004.
+     *
+     * <p>A {@code concurrentExecLimit=1} task is forked into 6 branches by a single {@code
+     * FORK_JOIN}, so all 6 branch tasks are scheduled at the same instant and tie on arrival time.
+     * The limit admits only the earliest-arrived task (ties broken by a fixed order), but pre-fix a
+     * freed slot woke the head of the queue regardless of admissibility: the woken branch was
+     * usually refused and re-postponed, while the branch the limit actually admitted sat out its
+     * own postpone. With a limit of one, that serialized the run to one branch per {@code
+     * conductor.app.taskExecutionPostponeDuration} instead of back-to-back.
+     *
+     * <p>Post-fix: completing a branch frees the slot and wakes exactly the branch(es) the limit
+     * admits, so the next branch is pollable within a couple seconds every time. Pre-fix, each step
+     * pays the postpone duration, so completing all 6 branches takes several times longer.
+     */
+    @Test
+    @DisplayName("Freed concurrency slot should wake the next admitted task across forked tasks")
+    public void testFreedSlotWakesNextAdmittedTaskAcrossForkedTasks() throws Exception {
+        String workflowName = "concurrency_fanout_check";
+        String taskName = "concurrency_fanout";
+        int branchCount = 6;
+
+        terminateExistingRunningWorkflows(workflowName);
+
+        TaskDef taskDef = new TaskDef(taskName);
+        taskDef.setOwnerEmail("test@conductor.io");
+        taskDef.setRetryCount(0);
+        taskDef.setConcurrentExecLimit(1);
+        metadataClient.registerTaskDefs(List.of(taskDef));
+
+        List<List<WorkflowTask>> forkBranches = new ArrayList<>();
+        List<String> branchRefs = new ArrayList<>();
+        for (int i = 0; i < branchCount; i++) {
+            String ref = "ref_" + i;
+            WorkflowTask branch = new WorkflowTask();
+            branch.setName(taskName);
+            branch.setTaskReferenceName(ref);
+            branch.setWorkflowTaskType(TaskType.SIMPLE);
+            forkBranches.add(List.of(branch));
+            branchRefs.add(ref);
+        }
+
+        WorkflowTask forkTask = new WorkflowTask();
+        forkTask.setName("fork");
+        forkTask.setTaskReferenceName("fork_ref");
+        forkTask.setWorkflowTaskType(TaskType.FORK_JOIN);
+        forkTask.setForkTasks(forkBranches);
+
+        WorkflowTask joinTask = new WorkflowTask();
+        joinTask.setName("join");
+        joinTask.setTaskReferenceName("join_ref");
+        joinTask.setWorkflowTaskType(TaskType.JOIN);
+        joinTask.setJoinOn(branchRefs);
+
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName(workflowName);
+        workflowDef.setOwnerEmail("test@conductor.io");
+        workflowDef.setVersion(1);
+        workflowDef.setTimeoutPolicy(WorkflowDef.TimeoutPolicy.ALERT_ONLY);
+        workflowDef.setTimeoutSeconds(0);
+        workflowDef.setTasks(List.of(forkTask, joinTask));
+        // updateWorkflowDefs overwrites; registerWorkflowDef would 409 on re-runs.
+        metadataClient.updateWorkflowDefs(List.of(workflowDef));
+
+        StartWorkflowRequest start = new StartWorkflowRequest();
+        start.setName(workflowName);
+        start.setVersion(1);
+        String workflowId = workflowClient.startWorkflow(start);
+        log.info(
+                "Started workflow {} for concurrency fanout wakeup test with {} branches",
+                workflowId,
+                branchCount);
+
+        // Poll-complete loop: at most one task is pollable at a time (concurrentExecLimit=1).
+        // After completing a task, the next admitted branch must become pollable within a tight
+        // per-step bound; pre-fix it instead waits out the postpone duration.
+        int completed = 0;
+        while (completed < branchCount) {
+            long stepStart = System.currentTimeMillis();
+            long stepDeadline = stepStart + TimeUnit.SECONDS.toMillis(5);
+            Task task = null;
+            while (System.currentTimeMillis() < stepDeadline) {
+                List<Task> polled = taskClient.batchPollTasksByTaskType(taskName, "worker", 1, 500);
+                if (polled != null && !polled.isEmpty()) {
+                    task = polled.get(0);
+                    break;
+                }
+            }
+            long waitedMs = System.currentTimeMillis() - stepStart;
+            assertNotNull(
+                    task,
+                    "Branch "
+                            + (completed + 1)
+                            + " of "
+                            + branchCount
+                            + " should be pollable within 5s of the previous branch completing"
+                            + " (waited "
+                            + waitedMs
+                            + " ms). This indicates the freed concurrency slot did not wake the"
+                            + " task the limit admits.");
+            log.info(
+                    "Polled branch {} ({} of {}) after waiting {} ms",
+                    task.getReferenceTaskName(),
+                    completed + 1,
+                    branchCount,
+                    waitedMs);
+            taskClient.updateTaskSync(
+                    workflowId,
+                    task.getReferenceTaskName(),
+                    TaskResult.Status.COMPLETED,
+                    Map.of("updatedBy", "e2e"));
+            completed++;
+        }
+
+        // Total bound comfortably below 6x the 10s postpone duration configured for this e2e
+        // server; pre-fix the one-branch-per-postpone serialization cannot finish under it.
+        await().atMost(45, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                assertEquals(
+                                        Workflow.WorkflowStatus.COMPLETED,
+                                        workflowClient.getWorkflow(workflowId, false).getStatus()));
+    }
 }

@@ -28,6 +28,7 @@ import com.netflix.conductor.common.config.TestObjectMapperConfiguration;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.dao.ExecutionDAO;
 import com.netflix.conductor.dao.ExecutionDAOTest;
+import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.model.WorkflowModel;
 import com.netflix.conductor.mysql.config.MySQLConfiguration;
 
@@ -45,6 +46,8 @@ import static org.junit.Assert.assertNotNull;
 public class MySQLExecutionDAOTest extends ExecutionDAOTest {
 
     @Autowired private MySQLExecutionDAO executionDAO;
+
+    @Autowired private QueueDAO queueDAO;
 
     @Autowired Flyway flyway;
 
@@ -77,5 +80,10 @@ public class MySQLExecutionDAOTest extends ExecutionDAOTest {
     @Override
     public ExecutionDAO getExecutionDAO() {
         return executionDAO;
+    }
+
+    @Override
+    protected QueueDAO getQueueDAO() {
+        return queueDAO;
     }
 }

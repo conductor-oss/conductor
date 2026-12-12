@@ -225,21 +225,28 @@ public class SqliteExecutionDAO extends SqliteBaseDAO
         return written;
     }
 
-    /** A finished task frees its concurrency slot: the next postponed task becomes due. */
+    /**
+     * A finished task frees its concurrency slot: the tasks the limit now lets in become due. They
+     * are the ones {@link #exceedsLimit} admits, not the head of the queue, which the limit may
+     * refuse and put back for another postpone; each is woken in its own queue (its domain).
+     */
     private void releaseConcurrencySlot(TaskModel task) {
         Optional<TaskDef> taskDefinition = task.getTaskDefinition();
         if (taskDefinition.isPresent()
                 && taskDefinition.get().concurrencyLimit() > 0
                 && task.getStatus() != null
                 && task.getStatus().isTerminal()) {
-            String queueName = QueueUtils.getQueueName(task);
-            List<String> nextIds = queueDAO.peekFirstIds(queueName, 1);
-            if (nextIds != null && !nextIds.isEmpty()) {
-                logger.debug(
-                        "Concurrency slot freed for {}, releasing postponed task {}",
-                        task.getTaskDefName(),
-                        nextIds.get(0));
-                queueDAO.resetOffsetTime(queueName, nextIds.get(0));
+            for (String nextId :
+                    findAllTasksInProgressInOrderOfArrival(
+                            task, taskDefinition.get().concurrencyLimit())) {
+                TaskModel next = getTask(nextId);
+                if (next != null && next.getStatus() == TaskModel.Status.SCHEDULED) {
+                    logger.debug(
+                            "Concurrency slot freed for {}, releasing postponed task {}",
+                            task.getTaskDefName(),
+                            nextId);
+                    queueDAO.resetOffsetTime(QueueUtils.getQueueName(next), nextId);
+                }
             }
         }
     }
@@ -1069,7 +1076,7 @@ public class SqliteExecutionDAO extends SqliteBaseDAO
 
     private List<String> findAllTasksInProgressInOrderOfArrival(TaskModel task, int limit) {
         String GET_IN_PROGRESS_TASKS_WITH_LIMIT =
-                "SELECT task_id FROM task_in_progress WHERE task_def_name = ? ORDER BY created_on LIMIT ?";
+                "SELECT task_id FROM task_in_progress WHERE task_def_name = ? ORDER BY created_on, rowid LIMIT ?";
 
         return queryWithTransaction(
                 GET_IN_PROGRESS_TASKS_WITH_LIMIT,

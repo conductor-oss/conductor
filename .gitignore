@@ -59,6 +59,9 @@ docs/superpowers
 /blogs
 /design
 
+# product-team hand-off notes, not part of the published repo
+/product/
+
 # TLC output of the specs under specs/
 specs/**/states/
 specs/**/*_TTrace_*

@@ -23,7 +23,16 @@ permissions:
 
 jobs:
   update-snapshots:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.issue.pull_request && github.event.comment.body == '/update-snapshots') }}
+    # issue_comment runs in the base-repo context with a write-scoped GITHUB_TOKEN,
+    # and the job below checks out and executes the PR fork's code. Gate it on the
+    # commenter being trusted so a non-collaborator cannot trigger code execution
+    # with that token. workflow_dispatch is already restricted to users with write
+    # access, so it needs no further check.
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          (github.event.issue.pull_request &&
+           github.event.comment.body == '/update-snapshots' &&
+           contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) }}
     timeout-minutes: 60
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
