@@ -10,9 +10,9 @@ open questions.
   - The client picks the mode automatically, as LangGraph and LangChain do.
   - A plain Strands agent (model, system prompt, function tools) is **translated** and orchestrated
     on the Conductor server, as OpenAI Agents and Google ADK are. This works in both languages.
-  - Anything else falls back to **passthrough** in Python, using the existing passthrough
-    machinery. In TypeScript it fails with the reasons, because the TypeScript SDK has no
-    passthrough yet.
+  - Anything else runs as **passthrough** in Python, through `strands_agent(build_agent)` and the
+    existing passthrough machinery. A live agent that can't be translated is rejected with the
+    reasons. In TypeScript both cases fail with the reasons until the SDK has passthrough.
 - **Phase 2:**
   - TypeScript passthrough
   - interrupts as `HUMAN` tasks (decided)
@@ -26,11 +26,20 @@ open questions.
 | How is the Bedrock region set in translate mode? | By server configuration, since the server orchestrates the agent |
 | Do Strands interrupts become `HUMAN` tasks? | Yes |
 
+## Status
+
+| Piece | Where | State |
+|---|---|---|
+| `StrandsNormalizer`, fixtures, server tests | conductor-oss/conductor#1907 | Approved |
+| Passthrough credential stamping (SDK half) | conductor-oss/python-sdk#552 | Open |
+| Python detection, translate, passthrough | `feat/strands` on n33lv/python-sdk | Built, unit-tested, not yet run against a server |
+| TypeScript, interrupts as `HUMAN` tasks | | Not started |
+
 ## How the existing integrations solve each problem
 
 | Problem | What the existing integrations do | Strands baseline |
 |---|---|---|
-| Choosing the mode | LangGraph and LangChain choose on the client: extract when a model and tools are found, otherwise passthrough, with INFO-level logs (`frameworks/langgraph.py:67-151`, `frameworks/langchain.py:19-54`). OpenAI and ADK always translate | The same automatic choice, preferring translation. Two improvements: the chosen mode is written into the payload, so the server can't re-decide (as `LangChainNormalizer` does today), and a fallback logs a WARNING with its reasons |
+| Choosing the mode | LangGraph and LangChain choose on the client: extract when a model and tools are found, otherwise passthrough, with INFO-level logs (`frameworks/langgraph.py:67-151`, `frameworks/langchain.py:19-54`). OpenAI and ADK always translate | The client chooses, preferring translation, and writes the mode into the payload, so the server can't re-decide (as `LangChainNormalizer` does today). A live agent that can't be translated is rejected with its reasons, because it can't run in a worker either; `strands_agent(factory)` selects passthrough |
 | Payload shape | Generic serializers (Python `serialize_agent`, TypeScript `serializeFrameworkAgent`) with `_type` / `_worker_ref` markers. TypeScript keeps camelCase. `OpenAINormalizer` reads both spellings (`normalizer/OpenAINormalizer.java:101-102`); `GoogleADKNormalizer` reads snake_case only, so TypeScript ADK fields are dropped *(inferred)* | A Strands-specific serializer in each SDK emits one snake_case `strands/v1` shape. The normalizer reads only that shape |
 | Model mapping | OpenAI and ADK normalizers add the prefix on the server (`openai/`, `google_gemini/`). LangGraph and LangChain infer it on the client from the class name. An unknown provider produces a bare name, which `ModelParser` rejects ("Expected 'provider/model'") | Mapping on the server, from the Strands provider class, in one table for both languages. An unknown provider means the agent can't be translated |
 | Tools | `_register_framework_workers` (`runtime/runtime.py:3269`) feeds `ToolWorkerEntry.for_callable` (`runtime/_worker_entries.py:355`). It resolves an importable function, unwrapping `__wrapped__` chains, and probes it for spawn safety. The schema comes from the tool object. TypeScript registers extracted `func`s | The same path. The schema comes from `tool_spec.inputSchema` (unwrapping `json` in Python). The function is `_tool_func` / `__wrapped__` in Python; TypeScript calls `tool.invoke` |
@@ -59,49 +68,52 @@ open questions.
 
 ### Mode selection
 
-Translation is possible when the agent meets all of these conditions; otherwise the client falls
-back to passthrough:
-- It is a single `Agent` with a string system prompt.
-- Its model is in the server mapping table below.
-- Its only parameters are `temperature` and `max_tokens`.
-- Its tools are plain function tools: sync, with no `ToolContext` or `agent` parameter.
+A live agent is translated when it meets all of these conditions:
+- It is a single `Agent` with a plain string system prompt.
+- Its model class is in the server mapping table below and has a `model_id`.
+- Its only model settings are `temperature` and `max_tokens`.
+- Its tools are `@tool` functions that are sync, importable by qualified name, and take no
+  `ToolContext` or `agent`.
 - It has none of: hooks, plugins, middleware, interventions, a custom conversation manager or
-  session manager, MCP clients, structured output, a model router, live-agent vended tools, or a
-  sandbox.
+  session manager, MCP clients, structured output, a model router, pre-seeded messages, an
+  auxiliary model, a memory manager, background tasks, a sandbox, or sequential tool execution.
 
-The client writes the mode into the payload. On fallback it logs a WARNING that lists the
-reasons. In TypeScript, the fallback is an error with the same list until phase 2 adds
-TypeScript passthrough.
+Otherwise serialization fails with every blocking feature listed and a pointer to
+`strands_agent(build_agent)`. A live agent holds clients that can't be pickled into a spawned
+worker, so silently falling back to passthrough isn't possible. `strands_agent(factory)` always
+runs as passthrough, even for an agent that could be translated. In TypeScript, which can't run
+passthrough until phase 2, both cases are errors.
 
 ### Payload
+
+This is the server fixture `agentspan/src/test/resources/strands/translate-bedrock.json`, which
+the SDK's tests also check their payloads against:
 
 ```json
 {
   "schema": "strands/v1",
   "mode": "translate",
-  "language": "python",
   "name": "research_assistant",
-  "strands_version": "1.68.0",
   "agent": {
     "system_prompt": "You are a research assistant.",
     "model": {"provider": "BedrockModel", "model_id": "global.anthropic.claude-sonnet-4-6",
               "temperature": 0.2, "max_tokens": 4096},
     "tools": [{"name": "lookup", "description": "Look up a term.",
-               "input_schema": {"type": "object", "properties": {"term": {"type": "string"}}},
+               "input_schema": {"type": "object", "properties": {"term": {"type": "string"}},
+                                "required": ["term"]},
                "_worker_ref": "lookup"}]
-  },
-  "fallback_reasons": []
+  }
 }
 ```
 
-A passthrough payload sets `mode: "passthrough"`, a `worker` task name, `agent: null`, and the
-`fallback_reasons`.
+A passthrough payload is `{"schema", "mode": "passthrough", "name", "_worker_name"}`. Like the
+other passthrough normalizers, `_worker_name` defaults to `name`.
 
 `StrandsNormalizer` returns HTTP 400 for:
 - an unknown `schema`
-- a missing `mode`
-- a passthrough without `worker`
-- a translate payload with a provider it can't map
+- a `mode` other than `translate` or `passthrough`
+- a translate payload whose model class it can't map, or that has no `model_id`
+- a translate tool without a `_worker_ref` (anything but a function tool)
 
 ### Translate
 
@@ -117,8 +129,10 @@ provider configuration and credentials; for Bedrock, the region is `conductor.ai
 | `GeminiModel` (Python), `GoogleModel` (TypeScript) | `google_gemini/<model_id>` |
 | `LiteLLMModel`, `OllamaModel`, `MistralModel` (Python only) | `litellm/`, `ollama/`, `mistral/` |
 
-Function tools become worker tools. `max_tokens` maps to `maxTokens`, and the per-call
-`limits.turns` maps to `maxTurns`.
+Function tools become worker tools. `temperature` and `max_tokens` map to `temperature` and
+`maxTokens`. Each provider keeps them in a different place: top-level config for Bedrock, Ollama
+and Mistral, `params` for OpenAI, LiteLLM and Gemini (as `max_output_tokens`), and split for
+Anthropic. The client reads them from the right place, so the server gets one shape.
 
 The following differences are accepted, as they are for OpenAI and ADK:
 - Conductor's context handling replaces the 40-message sliding window.
@@ -139,23 +153,27 @@ The worker needs a fresh agent for each task, for two reasons:
 The user therefore supplies a module-level factory:
 
 ```python
-# Proposed API
+from conductor.ai.agents.frameworks.strands import strands_agent
+
 def build_agent(session_id: str | None = None) -> Agent:
     ...
 
-runtime.run(strands_agent(build_agent), "...", session_id="u-42")
+runtime.run(strands_agent(build_agent, name="research_assistant"), "...", session_id="u-42")
 ```
 
-A live agent passed in passthrough mode fails at registration. The error names the factory as the
-fix, much as the spawn probe's `SpawnSafetyError` does for LangGraph today. The worker:
+The name defaults to `strands_<factory name>`. For each task, the worker:
 1. builds the agent inside `inject_via_env`, because `BedrockModel` creates its AWS client in its
-   constructor
-2. turns off console output
-3. invokes the agent with the prompt
-4. returns `result`, `stop_reason` and `usage`
+   constructor, passing `session_id` if the factory accepts it
+2. turns off the default console printer
+3. sends `thinking`, `tool_call` and `tool_result` events, with values truncated to 1,000
+   characters
+4. invokes the agent with the prompt, which also works for a `Swarm` or `Graph`
+5. returns `result` and `stop_reason`, plus token usage under the keys the server reads from LLM
+   tasks: `promptTokens`, `completionTokens` and `tokenUsed`
 
-A retry re-runs the whole agent unless the factory attaches a Strands session manager that uses
-`session_id`. This matches the other passthrough frameworks.
+An interrupt ends the task with a terminal error until phase 2, so a retry doesn't replay the run
+up to the same interrupt. A retry re-runs the whole agent unless the factory attaches a Strands
+session manager that uses `session_id`. This matches the other passthrough frameworks.
 
 ## Phase 2
 
@@ -200,10 +218,13 @@ two:
 1. **Passthrough credentials are never delivered.** `_register_passthrough_worker` reads
    `credential_names` from the worker function (`runtime/runtime.py:3333`), but `PassthroughWorkerEntry`
    keeps them in `kwargs`, so `runtimeMetadata` is never stamped. The run then uses whatever is in
-   the ambient environment.
+   the ambient environment. The SDK half is fixed in conductor-oss/python-sdk#552. The server half
+   remains: `AgentStartRequest` has no `credentials` field, so the server registers a framework's
+   passthrough TaskDef without names on every start, replacing the names the SDK stamped whenever
+   it runs last, for example on a second run while workers are up *(inferred)*.
 2. **Async tools are not awaited.** `run_tool_task` calls the tool function directly
    (`runtime/_dispatch.py:376`). An `async` tool therefore returns a coroutine instead of a result
-   *(inferred)*. Strands tools are often async.
+   *(inferred)*. Strands tools are often async, so translation rejects them for now.
 3. **TypeScript ADK payloads are camelCase,** but `GoogleADKNormalizer` reads snake_case only, so
    fields like `subAgents` are dropped *(inferred)*.
 4. **TypeScript LangGraph and LangChain serializers emit `google/...`.** The server has no provider
@@ -211,24 +232,32 @@ two:
 5. **LangChain agents with tools stall.** `LangChainNormalizer` always builds a passthrough task, so
    an extracted model-and-tools payload compiles to a task that no worker polls, in both
    languages *(inferred)*.
+6. **Passthrough token usage is never reported.** The server sums usage only from
+   `LLM_CHAT_COMPLETE` tasks (`service/AgentService.java:751-757`), so it misses every framework
+   that runs its own model calls in a worker. The Strands worker already reports usage under the
+   same keys, so the server only needs to read them from `_fw_task` too.
+7. **`StrandsNormalizer` doesn't check the type of `system_prompt`.** A list of content blocks would
+   pass into `instructions`. The Python SDK only sends strings, but the server could return a 400,
+   as it does for untranslatable tools.
 
 ## Testing
 
 Testing follows the existing layers:
-- **SDK unit tests:** `tests/unit/ai/test_strands_*.py` and `src/agents/__tests__/frameworks/strands.test.ts`.
-  They build real Strands agents around a stub `Model` subclass instead of `MagicMock`. Strands'
-  `Model` base class is public, so this is cheap.
+- **SDK unit tests:** `tests/unit/ai/test_strands.py`, and later
+  `src/agents/__tests__/frameworks/strands.test.ts`. They build real Strands agents and run the
+  passthrough worker against a scripted `Model` subclass instead of `MagicMock`.
 - **Normalizer:** `StrandsNormalizerTest` with JSON fixtures under
   `agentspan/src/test/resources/strands/`, as `SkillNormalizerTest` does. The SDK tests check their
   payloads against copies of the same fixtures.
-- **End to end:** add `strands` cases to `AgentSpanDeploymentContractEndToEndTest`, with scripted LLM
-  turns, covering deploy, run by name, and one translated tool call.
+- **Server pipeline:** `StrandsAgentPipelineTest` deploys and runs by name both modes, and a
+  Strands agent as the child of a native agent.
+- **Still missing:** a run of the SDK against a live server.
 
 ## Phases
 
 | Phase | Scope | Done when |
 |---|---|---|
-| 0 | Fix the passthrough credential stamping, and decide how to handle async tools | Existing passthrough frameworks receive stored credentials |
+| 0 | Fix the passthrough credential stamping, SDK and server halves; async tools are excluded from translation for now | Existing passthrough frameworks receive stored credentials on every run |
 | 1 | Detection, `StrandsNormalizer`, translate in both languages, Python passthrough with a factory | Unit, normalizer and end-to-end tests pass |
 | 2 | TypeScript passthrough, interrupts as `HUMAN` tasks, richer translation | Each item ships with its own tests |
 
