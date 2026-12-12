@@ -16,6 +16,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.conductoross.conductor.ai.agentspan.runtime.service.AgentTokenCheckTask;
+import org.conductoross.conductor.ai.agentspan.runtime.util.ExecutionLimits;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.common.metadata.agent.TerminationConfig;
 import org.conductoross.conductor.common.metadata.agent.WorkerRef;
@@ -58,9 +60,40 @@ public class TerminationCompiler {
         inputs.put("result", resultRef);
         inputs.put("iteration", iterationRef);
         inputs.put("messages", "${" + llmRef + ".input.messages}");
+        putCheckOutputs(inputs, agentName + "_loop");
         task.setInputParameters(inputs);
 
         return task;
+    }
+
+    /** Passes the loop's limit check outputs to the termination worker. */
+    private static void putCheckOutputs(Map<String, Object> inputs, String loopRef) {
+        String checkRef = tokenCheckRef(loopRef);
+        inputs.put(
+                AgentTokenCheckTask.TOKEN_USAGE_OUTPUT,
+                "${" + checkRef + ".output." + AgentTokenCheckTask.TOKEN_USAGE_OUTPUT + "}");
+        inputs.put(
+                AgentTokenCheckTask.ELAPSED_SECONDS_OUTPUT,
+                "${" + checkRef + ".output." + AgentTokenCheckTask.ELAPSED_SECONDS_OUTPUT + "}");
+    }
+
+    /**
+     * Whether the agent needs the termination worker. When the whole condition is limits the server
+     * enforces (token usage and time limit conditions joined by {@code or}), the per-turn check
+     * does all of it, and no worker task is compiled.
+     */
+    public static boolean needsWorker(TerminationConfig config) {
+        return config != null && !ExecutionLimits.coversWholeCondition(config);
+    }
+
+    /**
+     * Reference name, and task name, of the per-turn token check that {@link
+     * AgentCompiler#buildDoWhile} adds. Released Python SDKs (2.1.0) count a task as the agent's
+     * own machinery, not a tool call, only when both names end with a suffix such as {@code
+     * _stop_when}; any other name would show the check as a tool call in their results.
+     */
+    public static String tokenCheckRef(String loopRef) {
+        return loopRef + "_token_stop_when";
     }
 
     /**
@@ -142,6 +175,7 @@ public class TerminationCompiler {
         Map<String, Object> inputs = new LinkedHashMap<>();
         inputs.put("result", "${workflow.variables.conversation}");
         inputs.put("iteration", "${" + loopRef + ".output.iteration}");
+        putCheckOutputs(inputs, loopRef);
         task.setInputParameters(inputs);
 
         return task;

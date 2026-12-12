@@ -190,6 +190,31 @@ class AgentEventListenerTest {
     }
 
     @Test
+    void theTokenCheckIsNotReportedAsAToolCall() {
+        AgentStreamRegistry registry = new AgentStreamRegistry();
+        AgentEventListener listener = listener(registry);
+        AgentEventStream stream = registry.openStream("wf-check", null);
+
+        TaskModel check =
+                task("wf-check", AgentTokenCheckTask.TASK_TYPE, "agent_loop_token_stop_when");
+        check.setTaskDefName("agent_loop_token_stop_when");
+        check.setOutputData(Map.of("stop", false));
+        listener.onTaskCompleted(check);
+
+        TaskModel tool = task("wf-check", "SIMPLE", "call_1");
+        tool.setTaskDefName("calc");
+        tool.setInputData(Map.of(AGENT_TOOL_NAME_KEY, "calc"));
+        tool.setOutputData(Map.of("result", 2));
+        listener.onTaskCompleted(tool);
+
+        // The check emitted nothing, so the first event on the stream is the tool's.
+        AgentSSEEvent toolCall = next(stream);
+        assertThat(toolCall.getType()).isEqualTo("tool_call");
+        assertThat(toolCall.getToolName()).isEqualTo("calc");
+        stream.close();
+    }
+
+    @Test
     void theMcpDiscoveryTaskIsNotReportedAsAToolCall() {
         AgentStreamRegistry registry = new AgentStreamRegistry();
         AgentEventListener listener = listener(registry);

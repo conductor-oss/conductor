@@ -1123,7 +1123,7 @@ public class MultiAgentCompiler {
         }
 
         String terminationRef = null;
-        if (config.getTermination() != null) {
+        if (TerminationCompiler.needsWorker(config.getTermination())) {
             WorkflowTask termTask =
                     TerminationCompiler.compileTerminationForConversation(
                             config.getTermination(), config.getName(), loopRef);
@@ -1312,7 +1312,7 @@ public class MultiAgentCompiler {
         }
 
         String terminationRef = null;
-        if (config.getTermination() != null) {
+        if (TerminationCompiler.needsWorker(config.getTermination())) {
             WorkflowTask termTask =
                     TerminationCompiler.compileTerminationForConversation(
                             config.getTermination(), config.getName(), loopRef);
@@ -2015,7 +2015,7 @@ public class MultiAgentCompiler {
         }
 
         String terminationRef = null;
-        if (config.getTermination() != null) {
+        if (TerminationCompiler.needsWorker(config.getTermination())) {
             WorkflowTask termTask =
                     TerminationCompiler.compileTerminationForConversation(
                             config.getTermination(), config.getName(), loopRef);

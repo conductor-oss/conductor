@@ -66,6 +66,78 @@ class TerminationCompilerTest {
     }
 
     @Test
+    void everyTerminationGetsTheTokenUsageFromTheLoopsTokenCheck() {
+        TerminationConfig config =
+                TerminationConfig.builder().type("max_message").maxMessages(10).build();
+
+        WorkflowTask task = TerminationCompiler.compileTermination(config, "agent", "agent_llm");
+
+        assertThat(task.getInputParameters())
+                .containsEntry("token_usage", "${agent_loop_token_stop_when.output.token_usage}")
+                .containsEntry(
+                        "elapsed_seconds", "${agent_loop_token_stop_when.output.elapsed_seconds}");
+    }
+
+    @Test
+    void aConversationTerminationGetsTheTokenUsageOfItsLoop() {
+        TerminationConfig config =
+                TerminationConfig.builder().type("text_mention").text("DONE").build();
+
+        WorkflowTask task =
+                TerminationCompiler.compileTerminationForConversation(config, "team", "team_loop");
+
+        assertThat(task.getInputParameters())
+                .containsEntry("token_usage", "${team_loop_token_stop_when.output.token_usage}")
+                .containsEntry(
+                        "elapsed_seconds", "${team_loop_token_stop_when.output.elapsed_seconds}");
+    }
+
+    @Test
+    void onlyExecutionLimitsNeedNoWorker() {
+        TerminationConfig tokens =
+                TerminationConfig.builder().type("token_usage").maxTotalTokens(1000).build();
+        TerminationConfig tokensOrTokens =
+                TerminationConfig.builder()
+                        .type("or")
+                        .conditions(
+                                List.of(
+                                        tokens,
+                                        TerminationConfig.builder()
+                                                .type("token_usage")
+                                                .maxPromptTokens(500)
+                                                .build()))
+                        .build();
+
+        assertThat(TerminationCompiler.needsWorker(null)).isFalse();
+        assertThat(TerminationCompiler.needsWorker(tokens)).isFalse();
+        assertThat(TerminationCompiler.needsWorker(tokensOrTokens)).isFalse();
+    }
+
+    @Test
+    void anyOtherConditionNeedsTheWorker() {
+        TerminationConfig text =
+                TerminationConfig.builder().type("text_mention").text("DONE").build();
+        TerminationConfig tokens =
+                TerminationConfig.builder().type("token_usage").maxTotalTokens(1000).build();
+
+        assertThat(TerminationCompiler.needsWorker(text)).isTrue();
+        assertThat(
+                        TerminationCompiler.needsWorker(
+                                TerminationConfig.builder()
+                                        .type("or")
+                                        .conditions(List.of(text, tokens))
+                                        .build()))
+                .isTrue();
+        assertThat(
+                        TerminationCompiler.needsWorker(
+                                TerminationConfig.builder()
+                                        .type("and")
+                                        .conditions(List.of(tokens, tokens))
+                                        .build()))
+                .isTrue();
+    }
+
+    @Test
     void testAndComposite() {
         TerminationConfig config =
                 TerminationConfig.builder()

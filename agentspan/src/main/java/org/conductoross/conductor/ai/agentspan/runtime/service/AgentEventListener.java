@@ -415,6 +415,10 @@ public class AgentEventListener implements TaskStatusListener, WorkflowStatusLis
         if (task.getReferenceTaskName() != null && task.getReferenceTaskName().startsWith("_fw_")) {
             return false;
         }
+        if (AgentTokenCheckTask.TASK_TYPE.equals(taskType)) {
+            // The per-turn token check is the loop's own machinery.
+            return false;
+        }
         Map<String, Object> input = task.getInputData();
         if (input != null && input.containsKey(AGENT_TOOL_NAME_KEY)) {
             // Covers tool kinds whose own config names the task type, which no allowlist can list.
