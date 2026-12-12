@@ -477,7 +477,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+          AGENT_E2E_OPENAI_MODEL: ${{ vars.AGENT_E2E_OPENAI_MODEL }}
         run: ./gradlew :conductor-agentspan:agentspanEndToEndCoverage
       - name: Publish AgentSpan E2E test report
         uses: mikepenz/action-junit-report@v6
