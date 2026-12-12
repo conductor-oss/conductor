@@ -1,0 +1,6 @@
+{
+  "schema": "strands/v1",
+  "mode": "passthrough",
+  "name": "research_assistant",
+  "_worker_name": "research_worker"
+}

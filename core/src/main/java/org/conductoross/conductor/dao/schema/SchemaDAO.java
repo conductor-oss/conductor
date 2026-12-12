@@ -18,7 +18,7 @@ import com.netflix.conductor.common.metadata.SchemaDef;
 
 /**
  * Persistence for {@link SchemaDef}, the schema registry's storage seam. Implemented per supported
- * metadata backend (PostgreSQL, MySQL, SQLite, Redis).
+ * metadata backend (PostgreSQL, MySQL, SQLite, Redis, Cassandra).
  *
  * <p>A schema is addressed by {@code name} and {@code version}; the pair is unique. The payload is
  * stored whole, so every field of {@link SchemaDef} — including {@code externalRef}, which nothing
