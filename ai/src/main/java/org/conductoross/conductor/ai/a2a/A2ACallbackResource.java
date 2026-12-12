@@ -152,6 +152,8 @@ public class A2ACallbackResource {
                 return ResponseEntity.ok().build();
             }
 
+            A2AResults.retainHistory(
+                    agentTask, task.getOutputData().get(A2AResults.KEY_TASK), objectMapper);
             Map<String, Object> output = A2AResults.taskOutput(agentTask, objectMapper);
             taskService.updateTask(
                     task.getWorkflowInstanceId(),

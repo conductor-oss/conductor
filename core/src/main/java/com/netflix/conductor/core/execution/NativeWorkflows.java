@@ -145,6 +145,19 @@ public final class NativeWorkflows {
         return syntheticId.substring(0, syntheticId.indexOf(SYNTHETIC_SEPARATOR));
     }
 
+    /**
+     * Whether a task update completes a continuation rather than the task the code paused on. A
+     * completion names the protocol, the continuation's number and the offer's retry count, all
+     * numbers. A task's own output can have a key named {@code protocol} (a URL's scheme, say), so
+     * that key alone does not tell the two apart.
+     */
+    public static boolean isContinuationCompletion(Map<String, Object> output) {
+        return output != null
+                && output.get(NativeContinuationService.OUTPUT_PROTOCOL) instanceof Number
+                && output.get(NativeContinuationService.OUTPUT_N) instanceof Number
+                && output.get(NativeContinuationService.OUTPUT_RETRY_COUNT) instanceof Number;
+    }
+
     static String laneOfSynthetic(String syntheticId) {
         return syntheticId.substring(syntheticId.indexOf(SYNTHETIC_SEPARATOR) + 1);
     }
@@ -223,6 +236,15 @@ public final class NativeWorkflows {
         return state == null || state.getBootstrap() == null
                 ? null
                 : new LastMain(state.getBootstrap(), null);
+    }
+
+    /**
+     * Whether the code has returned: the main lane's last continuation applied with {@code done}.
+     * Needs the workflow read with its tasks.
+     */
+    public static boolean codeReturned(WorkflowModel workflow) {
+        LastMain lastMain = lastMain(workflow);
+        return lastMain != null && lastMain.marker().isApplied() && lastMain.marker().isDone();
     }
 
     /**

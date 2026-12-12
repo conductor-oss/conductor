@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
@@ -31,6 +33,7 @@ import com.netflix.conductor.core.execution.NativeWorkflows.Id;
 import com.netflix.conductor.core.execution.evaluators.NativeCodeEvaluator;
 import com.netflix.conductor.core.execution.mapper.TaskMapper;
 import com.netflix.conductor.core.metadata.MetadataMapperService;
+import com.netflix.conductor.metrics.Monitors;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
@@ -51,6 +54,8 @@ import static com.netflix.conductor.core.execution.NativeWorkflows.laneOf;
  */
 @Component
 public class NativeFragmentValidator {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(NativeFragmentValidator.class);
 
     private static final int PROTOCOL = 2;
     private static final String OUTPUT_FRAGMENT = "fragment";
@@ -89,6 +94,9 @@ public class NativeFragmentValidator {
 
     /** A run of fragment entries and the entry it goes after (null: at the end of the list). */
     record Run(String anchor, List<WorkflowTask> entries) {}
+
+    /** The definition's task count, nested ones included, before and after a fragment. */
+    record DefinitionSize(int before, int after) {}
 
     /**
      * The runs a fragment is inserted as. The fragment goes after the task the code paused on; an
@@ -151,7 +159,7 @@ public class NativeFragmentValidator {
         return ref == null ? null : ref.toString();
     }
 
-    void validateFragment(
+    DefinitionSize validateFragment(
             WorkflowDef definition,
             List<WorkflowTask> fragment,
             List<Run> runs,
@@ -253,6 +261,33 @@ public class NativeFragmentValidator {
                         "lane " + e.getKey() + " pauses more than once in one fragment");
             }
         }
+        return new DefinitionSize(current.size(), total);
+    }
+
+    /**
+     * Warns when an appended fragment took the definition from below {@code
+     * definitionTasksWarnPercent} of its task limit to at or above it. Each applied crossing warns
+     * at least once: a completion delivered again after a failed save counts again, and a rerun or
+     * restart that shrinks the definition can cross it again. The threshold is at least one task.
+     */
+    void warnIfNearLimit(WorkflowModel workflow, DefinitionSize size) {
+        int percent = properties.getNativeWorkflow().getDefinitionTasksWarnPercent();
+        if (percent <= 0) {
+            return;
+        }
+        int max = properties.getNativeWorkflow().getMaxDefinitionTasks();
+        int threshold = (int) Math.max(1, (long) max * percent / 100);
+        if (size.before() >= threshold || size.after() < threshold) {
+            return;
+        }
+        LOGGER.warn(
+                "Workflow {} ({}) has {} of the {} definition tasks a native workflow may have;"
+                        + " a fragment past the limit fails it",
+                workflow.getWorkflowId(),
+                workflow.getWorkflowName(),
+                size.after(),
+                max);
+        Monitors.recordNativeDefinitionNearLimit(workflow.getWorkflowName());
     }
 
     void populateTaskDefinitions(String workflowName, List<WorkflowTask> fragment) {
