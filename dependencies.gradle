@@ -28,7 +28,7 @@ ext {
     revEurekaClient = '2.0.2'
     revGroovy = '4.0.21'
     revGrpc = '1.75.0'
-    revGuava = '33.2.1-jre'
+    revGuava = '33.7.2-jre'
     revHamcrestAllMatchers = '1.8'
     revHealth = '1.1.4'
     revPostgres = '42.7.11'
