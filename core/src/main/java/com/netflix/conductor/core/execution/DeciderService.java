@@ -109,11 +109,11 @@ public class DeciderService {
         // In case of a new workflow the list of tasks will be empty.
         final List<TaskModel> tasks = workflow.getTasks();
         // Filter the list of tasks and include only tasks that are not executed,
-        // not marked to be skipped and not ready for rerun.
+        // not passed over (isPassedOver) and not ready for rerun.
         // For a new workflow, the list of unprocessedTasks will be empty
         List<TaskModel> unprocessedTasks =
                 tasks.stream()
-                        .filter(t -> !t.getStatus().equals(SKIPPED) && !t.isExecuted())
+                        .filter(t -> !isPassedOver(t) && !t.isExecuted())
                         .collect(Collectors.toList());
 
         List<TaskModel> tasksToBeScheduled = new LinkedList<>();
@@ -154,11 +154,9 @@ public class DeciderService {
         for (TaskModel task : workflow.getTasks()) {
 
             // Filter the list of tasks and include only tasks that are not retried, not
-            // executed
-            // marked to be skipped and not part of System tasks that is DECISION, FORK,
-            // JOIN
+            // executed and not passed over (isPassedOver).
             // This list will be empty for a new workflow being started
-            if (!task.isRetried() && !task.getStatus().equals(SKIPPED) && !task.isExecuted()) {
+            if (!task.isRetried() && !isPassedOver(task) && !task.isExecuted()) {
                 pendingTasks.add(task);
             }
 
@@ -1026,6 +1024,14 @@ public class DeciderService {
             task = workflow.getWorkflowDefinition().getNextTask(task.getTaskReferenceName());
         }
         return task;
+    }
+
+    /**
+     * Whether the decider passes over a task: a SKIPPED one, unless its entry names a native
+     * continuation. Such a task is evaluated like a completed one.
+     */
+    private static boolean isPassedOver(TaskModel task) {
+        return task.getStatus().equals(SKIPPED) && !NativeWorkflows.isAwaited(task);
     }
 
     private boolean isTaskSkipped(WorkflowTask taskToSchedule, WorkflowModel workflow) {
