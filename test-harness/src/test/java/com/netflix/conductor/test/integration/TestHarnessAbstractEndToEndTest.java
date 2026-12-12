@@ -53,6 +53,7 @@ import static org.junit.Assert.assertNotNull;
             "conductor.indexing.enabled=true",
             "conductor.indexing.type=elasticsearch",
             "conductor.elasticsearch.version=8",
+            "conductor.elasticsearch.refresh-on-write=true",
             "conductor.queue.type=redis_standalone",
             "conductor.db.type=redis_standalone",
             "conductor.app.ownerEmailMandatory=true"

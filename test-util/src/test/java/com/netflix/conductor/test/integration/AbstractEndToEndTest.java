@@ -48,7 +48,12 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 
 @TestPropertySource(
-        properties = {"conductor.indexing.enabled=true", "conductor.elasticsearch.version=8"})
+        properties = {
+            "conductor.indexing.enabled=true",
+            "conductor.elasticsearch.version=8",
+            // ES8 defaults to a 30s refresh interval; tests search right after writing.
+            "conductor.elasticsearch.refresh-on-write=true"
+        })
 public abstract class AbstractEndToEndTest {
 
     private static final Logger log = LoggerFactory.getLogger(AbstractEndToEndTest.class);
