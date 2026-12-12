@@ -30,7 +30,7 @@ import com.netflix.conductor.common.metadata.SchemaDef;
  * <p>It keeps the registry working — and inline-schema validation is unaffected either way — but
  * everything it holds is lost on restart, and nothing is shared between servers. A deployment that
  * relies on the registry belongs on a backend that implements {@link SchemaDAO} (PostgreSQL, MySQL,
- * SQLite, Redis).
+ * SQLite, Redis, Cassandra).
  *
  * <p>Doubles as the test double for {@link SchemaDAO}: the service and the DAO are two halves of
  * one feature, and a mock would let the service's tests assert on calls instead of on stored state.

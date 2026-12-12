@@ -24,6 +24,7 @@ dependencies {
 
     testImplementation rootProject.project(':conductor-core').sourceSets.test.output
     testImplementation rootProject.project(':conductor-common').sourceSets.test.output
+    testImplementation rootProject.project(':conductor-common-persistence').sourceSets.test.output
 
     testImplementation "org.apache.groovy:groovy"
     testImplementation "org.apache.groovy:groovy-json"
