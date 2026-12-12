@@ -32,7 +32,7 @@ open questions.
 |---|---|---|
 | `StrandsNormalizer`, fixtures, server tests | conductor-oss/conductor#1907 | Approved |
 | Passthrough credential stamping (SDK half) | conductor-oss/python-sdk#552 | Open |
-| Python detection, translate, passthrough | `feat/strands` on n33lv/python-sdk | Built, unit-tested, not yet run against a server |
+| Python detection, translate, passthrough | conductor-oss/python-sdk#553 | Open; run end to end against #1907 with a fake LLM |
 | TypeScript, interrupts as `HUMAN` tasks | | Not started |
 
 ## How the existing integrations solve each problem
@@ -252,7 +252,9 @@ Testing follows the existing layers:
   payloads against copies of the same fixtures.
 - **Server pipeline:** `StrandsAgentPipelineTest` deploys and runs by name both modes, and a
   Strands agent as the child of a native agent.
-- **Still missing:** a run of the SDK against a live server.
+- **End to end:** the SDK against a server built from #1907, using an OpenAI-compatible fake for the
+  `litellm` provider: translate with a tool call, passthrough, a `Swarm`, run by name after `serve()`,
+  and streamed events.
 
 ## Phases
 
