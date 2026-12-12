@@ -31,6 +31,7 @@ import java.util.stream.Stream;
 import org.apache.commons.lang3.StringUtils;
 import org.conductoross.conductor.ai.AIModel;
 import org.conductoross.conductor.ai.AIModelProvider;
+import org.conductoross.conductor.ai.LLMHelper;
 import org.conductoross.conductor.ai.LLMs;
 import org.conductoross.conductor.ai.ModelConfiguration;
 import org.conductoross.conductor.ai.model.ChatCompletion;
@@ -297,6 +298,24 @@ class LLMRecordingTest {
             replay.getMessages()
                     .subList(historyStart, replay.getMessages().size())
                     .forEach(message -> message.setLoopHistory(true));
+            assertEquals("answer", call(context, replay).getResult());
+        }
+    }
+
+    @Test
+    void playbackMatchesOldRecordingsWithAContinuationPromptAfterTheToolResult() {
+        try (AnnotationConfigApplicationContext context =
+                context(true, false, prompt -> textResponse("answer", "stop"))) {
+            ChatCompletion recorded = input(REAL_PROVIDER, "gpt-4o-mini");
+            addHistory(recorded, "call_1");
+            // Older servers appended this prompt after a tool result.
+            recorded.getMessages()
+                    .add(new ChatMessage(ChatMessage.Role.user, LLMHelper.CONTINUE_PROMPT));
+            call(context, recorded);
+        }
+        try (AnnotationConfigApplicationContext context = context(false, true, null)) {
+            ChatCompletion replay = input("mock", "mockLLM");
+            addHistory(replay, "call_1");
             assertEquals("answer", call(context, replay).getResult());
         }
     }

@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.conductoross.conductor.ai.agentspan.runtime.compiler.ToolCompiler;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.ChatMessage;
 import org.conductoross.conductor.ai.model.ToolCall;
@@ -158,6 +159,55 @@ class AgentChatCompleteTaskMapperTest {
         ChatMessage result = completion.getMessages().get(1);
         assertThat(result.getRole()).isEqualTo(ChatMessage.Role.tool);
         assertThat(result.getMessage()).isEqualTo("Alice");
+    }
+
+    @Test
+    void toolOutputGuardrailOverrideReplacesTheToolResultInHistory() throws Exception {
+        String llmRef = "agent_llm";
+        String toolRef = "call_1_0__1";
+
+        TaskModel priorLlm = new TaskModel();
+        WorkflowTask priorLlmTask = workflowTask(llmRef);
+        priorLlmTask.setType("LLM_CHAT_COMPLETE");
+        priorLlm.setWorkflowTask(priorLlmTask);
+        priorLlm.setTaskType("LLM_CHAT_COMPLETE");
+        priorLlm.setStatus(TaskModel.Status.COMPLETED);
+        priorLlm.setIteration(1);
+        priorLlm.setOutputData(
+                Map.of(
+                        "toolCalls",
+                        List.of(
+                                Map.of(
+                                        "name", "fetch",
+                                        "taskReferenceName", "call_1",
+                                        "type", "SIMPLE",
+                                        "inputParameters", Map.of("query", "x")))));
+
+        TaskModel tool = new TaskModel();
+        tool.setWorkflowTask(workflowTask("call_1_0"));
+        tool.setReferenceTaskName(toolRef);
+        tool.setTaskType("SIMPLE");
+        tool.setTaskDefName("fetch");
+        tool.setStatus(TaskModel.Status.COMPLETED);
+        tool.setOutputData(Map.of("result", "SENSITIVE data"));
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(priorLlm, tool));
+        workflow.setVariables(
+                new HashMap<>(
+                        Map.of(
+                                ToolCompiler.TOOL_OUTPUT_OVERRIDES_VAR,
+                                Map.of(toolRef, "[REDACTED] data"))));
+        TaskModel currentLlm = new TaskModel();
+        currentLlm.setWorkflowTask(workflowTask(llmRef));
+
+        ChatCompletion completion = new ChatCompletion();
+        invokeGetHistory(workflow, currentLlm, completion);
+
+        ChatMessage result = completion.getMessages().get(1);
+        assertThat(result.getRole()).isEqualTo(ChatMessage.Role.tool);
+        assertThat(result.getMessage()).isEqualTo("[REDACTED] data");
+        assertThat(String.valueOf(result.getToolCalls())).doesNotContain("SENSITIVE");
     }
 
     // ── Context condensation tests ─────────────────────────────────

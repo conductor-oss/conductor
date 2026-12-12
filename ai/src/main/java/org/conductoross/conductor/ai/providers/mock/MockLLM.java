@@ -30,6 +30,9 @@ import org.conductoross.conductor.ai.model.EmbeddingGenRequest;
 import org.conductoross.conductor.ai.recording.LLMRecording;
 import org.conductoross.conductor.ai.recording.RecordedRequestNormalizer;
 import org.conductoross.conductor.ai.recording.RecordedResponseJson;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.image.ImageModel;
@@ -102,9 +105,7 @@ public final class MockLLM implements AIModel {
         RecordedRequestNormalizer.RequestOptions options = RecordedRequestNormalizer.options(input);
         // Request options belong to this call's wrapper, never to the singleton provider.
         return prompt -> {
-            LLMRecording.Request request =
-                    new RecordedRequestNormalizer().normalize(prompt, options);
-            JsonNode response = responses.get(request);
+            JsonNode response = lookup(prompt.getInstructions(), prompt, options);
             if (response == null) {
                 // Some providers omit prior loop replies. Try that recorded history too, while
                 // preserving explicit assistant messages and participant/tool history.
@@ -115,10 +116,7 @@ public final class MockLLM implements AIModel {
                                         message.getMetadata().get(ChatMessage.LOOP_HISTORY)));
                 if (messages.size() != prompt.getInstructions().size()) {
                     LLMHelper.ensureLastMessageIsFromUser(messages);
-                    request =
-                            new RecordedRequestNormalizer()
-                                    .normalize(new Prompt(messages, prompt.getOptions()), options);
-                    response = responses.get(request);
+                    response = lookup(messages, prompt, options);
                 }
             }
             if (response == null) {
@@ -126,6 +124,34 @@ public final class MockLLM implements AIModel {
             }
             return RecordedResponseJson.read(response, UUID.randomUUID().toString());
         };
+    }
+
+    /** Find the recorded response for these messages, with the options of {@code prompt}. */
+    private JsonNode lookup(
+            List<Message> messages,
+            Prompt prompt,
+            RecordedRequestNormalizer.RequestOptions options) {
+        JsonNode response =
+                responses.get(
+                        new RecordedRequestNormalizer()
+                                .normalize(new Prompt(messages, prompt.getOptions()), options));
+        if (response == null
+                && !messages.isEmpty()
+                && messages.getLast() instanceof ToolResponseMessage last) {
+            // Recordings made before a tool result could end a request have the continuation
+            // prompt after it (see LLMHelper.ensureLastMessageIsFromUser).
+            List<Message> legacy = new ArrayList<>(messages);
+            legacy.add(
+                    UserMessage.builder()
+                            .text(LLMHelper.CONTINUE_PROMPT)
+                            .metadata(last.getMetadata())
+                            .build());
+            response =
+                    responses.get(
+                            new RecordedRequestNormalizer()
+                                    .normalize(new Prompt(legacy, prompt.getOptions()), options));
+        }
+        return response;
     }
 
     @Override

@@ -1,0 +1,572 @@
+/*
+ * Copyright 2026 Conductor Authors.
+ * <p>
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ * <p>
+ * http://www.apache.org/licenses/LICENSE-2.0
+ * <p>
+ * Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+ * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations under the License.
+ */
+package org.conductoross.conductor.ai.agentspan.runtime;
+
+import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import org.conductoross.conductor.ai.agentspan.runtime.ai.AgentChatCompleteTaskMapper;
+import org.conductoross.conductor.ai.agentspan.runtime.compiler.AgentCompiler;
+import org.conductoross.conductor.common.metadata.agent.AgentConfig;
+import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
+import org.conductoross.conductor.common.metadata.agent.ToolConfig;
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Test;
+
+import com.netflix.conductor.common.config.ObjectMapperProvider;
+import com.netflix.conductor.common.metadata.tasks.TaskDef;
+import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
+import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.execution.DeciderService;
+import com.netflix.conductor.core.execution.mapper.TaskMapper;
+import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
+import com.netflix.conductor.core.execution.tasks.DoWhile;
+import com.netflix.conductor.core.utils.IDGenerator;
+import com.netflix.conductor.core.utils.ParametersUtils;
+import com.netflix.conductor.dao.MetadataDAO;
+import com.netflix.conductor.model.TaskModel;
+import com.netflix.conductor.model.WorkflowModel;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+
+/**
+ * Agent guardrail defects found by the JavaScript SDK guardrail suite (suite 17).
+ *
+ * <p>Each test asserts the correct behavior. They use only the public compile and task APIs, so the
+ * same tests run against any implementation. On {@code main} every test here fails.
+ */
+class AgentGuardrailDefectsTest {
+
+    private static final Pattern TASK_REF = Pattern.compile("\\$\\{([A-Za-z0-9_\\-]+)[.}]");
+
+    private final AgentCompiler compiler = new AgentCompiler();
+    private final ParametersUtils parametersUtils =
+            new ParametersUtils(new ObjectMapperProvider().getObjectMapper());
+
+    // ── 1. Tool-output guardrails ────────────────────────────────────────────
+
+    /**
+     * A tool-output guardrail must check what the tool returned. It can only do that if it runs
+     * after the tool, on data that comes from the tool's JOIN.
+     */
+    @Test
+    void toolOutputGuardrailChecksTheToolResult() {
+        WorkflowDef wf = compile(agentWithToolGuardrail(regex("no_secret", "output", "fix")));
+        List<WorkflowTask> branch = toolCallBranch(wf);
+
+        WorkflowTask check = guardrailCheck(branch, "no_secret");
+        WorkflowTask join = toolJoin(branch);
+
+        assertThat(dependsOn(check, join.getTaskReferenceName(), byRef(wf)))
+                .as(
+                        "the guardrail input %s must come from the tool results (%s)",
+                        check.getInputParameters(), join.getTaskReferenceName())
+                .isTrue();
+    }
+
+    // ── 2. Tool-input guardrail, on_fail=retry ───────────────────────────────
+
+    /**
+     * When a tool-input guardrail rejects a call with retry, the tool must not run. So the tool
+     * execution must sit in a branch that the guardrail verdict can skip.
+     */
+    @Test
+    void toolInputRetryCanSkipTheTool() {
+        WorkflowDef wf = compile(agentWithToolGuardrail(regex("no_sql", "input", "retry")));
+        List<WorkflowTask> branch = toolCallBranch(wf);
+        Map<String, WorkflowTask> byRef = byRef(wf);
+
+        String checkRef = guardrailCheck(branch, "no_sql").getTaskReferenceName();
+        String forkRef = toolFork(branch).getTaskReferenceName();
+
+        boolean gated =
+                flatten(branch).stream()
+                        .filter(t -> "SWITCH".equals(t.getType()))
+                        .anyMatch(
+                                s ->
+                                        branches(s).stream().anyMatch(b -> contains(b, forkRef))
+                                                && branches(s).stream()
+                                                        .anyMatch(b -> !contains(b, forkRef))
+                                                && dependsOn(s, checkRef, byRef));
+        assertThat(gated)
+                .as("no SWITCH on the verdict of %s can skip the tool fork %s", checkRef, forkRef)
+                .isTrue();
+    }
+
+    // ── 3. Tool-input guardrail, on_fail=fix ─────────────────────────────────
+
+    /** On fix, the tool must run with the arguments that the guardrail fixed. */
+    @Test
+    void toolInputFixRunsTheToolWithTheFixedArguments() {
+        WorkflowDef wf = compile(agentWithToolGuardrail(regex("no_sql", "input", "fix")));
+        List<WorkflowTask> branch = toolCallBranch(wf);
+
+        String checkRef = guardrailCheck(branch, "no_sql").getTaskReferenceName();
+        WorkflowTask fork = toolFork(branch);
+
+        assertThat(dependsOn(fork, checkRef, byRef(wf)))
+                .as("the tool calls that %s runs must come from %s", fork, checkRef)
+                .isTrue();
+    }
+
+    /**
+     * {@code _fixed_output} replaces the agent's final answer. A tool guardrail fixes a tool call,
+     * so it must not write the final answer.
+     */
+    @Test
+    void toolInputFixDoesNotReplaceTheAgentsFinalAnswer() {
+        WorkflowDef wf = compile(agentWithToolGuardrail(regex("no_sql", "input", "fix")));
+
+        List<WorkflowTask> writes =
+                flatten(toolCallBranch(wf)).stream()
+                        .filter(t -> "SET_VARIABLE".equals(t.getType()))
+                        .filter(t -> t.getInputParameters().containsKey("_fixed_output"))
+                        .toList();
+        assertThat(writes).as("tool guardrail tasks that set _fixed_output").isEmpty();
+    }
+
+    // ── 4. Loop condition ────────────────────────────────────────────────────
+
+    /**
+     * A tool guardrail runs only on tool-call turns. On a later turn where the LLM answers with
+     * text, the loop must stop, even though the guardrail's last (stale) result was a retry.
+     * Evaluated with Conductor's own DO_WHILE condition code.
+     */
+    @Test
+    void agentLoopStopsOnATextTurnAfterAToolGuardrailRetry() throws Exception {
+        WorkflowDef wf = compile(agentWithToolGuardrail(regex("no_sql", "input", "retry")));
+        WorkflowTask loop =
+                wf.collectTasks().stream()
+                        .filter(t -> "DO_WHILE".equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow();
+        WorkflowTask llm =
+                loop.getLoopOver().stream()
+                        .filter(t -> "LLM_CHAT_COMPLETE".equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow();
+        String checkRef = guardrailCheck(toolCallBranch(wf), "no_sql").getTaskReferenceName();
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowDefinition(wf);
+        workflow.setWorkflowId("wf");
+
+        TaskModel loopTask = task(loop.getTaskReferenceName(), loop, Map.of("iteration", 2));
+        loopTask.setIteration(2);
+        // Turn 1: the LLM called the tool and the guardrail asked for a retry.
+        Map<String, Object> retryVerdict = new HashMap<>();
+        retryVerdict.put("passed", false);
+        retryVerdict.put("on_fail", "retry");
+        retryVerdict.put("should_continue", true);
+        retryVerdict.put("message", "blocked");
+        Map<String, Object> staleCheckOutput = new HashMap<>(retryVerdict);
+        staleCheckOutput.put("result", retryVerdict);
+        TaskModel llm1 =
+                task(
+                        llm.getTaskReferenceName() + "__1",
+                        llm,
+                        Map.of("toolCalls", List.of(Map.of("name", "db")), "finishReason", "STOP"));
+        TaskModel check1 = task(checkRef + "__1", null, staleCheckOutput);
+        // Turn 2: the LLM answered with text. No tool call, so no guardrail ran.
+        TaskModel llm2 =
+                task(
+                        llm.getTaskReferenceName() + "__2",
+                        llm,
+                        Map.of(
+                                "toolCalls", List.of(),
+                                "finishReason", "STOP",
+                                "result", "I cannot run that query."));
+        workflow.setTasks(new ArrayList<>(List.of(loopTask, llm1, check1, llm2)));
+
+        DoWhile doWhile = new DoWhile(parametersUtils, null);
+        Method evaluate =
+                DoWhile.class.getDeclaredMethod(
+                        "evaluateCondition", WorkflowModel.class, TaskModel.class);
+        evaluate.setAccessible(true);
+        boolean continues = (boolean) evaluate.invoke(doWhile, workflow, loopTask);
+
+        assertThat(continues)
+                .as("loop condition %s continues on a text turn", loop.getLoopCondition())
+                .isFalse();
+    }
+
+    // ── 7. LLM task retry ────────────────────────────────────────────────────
+
+    /**
+     * For JSON output, the server adds a user message that asks for JSON (OpenAI's JSON mode
+     * requires the word "json" in a user message). A retried call must still have it, or the
+     * provider rejects every retry.
+     */
+    @Disabled(
+            "Not fixed yet: DeciderService.retry recomputes the LLM task input from the"
+                    + " workflow definition, which drops what the mapper added")
+    @Test
+    void retriedJsonOutputLlmCallStillAsksForJson() throws Exception {
+        WorkflowTask judge = new WorkflowTask();
+        judge.setName("LLM_CHAT_COMPLETE");
+        judge.setType("LLM_CHAT_COMPLETE");
+        judge.setTaskReferenceName("judge");
+        judge.setInputParameters(
+                new LinkedHashMap<>(
+                        Map.of(
+                                "llmProvider",
+                                "openai",
+                                "model",
+                                "gpt-4o",
+                                "jsonOutput",
+                                true,
+                                "messages",
+                                List.of(
+                                        Map.of(
+                                                "role",
+                                                "system",
+                                                "message",
+                                                "Decide if the content follows the policy."),
+                                        Map.of(
+                                                "role",
+                                                "user",
+                                                "message",
+                                                "Content: ${workflow.input.text}")))));
+        WorkflowModel workflow = workflow(judge, Map.of("text", "hello"));
+
+        TaskModel first = map(judge, workflow, 0, null);
+        assertThat(userMessages(first))
+                .as("first attempt (precondition)")
+                .anyMatch(m -> m.toLowerCase().contains("json"));
+
+        TaskModel retried = retryAfterFailure(first, judge, workflow);
+
+        assertThat(userMessages(retried))
+                .as("user messages of the retried call")
+                .anyMatch(m -> m.toLowerCase().contains("json"));
+    }
+
+    /**
+     * The server builds an agent LLM call's conversation (earlier turns, tool calls and tool
+     * results) when it schedules the task. A retried call must keep that conversation.
+     */
+    @Disabled(
+            "Not fixed yet: DeciderService.retry recomputes the LLM task input from the"
+                    + " workflow definition, which drops what the mapper added")
+    @Test
+    void retriedAgentLlmCallKeepsTheConversation() throws Exception {
+        WorkflowDef wf = compile(agentWithToolGuardrail(null));
+        WorkflowTask loop =
+                wf.collectTasks().stream()
+                        .filter(t -> "DO_WHILE".equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow();
+        WorkflowTask llm =
+                loop.getLoopOver().stream()
+                        .filter(t -> "LLM_CHAT_COMPLETE".equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow();
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowDefinition(wf);
+        workflow.setWorkflowId("wf");
+        workflow.setInput(new HashMap<>(Map.of("prompt", "Look up order 42")));
+
+        // Turn 1: the LLM called the tool, and the tool returned a result.
+        TaskModel llm1 =
+                task(
+                        llm.getTaskReferenceName(),
+                        llm,
+                        Map.of(
+                                "toolCalls",
+                                List.of(
+                                        Map.of(
+                                                "name", "db",
+                                                "taskReferenceName", "call_1",
+                                                "type", "SIMPLE",
+                                                "inputParameters", Map.of("q", "order 42")))));
+        llm1.setIteration(1);
+        llm1.setTaskType("LLM_CHAT_COMPLETE");
+        WorkflowTask toolTask = new WorkflowTask();
+        toolTask.setTaskReferenceName("call_1_0");
+        toolTask.setType("SIMPLE");
+        TaskModel tool = task("call_1_0__1", toolTask, Map.of("result", "ORDER-42-SHIPPED"));
+        tool.setTaskType("SIMPLE");
+        tool.setTaskDefName("db");
+        workflow.setTasks(new ArrayList<>(List.of(llm1, tool)));
+
+        TaskModel turn2 = map(llm, workflow, 0, null);
+        turn2.setIteration(2);
+        assertThat(String.valueOf(turn2.getInputData().get("messages")))
+                .as("turn 2, first attempt (precondition)")
+                .contains("ORDER-42-SHIPPED");
+
+        TaskModel retried = retryAfterFailure(turn2, llm, workflow);
+
+        assertThat(String.valueOf(retried.getInputData().get("messages")))
+                .as("messages of the retried turn-2 call")
+                .contains("ORDER-42-SHIPPED");
+    }
+
+    // ── Agent and workflow builders ──────────────────────────────────────────
+
+    private static GuardrailConfig regex(String name, String position, String onFail) {
+        return GuardrailConfig.builder()
+                .name(name)
+                .guardrailType("regex")
+                .position(position)
+                .onFail(onFail)
+                .patterns(List.of("DROP\\s+TABLE|SECRET"))
+                .mode("block")
+                .build();
+    }
+
+    private static AgentConfig agentWithToolGuardrail(GuardrailConfig guard) {
+        return AgentConfig.builder()
+                .name("agent")
+                .model("openai/gpt-4o")
+                .tools(
+                        List.of(
+                                ToolConfig.builder()
+                                        .name("db")
+                                        .description("Query the database")
+                                        .inputSchema(Map.of("type", "object"))
+                                        .toolType("worker")
+                                        .guardrails(guard == null ? null : List.of(guard))
+                                        .build()))
+                .build();
+    }
+
+    private WorkflowDef compile(AgentConfig config) {
+        return compiler.compile(config);
+    }
+
+    private static TaskModel task(String ref, WorkflowTask wt, Map<String, Object> output) {
+        TaskModel t = new TaskModel();
+        t.setTaskId(ref + "_id");
+        t.setReferenceTaskName(ref);
+        t.setWorkflowTask(wt);
+        t.setStatus(TaskModel.Status.COMPLETED);
+        t.setOutputData(new HashMap<>(output));
+        return t;
+    }
+
+    private static WorkflowModel workflow(WorkflowTask only, Map<String, Object> input) {
+        WorkflowDef def = new WorkflowDef();
+        def.setName("wf");
+        def.setTasks(List.of(only));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowDefinition(def);
+        workflow.setWorkflowId("wf");
+        workflow.setInput(new HashMap<>(input));
+        workflow.setTasks(new ArrayList<>());
+        return workflow;
+    }
+
+    // ── Scheduling and retry through the real server code ───────────────────
+
+    /** Schedule {@code wt} the way the decider does: resolve its input, then run the mapper. */
+    private TaskModel map(WorkflowTask wt, WorkflowModel workflow, int retryCount, String retriedId)
+            throws Exception {
+        String taskId = new IDGenerator().generate();
+        TaskDef taskDef = new TaskDef();
+        Map<String, Object> input =
+                parametersUtils.getTaskInputV2(wt.getInputParameters(), workflow, taskId, taskDef);
+        TaskMapperContext context =
+                TaskMapperContext.newBuilder()
+                        .withWorkflowModel(workflow)
+                        .withTaskDefinition(taskDef)
+                        .withWorkflowTask(wt)
+                        .withTaskInput(input)
+                        .withRetryCount(retryCount)
+                        .withRetryTaskId(retriedId)
+                        .withTaskId(taskId)
+                        .build();
+        Method getMappedTask =
+                AgentChatCompleteTaskMapper.class.getDeclaredMethod(
+                        "getMappedTask", TaskMapperContext.class);
+        getMappedTask.setAccessible(true);
+        return (TaskModel) getMappedTask.invoke(new AgentChatCompleteTaskMapper(), context);
+    }
+
+    /** Fail {@code task} and let the real {@link DeciderService#retry} schedule the retry. */
+    private TaskModel retryAfterFailure(TaskModel task, WorkflowTask wt, WorkflowModel workflow)
+            throws Exception {
+        task.setStatus(TaskModel.Status.FAILED);
+        task.setReasonForIncompletion("provider error");
+        workflow.getTasks().add(task);
+
+        Constructor<DeciderService> constructor =
+                DeciderService.class.getDeclaredConstructor(
+                        IDGenerator.class,
+                        ParametersUtils.class,
+                        MetadataDAO.class,
+                        com.netflix.conductor.core.utils.ExternalPayloadStorageUtils.class,
+                        com.netflix.conductor.core.execution.tasks.SystemTaskRegistry.class,
+                        com.netflix.conductor.core.execution.WorkflowDrivers.class,
+                        Map.class,
+                        Map.class,
+                        Duration.class);
+        DeciderService decider =
+                constructor.newInstance(
+                        new IDGenerator(),
+                        parametersUtils,
+                        mock(MetadataDAO.class),
+                        null,
+                        null,
+                        null,
+                        new HashMap<String, TaskMapper>(),
+                        new HashMap<String, TaskMapper>(),
+                        Duration.ofMinutes(60));
+        TaskDef taskDef = new TaskDef();
+        taskDef.setRetryCount(3);
+        taskDef.setRetryDelaySeconds(0);
+        Method retry =
+                DeciderService.class.getDeclaredMethod(
+                        "retry",
+                        TaskDef.class,
+                        WorkflowTask.class,
+                        TaskModel.class,
+                        WorkflowModel.class);
+        retry.setAccessible(true);
+        try {
+            @SuppressWarnings("unchecked")
+            java.util.Optional<TaskModel> rescheduled =
+                    (java.util.Optional<TaskModel>)
+                            retry.invoke(decider, taskDef, wt, task, workflow);
+            return rescheduled.orElseThrow();
+        } catch (InvocationTargetException e) {
+            throw new AssertionError("retry failed", e.getCause());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> userMessages(TaskModel task) {
+        Object messages = task.getInputData().get("messages");
+        List<String> out = new ArrayList<>();
+        for (Object m : (Collection<Object>) messages) {
+            String text = String.valueOf(m);
+            if (m instanceof Map<?, ?> map) {
+                if (!"user".equals(String.valueOf(map.get("role")))) continue;
+                text = String.valueOf(map.get("message"));
+            } else if (!text.contains("role=user")) {
+                continue;
+            }
+            out.add(text);
+        }
+        return out;
+    }
+
+    // ── Workflow graph helpers ───────────────────────────────────────────────
+
+    /** The tasks that run when the LLM returns tool calls. */
+    private static List<WorkflowTask> toolCallBranch(WorkflowDef wf) {
+        return wf.collectTasks().stream()
+                .filter(t -> "SWITCH".equals(t.getType()))
+                .filter(t -> t.getDecisionCases().containsKey("tool_call"))
+                .findFirst()
+                .orElseThrow()
+                .getDecisionCases()
+                .get("tool_call");
+    }
+
+    /** The task that evaluates the guardrail {@code name} (not its routing). */
+    private static WorkflowTask guardrailCheck(List<WorkflowTask> branch, String name) {
+        return flatten(branch).stream()
+                .filter(t -> t.getTaskReferenceName().contains("guardrail_" + name))
+                .filter(t -> !"SWITCH".equals(t.getType()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("no check task for guardrail " + name));
+    }
+
+    private static WorkflowTask toolFork(List<WorkflowTask> branch) {
+        return flatten(branch).stream()
+                .filter(t -> "FORK_JOIN_DYNAMIC".equals(t.getType()))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    /** The JOIN that waits for the tool fork. */
+    private static WorkflowTask toolJoin(List<WorkflowTask> branch) {
+        String forkRef = toolFork(branch).getTaskReferenceName();
+        List<WorkflowTask> list = listContaining(branch, forkRef);
+        for (int i = 0; i < list.size() - 1; i++) {
+            if (list.get(i).getTaskReferenceName().equals(forkRef)) return list.get(i + 1);
+        }
+        throw new AssertionError("no JOIN after " + forkRef);
+    }
+
+    private static List<WorkflowTask> listContaining(List<WorkflowTask> tasks, String ref) {
+        for (WorkflowTask t : tasks) {
+            if (t.getTaskReferenceName().equals(ref)) return tasks;
+            for (List<WorkflowTask> b : branches(t)) {
+                List<WorkflowTask> found = listContaining(b, ref);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static List<List<WorkflowTask>> branches(WorkflowTask t) {
+        List<List<WorkflowTask>> out = new ArrayList<>();
+        if (t.getDecisionCases() != null) out.addAll(t.getDecisionCases().values());
+        if ("SWITCH".equals(t.getType()) || "DECISION".equals(t.getType())) {
+            out.add(t.getDefaultCase() == null ? List.of() : t.getDefaultCase());
+        }
+        if (t.getLoopOver() != null && !t.getLoopOver().isEmpty()) out.add(t.getLoopOver());
+        if (t.getForkTasks() != null) out.addAll(t.getForkTasks());
+        return out;
+    }
+
+    private static boolean contains(List<WorkflowTask> tasks, String ref) {
+        return flatten(tasks).stream().anyMatch(t -> t.getTaskReferenceName().equals(ref));
+    }
+
+    private static List<WorkflowTask> flatten(List<WorkflowTask> tasks) {
+        return tasks.stream().flatMap(t -> t.collectTasks().stream()).toList();
+    }
+
+    private static Map<String, WorkflowTask> byRef(WorkflowDef wf) {
+        Map<String, WorkflowTask> map = new HashMap<>();
+        for (WorkflowTask t : wf.collectTasks()) map.put(t.getTaskReferenceName(), t);
+        return map;
+    }
+
+    /** True if {@code task}'s inputs reference {@code target}, directly or through other tasks. */
+    private static boolean dependsOn(
+            WorkflowTask task, String target, Map<String, WorkflowTask> byRef) {
+        Set<String> seen = new HashSet<>();
+        Deque<WorkflowTask> todo = new ArrayDeque<>(List.of(task));
+        while (!todo.isEmpty()) {
+            WorkflowTask t = todo.pop();
+            String inputs = t.getInputParameters() + " " + t.getExpression();
+            Matcher m = TASK_REF.matcher(inputs);
+            while (m.find()) {
+                String ref = m.group(1);
+                if (ref.equals(target)) return true;
+                if (seen.add(ref) && byRef.containsKey(ref)) todo.push(byRef.get(ref));
+            }
+        }
+        return false;
+    }
+}

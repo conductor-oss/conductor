@@ -58,6 +58,57 @@ class AgentCompilerTest {
         assertThat(condition).contains("named_guardrail_agent_llm['finishReason'] == 'LENGTH'");
     }
 
+    /**
+     * A tool guardrail runs only on tool-call turns. On a later plain-text turn its ref still holds
+     * the earlier result, so a retry verdict in the loop condition kept the loop running to
+     * maxTurns.
+     */
+    @Test
+    void toolGuardrailResultsAreNotInTheLoopCondition() {
+        GuardrailConfig guard =
+                GuardrailConfig.builder()
+                        .name("no_sql")
+                        .guardrailType("regex")
+                        .position("input")
+                        .onFail("retry")
+                        .patterns(List.of("DROP\\s+TABLE"))
+                        .mode("block")
+                        .build();
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("tool_agent")
+                        .model("openai/gpt-4o")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("db")
+                                                .description("Query")
+                                                .inputSchema(Map.of("type", "object"))
+                                                .toolType("worker")
+                                                .guardrails(List.of(guard))
+                                                .build()))
+                        .build();
+
+        WorkflowDef wf = compiler.compile(config);
+
+        WorkflowTask loop =
+                wf.getTasks().stream()
+                        .filter(t -> "DO_WHILE".equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(loop.getLoopCondition()).doesNotContain("tool_regex_guardrail_no_sql");
+        assertThat(loop.getInputParameters())
+                .doesNotContainKey("tool_agent_tool_regex_guardrail_no_sql");
+        // The retry feedback still reaches the LLM
+        WorkflowTask llm =
+                loop.getLoopOver().stream()
+                        .filter(t -> "LLM_CHAT_COMPLETE".equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(String.valueOf(llm.getInputParameters().get("participants")))
+                .contains("tool_agent_guardrail_retry_tg");
+    }
+
     @Test
     void testCompileSimple() {
         AgentConfig config =

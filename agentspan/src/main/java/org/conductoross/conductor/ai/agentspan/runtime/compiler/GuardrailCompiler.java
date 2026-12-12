@@ -114,6 +114,18 @@ public class GuardrailCompiler {
      */
     public List<GuardrailTaskResult> compileToolGuardrailTasks(
             List<GuardrailConfig> guardrails, String agentName, String contentRef) {
+        return compileToolGuardrailTasks(guardrails, agentName, contentRef, "_tool");
+    }
+
+    /**
+     * Same as {@link #compileToolGuardrailTasks(List, String, String)}, with {@code refSuffix}
+     * added to the agent name in ref names (default {@code "_tool"}).
+     */
+    public List<GuardrailTaskResult> compileToolGuardrailTasks(
+            List<GuardrailConfig> guardrails,
+            String agentName,
+            String contentRef,
+            String refSuffix) {
         agentName = AgentCompiler.toRef(agentName);
 
         if (guardrails == null || guardrails.isEmpty()) {
@@ -128,7 +140,7 @@ public class GuardrailCompiler {
         // not short-circuit on them.
         String iterationRef = "${" + agentName + "_loop.output.iteration}";
         return compileGuardrailTasksInternal(
-                guardrails, agentName + "_tool", contentRef, iterationRef, null);
+                guardrails, agentName + refSuffix, contentRef, iterationRef, null);
     }
 
     /** Internal helper that compiles guardrails without position filtering. */

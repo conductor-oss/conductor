@@ -47,6 +47,12 @@ public class ToolCompiler {
 
     private static final Logger logger = LoggerFactory.getLogger(ToolCompiler.class);
 
+    /**
+     * Workflow variable that maps a tool task reference name to the text that replaces its output
+     * in the LLM conversation history (set by tool-output guardrails on retry and fix).
+     */
+    public static final String TOOL_OUTPUT_OVERRIDES_VAR = "_tool_output_overrides";
+
     /** Result of building tool call routing, including any tool-level guardrail metadata. */
     @Data
     @AllArgsConstructor
@@ -623,7 +629,8 @@ public class ToolCompiler {
         if (joinTask != null) {
             chain.add(joinTask);
             // Merge _state_updates from tool outputs and persist to workflow variable
-            chain.addAll(buildStateMergeTasks(agentName, joinTask.getTaskReferenceName(), p));
+            chain.addAll(
+                    buildToolResultTasks(agentName, joinTask.getTaskReferenceName(), p, tools));
         }
 
         return chain;
@@ -1522,27 +1529,15 @@ public class ToolCompiler {
         switchInput.put("toolCalls", "${" + llmRef + ".output.toolCalls}");
         switchTask.setInputParameters(switchInput);
 
-        // Build tool guardrail gate + approval + fork chain
-        List<WorkflowTask> toolCallTasks = new ArrayList<>();
-
-        // Tool guardrails (before approval, before fork)
-        List<GuardrailConfig> toolGuardrails =
-                collectToolGuardrails(tools != null ? tools : Collections.emptyList());
-        if (!toolGuardrails.isEmpty()) {
-            toolCallTasks.addAll(
-                    buildToolGuardrailGate(
-                            agentName, llmRef, toolGuardrails, retryRefs, guardrailRefs));
-        }
-
-        if (hasApproval) {
-            toolCallTasks.addAll(
-                    buildToolCallWithApprovalDynamic(
-                            agentName, llmRef, model, tools, mcpConfigRef, apiConfigRef));
-        } else {
-            toolCallTasks.addAll(
-                    buildForkChainDynamic(
-                            agentName, llmRef, tools, "", mcpConfigRef, apiConfigRef));
-        }
+        // Tool guardrails + approval + fork chain
+        List<WorkflowTask> execChain =
+                hasApproval
+                        ? buildToolCallWithApprovalDynamic(
+                                agentName, llmRef, model, tools, mcpConfigRef, apiConfigRef)
+                        : buildForkChainDynamic(
+                                agentName, llmRef, tools, "", mcpConfigRef, apiConfigRef);
+        List<WorkflowTask> toolCallTasks =
+                guardToolCalls(agentName, llmRef, tools, execChain, retryRefs, guardrailRefs);
 
         Map<String, List<WorkflowTask>> decisionCases = new LinkedHashMap<>();
         decisionCases.put("tool_call", toolCallTasks);
@@ -1588,7 +1583,8 @@ public class ToolCompiler {
         chain.add(forkTask);
         if (joinTask != null) {
             chain.add(joinTask);
-            chain.addAll(buildStateMergeTasks(agentName, joinTask.getTaskReferenceName(), p));
+            chain.addAll(
+                    buildToolResultTasks(agentName, joinTask.getTaskReferenceName(), p, tools));
         }
         return chain;
     }
@@ -1922,73 +1918,205 @@ public class ToolCompiler {
             List<ToolConfig> tools,
             List<String> outRetryRefs,
             List<String[]> outGuardrailRefs) {
-        List<WorkflowTask> tasks = new ArrayList<>();
-
-        // Tool guardrails (before approval, before fork)
-        List<GuardrailConfig> toolGuardrails = collectToolGuardrails(tools);
-        if (!toolGuardrails.isEmpty()) {
-            tasks.addAll(
-                    buildToolGuardrailGate(
-                            agentName, llmRef, toolGuardrails, outRetryRefs, outGuardrailRefs));
-        }
-
-        // Existing approval + fork chain
-        if (hasApproval) {
-            tasks.addAll(buildToolCallWithApproval(agentName, llmRef, model, tools));
-        } else {
-            tasks.addAll(buildForkChain(agentName, llmRef, tools, ""));
-        }
-        return tasks;
+        List<WorkflowTask> execChain =
+                hasApproval
+                        ? buildToolCallWithApproval(agentName, llmRef, model, tools)
+                        : buildForkChain(agentName, llmRef, tools, "");
+        return guardToolCalls(agentName, llmRef, tools, execChain, outRetryRefs, outGuardrailRefs);
     }
 
-    /** Collect all guardrail configs from tools that have them. */
-    private List<GuardrailConfig> collectToolGuardrails(List<ToolConfig> tools) {
+    /**
+     * Collect the guardrail configs of the tools for one position: {@code "output"} guardrails
+     * check the tool results; all others check the tool calls.
+     */
+    private List<GuardrailConfig> collectToolGuardrails(List<ToolConfig> tools, boolean output) {
         if (tools == null) return Collections.emptyList();
         return tools.stream()
                 .filter(t -> t.getGuardrails() != null && !t.getGuardrails().isEmpty())
                 .flatMap(t -> t.getGuardrails().stream())
+                .filter(g -> "output".equals(g.getPosition()) == output)
                 .toList();
     }
 
     /**
-     * Build the tool guardrail gate: format tool calls, run guardrails, route results.
+     * Put the tool-input guardrails in front of {@code execChain}, the chain that runs the tool
+     * calls. The guardrails check the formatted tool calls. After them, a resolve task decides
+     * which calls run: {@code retry} runs no calls, {@code fix} runs the fixed calls (see {@link
+     * JavaScriptBuilder#resolveGuardedToolCallsScript()}).
      *
      * @param outRetryRefs mutable list — retry refs appended here for DoWhile wiring
-     * @param outGuardrailRefs mutable list — guardrail refs appended here for DoWhile wiring
-     * @return ordered list of tasks to prepend to the tool_call case
+     * @param outGuardrailRefs mutable list — guardrail refs appended here
+     * @return {@code execChain} unchanged if the tools have no input guardrails
      */
-    private List<WorkflowTask> buildToolGuardrailGate(
+    private List<WorkflowTask> guardToolCalls(
             String agentName,
             String llmRef,
-            List<GuardrailConfig> toolGuardrails,
+            List<ToolConfig> tools,
+            List<WorkflowTask> execChain,
             List<String> outRetryRefs,
             List<String[]> outGuardrailRefs) {
-
-        List<WorkflowTask> tasks = new ArrayList<>();
+        List<GuardrailConfig> inputGuardrails = collectToolGuardrails(tools, false);
+        if (inputGuardrails.isEmpty()) {
+            return new ArrayList<>(execChain); // mutable: callbacks are added to it later
+        }
+        String toolCalls = "${" + llmRef + ".output.toolCalls}";
 
         // 1. Format tool calls into readable text for guardrail evaluation
         String formatRef = agentName + "_format_tool_calls";
         WorkflowTask formatTask = new WorkflowTask();
         formatTask.setTaskReferenceName(formatRef);
         formatTask.setType("INLINE");
-
         Map<String, Object> formatInputs = new LinkedHashMap<>();
         formatInputs.put("evaluatorType", "graaljs");
         formatInputs.put("expression", JavaScriptBuilder.formatToolCallsScript());
-        formatInputs.put("tool_calls", "${" + llmRef + ".output.toolCalls}");
+        formatInputs.put("tool_calls", toolCalls);
         formatTask.setInputParameters(formatInputs);
+
+        List<WorkflowTask> tasks = new ArrayList<>();
         tasks.add(formatTask);
 
-        // 2. Compile guardrail tasks
-        String contentRef = "${" + formatRef + ".output.result.formatted}";
+        // 2. Guardrail tasks + routing
+        int firstRef = outGuardrailRefs.size();
+        tasks.addAll(
+                buildToolGuardrailChecks(
+                        agentName,
+                        inputGuardrails,
+                        "${" + formatRef + ".output.result.formatted}",
+                        "_tool",
+                        "_tg",
+                        outRetryRefs,
+                        outGuardrailRefs));
+
+        // 3. Resolve the calls to run, then run them only if there are any
+        String resolveRef = agentName + "_resolve_tool_calls";
+        WorkflowTask resolveTask = new WorkflowTask();
+        resolveTask.setTaskReferenceName(resolveRef);
+        resolveTask.setType("INLINE");
+        Map<String, Object> resolveInputs = new LinkedHashMap<>();
+        resolveInputs.put("evaluatorType", "graaljs");
+        resolveInputs.put("expression", JavaScriptBuilder.resolveGuardedToolCallsScript());
+        resolveInputs.put("toolCalls", toolCalls);
+        resolveInputs.put(
+                "guards",
+                guardrailResultRefs(outGuardrailRefs.subList(firstRef, outGuardrailRefs.size())));
+        resolveTask.setInputParameters(resolveInputs);
+        tasks.add(resolveTask);
+
+        for (WorkflowTask task : execChain) {
+            replaceInputRef(task, toolCalls, "${" + resolveRef + ".output.result.toolCalls}");
+        }
+        WorkflowTask runSwitch = new WorkflowTask();
+        runSwitch.setType("SWITCH");
+        runSwitch.setTaskReferenceName(agentName + "_run_tool_calls");
+        runSwitch.setEvaluatorType("graaljs");
+        runSwitch.setExpression("$.run == true ? 'run' : 'skip'");
+        Map<String, Object> runInputs = new LinkedHashMap<>();
+        runInputs.put("run", "${" + resolveRef + ".output.result.run}");
+        runSwitch.setInputParameters(runInputs);
+        Map<String, List<WorkflowTask>> runCases = new LinkedHashMap<>();
+        runCases.put("run", execChain);
+        runSwitch.setDecisionCases(runCases);
+        runSwitch.setDefaultCase(Collections.emptyList());
+        tasks.add(runSwitch);
+        return tasks;
+    }
+
+    /**
+     * Build the tasks after a tool JOIN: the tool-output guardrails (if the tools have any), then
+     * the state merge. The guardrails check the formatted tool results. An apply task replaces
+     * blocked or fixed results before the state merge and records the replacements in {@link
+     * #TOOL_OUTPUT_OVERRIDES_VAR} for the conversation history (see {@link
+     * JavaScriptBuilder#applyToolOutputGuardrailsScript()}).
+     */
+    private List<WorkflowTask> buildToolResultTasks(
+            String agentName, String joinRef, String prefix, List<ToolConfig> tools) {
+        List<GuardrailConfig> outputGuardrails = collectToolGuardrails(tools, true);
+        List<WorkflowTask> mergeTasks = buildStateMergeTasks(agentName, joinRef, prefix);
+        if (outputGuardrails.isEmpty()) {
+            return mergeTasks;
+        }
+        String a = AgentCompiler.toRef(agentName);
+        String p = prefix != null ? prefix : "";
+        String joinOutput = "${" + joinRef + ".output}";
+
+        String formatRef = a + "_" + p + "format_tool_results";
+        WorkflowTask formatTask = new WorkflowTask();
+        formatTask.setTaskReferenceName(formatRef);
+        formatTask.setType("INLINE");
+        Map<String, Object> formatInputs = new LinkedHashMap<>();
+        formatInputs.put("evaluatorType", "graaljs");
+        formatInputs.put("expression", JavaScriptBuilder.formatToolResultsScript());
+        formatInputs.put("joinOutput", joinOutput);
+        formatTask.setInputParameters(formatInputs);
+
+        List<WorkflowTask> tasks = new ArrayList<>();
+        tasks.add(formatTask);
+        List<String[]> refs = new ArrayList<>();
+        // Retry needs no LLM feedback message: the blocked message replaces the tool result.
+        tasks.addAll(
+                buildToolGuardrailChecks(
+                        a,
+                        outputGuardrails,
+                        "${" + formatRef + ".output.result.formatted}",
+                        "_" + p + "tool_out",
+                        "_" + p + "tog",
+                        new ArrayList<>(),
+                        refs));
+
+        String applyRef = a + "_" + p + "apply_tool_output_guardrails";
+        WorkflowTask applyTask = new WorkflowTask();
+        applyTask.setTaskReferenceName(applyRef);
+        applyTask.setType("INLINE");
+        Map<String, Object> applyInputs = new LinkedHashMap<>();
+        applyInputs.put("evaluatorType", "graaljs");
+        applyInputs.put("expression", JavaScriptBuilder.applyToolOutputGuardrailsScript());
+        applyInputs.put("joinOutput", joinOutput);
+        applyInputs.put("guards", guardrailResultRefs(refs));
+        applyInputs.put("overrides", "${workflow.variables." + TOOL_OUTPUT_OVERRIDES_VAR + "}");
+        applyTask.setInputParameters(applyInputs);
+        tasks.add(applyTask);
+
+        WorkflowTask setOverrides = new WorkflowTask();
+        setOverrides.setType("SET_VARIABLE");
+        setOverrides.setTaskReferenceName(a + "_" + p + "set_tool_output_overrides");
+        Map<String, Object> setInputs = new LinkedHashMap<>();
+        setInputs.put(TOOL_OUTPUT_OVERRIDES_VAR, "${" + applyRef + ".output.result.overrides}");
+        setOverrides.setInputParameters(setInputs);
+        tasks.add(setOverrides);
+
+        // The state merge (and so _last_tool_results) must see the guarded results.
+        mergeTasks
+                .get(0)
+                .getInputParameters()
+                .put("joinOutput", "${" + applyRef + ".output.result.joinOutput}");
+        tasks.addAll(mergeTasks);
+        return tasks;
+    }
+
+    /**
+     * Compile tool guardrails and their routing switches.
+     *
+     * @param refSuffix added to the agent name in guardrail task ref names
+     * @param routeSuffix suffix of the routing switch ref names
+     * @param outRetryRefs mutable list — retry refs appended here
+     * @param outGuardrailRefs mutable list — {@code [refName, isInline]} appended here
+     */
+    private List<WorkflowTask> buildToolGuardrailChecks(
+            String agentName,
+            List<GuardrailConfig> toolGuardrails,
+            String contentRef,
+            String refSuffix,
+            String routeSuffix,
+            List<String> outRetryRefs,
+            List<String[]> outGuardrailRefs) {
+        List<WorkflowTask> tasks = new ArrayList<>();
         GuardrailCompiler gc = new GuardrailCompiler();
         List<GuardrailCompiler.GuardrailTaskResult> guardrailResults =
-                gc.compileToolGuardrailTasks(toolGuardrails, agentName, contentRef);
+                gc.compileToolGuardrailTasks(toolGuardrails, agentName, contentRef, refSuffix);
 
-        // 3. Build routing for each guardrail
         for (int idx = 0; idx < guardrailResults.size(); idx++) {
             GuardrailCompiler.GuardrailTaskResult gr = guardrailResults.get(idx);
-            String suffix = guardrailResults.size() > 1 ? "_tg_" + idx : "_tg";
+            String suffix = guardrailResults.size() > 1 ? routeSuffix + "_" + idx : routeSuffix;
             GuardrailCompiler.GuardrailRoutingResult routing =
                     gc.compileGuardrailRouting(
                             toolGuardrails.get(idx),
@@ -1997,6 +2125,17 @@ public class ToolCompiler {
                             agentName,
                             suffix,
                             gr.isInline());
+            // A tool guardrail fix applies to the tool calls or results, not to the agent's
+            // final answer: drop the SET_VARIABLE of _fixed_output from the fix case.
+            Map<String, List<WorkflowTask>> cases = routing.getSwitchTask().getDecisionCases();
+            cases.computeIfPresent("fix", (k, caseTasks) -> List.of(caseTasks.get(0)));
+            // Retry feedback must say that the tool call (not the reply) was blocked.
+            if (cases.containsKey("retry")) {
+                cases.get("retry")
+                        .get(0)
+                        .getInputParameters()
+                        .put("expression", JavaScriptBuilder.toolGuardrailRetryScript());
+            }
             tasks.addAll(gr.getTasks());
             tasks.add(routing.getSwitchTask());
             outGuardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
@@ -2004,10 +2143,56 @@ public class ToolCompiler {
         }
 
         logger.debug(
-                "Built tool guardrail gate for agent '{}' with {} guardrails",
-                agentName,
-                toolGuardrails.size());
+                "Built {} tool guardrail checks for agent '{}'", toolGuardrails.size(), agentName);
         return tasks;
+    }
+
+    /** Expressions for the results of {@code [refName, isInline]} guardrail refs. */
+    private static List<String> guardrailResultRefs(List<String[]> refs) {
+        return refs.stream()
+                .map(
+                        r ->
+                                "${"
+                                        + r[0]
+                                        + (Boolean.parseBoolean(r[1])
+                                                ? ".output.result}"
+                                                : ".output}"))
+                .toList();
+    }
+
+    /**
+     * Replace input parameter values equal to {@code from} with {@code to}, in nested tasks too.
+     */
+    private static void replaceInputRef(WorkflowTask task, String from, String to) {
+        if (task.getInputParameters() != null) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> replaced =
+                    (Map<String, Object>) replaceValue(task.getInputParameters(), from, to);
+            task.setInputParameters(replaced);
+        }
+        if (task.getDecisionCases() != null) {
+            task.getDecisionCases()
+                    .values()
+                    .forEach(caseTasks -> caseTasks.forEach(t -> replaceInputRef(t, from, to)));
+        }
+        if (task.getDefaultCase() != null) {
+            task.getDefaultCase().forEach(t -> replaceInputRef(t, from, to));
+        }
+    }
+
+    private static Object replaceValue(Object value, String from, String to) {
+        if (from.equals(value)) {
+            return to;
+        }
+        if (value instanceof Map<?, ?> map) {
+            Map<Object, Object> copy = new LinkedHashMap<>();
+            map.forEach((k, v) -> copy.put(k, replaceValue(v, from, to)));
+            return copy;
+        }
+        if (value instanceof List<?> list) {
+            return list.stream().map(v -> replaceValue(v, from, to)).toList();
+        }
+        return value;
     }
 
     /**

@@ -26,6 +26,19 @@ public class JavaScriptBuilder {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * JavaScript {@code toPlain(v)}: converts Java collection proxies to native JS values. GraalJS
+     * serializes a Java Map as {@code {}}, so call it before {@code JSON.stringify}.
+     */
+    private static final String TO_PLAIN =
+            "var toPlain=function(v){"
+                    + " if(v==null||typeof v!=='object')return v;"
+                    + " if(Array.isArray(v)){var nativeArray=[];for(var ai=0;ai<v.length;ai++)nativeArray.push(toPlain(v[ai]));return nativeArray;}"
+                    + " if(v.entrySet){var obj={};var it=v.entrySet().iterator();while(it.hasNext()){var entry=it.next();obj[String(entry.getKey())]=toPlain(entry.getValue());}return obj;}"
+                    + " if(v.size&&v.get){var javaArray=[];var count=Number(v.size());for(var li=0;li<count;li++)javaArray.push(toPlain(v.get(li)));return javaArray;}"
+                    + " return v;"
+                    + "};";
+
     /** Convert a Java object to a JSON string suitable for embedding in JavaScript. */
     public static String toJson(Object value) {
         try {
@@ -455,9 +468,121 @@ public class JavaScriptBuilder {
                         + "    + '. Please revise your response.]'};");
     }
 
+    /**
+     * Build the retry feedback JavaScript for a tool-input guardrail. The blocked tool call does
+     * not run, so it is not in the conversation history: the feedback must say that a tool call was
+     * blocked (not the reply). It does not repeat the arguments, which can hold the blocked
+     * content.
+     */
+    public static String toolGuardrailRetryScript() {
+        return iife(
+                "  return {result: '[Your tool call was blocked by a guardrail and did not run: '"
+                        + "    + $.guardrail_message"
+                        + "    + ' Call the tool again with arguments that comply,"
+                        + " or answer without the tool.]'};");
+    }
+
     /** Build the guardrail fix pass-through JavaScript. */
     public static String guardrailFixScript() {
         return "(function() { return {result: $.fixed_output}; })()";
+    }
+
+    /**
+     * Decide how the tool calls run after the tool-input guardrails.
+     *
+     * <p>Input: {@code $.toolCalls} (the LLM tool calls) and {@code $.guards} (the guardrail
+     * results). A {@code retry} skips the calls: the LLM gets the retry feedback and calls again. A
+     * {@code fix} runs the calls with the arguments parsed from the {@code Arguments:} lines of
+     * {@code fixed_output}, which is the fixed text of {@link #formatToolCallsScript()}. A fix that
+     * cannot be parsed skips the calls. Output: {@code {run, toolCalls}}.
+     */
+    public static String resolveGuardedToolCallsScript() {
+        return iife(
+                TO_PLAIN
+                        + "  var calls = toPlain($.toolCalls) || [];"
+                        + "  var guards = toPlain($.guards) || [];"
+                        + "  for (var i = 0; i < guards.length; i++) {"
+                        + "    var g = guards[i];"
+                        + "    if (!g || g.passed !== false) continue;"
+                        + "    if (g.on_fail === 'retry') return {run: false, toolCalls: []};"
+                        + "    if (g.on_fail !== 'fix' || g.fixed_output == null) continue;"
+                        + "    var args = [];"
+                        + "    var lines = String(g.fixed_output).split('\\n');"
+                        + "    for (var l = 0; l < lines.length; l++) {"
+                        + "      var m = /^\\s*arguments\\s*:\\s*(.*)$/i.exec(lines[l]);"
+                        + "      if (m) { try { args.push(JSON.parse(m[1])); } catch (e) { args = null; break; } }"
+                        + "    }"
+                        + "    if (!args || args.length !== calls.length) return {run: false, toolCalls: []};"
+                        + "    for (var c = 0; c < calls.length; c++) {"
+                        + "      var old = calls[c].inputParameters || calls[c].input || {};"
+                        + "      if (old.method !== undefined) args[c].method = old.method;"
+                        + "      if (calls[c].input !== undefined) calls[c].input = args[c];"
+                        + "      else calls[c].inputParameters = args[c];"
+                        + "    }"
+                        + "  }"
+                        + "  return {run: true, toolCalls: calls};");
+    }
+
+    /**
+     * Format the tool results of a JOIN for tool-output guardrail evaluation.
+     *
+     * <p>Input: {@code $.joinOutput}. Output: {@code {formatted, count}}. With one result, {@code
+     * formatted} is the result text itself, so a guardrail {@code fixed_output} can replace it
+     * directly. With more results, it is one {@code Tool:/Result:} block per result.
+     */
+    public static String formatToolResultsScript() {
+        return iife(
+                TO_PLAIN
+                        + "  var jo = toPlain($.joinOutput) || {};"
+                        + "  var texts = []; var blocks = [];"
+                        + "  for (var k in jo) {"
+                        + "    var t = jo[k] || {};"
+                        + "    var out = t._agent_tool_output !== undefined ? t._agent_tool_output : t;"
+                        + "    var name = t._agent_tool_name || k.replace(/_[0-9]+(__[0-9]+)?$/, '');"
+                        + "    var text = typeof out === 'string' ? out"
+                        + "      : (out && typeof out.result === 'string') ? out.result : JSON.stringify(out);"
+                        + "    texts.push(text);"
+                        + "    blocks.push('Tool: ' + name + '\\nResult: ' + text + '\\n---');"
+                        + "  }"
+                        + "  return {formatted: texts.length === 1 ? texts[0] : blocks.join('\\n'),"
+                        + "          count: texts.length};");
+    }
+
+    /**
+     * Apply the tool-output guardrail results to the tool results of a JOIN.
+     *
+     * <p>Input: {@code $.joinOutput}, {@code $.guards} (the guardrail results) and {@code
+     * $.overrides} (the overrides from earlier turns). On the first failed guardrail, every tool
+     * result of this JOIN is replaced: with {@code fixed_output} for a fix, else with a blocked
+     * message. ({@code raise} terminated the workflow before this script.) Output: {@code
+     * {joinOutput, overrides}}, where {@code overrides} maps each replaced tool task reference name
+     * to its replacement text, for the conversation history of later LLM turns.
+     */
+    public static String applyToolOutputGuardrailsScript() {
+        return iife(
+                TO_PLAIN
+                        + "  var jo = toPlain($.joinOutput) || {};"
+                        + "  var guards = toPlain($.guards) || [];"
+                        + "  var overrides = toPlain($.overrides) || {};"
+                        + "  var text = null;"
+                        + "  for (var i = 0; i < guards.length && text === null; i++) {"
+                        + "    var g = guards[i];"
+                        + "    if (!g || g.passed !== false) continue;"
+                        + "    var fixed = g.fixed_output;"
+                        + "    text = (g.on_fail === 'fix' && fixed != null)"
+                        + "      ? (typeof fixed === 'string' ? fixed : JSON.stringify(fixed))"
+                        + "      : '[Tool output blocked by guardrail ' + (g.guardrail_name || '')"
+                        + "        + ': ' + (g.message || '') + ']';"
+                        + "  }"
+                        + "  if (text !== null) {"
+                        + "    for (var k in jo) {"
+                        + "      var t = jo[k] || {};"
+                        + "      if (t._agent_tool_output !== undefined) t._agent_tool_output = {result: text};"
+                        + "      else jo[k] = {result: text};"
+                        + "      overrides[k] = text;"
+                        + "    }"
+                        + "  }"
+                        + "  return {joinOutput: jo, overrides: overrides};");
     }
 
     /**
@@ -1972,13 +2097,7 @@ public class JavaScriptBuilder {
                         // serializes a Java List of Java Maps as [{}, ...], which hides the
                         // completed observation from the next ReAct turn and can cause repeated
                         // tool calls.
-                        + "var toPlain=function(v){"
-                        + " if(v==null||typeof v!=='object')return v;"
-                        + " if(Array.isArray(v)){var nativeArray=[];for(var ai=0;ai<v.length;ai++)nativeArray.push(toPlain(v[ai]));return nativeArray;}"
-                        + " if(v.entrySet){var obj={};var it=v.entrySet().iterator();while(it.hasNext()){var entry=it.next();obj[String(entry.getKey())]=toPlain(entry.getValue());}return obj;}"
-                        + " if(v.size&&v.get){var javaArray=[];var count=Number(v.size());for(var li=0;li<count;li++)javaArray.push(toPlain(v.get(li)));return javaArray;}"
-                        + " return v;"
-                        + "};"
+                        + TO_PLAIN
                         + "if (toolResults) {"
                         + "  var renderedTools = '';"
                         + "  try { renderedTools = JSON.stringify(toPlain(toolResults)); } catch (e) {}"

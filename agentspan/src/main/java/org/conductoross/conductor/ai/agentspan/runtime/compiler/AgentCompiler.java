@@ -637,8 +637,9 @@ public class AgentCompiler {
 
         loopTasks.add(toolRouter);
 
-        // Merge tool-level guardrail refs (from tool routing) into tracking lists
-        guardrailRefs.addAll(toolRoutingResult.getToolGuardrailRefs());
+        // Tool guardrail retry feedback goes to the LLM. Their refs stay out of the loop
+        // condition: they only run on tool-call turns, which continue the loop anyway, and on
+        // other turns the condition would read a stale result from an earlier iteration.
         retryRefs.addAll(toolRoutingResult.getToolGuardrailRetryRefs());
 
         // Wire all retry refs (agent + tool guardrails) into LLM participants
@@ -1030,8 +1031,8 @@ public class AgentCompiler {
         loopTasks.add(checkTransferTask);
         loopTasks.add(toolRouter);
 
-        // Merge tool-level guardrail refs
-        guardrailRefs.addAll(toolRoutingResult.getToolGuardrailRefs());
+        // Tool guardrail retry feedback only; see compileWithTools for why the refs stay out of
+        // the loop condition.
         retryRefs.addAll(toolRoutingResult.getToolGuardrailRetryRefs());
 
         // Wire all retry refs into LLM participants
