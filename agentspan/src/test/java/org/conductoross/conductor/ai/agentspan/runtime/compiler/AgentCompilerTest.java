@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import com.netflix.conductor.common.metadata.workflow.WorkflowClassifier;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.events.ScriptEvaluator;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -181,6 +182,49 @@ class AgentCompilerTest {
     }
 
     @Test
+    void stampsTheEnforcedExecutionLimitsIntoMetadata() {
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("limited_agent")
+                        .model("openai/gpt-4o")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("calc")
+                                                .description("Calculator")
+                                                .inputSchema(Map.of("type", "object"))
+                                                .toolType("worker")
+                                                .build()))
+                        .termination(
+                                TerminationConfig.builder()
+                                        .type("token_usage")
+                                        .maxTotalTokens(5000)
+                                        .build())
+                        .build();
+
+        WorkflowDef wf = compiler.compile(config);
+
+        assertThat(wf.getMetadata())
+                .containsEntry("executionLimits", Map.of("maxTotalTokens", 5000));
+    }
+
+    @Test
+    void noExecutionLimitsInMetadataWithoutATokenCondition() {
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("plain_agent")
+                        .model("openai/gpt-4o")
+                        .termination(
+                                TerminationConfig.builder()
+                                        .type("text_mention")
+                                        .text("DONE")
+                                        .build())
+                        .build();
+
+        assertThat(compiler.compile(config).getMetadata()).doesNotContainKey("executionLimits");
+    }
+
+    @Test
     void testCompileWithTermination() {
         TerminationConfig term =
                 TerminationConfig.builder()
@@ -228,6 +272,188 @@ class AgentCompilerTest {
                                 + "that breaks count-based terminations (MaxMessage)")
                 .doesNotContain("'TOOL_CALLS' || $.term_agent_termination")
                 .doesNotContain("TOOL_CALLS\" || $.term_agent_termination");
+    }
+
+    @Test
+    void aTokenLimitAloneIsCheckedByTheServerWithoutAWorker() {
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("budget_agent")
+                        .model("openai/gpt-4o")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("calc")
+                                                .description("Calculator")
+                                                .inputSchema(Map.of("type", "object"))
+                                                .toolType("worker")
+                                                .build()))
+                        .termination(
+                                TerminationConfig.builder()
+                                        .type("token_usage")
+                                        .maxTotalTokens(1000)
+                                        .build())
+                        .build();
+
+        WorkflowDef wf = compiler.compile(config);
+
+        WorkflowTask loop = firstLoop(wf);
+        List<String> refs =
+                loop.getLoopOver().stream().map(WorkflowTask::getTaskReferenceName).toList();
+        assertThat(refs).doesNotContain("budget_agent_termination");
+        assertThat(refs).last().isEqualTo("budget_agent_loop_token_stop_when");
+        assertThat(loop.getLoopOver().get(refs.size() - 1).getType())
+                .isEqualTo("AGENT_TOKEN_CHECK");
+        // No termination worker reads the usage, so the check need not compute it for one.
+        assertThat(loop.getLoopOver().get(refs.size() - 1).getInputParameters())
+                .doesNotContainKey("needsTokenUsage");
+        assertThat(loop.getLoopCondition())
+                .startsWith(
+                        "if ( $.budget_agent_loop_token_stop_when['stop'] == true ) { false; } else { ");
+        assertThat(loop.getInputParameters())
+                .containsEntry(
+                        "budget_agent_loop_token_stop_when",
+                        "${budget_agent_loop_token_stop_when}");
+        assertThat(wf.getOutputParameters())
+                .containsEntry("limitReason", "${budget_agent_loop_token_stop_when.output.reason}");
+    }
+
+    @Test
+    void theTokenCheckRunsBeforeAWorkerTermination() {
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("text_agent")
+                        .model("openai/gpt-4o")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("calc")
+                                                .description("Calculator")
+                                                .inputSchema(Map.of("type", "object"))
+                                                .toolType("worker")
+                                                .build()))
+                        .termination(
+                                TerminationConfig.builder()
+                                        .type("text_mention")
+                                        .text("DONE")
+                                        .build())
+                        .build();
+
+        WorkflowDef wf = compiler.compile(config);
+
+        List<String> refs =
+                firstLoop(wf).getLoopOver().stream()
+                        .map(WorkflowTask::getTaskReferenceName)
+                        .toList();
+        assertThat(refs.indexOf("text_agent_loop_token_stop_when"))
+                .isGreaterThanOrEqualTo(0)
+                .isLessThan(refs.indexOf("text_agent_termination"));
+        // The termination worker reads the check's token_usage.
+        assertThat(
+                        firstLoop(wf)
+                                .getLoopOver()
+                                .get(refs.indexOf("text_agent_loop_token_stop_when"))
+                                .getInputParameters())
+                .containsEntry("needsTokenUsage", true);
+        assertThat(wf.getOutputParameters()).doesNotContainKey("limitReason");
+    }
+
+    @Test
+    void aHybridAgentRunsItsTermination() {
+        AgentConfig sub = AgentConfig.builder().name("helper").model("openai/gpt-4o").build();
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("hybrid_agent")
+                        .model("openai/gpt-4o")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("calc")
+                                                .description("Calculator")
+                                                .inputSchema(Map.of("type", "object"))
+                                                .toolType("worker")
+                                                .build()))
+                        .agents(List.of(sub))
+                        .termination(
+                                TerminationConfig.builder()
+                                        .type("text_mention")
+                                        .text("DONE")
+                                        .build())
+                        .build();
+
+        WorkflowDef wf = compiler.compile(config);
+
+        WorkflowTask loop = firstLoop(wf);
+        List<String> refs =
+                loop.getLoopOver().stream().map(WorkflowTask::getTaskReferenceName).toList();
+        assertThat(refs).contains("hybrid_agent_termination", "hybrid_agent_loop_token_stop_when");
+        assertThat(loop.getLoopCondition())
+                .contains("$.hybrid_agent_termination.should_continue == true")
+                .contains("$.hybrid_agent_loop_token_stop_when['stop'] == true");
+    }
+
+    @Test
+    void aHybridAgentReadsTheLimitReasonAfterItsTransfer() {
+        // The transfer to a sub-agent runs after the main loop, so the loop's check is too early.
+        AgentConfig sub = AgentConfig.builder().name("helper").model("openai/gpt-4o").build();
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("hybrid_agent")
+                        .model("openai/gpt-4o")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("calc")
+                                                .description("Calculator")
+                                                .inputSchema(Map.of("type", "object"))
+                                                .toolType("worker")
+                                                .build()))
+                        .agents(List.of(sub))
+                        .termination(
+                                TerminationConfig.builder()
+                                        .type("token_usage")
+                                        .maxTotalTokens(100)
+                                        .build())
+                        .build();
+
+        WorkflowDef wf = compiler.compile(config);
+
+        List<String> refs = wf.getTasks().stream().map(WorkflowTask::getTaskReferenceName).toList();
+        WorkflowTask last = wf.getTasks().getLast();
+        assertThat(last.getType()).isEqualTo("AGENT_TOKEN_CHECK");
+        assertThat(last.getTaskReferenceName()).isEqualTo("hybrid_agent_token_stop_when");
+        assertThat(refs.indexOf("hybrid_agent_transfer_check"))
+                .isGreaterThan(-1)
+                .isLessThan(refs.size() - 1);
+        assertThat(wf.getOutputParameters())
+                .containsEntry("limitReason", "${hybrid_agent_token_stop_when.output.reason}");
+    }
+
+    private static WorkflowTask firstLoop(WorkflowDef wf) {
+        return wf.getTasks().stream()
+                .filter(t -> "DO_WHILE".equals(t.getType()))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    @Test
+    void otherTerminationsAddNoTokenUsageTask() {
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("term_agent")
+                        .model("openai/gpt-4o")
+                        .termination(
+                                TerminationConfig.builder()
+                                        .type("max_message")
+                                        .maxMessages(5)
+                                        .build())
+                        .build();
+
+        WorkflowDef wf = compiler.compile(config);
+
+        assertThat(wf.collectTasks())
+                .extracting(WorkflowTask::getTaskReferenceName)
+                .doesNotContain("term_agent_token_usage");
     }
 
     @Test
@@ -649,7 +875,7 @@ class AgentCompilerTest {
         assertThat(outerLoop.getTaskReferenceName()).isEqualTo("filing_agent_required_tools_loop");
 
         // Outer loop should contain: inner loop + INLINE check
-        assertThat(outerLoop.getLoopOver()).hasSize(2);
+        assertThat(outerLoop.getLoopOver()).hasSize(3);
         assertThat(outerLoop.getLoopOver().get(0).getType()).isEqualTo("DO_WHILE");
         assertThat(outerLoop.getLoopOver().get(0).getTaskReferenceName())
                 .isEqualTo("filing_agent_loop");
@@ -2109,5 +2335,20 @@ class AgentCompilerTest {
                 .as("compile must not mutate the declared tool list")
                 .hasSize(1);
         assertThat(wf.toString()).doesNotContain("ocg_agent").doesNotContain("_ocg_agent");
+    }
+
+    @Test
+    void wrappedLoopConditionStopsOnlyWhenTheTokenCheckSaysSo() {
+        String inner = "if ( $.loop['iteration'] < 3 ) { true; } else { false; }";
+        String condition = AgentCompiler.stopWhenTokenCheckSaysSo("check", inner);
+
+        // The same evaluator DO_WHILE uses for its loop condition.
+        assertThat(ScriptEvaluator.evalBool(condition, loopInput(true, 1))).isFalse();
+        assertThat(ScriptEvaluator.evalBool(condition, loopInput(false, 1))).isTrue();
+        assertThat(ScriptEvaluator.evalBool(condition, loopInput(false, 3))).isFalse();
+    }
+
+    private static Map<String, Object> loopInput(boolean stop, int iteration) {
+        return Map.of("check", Map.of("stop", stop), "loop", Map.of("iteration", iteration));
     }
 }

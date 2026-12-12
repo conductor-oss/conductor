@@ -27,11 +27,221 @@ import static org.assertj.core.api.Assertions.*;
 
 class MultiAgentCompilerTest {
 
+    /** Task types that spend no tokens; a copy of the compiler's private list. */
+    private static final Set<String> DATA_TASK_TYPES =
+            Set.of("INLINE", "SET_VARIABLE", "JSON_JQ_TRANSFORM");
+
     private AgentCompiler compiler;
 
     @BeforeEach
     void setUp() {
         compiler = new AgentCompiler();
+    }
+
+    @Test
+    void everyLoopOfEveryStrategyChecksTheTokenUsage() {
+        ToolConfig calc =
+                ToolConfig.builder()
+                        .name("calc")
+                        .description("Calculator")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .build();
+        AgentConfig toolAgent =
+                AgentConfig.builder()
+                        .name("tool_agent")
+                        .model("openai/gpt-4o")
+                        .tools(List.of(calc))
+                        .build();
+        AgentConfig other = simpleSubAgent("other", "Help.");
+        for (AgentConfig.Strategy strategy : AgentConfig.Strategy.values()) {
+            WorkflowDef wf = compileTeam(strategy, null, List.of(toolAgent, other), toolAgent);
+
+            List<WorkflowTask> loops = new java.util.ArrayList<>();
+            collectLoops(wf.getTasks(), loops);
+            assertThat(loops).as(strategy + " has loops").isNotEmpty();
+            for (WorkflowTask loop : loops) {
+                assertThat(loop.getLoopOver())
+                        .as(strategy + " loop " + loop.getTaskReferenceName())
+                        .anyMatch(t -> "AGENT_TOKEN_CHECK".equals(t.getType()));
+                assertThat(loop.getLoopCondition())
+                        .as(strategy + " loop " + loop.getTaskReferenceName())
+                        .contains("_token_stop_when['stop'] == true");
+            }
+        }
+    }
+
+    @Test
+    void everyStrategyReportsTheLimitReason() {
+        TerminationConfig limit =
+                TerminationConfig.builder().type("token_usage").maxTotalTokens(100).build();
+        AgentConfig first = simpleSubAgent("first", "Help.");
+        AgentConfig second = simpleSubAgent("second", "Help.");
+        for (AgentConfig.Strategy strategy : AgentConfig.Strategy.values()) {
+            WorkflowDef wf =
+                    compileTeam(
+                            strategy,
+                            limit,
+                            List.of(first, second),
+                            simpleSubAgent("planner", "Plan."));
+
+            Object reason = wf.getOutputParameters().get("limitReason");
+            assertThat(reason).as(strategy + " output").isInstanceOf(String.class);
+            String checkRef = ((String) reason).replace("${", "").replace(".output.reason}", "");
+            assertThat(checkRef).as(strategy + " check ref").endsWith("_token_stop_when");
+            assertThat(topLevelAndLoopBodies(wf.getTasks()))
+                    .as(strategy + " has the check that the output reads")
+                    .anyMatch(
+                            t ->
+                                    "AGENT_TOKEN_CHECK".equals(t.getType())
+                                            && checkRef.equals(t.getTaskReferenceName()));
+            // A check reports the usage when it runs, so it must be (or sit in) the last
+            // top-level task that can spend tokens.
+            WorkflowTask lastSpender =
+                    wf.getTasks().reversed().stream()
+                            .filter(t -> !DATA_TASK_TYPES.contains(t.getType()))
+                            .findFirst()
+                            .orElseThrow(
+                                    () ->
+                                            new AssertionError(
+                                                    strategy + " has no token-spending task"));
+            assertThat(holdsCheck(lastSpender, checkRef))
+                    .as(
+                            strategy
+                                    + " reads the check after its last token-spending task, not before "
+                                    + lastSpender.getTaskReferenceName())
+                    .isTrue();
+        }
+    }
+
+    private static boolean holdsCheck(WorkflowTask task, String checkRef) {
+        return checkRef.equals(task.getTaskReferenceName())
+                || (task.getLoopOver() != null
+                        && task.getLoopOver().stream()
+                                .anyMatch(t -> checkRef.equals(t.getTaskReferenceName())));
+    }
+
+    @Test
+    void everyLoopWithATerminationWorkerAsksTheCheckToCount() {
+        TerminationConfig text =
+                TerminationConfig.builder().type("text_mention").text("DONE").build();
+        AgentConfig first = simpleSubAgent("first", "Help.");
+        AgentConfig second = simpleSubAgent("second", "Help.");
+        List<String> withWorker = new java.util.ArrayList<>();
+        for (AgentConfig.Strategy strategy : AgentConfig.Strategy.values()) {
+            WorkflowDef wf =
+                    compileTeam(
+                            strategy,
+                            text,
+                            List.of(first, second),
+                            simpleSubAgent("planner", "Plan."));
+
+            List<WorkflowTask> loops = new java.util.ArrayList<>();
+            collectLoops(wf.getTasks(), loops);
+            loops.stream()
+                    .filter(MultiAgentCompilerTest::hasTerminationWorker)
+                    .forEach(
+                            loop -> {
+                                withWorker.add(strategy + "/" + loop.getTaskReferenceName());
+                                // The worker reads the check's token_usage, so the check must
+                                // count without a limit.
+                                assertThat(loop.getLoopOver())
+                                        .as(strategy + " loop " + loop.getTaskReferenceName())
+                                        .anyMatch(MultiAgentCompilerTest::countsForAWorker);
+                            });
+        }
+        // The conversation strategies compile the termination into their loop.
+        assertThat(withWorker)
+                .anyMatch(name -> name.startsWith("ROUND_ROBIN/"))
+                .anyMatch(name -> name.startsWith("SWARM/"));
+    }
+
+    @Test
+    void noTokenLimitAddsNoFinalCheck() {
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("plain_sequence")
+                        .model("openai/gpt-4o")
+                        .strategy(AgentConfig.Strategy.SEQUENTIAL)
+                        .agents(
+                                List.of(
+                                        simpleSubAgent("first", "Help."),
+                                        simpleSubAgent("second", "Help.")))
+                        .build();
+        WorkflowDef wf = compiler.compile(config);
+
+        assertThat(wf.getOutputParameters()).doesNotContainKey("limitReason");
+        assertThat(wf.getTasks()).noneMatch(t -> "AGENT_TOKEN_CHECK".equals(t.getType()));
+    }
+
+    private static boolean hasTerminationWorker(WorkflowTask loop) {
+        return loop.getLoopOver().stream()
+                .map(WorkflowTask::getTaskReferenceName)
+                .anyMatch(ref -> ref != null && ref.endsWith("_termination"));
+    }
+
+    private static boolean countsForAWorker(WorkflowTask task) {
+        return "AGENT_TOKEN_CHECK".equals(task.getType())
+                && Boolean.TRUE.equals(task.getInputParameters().get("needsTokenUsage"));
+    }
+
+    private static List<WorkflowTask> topLevelAndLoopBodies(List<WorkflowTask> tasks) {
+        List<WorkflowTask> all = new java.util.ArrayList<>(tasks);
+        for (WorkflowTask t : tasks) {
+            if (t.getLoopOver() != null) {
+                all.addAll(t.getLoopOver());
+            }
+        }
+        return all;
+    }
+
+    /** Collects every DO_WHILE, including those inside branches and inline sub-workflows. */
+    private static void collectLoops(List<WorkflowTask> tasks, List<WorkflowTask> loops) {
+        if (tasks == null) {
+            return;
+        }
+        for (WorkflowTask t : tasks) {
+            if ("DO_WHILE".equals(t.getType())) {
+                loops.add(t);
+            }
+            collectLoops(t.getLoopOver(), loops);
+            if (t.getDecisionCases() != null) {
+                t.getDecisionCases().values().forEach(c -> collectLoops(c, loops));
+            }
+            collectLoops(t.getDefaultCase(), loops);
+            if (t.getForkTasks() != null) {
+                t.getForkTasks().forEach(f -> collectLoops(f, loops));
+            }
+            if (t.getSubWorkflowParam() != null
+                    && t.getSubWorkflowParam().getWorkflowDefinition() instanceof WorkflowDef sub) {
+                collectLoops(sub.getTasks(), loops);
+            }
+        }
+    }
+
+    /**
+     * Compiles a team with the given strategy. ROUTER gets a router; PLAN_EXECUTE gets {@code
+     * planner}, which the other strategies ignore.
+     */
+    private WorkflowDef compileTeam(
+            AgentConfig.Strategy strategy,
+            TerminationConfig termination,
+            List<AgentConfig> agents,
+            AgentConfig planner) {
+        AgentConfig.AgentConfigBuilder builder =
+                AgentConfig.builder()
+                        .name("team_" + strategy.name().toLowerCase())
+                        .model("openai/gpt-4o")
+                        .strategy(strategy)
+                        .termination(termination)
+                        .agents(agents);
+        if (strategy == AgentConfig.Strategy.ROUTER) {
+            builder.router(simpleSubAgent("picker", "Pick an agent."));
+        }
+        if (strategy == AgentConfig.Strategy.PLAN_EXECUTE) {
+            builder.planner(planner);
+        }
+        return compiler.compile(builder.build());
     }
 
     private AgentConfig simpleSubAgent(String name, String instructions) {
@@ -228,7 +438,7 @@ class MultiAgentCompilerTest {
 
         // DoWhile should have select + switch
         WorkflowTask loop = wf.getTasks().get(2);
-        assertThat(loop.getLoopOver()).hasSize(2);
+        assertThat(loop.getLoopOver()).hasSize(3);
         assertThat(loop.getLoopOver().get(0).getType()).isEqualTo("INLINE");
         assertThat(loop.getLoopOver().get(1).getType()).isEqualTo("SWITCH");
     }
@@ -295,7 +505,7 @@ class MultiAgentCompilerTest {
 
         // Loop: switch + handoff_check + update_active
         WorkflowTask loop = wf.getTasks().get(2);
-        assertThat(loop.getLoopOver()).hasSize(3);
+        assertThat(loop.getLoopOver()).hasSize(4);
 
         // Switch should have 3 cases: "0" (parent), "1" (agent_a), "2" (agent_b)
         WorkflowTask switchTask =
@@ -386,7 +596,7 @@ class MultiAgentCompilerTest {
         WorkflowTask loop = wf.getTasks().get(2);
 
         // Loop: human + process_selection + switch
-        assertThat(loop.getLoopOver()).hasSize(3);
+        assertThat(loop.getLoopOver()).hasSize(4);
         assertThat(loop.getLoopOver().get(0).getType()).isEqualTo("HUMAN");
     }
 
