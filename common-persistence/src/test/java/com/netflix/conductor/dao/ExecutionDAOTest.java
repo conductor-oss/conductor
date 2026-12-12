@@ -44,6 +44,73 @@ public abstract class ExecutionDAOTest {
         return (ConcurrentExecutionLimitDAO) getExecutionDAO();
     }
 
+    /** The queue the execution DAO releases concurrency slots in; null where it does not. */
+    protected QueueDAO getQueueDAO() {
+        return null;
+    }
+
+    /**
+     * Tasks created together, as a fork's are, arrive at the same time. When one ends, the task the
+     * limit lets in next must be the one its slot wakes; a woken task the limit refuses is put back
+     * for the postpone, and so is the one it lets in, which waits as long.
+     */
+    @Test
+    public void aFreedSlotWakesTheTaskTheLimitLetsInNext() {
+        QueueDAO queueDAO = getQueueDAO();
+        org.junit.Assume.assumeNotNull(queueDAO);
+        TaskDef taskDefinition = new TaskDef();
+        taskDefinition.setName("slot_task");
+        taskDefinition.setConcurrentExecLimit(1);
+        WorkflowTask workflowTask = new WorkflowTask();
+        workflowTask.setName("slot_task");
+        workflowTask.setTaskDefinition(taskDefinition);
+
+        List<TaskModel> tasks = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            TaskModel task = new TaskModel();
+            task.setScheduledTime(1L);
+            task.setSeq(i + 1);
+            task.setTaskId(UUID.randomUUID().toString());
+            task.setWorkflowInstanceId("slot_workflow");
+            task.setReferenceTaskName("slot_task_" + i);
+            task.setTaskDefName("slot_task");
+            task.setTaskType("slot_task");
+            task.setStatus(TaskModel.Status.SCHEDULED);
+            task.setWorkflowTask(workflowTask);
+            tasks.add(task);
+        }
+        getExecutionDAO().createTasks(tasks);
+        String queue = com.netflix.conductor.core.utils.QueueUtils.getQueueName(tasks.get(0));
+        // every task waits out a postpone, the last task id at the head of the queue
+        List<TaskModel> byId = new ArrayList<>(tasks);
+        byId.sort((a, b) -> b.getTaskId().compareTo(a.getTaskId()));
+        for (TaskModel task : byId) {
+            queueDAO.push(queue, task.getTaskId(), 0, 60);
+        }
+
+        TaskModel running = admitted(tasks);
+        running.setStatus(TaskModel.Status.IN_PROGRESS);
+        getExecutionDAO().updateTask(running);
+        running.setStatus(TaskModel.Status.COMPLETED);
+        getExecutionDAO().updateTask(running);
+
+        List<TaskModel> waiting = new ArrayList<>(tasks);
+        waiting.remove(running);
+        TaskModel next = admitted(waiting);
+        assertEquals(List.of(next.getTaskId()), queueDAO.pop(queue, 10, 200));
+        queueDAO.flush(queue);
+    }
+
+    /** The one task the concurrency limit lets in now. */
+    private TaskModel admitted(List<TaskModel> tasks) {
+        List<TaskModel> in =
+                tasks.stream()
+                        .filter(t -> !getConcurrentExecutionLimitDAO().exceedsLimit(t))
+                        .toList();
+        assertEquals(1, in.size());
+        return in.get(0);
+    }
+
     @Rule public ExpectedException expectedException = ExpectedException.none();
 
     @Test

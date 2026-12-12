@@ -29,6 +29,7 @@ import com.netflix.conductor.common.config.TestObjectMapperConfiguration;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.dao.ExecutionDAO;
 import com.netflix.conductor.dao.ExecutionDAOTest;
+import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.model.WorkflowModel;
 import com.netflix.conductor.sqlite.config.SqliteConfiguration;
 
@@ -48,6 +49,8 @@ import static org.junit.Assert.assertNotNull;
 public class SqliteExecutionDAOTest extends ExecutionDAOTest {
 
     @Autowired private SqliteExecutionDAO executionDAO;
+
+    @Autowired private QueueDAO queueDAO;
 
     @Autowired Flyway flyway;
 
@@ -110,5 +113,10 @@ public class SqliteExecutionDAOTest extends ExecutionDAOTest {
     @Override
     public ExecutionDAO getExecutionDAO() {
         return executionDAO;
+    }
+
+    @Override
+    protected QueueDAO getQueueDAO() {
+        return queueDAO;
     }
 }
