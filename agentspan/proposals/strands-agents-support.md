@@ -48,7 +48,7 @@ open questions.
 | Sessions | Native agents take `session_id` on the run. The LangGraph passthrough passes it as `thread_id` (`frameworks/langgraph.py:1551-1553`). LangChain logs that it is ignored (`frameworks/langchain.py:99-103`) | Translate: native semantics. Passthrough: the worker passes `session_id` to the agent factory, so a Strands session manager can use it |
 | Progress events | LangGraph and LangChain passthroughs POST `thinking`, `tool_call` and `tool_result` to `/agent/events/{executionId}`; LangGraph includes arguments and results. Claude also injects display-only tasks into the execution | LangGraph-style events from Strands hooks. Claude-style task injection is left for later |
 | Human in the loop | Native `approvalRequired` and `human` tools compile to a `HumanTaskBuilder` pipeline. The client sees a `waiting` event (`service/AgentHumanTask.java:61`) and answers through `POST /api/agent/{executionId}/respond`. LangGraph supports this only through `@human_task` in graph-structure mode. **No integration handles framework-native interrupts** | Phase 2, because this is new ground. See [Interrupts](#interrupts-become-human-tasks) |
-| Naming | The name comes from the framework object, otherwise `<framework>_agent`. There is no collision avoidance, and workflow version 1 is overwritten. Every unnamed LangGraph graph shares the name "LangGraph" *(inferred)* | When the name is Strands' default, derive `strands_<hash8>` and warn |
+| Naming | The name comes from the framework object, otherwise `<framework>_agent`. There is no collision avoidance, and workflow version 1 is overwritten. Every unnamed LangGraph graph shares the name "LangGraph" *(inferred)* | A live agent must be named; the Strands default is rejected, since a derived name would change with the prompt. A factory is named `strands_<factory name>` |
 | Detection | Python maps type names and module prefixes. TypeScript duck-types in a fixed order (`frameworks/detect.ts`) | Python: add a `strands` module prefix. TypeScript: duck-type before the LangGraph check (see [Detection](#detection)) |
 | Deploy and run by name | `agent_sdk` and the raw `agentDef` are stored, then re-normalized on each run (`service/AgentService.java:320-328`) | Works unchanged for `strands` |
 | Tests | Python unit tests use `MagicMock`. Normalizer tests are JUnit with inline maps; `SkillNormalizerTest` loads JSON fixtures. `AgentSpanDeploymentContractEndToEndTest` drives framework payloads with scripted LLM turns. A server `mock` provider and recordings also exist (`RECORD_MOCKS.md`) | The same layers (see [Testing](#testing)) |
@@ -69,15 +69,22 @@ open questions.
 ### Mode selection
 
 A live agent is translated when it meets all of these conditions:
-- It is a single `Agent` with a plain string system prompt.
+- It is a named, single `Agent` (not a subclass) with a plain string system prompt.
 - Its model class is in the server mapping table below and has a `model_id`.
-- Its only model settings are `temperature` and `max_tokens`.
-- Its tools are `@tool` functions that are sync, importable by qualified name, and take no
-  `ToolContext` or `agent`.
-- It has none of: hooks, plugins, middleware, a conversation manager other than the default
-  sliding window, a session manager, structured output, a model router, or pre-seeded messages.
+- Its only model settings are `temperature` and `max_tokens`, and it doesn't point at a custom
+  endpoint. The Bedrock region and Ollama host come from server configuration.
+- Its tools are `@tool` functions that are sync, importable by qualified name, take no
+  `ToolContext` or `agent`, have no parameters named `context` or `ctx` (reserved by Conductor's
+  tool runner), and take only plain-JSON argument types.
+- It has none of: hooks, plugins, middleware, a callback handler, a session manager, structured
+  output, a model router, pre-seeded messages, checkpointing, sequential tool execution, or a
+  conversation manager other than the default sliding window with default settings.
   Interventions, memory managers, background tasks, MCP clients and sandboxes need no check of
   their own, because they show up as hooks, plugins or non-`@tool` tools.
+
+Every private Strands attribute the checks read goes through one accessor. If a
+`strands-agents` release renames one, translation is refused with the installed version, and
+passthrough keeps working.
 
 Otherwise serialization fails with every blocking feature listed and a pointer to
 `strands_agent(build_agent)`. A live agent holds clients that can't be pickled into a spawned
@@ -169,8 +176,9 @@ The name defaults to `strands_<factory name>`. For each task, the worker:
 3. sends `thinking`, `tool_call` and `tool_result` events, with values truncated to 1,000
    characters
 4. invokes the agent with the prompt, which also works for a `Swarm` or `Graph`
-5. returns `result` and `stop_reason`, plus token usage under the keys the server reads from LLM
-   tasks: `promptTokens`, `completionTokens` and `tokenUsed`
+5. returns `result` and `stop_reason`, and fails the task when a `Swarm` or `Graph` reports a
+   failed or interrupted run. Token usage will be added together with the server change that
+   reads it (item 6 below).
 
 An interrupt ends the task with a terminal error until phase 2, so a retry doesn't replay the run
 up to the same interrupt. A retry re-runs the whole agent unless the factory attaches a Strands
@@ -235,8 +243,8 @@ two:
    languages *(inferred)*.
 6. **Passthrough token usage is never reported.** The server sums usage only from
    `LLM_CHAT_COMPLETE` tasks (`service/AgentService.java:751-757`), so it misses every framework
-   that runs its own model calls in a worker. The Strands worker already reports usage under the
-   same keys, so the server only needs to read them from `_fw_task` too.
+   that runs its own model calls in a worker. The fix is for the server to read the same keys
+   from `_fw_task`, and for passthrough workers to report them.
 7. **`StrandsNormalizer` doesn't check the type of `system_prompt`.** A list of content blocks would
    pass into `instructions`. The Python SDK only sends strings, but the server could return a 400,
    as it does for untranslatable tools.
