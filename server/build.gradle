@@ -56,9 +56,12 @@ dependencies {
         implementation project(':conductor-os-persistence')
         implementation project(':conductor-os-persistence-v2')
     } else if (indexingBackend == 'elasticsearch7' || indexingBackend == 'es7') {
-        // Legacy ES7 backend, opt-in only. Pulls org.elasticsearch:elasticsearch 7.17.x, which
-        // carries the unpatchable CVE-2025-37731. Retained for users not yet moved to ES 8.x.
-        implementation project(':conductor-es7-persistence')
+        // ES7 was removed from the server build (#1727): ES 7.x is EOL and its client carries the
+        // unpatchable CVE-2025-37731. Fail loudly instead of silently building an ES8 server.
+        throw new GradleException("indexingBackend=${indexingBackend} is no longer supported: " +
+                "Elasticsearch 7 was removed from the server build. Move your cluster to " +
+                "Elasticsearch 8.x (-PindexingBackend=elasticsearch8, the default) or OpenSearch " +
+                "(-PindexingBackend=opensearch3). See https://github.com/conductor-oss/conductor/issues/1725")
     } else if (indexingBackend == 'elasticsearch8' || indexingBackend == 'es8' || indexingBackend == 'elasticsearch') {
         implementation project(':conductor-es8-persistence')
     } else {

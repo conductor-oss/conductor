@@ -64,11 +64,9 @@ Pre-built compose files for other backend combinations:
 |:--|:--|:--|:--|
 | `docker-compose.yaml` | Redis | Redis | Elasticsearch 8 |
 | `docker-compose-es8.yaml` | Redis | Redis | Elasticsearch 8 |
-| `docker-compose-redis-es7.yaml` | Redis | Redis | Elasticsearch 7 (legacy) |
 | `docker-compose-postgres.yaml` | PostgreSQL | PostgreSQL | PostgreSQL |
-| `docker-compose-postgres-es7.yaml` | PostgreSQL | PostgreSQL | Elasticsearch 7 (legacy) |
 | `docker-compose-mysql.yaml` | MySQL | Redis | Elasticsearch 8 |
-| `docker-compose-cassandra-es7.yaml` | Cassandra | Redis | Elasticsearch 7 (legacy) |
+| `docker-compose-cassandra-es8.yaml` | Cassandra | Redis | Elasticsearch 8 |
 | `docker-compose-redis-os2.yaml` | Redis | Redis | OpenSearch 2 |
 | `docker-compose-redis-os3.yaml` | Redis | Redis | OpenSearch 3 |
 
@@ -84,10 +82,10 @@ docker compose -f docker/docker-compose-redis-os3.yaml up
 ```
 
 Elasticsearch 8 is the default indexing backend. The default `docker-compose.yaml` runs ES8, and the
-default server image is built with the ES8 persistence module. Elasticsearch 7 is retained as a legacy
-opt-in (build with `-PindexingBackend=elasticsearch7`) for users not yet migrated to ES 8.x, since
-ES 7.x is EOL and carries the unpatchable CVE-2025-37731. Note that the ES8 typed client cannot talk
-to a 7.17 server, so an ES8 build requires an ES 8.x cluster.
+default server image is built with the ES8 persistence module. Elasticsearch 7 is no longer supported
+by the server build (ES 7.x is EOL and its client carries the unpatchable CVE-2025-37731). The ES8
+typed client cannot talk to a 7.17 server, so if you are still on ES 7.x, move your cluster to
+ES 8.x or to OpenSearch before upgrading Conductor.
 
 ### Custom configuration
 
@@ -224,9 +222,8 @@ conductor.indexing.type=postgres
 
 | Backend | Property value | When to use | Notes |
 |:--|:--|:--|:--|
-| PostgreSQL | `postgres` | Simplest stack when database is also PostgreSQL. | Set `conductor.elasticsearch.version=0` to disable ES client. |
-| Elasticsearch 8 (default) | `elasticsearch8` | Best search performance at scale. Full-text search. Shipped in the default image. | Requires an ES 8.x cluster. Set `conductor.elasticsearch.version=8`. |
-| Elasticsearch 7 (legacy) | `elasticsearch` | Only for clusters not yet on ES 8.x. EOL; carries CVE-2025-37731. | Requires an es7 build (`-PindexingBackend=elasticsearch7`). Set `conductor.elasticsearch.version=7`. |
+| PostgreSQL | `postgres` | Simplest stack when database is also PostgreSQL. | |
+| Elasticsearch 8 (default) | `elasticsearch8` | Best search performance at scale. Full-text search. Shipped in the default image. | Requires an ES 8.x cluster. `elasticsearch` is accepted as an alias. |
 | OpenSearch 2 | `opensearch2` | Open-source ES alternative. | Compatible with ES 7 queries. |
 | OpenSearch 3 | `opensearch3` | Latest OpenSearch. | |
 | SQLite | `sqlite` | Local development only. | |
@@ -237,17 +234,15 @@ conductor.indexing.type=postgres
 ```properties
 conductor.indexing.enabled=true
 conductor.indexing.type=postgres
-# Disable Elasticsearch client
-conductor.elasticsearch.version=0
 ```
 
-#### Elasticsearch 7
+#### Elasticsearch 8
 
 ```properties
 conductor.indexing.enabled=true
+conductor.indexing.type=elasticsearch8
 conductor.elasticsearch.url=http://es-host:9200
-conductor.elasticsearch.version=7
-conductor.elasticsearch.indexName=conductor
+conductor.elasticsearch.indexPrefix=conductor
 conductor.elasticsearch.clusterHealthColor=yellow
 
 # Performance tuning
@@ -261,17 +256,6 @@ conductor.elasticsearch.indexReplicasCount=1
 # Auth (if using security)
 conductor.elasticsearch.username=elastic
 conductor.elasticsearch.password=<password>
-```
-
-#### Elasticsearch 8
-
-```properties
-conductor.indexing.enabled=true
-conductor.indexing.type=elasticsearch8
-conductor.elasticsearch.url=http://es-host:9200
-conductor.elasticsearch.version=8
-conductor.elasticsearch.indexName=conductor
-conductor.elasticsearch.clusterHealthColor=yellow
 ```
 
 #### OpenSearch

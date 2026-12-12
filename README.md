@@ -242,13 +242,11 @@ powershell -c "irm https://conductor-oss.github.io/conductor-skills/install.ps1 
 | Backend | Configuration |
 |---------|---------------|
 | Redis + ES8 (default) | [config-redis-es8.properties](docker/server/config/config-redis-es8.properties) |
-| Redis + ES7 (legacy) | [config-redis.properties](docker/server/config/config-redis.properties) |
 | Redis + OpenSearch | [config-redis-os.properties](docker/server/config/config-redis-os.properties) |
 | Postgres | [config-postgres.properties](docker/server/config/config-postgres.properties) |
 | Postgres + ES8 | [config-postgres-es8.properties](docker/server/config/config-postgres-es8.properties) |
-| Postgres + ES7 (legacy) | [config-postgres-es7.properties](docker/server/config/config-postgres-es7.properties) |
 | MySQL + ES8 | [config-mysql.properties](docker/server/config/config-mysql.properties) |
-| Cassandra + ES7 | [config-cassandra-es7.properties](docker/server/config/config-cassandra-es7.properties) |
+| Cassandra + ES8 | [config-cassandra-es8.properties](docker/server/config/config-cassandra-es8.properties) |
 
 </details>
 
