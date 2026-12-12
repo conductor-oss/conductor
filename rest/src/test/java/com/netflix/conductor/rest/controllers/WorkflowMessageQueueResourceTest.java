@@ -15,13 +15,13 @@ package com.netflix.conductor.rest.controllers;
 import java.util.Map;
 import java.util.function.Consumer;
 
+import org.conductoross.conductor.common.metadata.tasks.TaskContinuation;
+import org.conductoross.conductor.common.run.NativeState;
 import org.junit.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 
-import com.netflix.conductor.common.metadata.tasks.TaskContinuation;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
-import com.netflix.conductor.common.run.NativeState;
 import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.core.exception.TransientException;
 import com.netflix.conductor.core.execution.WorkflowExecutor;

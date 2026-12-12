@@ -10,7 +10,7 @@
  * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-package com.netflix.conductor.core.execution;
+package org.conductoross.conductor.core.execution;
 
 import java.time.Duration;
 import java.util.List;
@@ -19,6 +19,7 @@ import java.util.function.BooleanSupplier;
 
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.core.exception.TerminateWorkflowException;
+import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
@@ -147,7 +148,7 @@ public interface WorkflowDriver {
      */
     record RetryOutcome(Next next, String taskId) {
 
-        enum Next {
+        public enum Next {
             /** The executor schedules again each task that failed, timed out or was canceled. */
             RETRY_FAILED_TASKS,
             /** The executor reruns the execution from one task. */

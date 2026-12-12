@@ -25,6 +25,12 @@ import java.util.stream.Collectors;
 
 import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
 import org.conductoross.conductor.common.metadata.agent.AgentStartResponse;
+import org.conductoross.conductor.common.metadata.tasks.TaskContinuation;
+import org.conductoross.conductor.common.run.NativeState;
+import org.conductoross.conductor.core.execution.NativeContinuationService;
+import org.conductoross.conductor.core.execution.NativeWorkflows;
+import org.conductoross.conductor.core.execution.WorkflowDrivers;
+import org.conductoross.conductor.core.execution.WorkflowDriversFixture;
 import org.conductoross.conductor.service.SchemaService;
 import org.junit.Before;
 import org.junit.Test;
@@ -42,14 +48,12 @@ import org.springframework.test.context.junit4.SpringRunner;
 
 import com.netflix.conductor.common.config.TestObjectMapperConfiguration;
 import com.netflix.conductor.common.metadata.tasks.PollData;
-import com.netflix.conductor.common.metadata.tasks.TaskContinuation;
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.tasks.TaskResult;
 import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.metadata.workflow.RerunWorkflowRequest;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
-import com.netflix.conductor.common.run.NativeState;
 import com.netflix.conductor.common.utils.ExternalPayloadStorage;
 import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
@@ -5783,7 +5787,7 @@ public class TestWorkflowExecutor {
         assertTrue(attempt.getFirstScheduledTime() > 1_000);
     }
 
-    private static com.netflix.conductor.common.metadata.tasks.TaskContinuation marker(
+    private static org.conductoross.conductor.common.metadata.tasks.TaskContinuation marker(
             WorkflowModel workflow, TaskModel task) {
         return NativeWorkflows.markerOf(workflow, task);
     }
@@ -5791,9 +5795,9 @@ public class TestWorkflowExecutor {
     private static void setMarker(
             WorkflowModel workflow,
             TaskModel task,
-            com.netflix.conductor.common.metadata.tasks.TaskContinuation marker) {
+            org.conductoross.conductor.common.metadata.tasks.TaskContinuation marker) {
         if (workflow.getNativeState() == null) {
-            workflow.setNativeState(new com.netflix.conductor.common.run.NativeState());
+            workflow.setNativeState(new org.conductoross.conductor.common.run.NativeState());
         }
         if (marker == null) {
             workflow.getNativeState().getMarkers().remove(task.getTaskId());
