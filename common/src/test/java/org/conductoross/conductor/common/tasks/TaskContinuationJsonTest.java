@@ -10,13 +10,13 @@
  * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-package com.netflix.conductor.common.tasks;
+package org.conductoross.conductor.common.tasks;
 
+import org.conductoross.conductor.common.metadata.tasks.TaskContinuation;
+import org.conductoross.conductor.common.run.NativeState;
 import org.junit.Test;
 
 import com.netflix.conductor.common.config.ObjectMapperProvider;
-import com.netflix.conductor.common.metadata.tasks.TaskContinuation;
-import com.netflix.conductor.common.run.NativeState;
 
 import tools.jackson.databind.ObjectMapper;
 

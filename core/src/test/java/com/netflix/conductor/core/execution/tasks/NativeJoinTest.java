@@ -17,10 +17,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.conductoross.conductor.common.metadata.tasks.TaskContinuation;
 import org.conductoross.conductor.core.execution.NativeWorkflows;
 import org.junit.Test;
 
-import com.netflix.conductor.common.metadata.tasks.TaskContinuation;
 import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
@@ -417,7 +417,7 @@ public class NativeJoinTest {
         assertEquals(TaskModel.Status.IN_PROGRESS, j.getStatus());
     }
 
-    private static com.netflix.conductor.common.metadata.tasks.TaskContinuation marker(
+    private static org.conductoross.conductor.common.metadata.tasks.TaskContinuation marker(
             WorkflowModel workflow, TaskModel task) {
         return NativeWorkflows.markerOf(workflow, task);
     }
@@ -425,9 +425,9 @@ public class NativeJoinTest {
     private static void setMarker(
             WorkflowModel workflow,
             TaskModel task,
-            com.netflix.conductor.common.metadata.tasks.TaskContinuation marker) {
+            org.conductoross.conductor.common.metadata.tasks.TaskContinuation marker) {
         if (workflow.getNativeState() == null) {
-            workflow.setNativeState(new com.netflix.conductor.common.run.NativeState());
+            workflow.setNativeState(new org.conductoross.conductor.common.run.NativeState());
         }
         if (marker == null) {
             workflow.getNativeState().getMarkers().remove(task.getTaskId());
