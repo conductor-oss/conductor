@@ -16,8 +16,12 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 import org.junit.Test;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 
+import com.netflix.conductor.common.metadata.tasks.TaskContinuation;
+import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
+import com.netflix.conductor.common.run.NativeState;
 import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.core.exception.TransientException;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
@@ -47,11 +51,32 @@ public class WorkflowMessageQueueResourceTest {
             new WorkflowMessageQueueResource(workflowService, dao, executor);
 
     /** The executor's decide, which applies the change to the workflow as stored. */
-    @SuppressWarnings("unchecked")
     private void stored(WorkflowModel.Status status) {
         WorkflowModel w = new WorkflowModel();
         w.setWorkflowId("wf");
         w.setStatus(status);
+        stored(w);
+    }
+
+    /** A running native workflow whose code has, or has not, returned. */
+    private void storedNative(boolean codeReturned) {
+        WorkflowDef def = new WorkflowDef();
+        def.setMetadata(Map.of("native", Map.of()));
+        TaskContinuation bootstrap = new TaskContinuation();
+        bootstrap.setEndTime(1); // applied
+        bootstrap.setDone(codeReturned);
+        NativeState state = new NativeState();
+        state.setBootstrap(bootstrap);
+        WorkflowModel w = new WorkflowModel();
+        w.setWorkflowId("wf");
+        w.setStatus(WorkflowModel.Status.RUNNING);
+        w.setWorkflowDefinition(def);
+        w.setNativeState(state);
+        stored(w);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void stored(WorkflowModel w) {
         when(executor.decide(eq("wf"), any(Consumer.class)))
                 .thenAnswer(
                         call -> {
@@ -67,6 +92,7 @@ public class WorkflowMessageQueueResourceTest {
                 .thenThrow(new TransientException("busy"));
         ResponseEntity<String> response = resource.pushMessage("wf", Map.of("name", "close"));
         assertEquals(503, response.getStatusCode().value());
+        assertEquals("1", response.getHeaders().getFirst(HttpHeaders.RETRY_AFTER));
         verify(dao, never()).push(anyString(), any());
     }
 
@@ -85,6 +111,22 @@ public class WorkflowMessageQueueResourceTest {
         ResponseEntity<String> response = resource.pushMessage("wf", Map.of("name", "close"));
         assertEquals(409, response.getStatusCode().value());
         verify(dao, never()).push(anyString(), any());
+    }
+
+    @Test
+    public void refusesANativeWorkflowWhoseCodeHasReturned() {
+        storedNative(true);
+        ResponseEntity<String> response = resource.pushMessage("wf", Map.of("name", "close"));
+        assertEquals(409, response.getStatusCode().value());
+        verify(dao, never()).push(anyString(), any());
+    }
+
+    @Test
+    public void acceptsANativeWorkflowWhoseCodeHasNotReturned() {
+        storedNative(false);
+        ResponseEntity<String> response = resource.pushMessage("wf", Map.of("name", "close"));
+        assertEquals(200, response.getStatusCode().value());
+        verify(dao).push(eq("wf"), any());
     }
 
     @Test

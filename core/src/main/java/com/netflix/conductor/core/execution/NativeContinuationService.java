@@ -96,6 +96,9 @@ public class NativeContinuationService {
     /** How the run's reason for incompletion starts while the handler lane has to run first. */
     private static final String WAITING_FOR_HANDLERS_PREFIX = "waiting for handlers: ";
 
+    private static final String PAUSED_REASON =
+            "paused: the continuation runs again when the workflow is resumed";
+
     /** The longest wait before a continuation that diverged or failed is offered again. */
     private static final int MAX_RETRY_DELAY_SECONDS = 60;
 
@@ -106,8 +109,8 @@ public class NativeContinuationService {
     private static final String OUTPUT_VARIABLES = "variables";
     private static final String OUTPUT_RESUMED_WITH = "resumedWith";
     private static final String OUTPUT_RECORDED = "recorded";
-    private static final String OUTPUT_RETRY_COUNT = "retryCount";
-    private static final String OUTPUT_N = "n";
+    static final String OUTPUT_RETRY_COUNT = "retryCount";
+    static final String OUTPUT_N = "n";
     private static final String OUTPUT_DONE = "done";
     private static final String OUTPUT_RESULT = "result";
     private static final String OUTPUT_ERROR = "error";
@@ -611,6 +614,10 @@ public class NativeContinuationService {
         public boolean deferred;
         public int retryDelaySeconds;
         public boolean waitsForHandlers;
+
+        /** Deferred because the workflow is paused: offered again by the decide of its resume. */
+        public boolean waitsForResume;
+
         public boolean finished;
         public String reason;
         public TaskModel causeTask;
@@ -654,6 +661,12 @@ public class NativeContinuationService {
         completion.ackId = messageId;
         String workflowName = workflow.getWorkflowName();
         try {
+            if (workflow.getStatus() == WorkflowModel.Status.PAUSED) {
+                // A paused workflow runs no code. The continuation was running when the
+                // workflow was paused: it runs again, from the same recording, after the resume
+                completion.waitsForResume = true;
+                return defer(workflow, marker, completion, PAUSED_REASON, "paused");
+            }
             if (result.getStatus() == TaskResult.Status.FAILED_WITH_TERMINAL_ERROR) {
                 // The code diverged from its recording. Hold the execution rather than fail it:
                 // the usual cause is a deploy, and a rollback (or a fixed build) lets it continue.
@@ -913,8 +926,8 @@ public class NativeContinuationService {
 
     /**
      * Ends the tasks a handler run found satisfied ({@code releases}): COMPLETED, or SKIPPED when
-     * the entry asks for it and the task is a HUMAN or WAIT. A skipped task is marked executed
-     * here, since the decider passes over SKIPPED tasks.
+     * the entry asks for it and the task is a HUMAN or WAIT. Either way the task is left for the
+     * decider to evaluate.
      */
     private void release(WorkflowModel workflow, Map<String, Object> out, Completion completion) {
         if (!(out.get(OUTPUT_RELEASES) instanceof List<?>)) {
@@ -934,7 +947,6 @@ public class NativeContinuationService {
             Object status = release.get("status");
             if (releasesAsSkipped(status, task)) {
                 task.setStatus(TaskModel.Status.SKIPPED);
-                task.setExecuted(true);
             } else {
                 if (status != null && !TaskModel.Status.COMPLETED.name().equals(status)) {
                     LOGGER.warn(
@@ -945,8 +957,8 @@ public class NativeContinuationService {
                             task.getTaskType());
                 }
                 task.setStatus(TaskModel.Status.COMPLETED);
-                task.setExecuted(false);
             }
+            task.setExecuted(false);
             task.setEndTime(System.currentTimeMillis());
             task.setOutputData(mapOrEmpty(release.get("output")));
             completion.touchedTasks.add(task);
