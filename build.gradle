@@ -2,6 +2,12 @@ import org.springframework.boot.gradle.plugin.SpringBootPlugin
 
 buildscript {
     repositories {
+        // Maven Central rate-limits per egress IP with HTTP 429; GitHub-hosted runners
+        // share IPs, so a single cold fetch can fail a build. Google's GCS mirror serves
+        // the same immutable Maven coordinates, so try it first and keep Central as fallback.
+        maven {
+            url "https://maven-central.storage-download.googleapis.com/maven2/"
+        }
         mavenCentral()
         maven {
             url "https://plugins.gradle.org/m2/"
@@ -87,6 +93,11 @@ allprojects {
 
     repositories {
         mavenLocal()
+        // Same rationale as buildscript: the GCS mirror is byte-identical to Central
+        // but is not subject to Central's shared-IP rate limit (#1946).
+        maven {
+            url "https://maven-central.storage-download.googleapis.com/maven2/"
+        }
         mavenCentral()
     }
 

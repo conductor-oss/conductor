@@ -181,6 +181,13 @@ public class ConductorProperties {
         private int maxDefinitionTasks = 5000;
 
         /**
+         * Percentage of {@code maxDefinitionTasks} at which an execution's growing definition is
+         * logged as a warning and counted. 0 or less turns the warning off; above 100 it never
+         * fires, because a definition cannot pass the limit.
+         */
+        private int definitionTasksWarnPercent = 80;
+
+        /**
          * How long the worker that holds an execution in memory has to take a continuation offered
          * to it, and then again to complete it, before any worker of the code type may take it and
          * replay. It bounds the delay a worker that died or stalled adds to an execution pinned to
@@ -211,6 +218,14 @@ public class ConductorProperties {
 
         public void setMaxDefinitionTasks(int maxDefinitionTasks) {
             this.maxDefinitionTasks = maxDefinitionTasks;
+        }
+
+        public int getDefinitionTasksWarnPercent() {
+            return definitionTasksWarnPercent;
+        }
+
+        public void setDefinitionTasksWarnPercent(int definitionTasksWarnPercent) {
+            this.definitionTasksWarnPercent = definitionTasksWarnPercent;
         }
 
         public Duration getPinTimeout() {
