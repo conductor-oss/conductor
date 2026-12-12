@@ -226,6 +226,15 @@ public final class NativeWorkflows {
     }
 
     /**
+     * Whether the code has returned: the main lane's last continuation applied with {@code done}.
+     * Needs the workflow read with its tasks.
+     */
+    public static boolean codeReturned(WorkflowModel workflow) {
+        LastMain lastMain = lastMain(workflow);
+        return lastMain != null && lastMain.marker().isApplied() && lastMain.marker().isDone();
+    }
+
+    /**
      * Whether any task's lane has code still to run: a continuation not yet applied, or a task the
      * code paused on whose marker is not in this copy yet (see {@link #continuationPending}).
      */
