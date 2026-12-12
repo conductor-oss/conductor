@@ -76,6 +76,10 @@ public final class WebSearch {
         output.put("query", input.getQuery());
         output.put("results", results);
         output.put("text", cut(text, MAX_ANSWER_CHARS));
+        // The search content is input to this call, so its tokens count toward the agent's limit.
+        output.put(LLMResponse.PROMPT_TOKENS, response.getPromptTokens());
+        output.put(LLMResponse.COMPLETION_TOKENS, response.getCompletionTokens());
+        output.put(LLMResponse.TOKEN_USED, response.getTokenUsed());
         if (results.isEmpty()) {
             output.put("error", "the search returned no pages");
         }

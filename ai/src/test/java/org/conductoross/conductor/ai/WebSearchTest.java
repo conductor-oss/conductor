@@ -49,6 +49,24 @@ class WebSearchTest {
     }
 
     @Test
+    void reportsTheTokensOfItsChatCall() {
+        LLMs llm = mock(LLMs.class);
+        LLMResponse response = new LLMResponse();
+        response.setResult("Neoclouds rent GPUs.");
+        response.setPromptTokens(3000);
+        response.setCompletionTokens(150);
+        response.setTokenUsed(3150);
+        when(llm.chatComplete(any(), any())).thenReturn(response);
+
+        Map<String, Object> out =
+                WebSearch.search(llm, new Task(), request("openai", "neocloud companies"));
+
+        assertEquals(3000, out.get(LLMResponse.PROMPT_TOKENS));
+        assertEquals(150, out.get(LLMResponse.COMPLETION_TOKENS));
+        assertEquals(3150, out.get(LLMResponse.TOKEN_USED));
+    }
+
+    @Test
     void searchesWithTheProvidersBuiltInSearchAndReturnsItsSources() {
         LLMs llm =
                 answering(
