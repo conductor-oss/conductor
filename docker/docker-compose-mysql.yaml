@@ -59,7 +59,7 @@ services:
       retries: 12
 
   conductor-redis:
-    image: redis:6.2.3-alpine
+    image: redis:7.4-alpine
     volumes:
       - ./redis.conf:/usr/local/etc/redis/redis.conf
     networks:

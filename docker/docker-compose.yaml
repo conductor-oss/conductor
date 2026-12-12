@@ -38,7 +38,7 @@ services:
         max-file: "3"
 
   conductor-redis:
-    image: redis:6.2.3-alpine
+    image: redis:7.4-alpine
     volumes:
       - ../server/config/redis.conf:/usr/local/etc/redis/redis.conf
     networks:
