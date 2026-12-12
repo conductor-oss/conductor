@@ -14,6 +14,7 @@ package com.netflix.conductor.sqlite.dao;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -715,5 +716,62 @@ public class SqliteQueueDAOTest {
         Long size = queueDAO.queuesDetail().get(queueName);
         assertNotNull(size);
         assertEquals(size.longValue(), count - unackedCount);
+    }
+
+    /**
+     * A Duration push keeps its milliseconds: retry jitter (backoffJitterMs) is sub-second, and
+     * cutting it to whole seconds made every jittered retry due at the same time.
+     */
+    @Test
+    public void pushWithDurationKeepsMilliseconds() throws Exception {
+        String queueName = "duration_ms_queue";
+        queueDAO.push(queueName, "a", 0, Duration.ofMillis(1000));
+        queueDAO.push(queueName, "b", 0, Duration.ofMillis(1900));
+
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps =
+                        conn.prepareStatement(
+                                "SELECT CAST(round((julianday(b.deliver_on) - julianday(a.deliver_on)) * 86400000) AS INTEGER)"
+                                        + " FROM queue_message a, queue_message b"
+                                        + " WHERE a.queue_name = ? AND a.message_id = 'a'"
+                                        + " AND b.queue_name = ? AND b.message_id = 'b'")) {
+            ps.setString(1, queueName);
+            ps.setString(2, queueName);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                long gapMs = rs.getLong(1);
+                assertTrue(
+                        "deliver_on of the 1900ms push should be ~900ms after the 1000ms push, was "
+                                + gapMs
+                                + "ms",
+                        gapMs >= 700);
+            }
+        }
+    }
+
+    /**
+     * Guards against sub-second {@code backoffJitterMs} retries colliding: two delays that truncate
+     * to the same whole second (100ms and 900ms) must still become due 900ms apart, not at the same
+     * instant. Without the fix, {@code deliver_on} drops the milliseconds and both messages are due
+     * together, so "late" would already be poppable alongside "early".
+     */
+    @Test
+    public void subSecondDurationDelaysSurviveRounding() throws Exception {
+        String queueName = "sub_second_rounding_queue";
+        queueDAO.push(queueName, "early", 0, Duration.ofMillis(100));
+        queueDAO.push(queueName, "late", 0, Duration.ofMillis(900));
+
+        Thread.sleep(400);
+        List<String> firstPop = queueDAO.pop(queueName, 10, 100);
+        assertTrue("early should be due after 400ms", firstPop.contains("early"));
+        assertFalse(
+                "late (900ms delay) must not be due yet after only 400ms; its millisecond delay"
+                        + " must not have been truncated away",
+                firstPop.contains("late"));
+
+        Thread.sleep(600);
+        List<String> secondPop = queueDAO.pop(queueName, 10, 100);
+        assertTrue(
+                "late should be due once its 900ms delay has passed", secondPop.contains("late"));
     }
 }
