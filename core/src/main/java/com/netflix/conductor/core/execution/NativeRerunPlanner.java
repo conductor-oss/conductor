@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.springframework.stereotype.Component;
@@ -56,9 +57,17 @@ public class NativeRerunPlanner {
      * @param dropTaskIds the tasks the rerun removes
      * @param dropEntries the definition entries the rerun removes, by reference name
      * @param resetMarkers the continuations that run again, as {@code lane#n}
+     * @param variables the workflow variables the code runs again from: those the earliest
+     *     continuation that runs again started from, which it recorded and which replace the
+     *     current ones. Empty when no continuation runs again: the variables stay as they are. An
+     *     SDK records every variable the code declares, so a recorded set is empty only when the
+     *     code declares none.
      */
     public record RerunPlan(
-            Set<String> dropTaskIds, Set<String> dropEntries, Set<String> resetMarkers) {}
+            Set<String> dropTaskIds,
+            Set<String> dropEntries,
+            Set<String> resetMarkers,
+            Map<String, Object> variables) {}
 
     public RerunPlan planRerun(WorkflowModel workflow, TaskModel rerunFrom) {
         WorkflowDef def = workflow.getWorkflowDefinition();
@@ -66,10 +75,15 @@ public class NativeRerunPlanner {
         // nothing come after it in its lane
         long cut = rerunFrom.getEndTime() > 0 ? rerunFrom.getEndTime() : Long.MAX_VALUE;
         Set<String> resetMarkers = new HashSet<>();
+        TaskContinuation earliest = null;
         for (TaskModel task : workflow.getTasks()) {
             TaskContinuation marker = markerOf(workflow, task);
             if (marker != null && marker.isApplied() && marker.getEndTime() >= cut) {
                 resetMarkers.add(idOf(task).key());
+                // no ties: NativeContinuationService.endTimeNow makes each apply end later
+                if (earliest == null || marker.getEndTime() < earliest.getEndTime()) {
+                    earliest = marker;
+                }
             }
         }
         Set<String> dropEntries = new HashSet<>();
@@ -101,7 +115,11 @@ public class NativeRerunPlanner {
                 dropTaskIds.add(task.getTaskId());
             }
         }
-        return new RerunPlan(dropTaskIds, dropEntries, resetMarkers);
+        return new RerunPlan(
+                dropTaskIds,
+                dropEntries,
+                resetMarkers,
+                earliest == null ? Map.of() : earliest.getResumedWith());
     }
 
     /**
@@ -146,8 +164,11 @@ public class NativeRerunPlanner {
         List<TaskModel> runAgain = new ArrayList<>(touched);
         List<TaskModel> joins = new ArrayList<>();
         for (TaskModel task : workflow.getTasks()) {
+            // a native lane's tasks are optional, so a lane that failed ends its JOIN
+            // COMPLETED_WITH_ERRORS: it waits again as one that COMPLETED does
             if (TaskType.TASK_TYPE_JOIN.equals(task.getTaskType())
-                    && task.getStatus() == TaskModel.Status.COMPLETED
+                    && (task.getStatus() == TaskModel.Status.COMPLETED
+                            || task.getStatus() == TaskModel.Status.COMPLETED_WITH_ERRORS)
                     && task.getWorkflowTask() != null) {
                 WorkflowTask fork =
                         NativeDefinitionEdits.previousTask(def, task.getReferenceTaskName());
@@ -158,6 +179,7 @@ public class NativeRerunPlanner {
                     task.setStatus(TaskModel.Status.IN_PROGRESS);
                     task.setExecuted(false);
                     task.setEndTime(0);
+                    task.setReasonForIncompletion(null);
                     task.clearOutput();
                     touched.add(task);
                     joins.add(task);

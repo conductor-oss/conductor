@@ -250,8 +250,11 @@ one only if one is already there.
    every other nested entry; nothing marks them special on the server.
 7. **Apply the rest.** The completion's `variables` are merged into the workflow's variables,
    `replies` replaces `nativeState.replies`, and
-   `release` completes each `releases[].ref` task that is not terminal with `COMPLETED`, `endTime`,
-   `executed false` and the given `output`.
+   `release` ends each `releases[].ref` task that is not terminal with `endTime` and the given
+   `output`: `COMPLETED` and `executed false`, or, when the entry's `status` is `SKIPPED` and the
+   task is a `HUMAN` or `WAIT`, `SKIPPED` and `executed true`, since the decider passes over
+   `SKIPPED` tasks and the continuation awaiting the task runs only once it is executed. Any other
+   `status` completes the task and logs a warning.
 8. **Record.** `endTime` (`endTimeNow`: now, but after the latest `endTime` of every marker, the
    bootstrap's included, replay's order), which makes the marker applied; `leased` false; `recorded`, `resumedWith`, `done`; the workflow's
    `reasonForIncompletion` null (what held the code back no longer does); a main lane that
@@ -315,6 +318,7 @@ sets the workflow's `reasonForIncompletion` to its message, counts `native_fragm
 | `enabled` | true | refuse native definitions when false |
 | `maxFragmentBytes` | 1 MB | serialized fragment |
 | `maxDefinitionTasks` | 5000 | nested count of the execution's definition after append |
+| `definitionTasksWarnPercent` | 80 | share of `maxDefinitionTasks` at which a growing definition is logged at WARN and counted, at least one task; 0 or less turns it off, above 100 it never fires |
 | `pinTimeout` | 5 s | how long the worker an execution is pinned to has to take, then complete, an offer before any worker may |
 
 ### Metrics
@@ -324,6 +328,7 @@ counters.
 
 | Metric | Type | Tags | Meaning |
 |---|---|---|---|
+| `native_definition_near_limit` | counter | | an appended fragment took the definition to `definitionTasksWarnPercent` of `maxDefinitionTasks` |
 | `native_completion_deferred` | counter | `reason` | a continuation will run again: `diverged`, `worker_failed`, `waiting_for_handlers` |
 | `native_fragment_rejected` | counter | `reason` | a fragment was refused, or the code diverged (`diverged`) |
 | `native_stale_completion` | counter | | a completion arrived for a lease that had ended |

@@ -38,7 +38,7 @@ import com.netflix.conductor.common.run.SearchResult;
 import com.netflix.conductor.common.run.TaskSummary;
 import com.netflix.conductor.common.run.Workflow;
 import com.netflix.conductor.core.exception.NotFoundException;
-import com.netflix.conductor.core.execution.NativeContinuationService;
+import com.netflix.conductor.core.execution.NativeWorkflows;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.service.TaskService;
 import com.netflix.conductor.service.WorkflowService;
@@ -110,10 +110,7 @@ public class TaskResource {
         }
         String taskType = updatedTask.getTaskType();
         String domain = updatedTask.getDomain();
-        if (taskResult.getOutputData() != null
-                && taskResult
-                        .getOutputData()
-                        .containsKey(NativeContinuationService.OUTPUT_PROTOCOL)) {
+        if (NativeWorkflows.isContinuationCompletion(taskResult.getOutputData())) {
             // A native continuation's completion: hand back the worker's next continuation if one
             // is waiting, without waiting for one. The reply is how the worker learns that the
             // completion applied (and, for the last one, that the execution ended), so a long

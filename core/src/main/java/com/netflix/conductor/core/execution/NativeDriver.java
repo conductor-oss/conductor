@@ -14,6 +14,7 @@ package com.netflix.conductor.core.execution;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -22,7 +23,6 @@ import java.util.function.BooleanSupplier;
 
 import org.springframework.stereotype.Component;
 
-import com.netflix.conductor.common.metadata.tasks.TaskContinuation;
 import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
@@ -115,13 +115,9 @@ public class NativeDriver implements WorkflowDriver {
      */
     @Override
     public boolean isComplete(WorkflowModel workflow, BooleanSupplier tasksComplete) {
-        LastMain lastMain = NativeWorkflows.lastMain(workflow);
-        TaskContinuation last = lastMain == null ? null : lastMain.marker();
         // the code threw (or its fragment was rejected): the run has a reason, and is ended
         // by the completion that recorded it, not completed
-        if (last == null
-                || !last.isApplied()
-                || !last.isDone()
+        if (!NativeWorkflows.codeReturned(workflow)
                 || workflow.getReasonForIncompletion() != null) {
             return false;
         }
@@ -142,6 +138,10 @@ public class NativeDriver implements WorkflowDriver {
      */
     @Override
     public void continueCode(WorkflowModel workflow) {
+        if (workflow.getStatus() == WorkflowModel.Status.PAUSED) {
+            // a paused workflow runs no code; the decide of its resume offers what is runnable
+            return;
+        }
         NativeContinuationService.Wakeups wakeups =
                 nativeContinuationService.repairAndWake(workflow);
         if (wakeups.workflowTouched) {
@@ -296,6 +296,9 @@ public class NativeDriver implements WorkflowDriver {
     @Override
     public List<TaskModel> undoAfter(WorkflowModel workflow, TaskModel rerunFrom) {
         NativeRerunPlanner.RerunPlan plan = nativeRerunPlanner.planRerun(workflow, rerunFrom);
+        if (!plan.variables().isEmpty()) {
+            workflow.setVariables(new HashMap<>(plan.variables()));
+        }
         standard.removeTasks(workflow, task -> plan.dropTaskIds().contains(task.getTaskId()));
         List<TaskModel> touched = new ArrayList<>();
         List<TaskModel> reopenedJoins =
