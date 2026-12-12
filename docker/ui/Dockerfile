@@ -21,6 +21,13 @@
 FROM node:22 AS builder
 LABEL maintainer="Orkes OSS <oss@orkes.io>"
 
+# Build-time URL settings. They are baked into the bundle, not set at runtime:
+#   docker build --build-arg VITE_PUBLIC_URL=/conductor/ ...
+ARG VITE_PUBLIC_URL=/
+ARG VITE_API_BASE_URL=
+ENV VITE_PUBLIC_URL=${VITE_PUBLIC_URL}
+ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
+
 COPY ui-next /conductor/ui-next
 WORKDIR /conductor/ui-next
 

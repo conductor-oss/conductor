@@ -1,5 +1,6 @@
 import _isFinite from "lodash/isFinite";
 import _get from "lodash/get";
+import { appPath } from "utils/basePath";
 import { durationRenderer } from "utils/date";
 import { NavLink, KeyValueTable } from "components";
 import { Link, Paper } from "@mui/material";
@@ -191,7 +192,9 @@ export default function TaskSummary({ taskResult, held }: TaskSummaryProps) {
         label: "Subworkflow id",
         value: (
           <Link
-            href={`${window.location.origin}/execution/${taskResult.outputData?.subWorkflowId}`}
+            href={`${window.location.origin}${appPath(
+              `/execution/${taskResult.outputData?.subWorkflowId}`,
+            )}`}
             target="_blank"
             rel="noreferrer"
           >
@@ -211,7 +214,9 @@ export default function TaskSummary({ taskResult, held }: TaskSummaryProps) {
       label: "Agent execution id",
       value: (
         <Link
-          href={`${window.location.origin}/execution/${taskResult.outputData?.executionId}`}
+          href={`${window.location.origin}${appPath(
+            `/execution/${taskResult.outputData?.executionId}`,
+          )}`}
           target="_blank"
           rel="noreferrer"
         >
@@ -229,11 +234,15 @@ export default function TaskSummary({ taskResult, held }: TaskSummaryProps) {
       label: "Start workflow",
       value: (
         <Link
-          href={`${window.location.origin}/execution/${taskResult.outputData?.workflowId}`}
+          href={`${window.location.origin}${appPath(
+            `/execution/${taskResult.outputData?.workflowId}`,
+          )}`}
           target="_blank"
           rel="noreferrer"
         >
-          {`${window.location.origin}/execution/${taskResult.outputData?.workflowId}`}
+          {`${window.location.origin}${appPath(
+            `/execution/${taskResult.outputData?.workflowId}`,
+          )}`}
         </Link>
       ),
     });
@@ -260,7 +269,7 @@ export default function TaskSummary({ taskResult, held }: TaskSummaryProps) {
         label: "Subworkflow id",
         value: (
           <Link
-            href={`${window.location.origin}/execution/${subWorkflowId}`}
+            href={`${window.location.origin}${appPath(`/execution/${subWorkflowId}`)}`}
             target="_blank"
             rel="noreferrer"
           >

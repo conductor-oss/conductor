@@ -3,6 +3,7 @@ import { alpha } from "@mui/material/styles";
 import ClipboardCopy from "components/ui/ClipboardCopy";
 import { colors } from "theme/tokens/variables";
 import { FEATURES, featureFlags } from "utils";
+import { assetPath } from "utils/basePath";
 
 const isPlayground = featureFlags.isEnabled(FEATURES.PLAYGROUND);
 
@@ -46,7 +47,11 @@ export function SidebarVersionBlock({
       >
         <img
           width="50%"
-          src={open ? "/conductorLogo.svg" : "/conductorLogoSmall.svg"}
+          src={
+            open
+              ? assetPath("/conductorLogo.svg")
+              : assetPath("/conductorLogoSmall.svg")
+          }
           alt="Conductor"
         />
       </Box>

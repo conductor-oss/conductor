@@ -2,6 +2,7 @@ import { OpenedLogo } from "components/providers/sidebar/OpenedLogo";
 import { useContext, useMemo } from "react";
 import { ColorModeContext } from "theme/material/ColorModeContext";
 import { FEATURES, featureFlags } from "utils";
+import { assetPath } from "utils/basePath";
 
 const customLogo = featureFlags.getValue(FEATURES.CUSTOM_LOGO_URL);
 
@@ -10,10 +11,10 @@ export default function AppLogo() {
 
   const imgSrc = useMemo(() => {
     if (mode === "light") {
-      return "/orkes-logo-purple-2x.png";
+      return assetPath("/orkes-logo-purple-2x.png");
     }
 
-    return "/orkes-logo-purple-inverted-2x.png";
+    return assetPath("/orkes-logo-purple-inverted-2x.png");
   }, [mode]);
 
   return customLogo ? (

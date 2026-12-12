@@ -10,6 +10,7 @@ import CopyIcon from "components/icons/CopyIcon";
 import { path as _path } from "lodash/fp";
 import { useMemo, useState } from "react";
 import { getAccessToken } from "components/features/auth/tokenManagerJotai";
+import { appPath } from "utils/basePath";
 import { defaultEditorOptions, type EditorOptions } from "shared/editor";
 import { updateField } from "utils/fieldHelpers";
 import { ConductorCacheOutput } from "../ConductorCacheOutputForm";
@@ -248,7 +249,7 @@ export const SimpleTaskForm = ({ task, onChange }: TaskFormProps) => {
               Generate your auth key and secret from{" "}
             </Box>
             <Link
-              href="/applicationManagement/applications"
+              href={appPath("/applicationManagement/applications")}
               target="_blank"
               sx={{ fontWeight: 400, fontSize: "12px" }}
             >

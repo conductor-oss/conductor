@@ -6,6 +6,7 @@ import { fileURLToPath } from "url";
 import { defineConfig, loadEnv, Plugin } from "vite";
 import svgr from "vite-plugin-svgr";
 import tsconfigPaths from "vite-tsconfig-paths";
+import { injectContextJsHash } from "./context-js-hash";
 import { vitePluginCspNonce } from "./vite-plugin-csp-nonce";
 import { isLibPeerExternal } from "./vite.lib-peer-external";
 
@@ -23,10 +24,9 @@ function contextJsHashPlugin(): Plugin {
   return {
     name: "context-js-hash",
     transformIndexHtml(html) {
-      return html.replace(
-        /<script[^>]*src=["']\/context\.js[^"']*["'][^>]*><\/script>/i,
-        `<script src="/context.js?v=${buildHash}"></script>`,
-      );
+      // Preserve the Vite base prefix already present on the script tag so
+      // cache-busting keeps working under a non-root deployment.
+      return injectContextJsHash(html, buildHash);
     },
   };
 }

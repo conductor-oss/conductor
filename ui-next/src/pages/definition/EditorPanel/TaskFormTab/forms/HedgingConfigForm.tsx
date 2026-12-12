@@ -2,6 +2,7 @@ import { Box } from "@mui/material";
 import MuiTypography from "components/ui/MuiTypography";
 import { ConductorAutocompleteVariables } from "components/FlatMapForm/ConductorAutocompleteVariables";
 import ConductorTooltip from "components/ui/ConductorTooltip";
+import { assetPath } from "utils/basePath";
 
 interface HedgingConfigFormProp {
   hedgingConfig?: { maxAttempts?: number };
@@ -43,7 +44,7 @@ function HedgingConfigForm({
           children={
             <img
               alt="info"
-              src="/icons/info-icon.svg"
+              src={assetPath("/icons/info-icon.svg")}
               style={{ paddingLeft: "3px" }}
             />
           }

@@ -1,4 +1,5 @@
 import { ApiSearchModal } from "components/ApiSearchModal";
+import { apiPath } from "utils/basePath";
 import { curlHeaders } from "shared/CodeModal/curlHeader";
 import { toCodeT, useParamsToSdk } from "shared/CodeModal/hook";
 import { SupportedDisplayTypes } from "shared/CodeModal/types";
@@ -57,7 +58,7 @@ async function searchSchedule(
 ) {
   const client = await orkesConductorClient({
     TOKEN: "${accessToken}",
-    serverUrl: "${window.location.origin}/api"
+    serverUrl: "${window.location.origin}${apiPath("/api")}"
   });
   const executor = new SchedulerClient(client);
   const results = await executor.search(start, size, sort, freeText, query);

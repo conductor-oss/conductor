@@ -1,4 +1,5 @@
 import { ApiSearchModal } from "components/ApiSearchModal";
+import { apiPath } from "utils/basePath";
 import { toCodeT, useParamsToSdk } from "shared/CodeModal/hook";
 import { SupportedDisplayTypes } from "shared/CodeModal/types";
 import { curlHeaders } from "shared/CodeModal/curlHeader";
@@ -39,7 +40,7 @@ async function searchExecution(
 ) {
   const client = await orkesConductorClient({
     TOKEN: "${accessToken}",
-    serverUrl: "${window.location.origin}/api"
+    serverUrl: "${window.location.origin}${apiPath("/api")}"
   });
   const executor = new WorkflowExecutor(client);
   const results = await executor.search(start, size, query, freeText, sort );

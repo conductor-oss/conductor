@@ -11,6 +11,7 @@ import _difference from "lodash/difference";
 import _isEmpty from "lodash/isEmpty";
 import _isEqual from "lodash/isEqual";
 import { FunctionComponent, useMemo, useState } from "react";
+import { appPath } from "utils/basePath";
 import { ExtendedFieldsData, FieldsData, RunWorkflowParamType } from "./state";
 
 interface RunWorkflowHistoryTableProps {
@@ -45,7 +46,11 @@ export const RunWorkflowHistoryTable: FunctionComponent<
       if (!found) {
         return;
       }
-      window.open(`/execution/${executionlink}`, "_blank", "noreferrer");
+      window.open(
+        appPath(`/execution/${executionlink}`),
+        "_blank",
+        "noreferrer",
+      );
     }
   };
 

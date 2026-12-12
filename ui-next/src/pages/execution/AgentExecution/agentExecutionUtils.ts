@@ -16,6 +16,7 @@ import {
   WorkflowExecution,
   WorkflowExecutionStatus,
 } from "types/Execution";
+import { assetPath } from "utils/basePath";
 
 /** The persisted decision task's output, as carried in detail.output. */
 export function decisionInferenceOutput(event: AgentEvent) {
@@ -196,25 +197,32 @@ function routerTimeline(
 export function getModelIconPath(model: string | undefined): string | null {
   if (!model) return null;
   const m = model.toLowerCase();
-  if (m.includes("claude")) return "/integrations-icons/anthropic.svg";
+  if (m.includes("claude"))
+    return assetPath("/integrations-icons/anthropic.svg");
   if (
     m.includes("openai") ||
     m.includes("gpt") ||
     m.includes("o1") ||
     m.includes("o3")
   )
-    return "/integrations-icons/openAI.svg";
-  if (m.includes("gemini")) return "/integrations-icons/googlegemini.svg";
-  if (m.includes("mistral")) return "/integrations-icons/mistralai.svg";
-  if (m.includes("bedrock")) return "/integrations-icons/bedrock.svg";
-  if (m.includes("azure")) return "/integrations-icons/azureOpenAI.svg";
-  if (m.includes("cohere")) return "/integrations-icons/cohere.svg";
+    return assetPath("/integrations-icons/openAI.svg");
+  if (m.includes("gemini"))
+    return assetPath("/integrations-icons/googlegemini.svg");
+  if (m.includes("mistral"))
+    return assetPath("/integrations-icons/mistralai.svg");
+  if (m.includes("bedrock"))
+    return assetPath("/integrations-icons/bedrock.svg");
+  if (m.includes("azure"))
+    return assetPath("/integrations-icons/azureOpenAI.svg");
+  if (m.includes("cohere")) return assetPath("/integrations-icons/cohere.svg");
   if (m.includes("ollama") || m.includes("llama"))
-    return "/integrations-icons/ollama.svg";
-  if (m.includes("vertex")) return "/integrations-icons/vertexAI.svg";
-  if (m.includes("perplexity")) return "/integrations-icons/perplexity.svg";
+    return assetPath("/integrations-icons/ollama.svg");
+  if (m.includes("vertex"))
+    return assetPath("/integrations-icons/vertexAI.svg");
+  if (m.includes("perplexity"))
+    return assetPath("/integrations-icons/perplexity.svg");
   if (m.includes("hugging") || m.startsWith("hf-"))
-    return "/integrations-icons/huggingFace.svg";
+    return assetPath("/integrations-icons/huggingFace.svg");
   return null;
 }
 

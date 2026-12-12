@@ -4,6 +4,8 @@
 # Build args:
 #   PREBUILT=true:  Skips both JAR and UI builds, uses pre-built artifacts (CI multi-arch)
 #   SKIP_UI=true:   Skips only the UI build (E2E CI — tests serve UI from the host)
+#   VITE_PUBLIC_URL=/conductor/: Build the bundled UI for a non-root URL prefix
+#   VITE_API_BASE_URL=:          Optional API prefix (empty means origin-root /api)
 #   Default:        Builds JAR and UI from source (docker-compose, local dev)
 #
 
@@ -60,6 +62,10 @@ FROM node:22 AS ui-builder
 
 ARG PREBUILT=false
 ARG SKIP_UI=false
+ARG VITE_PUBLIC_URL=/
+ARG VITE_API_BASE_URL=
+ENV VITE_PUBLIC_URL=${VITE_PUBLIC_URL}
+ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
 
 LABEL maintainer="Orkes OSS <oss@orkes.io>"
 

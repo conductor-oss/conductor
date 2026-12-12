@@ -1,4 +1,5 @@
 import { agentFetch } from "utils/agentFetch";
+import { apiPath } from "utils/basePath";
 import { ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { DataTable, NavLink, Paper, Text } from "components";
 import {
@@ -254,7 +255,7 @@ export default function ResultsTable({
     async (workflowId: string) => {
       if (subAgentCache[workflowId]) return;
       try {
-        const res = await agentFetch(`/api/workflow/${workflowId}`);
+        const res = await agentFetch(apiPath(`/api/workflow/${workflowId}`));
         const data = await res.json();
         const subs = (data.tasks || [])
           .filter((t: any) => t.subWorkflowId)
@@ -273,7 +274,7 @@ export default function ResultsTable({
 
   // Fetch registered agent names to identify top-level agents
   useEffect(() => {
-    agentFetch("/api/agent/list")
+    agentFetch(apiPath("/api/agent/list"))
       .then((res) => res.json())
       .then((agents: any[]) => {
         setAgentNames(new Set(agents.map((a: any) => a.name)));
