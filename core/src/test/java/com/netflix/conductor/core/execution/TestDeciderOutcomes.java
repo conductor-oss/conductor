@@ -23,6 +23,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import org.conductoross.conductor.core.execution.NativeContinuationService;
+import org.conductoross.conductor.core.execution.NativeWorkflows;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;

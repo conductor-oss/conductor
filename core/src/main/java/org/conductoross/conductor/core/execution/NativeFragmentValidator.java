@@ -10,7 +10,7 @@
  * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-package com.netflix.conductor.core.execution;
+package org.conductoross.conductor.core.execution;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.conductoross.conductor.core.execution.NativeWorkflows.Id;
+import org.conductoross.conductor.core.execution.evaluators.NativeCodeEvaluator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -29,8 +31,6 @@ import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
 import com.netflix.conductor.core.config.ConductorProperties;
-import com.netflix.conductor.core.execution.NativeWorkflows.Id;
-import com.netflix.conductor.core.execution.evaluators.NativeCodeEvaluator;
 import com.netflix.conductor.core.execution.mapper.TaskMapper;
 import com.netflix.conductor.core.metadata.MetadataMapperService;
 import com.netflix.conductor.metrics.Monitors;
@@ -41,10 +41,10 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
-import static com.netflix.conductor.core.execution.NativeContinuationService.OUTPUT_PROTOCOL;
-import static com.netflix.conductor.core.execution.NativeWorkflows.METADATA_CONTINUATION;
-import static com.netflix.conductor.core.execution.NativeWorkflows.idOf;
-import static com.netflix.conductor.core.execution.NativeWorkflows.laneOf;
+import static org.conductoross.conductor.core.execution.NativeContinuationService.OUTPUT_PROTOCOL;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.METADATA_CONTINUATION;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.idOf;
+import static org.conductoross.conductor.core.execution.NativeWorkflows.laneOf;
 
 /**
  * The rules a continuation's completion must keep before anything of it is written: its protocol

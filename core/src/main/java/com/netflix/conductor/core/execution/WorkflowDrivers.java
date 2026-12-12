@@ -12,6 +12,8 @@
  */
 package com.netflix.conductor.core.execution;
 
+import org.conductoross.conductor.core.execution.NativeDriver;
+import org.conductoross.conductor.core.execution.NativeWorkflows;
 import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;

@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import org.conductoross.conductor.core.execution.NativeWorkflows;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Rule;

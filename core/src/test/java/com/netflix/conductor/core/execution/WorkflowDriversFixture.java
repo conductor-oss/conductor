@@ -14,6 +14,11 @@ package com.netflix.conductor.core.execution;
 
 import java.util.Map;
 
+import org.conductoross.conductor.core.execution.NativeContinuationService;
+import org.conductoross.conductor.core.execution.NativeDriver;
+import org.conductoross.conductor.core.execution.NativeFragmentValidator;
+import org.conductoross.conductor.core.execution.NativeRerunPlanner;
+
 import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
 import com.netflix.conductor.core.execution.mapper.TaskMapper;
