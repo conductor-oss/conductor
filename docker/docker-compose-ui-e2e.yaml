@@ -57,7 +57,7 @@ services:
         max-file: "3"
 
   mock-openai:
-    image: node:20-slim
+    image: node:22-slim
     command: ["node", "/mock/server.mjs"]
     volumes:
       - ../ui-next/e2e/integration/mock-openai:/mock:ro
