@@ -44,9 +44,7 @@ ext['opentelemetry.version'] = '1.67.0'
 // time. The Spring Boot BOM tracks the latest Elasticsearch client, so the Elasticsearch coordinates
 // are pinned here to the ES8 line Conductor tests against (revElasticSearch8). The Spring Boot 4.1
 // BOM manages `org.elasticsearch.client:elasticsearch-rest-client` via `elasticsearch.version` and
-// `co.elastic.clients:elasticsearch-java` via `elasticsearch-client.version`. The es7-persistence
-// module (no longer wired into the server) and the ES7-based test harnesses declare their 7.17.x
-// client versions explicitly.
+// `co.elastic.clients:elasticsearch-java` via `elasticsearch-client.version`.
 ext['elasticsearch.version'] = revElasticSearch8
 ext['elasticsearch-client.version'] = revElasticSearch8
 
