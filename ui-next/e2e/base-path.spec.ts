@@ -11,7 +11,11 @@
 import { expect, test } from "@playwright/test";
 import { mockCommonApis } from "./helpers/mockApi";
 
-const configuredBase = (process.env.VITE_PUBLIC_URL || "/").replace(/\/$/, "");
+// Keep "/" as the sentinel for a root deployment: stripping the trailing
+// slash from "/" yields "", which would make the skip guard below ineffective
+// and turn `href.includes("")` into a match for every link.
+const configuredBase =
+  (process.env.VITE_PUBLIC_URL || "/").replace(/\/+$/, "") || "/";
 
 test.skip(configuredBase === "/", "requires VITE_PUBLIC_URL=/conductor/");
 
