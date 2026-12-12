@@ -23,6 +23,7 @@ dependencies {
     testImplementation "com.fasterxml.jackson.datatype:jackson-datatype-jdk8"
     testImplementation project(':conductor-core').sourceSets.test.output
     testImplementation project(':conductor-common').sourceSets.test.output
+    testImplementation project(':conductor-common-persistence').sourceSets.test.output
 
     testImplementation "org.apache.groovy:groovy-all:${revGroovy}"
     testImplementation "org.spockframework:spock-core:${revSpock}"
