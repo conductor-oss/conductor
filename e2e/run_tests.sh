@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export COMPOSE_FILE="$SCRIPT_DIR/../docker/docker-compose.yaml:$SCRIPT_DIR/../docker/docker-compose-e2e.yaml"
 export SERVER_ROOT_URI="${SERVER_ROOT_URI:-http://localhost:8000}"
 
-echo "Starting Conductor (Redis + Elasticsearch 7 (default))..."
+echo "Starting Conductor (Redis + Elasticsearch 8 (default))..."
 docker compose build conductor-server
 docker compose up -d
 

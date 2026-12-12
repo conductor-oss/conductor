@@ -12,7 +12,7 @@ services:
       context: ../
       dockerfile: docker/server/Dockerfile
       args:
-        # ES7 is no longer the build default; pin it so this legacy stack keeps building es7-persistence.
+        # ES7 is deprecated and removed in 4.0.0; pin it so this stack keeps building es7-persistence on 3.x.
         INDEXING_BACKEND: elasticsearch7
     networks:
       - internal
