@@ -56,7 +56,6 @@ public class RedisWorkflowMessageQueueDAOClaimTest extends WorkflowMessageQueueC
     @Override
     protected WorkflowMessageQueueDAO dao(int maxQueueSize) {
         JedisProxy jedisProxy = new JedisProxy(new JedisStandalone(jedisPool));
-        // each test starts from an empty store
         try (var jedis = jedisPool.getResource()) {
             jedis.flushAll();
         }
