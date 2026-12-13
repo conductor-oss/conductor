@@ -33,6 +33,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -52,6 +53,10 @@ public class RedisWorkflowMessageQueueDAOTest {
         ObjectMapper objectMapper = new ObjectMapper();
         ConductorProperties conductorProperties = mock(ConductorProperties.class);
         RedisProperties redisProperties = mock(RedisProperties.class);
+
+        // the claim lock is free
+        when(jedisProxy.setWithExpiryInMilliIfNotExists(anyString(), anyString(), anyLong()))
+                .thenReturn("OK");
 
         dao =
                 new RedisWorkflowMessageQueueDAO(
@@ -116,6 +121,7 @@ public class RedisWorkflowMessageQueueDAOTest {
     @Test
     public void testDeleteDelegatesToDel() {
         dao.delete("wf1");
-        verify(jedisProxy).del(anyString());
+        // the queue and its claims
+        verify(jedisProxy, times(2)).del(anyString());
     }
 }

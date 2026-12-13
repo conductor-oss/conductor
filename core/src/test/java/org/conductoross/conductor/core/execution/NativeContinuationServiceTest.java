@@ -35,8 +35,11 @@ import com.netflix.conductor.common.metadata.tasks.TaskResult;
 import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.common.model.WorkflowMessage;
 import com.netflix.conductor.core.config.ConductorProperties;
+import com.netflix.conductor.core.config.WorkflowMessageQueueProperties;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
+import com.netflix.conductor.core.dao.InMemoryWorkflowMessageQueueDAO;
 import com.netflix.conductor.core.exception.ConflictException;
 import com.netflix.conductor.core.execution.mapper.NoopTaskMapper;
 import com.netflix.conductor.core.execution.mapper.TaskMapper;
@@ -443,6 +446,43 @@ public class NativeContinuationServiceTest {
         when(queue.size("wf-1")).thenReturn(0L);
         workflow.getNativeState().setHandlers(TaskContinuation.handlerRun(2));
         assertEquals(List.of("wf-1|main"), offered(service.repairAndWake(workflow)));
+    }
+
+    /**
+     * A handler run taken twice, as when its worker dies mid-run and the run is redelivered, or
+     * when the pinned worker and another worker both take it, hands out the same messages: the
+     * first run's messages are not lost when its completion is refused.
+     */
+    @Test
+    public void aHandlerRunTakenTwiceHandsOutTheSameMessages() {
+        WorkflowMessageQueueProperties wmq = new WorkflowMessageQueueProperties();
+        WorkflowMessageQueueDAO messages = new InMemoryWorkflowMessageQueueDAO(wmq);
+        for (int i = 0; i < 12; i++) {
+            messages.push("wf-1", new WorkflowMessage("m" + i, "wf-1", Map.of(), "now"));
+        }
+        service.setWorkflowMessageQueueDAO(messages);
+        WorkflowModel workflow = freshWorkflow(true);
+        applied(workflow.getNativeState().getBootstrap());
+        ExecutionDAOFacade dao = mock(ExecutionDAOFacade.class);
+        when(dao.getWorkflowModel(anyString(), ArgumentMatchers.anyBoolean())).thenReturn(workflow);
+        service.setQueueDAO(mock(QueueDAO.class));
+        service.setExecutionDAOFacade(dao);
+        assertEquals(List.of("wf-1|handlers"), offered(service.repairAndWake(workflow)));
+
+        Task first = service.lease(CODE_TYPE, "wf-1|handlers", null, "worker-a");
+        Task again = service.lease(CODE_TYPE, "wf-1|handlers", null, "worker-b");
+
+        List<String> firstIds = messageIds(first);
+        assertEquals(10, firstIds.size());
+        assertEquals(firstIds, messageIds(again));
+        assertEquals(2, messages.size("wf-1"));
+    }
+
+    private static List<String> messageIds(Task leased) {
+        List<?> handed = (List<?>) leased.getInputData().get("messages");
+        List<String> out = new ArrayList<>();
+        handed.forEach(m -> out.add(((WorkflowMessage) m).getId()));
+        return out;
     }
 
     @Test

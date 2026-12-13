@@ -30,10 +30,20 @@ import com.netflix.conductor.dao.WorkflowMessageQueueDAO;
  *
  * <p>Used as the default DAO when no Redis-backed implementation is available (e.g. when {@code
  * conductor.db.type} is not a Redis variant). Not durable across server restarts.
+ *
+ * <p>A claim moves messages from the head of the queue to the claimant's claim, so a second run of
+ * the same claimant gets them again. Claimed messages do not count in {@link #size} or toward the
+ * maximum queue size.
  */
 public class InMemoryWorkflowMessageQueueDAO implements WorkflowMessageQueueDAO {
 
     private final Map<String, Queue<WorkflowMessage>> queues = new HashMap<>();
+
+    /** Per workflow, each claimant's claim. */
+    private final Map<String, Map<String, Claim>> claims = new HashMap<>();
+
+    /** A claimant's claim: the ordinal it claimed with and the messages it got. */
+    private record Claim(long ordinal, List<WorkflowMessage> messages) {}
 
     private final int maxQueueSize;
 
@@ -68,6 +78,30 @@ public class InMemoryWorkflowMessageQueueDAO implements WorkflowMessageQueueDAO 
     }
 
     @Override
+    public synchronized List<WorkflowMessage> claim(
+            String workflowId, int maxCount, String claimant, long ordinal) {
+        Map<String, Claim> mine = claims.computeIfAbsent(workflowId, k -> new HashMap<>());
+        Claim current = mine.get(claimant);
+        if (current != null && ordinal < current.ordinal()) {
+            // a later run of this pull has claimed: this run is stale, takes nothing new
+            return Collections.emptyList();
+        }
+        if (current != null && ordinal == current.ordinal() && !current.messages().isEmpty()) {
+            return current.messages();
+        }
+        // an earlier iteration's claim is replaced: the loop only came here after it recorded its
+        // result. Claims of other pulls stay.
+        List<WorkflowMessage> claimed = List.copyOf(pop(workflowId, maxCount));
+        mine.put(claimant, new Claim(ordinal, claimed));
+        return claimed;
+    }
+
+    @Override
+    public boolean supportsClaims() {
+        return true;
+    }
+
+    @Override
     public synchronized long size(String workflowId) {
         Queue<WorkflowMessage> queue = queues.get(workflowId);
         return queue == null ? 0 : queue.size();
@@ -76,5 +110,6 @@ public class InMemoryWorkflowMessageQueueDAO implements WorkflowMessageQueueDAO 
     @Override
     public synchronized void delete(String workflowId) {
         queues.remove(workflowId);
+        claims.remove(workflowId);
     }
 }

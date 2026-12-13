@@ -14,6 +14,9 @@ package com.netflix.conductor.redis.dao;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import com.netflix.conductor.common.model.WorkflowMessage;
@@ -29,16 +32,44 @@ import tools.jackson.databind.ObjectMapper;
  * Redis List-backed implementation of {@link WorkflowMessageQueueDAO}.
  *
  * <p>Each workflow's queue is stored as a Redis List with key {@code wmq:{workflowId}}. Messages
- * are enqueued at the tail (RPUSH) and dequeued from the head via LRANGE + LTRIM. These two
- * commands are not atomic by themselves, but Conductor's per-workflow execution lock ensures that
- * only one decide() thread processes a given workflow at a time, so concurrent pops for the same
- * workflow ID cannot occur.
+ * are enqueued at the tail (RPUSH) and dequeued from the head via LRANGE + LTRIM, under the lock
+ * described below.
  *
  * <p>A TTL is applied on every push so that orphaned queues expire automatically.
+ *
+ * <p>A claim moves messages from the head of the list into the hash {@code
+ * wmq-claims:{workflowId}}, one field per claimant holding its ordinal and its messages, so a
+ * second run of the same claimant gets them again. Claims are not covered by the workflow lock: a
+ * handler run is claimed when a worker polls it, and two workers can poll the same run. So claims
+ * and pops of one workflow take a short lock of their own: a lock in this JVM, and a Redis key set
+ * with NX and an expiry, held for the few commands a claim runs. Each command touches one key, so
+ * Redis Cluster needs no hash tags. A claim writes the claimant's field before it trims the list: a
+ * server that dies in between leaves the messages in both, and the next claim delivers them again
+ * rather than losing them. Claimed messages do not count in {@link #size} or toward the maximum
+ * queue size.
  */
 public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements WorkflowMessageQueueDAO {
 
     private static final String KEY_PREFIX = "wmq:";
+    private static final String CLAIMS_PREFIX = "wmq-claims:";
+    private static final String LOCK_PREFIX = "wmq-lock:";
+
+    /** How long the Redis lock of a claim is held at most: a claim runs a few commands. */
+    private static final long LOCK_TTL_MILLIS = 10_000;
+
+    /** How long a claim waits for another claim of the same workflow. */
+    private static final long LOCK_WAIT_MILLIS = 5_000;
+
+    private static final Object[] LOCAL_LOCKS = new Object[64];
+
+    static {
+        for (int i = 0; i < LOCAL_LOCKS.length; i++) {
+            LOCAL_LOCKS[i] = new Object();
+        }
+    }
+
+    /** A claimant's claim: the ordinal it claimed with and the messages it got. */
+    record Claim(long ordinal, List<WorkflowMessage> messages) {}
 
     private final WorkflowMessageQueueProperties wmqProperties;
 
@@ -69,18 +100,43 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
 
     @Override
     public List<WorkflowMessage> pop(String workflowId, int maxCount) {
-        String key = queueKey(workflowId);
-        // LRANGE reads [0, maxCount-1]; LTRIM removes those items from the head.
-        // Not atomic, but safe: Conductor's workflow lock prevents concurrent pops
-        // for the same workflow ID.
-        List<String> items = jedisProxy.lrange(key, 0, maxCount - 1L);
-        if (items == null || items.isEmpty()) {
-            return Collections.emptyList();
-        }
-        jedisProxy.ltrim(key, items.size(), -1);
-        return items.stream()
-                .map(json -> readValue(json, WorkflowMessage.class))
-                .collect(Collectors.toList());
+        return locked(workflowId, () -> takeFromHead(queueKey(workflowId), maxCount));
+    }
+
+    @Override
+    public List<WorkflowMessage> claim(
+            String workflowId, int maxCount, String claimant, long ordinal) {
+        return locked(
+                workflowId,
+                () -> {
+                    String claims = claimsKey(workflowId);
+                    String stored = jedisProxy.hget(claims, claimant);
+                    Claim current = stored == null ? null : readValue(stored, Claim.class);
+                    if (current != null && ordinal < current.ordinal()) {
+                        // a later run of this pull has claimed: this run is stale, takes nothing
+                        return Collections.emptyList();
+                    }
+                    if (current != null
+                            && ordinal == current.ordinal()
+                            && !current.messages().isEmpty()) {
+                        return current.messages();
+                    }
+                    // an earlier iteration's claim is replaced: the loop only came here after it
+                    // recorded its result. Claims of other pulls stay.
+                    String queue = queueKey(workflowId);
+                    List<WorkflowMessage> claimed = read(queue, maxCount);
+                    jedisProxy.hset(claims, claimant, toJson(new Claim(ordinal, claimed)));
+                    jedisProxy.expire(claims, (int) wmqProperties.getTtlSeconds());
+                    if (!claimed.isEmpty()) {
+                        jedisProxy.ltrim(queue, claimed.size(), -1);
+                    }
+                    return claimed;
+                });
+    }
+
+    @Override
+    public boolean supportsClaims() {
+        return true;
     }
 
     @Override
@@ -91,9 +147,67 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
     @Override
     public void delete(String workflowId) {
         jedisProxy.del(queueKey(workflowId));
+        // the claims go too, so a restarted execution's pulls start from iteration 1
+        jedisProxy.del(claimsKey(workflowId));
+    }
+
+    private List<WorkflowMessage> takeFromHead(String queue, int maxCount) {
+        List<WorkflowMessage> messages = read(queue, maxCount);
+        if (!messages.isEmpty()) {
+            jedisProxy.ltrim(queue, messages.size(), -1);
+        }
+        return messages;
+    }
+
+    /** The first {@code maxCount} messages of the list, left in place. */
+    private List<WorkflowMessage> read(String queue, int maxCount) {
+        List<String> items = jedisProxy.lrange(queue, 0, maxCount - 1L);
+        if (items == null || items.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return items.stream()
+                .map(json -> readValue(json, WorkflowMessage.class))
+                .collect(Collectors.toList());
+    }
+
+    /** Runs {@code body} holding the claim lock of the workflow, in this JVM and in Redis. */
+    private <T> T locked(String workflowId, Supplier<T> body) {
+        synchronized (LOCAL_LOCKS[Math.floorMod(workflowId.hashCode(), LOCAL_LOCKS.length)]) {
+            String lock = nsKey(LOCK_PREFIX + workflowId);
+            String token = UUID.randomUUID().toString();
+            long deadline = System.currentTimeMillis() + LOCK_WAIT_MILLIS;
+            while (!"OK"
+                    .equals(
+                            jedisProxy.setWithExpiryInMilliIfNotExists(
+                                    lock, token, LOCK_TTL_MILLIS))) {
+                if (System.currentTimeMillis() > deadline) {
+                    throw new IllegalStateException(
+                            "Workflow message queue for workflowId="
+                                    + workflowId
+                                    + " is locked by another claim");
+                }
+                try {
+                    Thread.sleep(5);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+            }
+            try {
+                return body.get();
+            } finally {
+                if (Objects.equals(token, jedisProxy.get(lock))) {
+                    jedisProxy.del(lock);
+                }
+            }
+        }
     }
 
     private String queueKey(String workflowId) {
         return nsKey(KEY_PREFIX + workflowId);
+    }
+
+    private String claimsKey(String workflowId) {
+        return nsKey(CLAIMS_PREFIX + workflowId);
     }
 }
