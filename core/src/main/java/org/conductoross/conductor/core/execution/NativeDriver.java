@@ -196,10 +196,7 @@ public class NativeDriver implements WorkflowDriver {
         return false;
     }
 
-    /**
-     * Restarts from the definition the restart chose (the execution's own, or the latest), emptied
-     * of the tasks the code called, with no variables and no owner, as a fresh run would.
-     */
+    /** Restarts from the definition the restart chose: the execution's own, or the latest. */
     @Override
     public WorkflowDef resetForRestart(
             WorkflowModel workflow, WorkflowDef definition, boolean useLatestDefinitions) {
@@ -331,9 +328,9 @@ public class NativeDriver implements WorkflowDriver {
 
     /**
      * Puts a native execution back at its beginning: the definition without the tasks the code
-     * called, no variables, no owner. The code then runs again as a fresh run would. The definition
-     * is the execution's own, so a run started with an inline definition starts over too, and a
-     * definition registered later under its name and version does not replace it.
+     * called, no variables, no owner. The definition is the execution's own, so a run started with
+     * an inline definition starts over too, and a definition registered later under its name and
+     * version does not replace it.
      *
      * @return the definition the execution now runs
      */

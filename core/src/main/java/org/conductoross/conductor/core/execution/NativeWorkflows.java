@@ -60,9 +60,7 @@ public final class NativeWorkflows {
     }
 
     /**
-     * Refuses a native definition when native workflows are disabled ({@code
-     * conductor.app.nativeWorkflow.enabled=false}): it is not registered, and its code does not
-     * start from the beginning.
+     * Refuses a native definition when native workflows are disabled.
      *
      * @throws IllegalArgumentException when {@code def} is native and {@code enabled} is false
      */
