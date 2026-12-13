@@ -27,13 +27,11 @@ import org.springframework.stereotype.Component;
 import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
-import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.core.execution.WorkflowExecutorOps;
 import com.netflix.conductor.core.execution.tasks.Join;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
 import com.netflix.conductor.core.metadata.MetadataMapperService;
-import com.netflix.conductor.dao.MetadataDAO;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
@@ -56,7 +54,6 @@ public class NativeDriver implements WorkflowDriver {
     private final StandardDriver standard;
     private final NativeContinuationService nativeContinuationService;
     private final NativeRerunPlanner nativeRerunPlanner;
-    private final MetadataDAO metadataDAO;
     private final MetadataMapperService metadataMapperService;
     private final ExecutionDAOFacade executionDAOFacade;
     private final QueueDAO queueDAO;
@@ -66,7 +63,6 @@ public class NativeDriver implements WorkflowDriver {
             StandardDriver standard,
             NativeContinuationService nativeContinuationService,
             NativeRerunPlanner nativeRerunPlanner,
-            MetadataDAO metadataDAO,
             MetadataMapperService metadataMapperService,
             ExecutionDAOFacade executionDAOFacade,
             QueueDAO queueDAO,
@@ -74,7 +70,6 @@ public class NativeDriver implements WorkflowDriver {
         this.standard = standard;
         this.nativeContinuationService = nativeContinuationService;
         this.nativeRerunPlanner = nativeRerunPlanner;
-        this.metadataDAO = metadataDAO;
         this.metadataMapperService = metadataMapperService;
         this.executionDAOFacade = executionDAOFacade;
         this.queueDAO = queueDAO;
@@ -83,6 +78,7 @@ public class NativeDriver implements WorkflowDriver {
 
     @Override
     public void initialize(WorkflowModel workflow) {
+        nativeContinuationService.checkEnabled(workflow.getWorkflowDefinition());
         nativeContinuationService.initialize(workflow);
     }
 
@@ -201,14 +197,13 @@ public class NativeDriver implements WorkflowDriver {
     }
 
     /**
-     * A native execution's own definition has grown; restart from the registered skeleton, with no
-     * variables and no owner, as a fresh run would.
+     * Restarts from the definition the restart chose (the execution's own, or the latest), emptied
+     * of the tasks the code called, with no variables and no owner, as a fresh run would.
      */
     @Override
     public WorkflowDef resetForRestart(
             WorkflowModel workflow, WorkflowDef definition, boolean useLatestDefinitions) {
-        return startOver(
-                workflow, useLatestDefinitions ? definition : registeredDefinition(workflow));
+        return startOver(workflow, definition);
     }
 
     /**
@@ -269,7 +264,7 @@ public class NativeDriver implements WorkflowDriver {
     /** The recorded steps are the code's, not a definition to walk: the code runs again. */
     @Override
     public void resetForRerun(WorkflowModel workflow) {
-        startOver(workflow, registeredDefinition(workflow));
+        startOver(workflow, workflow.getWorkflowDefinition());
         workflow.setOutput(null);
         workflow.setExternalOutputPayloadStoragePath(null);
     }
@@ -334,25 +329,18 @@ public class NativeDriver implements WorkflowDriver {
         return standard.runsAgainOnRerun(task) && !(task.isExecuted() || task.isRetried());
     }
 
-    /** The registered definition of the execution's version: a native execution's own grew. */
-    private WorkflowDef registeredDefinition(WorkflowModel workflow) {
-        return metadataDAO
-                .getWorkflowDef(workflow.getWorkflowName(), workflow.getWorkflowVersion())
-                .orElseThrow(
-                        () ->
-                                new NotFoundException(
-                                        "Unable to find definition for %s",
-                                        workflow.getWorkflowId()));
-    }
-
     /**
-     * Puts a native execution back at its beginning: the registered skeleton, no variables, no
-     * owner. The code then runs again as a fresh run would.
+     * Puts a native execution back at its beginning: the definition without the tasks the code
+     * called, no variables, no owner. The code then runs again as a fresh run would. The definition
+     * is the execution's own, so a run started with an inline definition starts over too, and a
+     * definition registered later under its name and version does not replace it.
      *
      * @return the definition the execution now runs
      */
-    private WorkflowDef startOver(WorkflowModel workflow, WorkflowDef registered) {
-        WorkflowDef def = metadataMapperService.populateTaskDefinitions(registered);
+    private WorkflowDef startOver(WorkflowModel workflow, WorkflowDef definition) {
+        nativeContinuationService.checkEnabled(definition);
+        definition.setTasks(new ArrayList<>());
+        WorkflowDef def = metadataMapperService.populateTaskDefinitions(definition);
         workflow.setWorkflowDefinition(def);
         workflow.getVariables().clear();
         nativeContinuationService.initialize(workflow);

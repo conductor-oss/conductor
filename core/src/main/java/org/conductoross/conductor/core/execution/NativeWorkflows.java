@@ -60,6 +60,23 @@ public final class NativeWorkflows {
     }
 
     /**
+     * Refuses a native definition when native workflows are disabled ({@code
+     * conductor.app.nativeWorkflow.enabled=false}): it is not registered, and its code does not
+     * start from the beginning.
+     *
+     * @throws IllegalArgumentException when {@code def} is native and {@code enabled} is false
+     */
+    public static void checkEnabled(WorkflowDef def, boolean enabled) {
+        if (!enabled && isNative(def)) {
+            throw new IllegalArgumentException(
+                    "workflow "
+                            + def.getName()
+                            + " is a native (code-defined) workflow, but native workflows are"
+                            + " disabled (conductor.app.nativeWorkflow.enabled=false)");
+        }
+    }
+
+    /**
      * The marker of an entry the code paused on ({@code metadata.continuation}: its number in the
      * entry's lane), new and not yet run; null when it names none or a malformed one.
      */

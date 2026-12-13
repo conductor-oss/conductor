@@ -17,7 +17,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 
 import org.conductoross.conductor.common.metadata.tasks.TaskContinuation;
@@ -58,6 +57,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -96,7 +96,6 @@ public class NativeDriverTest {
                         standard,
                         service,
                         planner,
-                        metadataDAO,
                         new MetadataMapperService(metadataDAO),
                         executionDAOFacade,
                         queueDAO,
@@ -190,11 +189,6 @@ public class NativeDriverTest {
         assertTrue(driver.isComplete(workflow, () -> true));
     }
 
-    /** The registered definition of the workflow: no tasks, as the SDK registers it. */
-    private void registerDefinition() {
-        when(metadataDAO.getWorkflowDef("native", 1)).thenReturn(Optional.of(nativeDefinition()));
-    }
-
     /** A native execution whose own definition has two tasks and one variable. */
     private static WorkflowModel nativeWorkflowThatGrew() {
         var workflow = nativeWorkflow();
@@ -222,16 +216,34 @@ public class NativeDriverTest {
     }
 
     @Test
-    public void aRestartRunsTheRegisteredDefinitionWithNoVariables() {
-        registerDefinition();
+    public void aRestartRunsTheDefinitionTheExecutionStartedFromWithNoVariables() {
         var workflow = nativeWorkflowThatGrew();
 
         var definition = driver.resetForRestart(workflow, workflow.getWorkflowDefinition(), false);
 
-        assertTrue(definition.getTasks().isEmpty());
         assertSame(definition, workflow.getWorkflowDefinition());
+        assertEquals("native", definition.getName());
+        assertTrue(definition.getTasks().isEmpty());
+        assertTrue(definition.getMetadata().containsKey("native"));
         assertTrue(workflow.getVariables().isEmpty());
         assertFalse(workflow.getNativeState().getBootstrap().isApplied());
+    }
+
+    @Test
+    public void aRestartOrRerunRefusesWhenNativeWorkflowsAreDisabled() {
+        doThrow(new IllegalArgumentException("disabled")).when(service).checkEnabled(any());
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        driver.resetForRestart(
+                                nativeWorkflowThatGrew(),
+                                nativeWorkflowThatGrew().getWorkflowDefinition(),
+                                false));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> driver.resetForRerun(nativeWorkflowThatGrew()));
+        assertThrows(IllegalArgumentException.class, () -> driver.initialize(nativeWorkflow()));
     }
 
     @Test
@@ -249,13 +261,15 @@ public class NativeDriverTest {
 
     @Test
     public void aRerunFromTheStartRunsTheCodeAgain() {
-        registerDefinition();
         var workflow = nativeWorkflowThatGrew();
         workflow.setOutput(new HashMap<>(Map.of("old", 1)));
 
         driver.resetForRerun(workflow);
 
         assertTrue(workflow.getWorkflowDefinition().getTasks().isEmpty());
+        assertTrue(workflow.getWorkflowDefinition().getMetadata().containsKey("native"));
+        assertTrue(workflow.getVariables().isEmpty());
+        assertFalse(workflow.getNativeState().getBootstrap().isApplied());
         assertTrue(workflow.getOutput().isEmpty());
     }
 
