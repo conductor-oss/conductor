@@ -246,14 +246,97 @@ class GuardrailEscalationScriptTest {
         assertThat(zeroPassed.getMember("on_fail").asString()).isEqualTo("raise");
     }
 
+    // ── an output without a verdict fails closed (decision D10) ──────────
+    //
+    // A worker that does not use an SDK wrapper (an external guardrail, or a worker of its own)
+    // can return any shape. Without a verdict the server must not let the content through, and
+    // a retry would get the same answer, so the result is raise.
+
     @Test
-    void nullWorkerOutputPassesWithoutEscalation() {
+    void nullWorkerOutputHasNoVerdictAndRaises() {
+        assertNoVerdict("null");
+    }
+
+    @Test
+    void emptyObjectHasNoVerdictAndRaises() {
+        assertNoVerdict("{}");
+    }
+
+    @Test
+    void objectWithUnknownFieldsHasNoVerdictAndRaises() {
+        assertNoVerdict("{allowed: false, reason: 'card number'}");
+        assertNoVerdict("{valid: true}");
+    }
+
+    @Test
+    void outputThatIsNotAnObjectHasNoVerdictAndRaises() {
+        assertNoVerdict("false");
+        assertNoVerdict("'BLOCK'");
+        assertNoVerdict("0");
+    }
+
+    @Test
+    void resultWrapperWithoutAVerdictRaises() {
+        assertNoVerdict("{result: false}");
+        assertNoVerdict("{result: null}");
+        assertNoVerdict("{result: {}}");
+    }
+
+    @Test
+    void fixedOutputWithoutPassedOrOnFailHasNoVerdictAndRaises() {
+        assertNoVerdict("{fixed_output: 'redacted'}");
+        assertNoVerdict("{on_fail: null}");
+    }
+
+    @Test
+    void noVerdictRaisesWhateverTheConfiguredOnFail() {
+        for (String onFail : new String[] {"retry", "fix", "human", "raise"}) {
+            Value result =
+                    normalize(
+                            "{worker_output: {}, guardrail_name: 'no_pii', default_on_fail: '"
+                                    + onFail
+                                    + "', iteration: 0, max_retries: 3}");
+            assertThat(result.getMember("on_fail").asString()).as(onFail).isEqualTo("raise");
+        }
+    }
+
+    @Test
+    void sdkPassShapesStillPass() {
+        // Every SDK wrapper sends passed and on_fail: 'pass' for a pass.
+        Value sdkPass =
+                normalize(
+                        "{worker_output: {passed: true, message: '', on_fail: 'pass', fixed_output: null, "
+                                + "guardrail_name: 'g', should_continue: false}, guardrail_name: 'g', "
+                                + "default_on_fail: 'raise', iteration: 0, max_retries: 3}");
+        assertThat(sdkPass.getMember("passed").asBoolean()).isTrue();
+
+        Value onFailPass =
+                normalize(
+                        "{worker_output: {on_fail: 'pass'}, guardrail_name: 'g', "
+                                + "default_on_fail: 'raise', iteration: 0, max_retries: 3}");
+        assertThat(onFailPass.getMember("passed").asBoolean()).isTrue();
+
+        Value wrappedPass =
+                normalize(
+                        "{worker_output: {result: {passed: true}}, guardrail_name: 'g', "
+                                + "default_on_fail: 'raise', iteration: 0, max_retries: 3}");
+        assertThat(wrappedPass.getMember("passed").asBoolean()).isTrue();
+    }
+
+    private void assertNoVerdict(String workerOutput) {
         Value result =
                 normalize(
-                        "{worker_output: null, guardrail_name: 'g', default_on_fail: 'retry', "
-                                + "iteration: 99, max_retries: 0}");
+                        "{worker_output: "
+                                + workerOutput
+                                + ", guardrail_name: 'no_pii', default_on_fail: 'retry', "
+                                + "iteration: 0, max_retries: 3}");
 
-        assertThat(result.getMember("passed").asBoolean()).isTrue();
+        assertThat(result.getMember("passed").asBoolean()).as(workerOutput).isFalse();
+        assertThat(result.getMember("on_fail").asString()).as(workerOutput).isEqualTo("raise");
+        assertThat(result.getMember("should_continue").asBoolean()).as(workerOutput).isFalse();
+        assertThat(result.getMember("message").asString())
+                .as(workerOutput)
+                .isEqualTo("no_pii returned no verdict: its output has no passed or on_fail field");
     }
 
     // ── composition with the tool-call-turn short-circuit (Issue #1323 / PR #1352) ──
