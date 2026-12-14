@@ -412,7 +412,19 @@ public class AnthropicMessagesApi {
             String thinking,
             String signature,
             // server tool result fields (web_search, code_execution)
-            Object content) {}
+            Object content,
+            // text block: the sources the text cites
+            List<Citation> citations) {}
+
+    /** One page in a web_search_tool_result block. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record WebSearchResult(
+            String type, String url, String title, @JsonProperty("page_age") String pageAge) {}
+
+    /** A source that a text block cites; web search citations carry the cited text. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Citation(
+            String type, String url, String title, @JsonProperty("cited_text") String citedText) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record ResponseUsage(

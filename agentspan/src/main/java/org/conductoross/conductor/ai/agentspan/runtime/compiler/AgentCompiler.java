@@ -15,6 +15,7 @@ package org.conductoross.conductor.ai.agentspan.runtime.compiler;
 import java.util.*;
 import java.util.stream.Collectors;
 
+import org.conductoross.conductor.ai.WebSearch;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.ai.agentspan.runtime.util.WorkflowTaskUtils;
 import org.conductoross.conductor.common.metadata.agent.*;
@@ -130,6 +131,7 @@ public class AgentCompiler {
                             + "' directly. "
                             + "External agents are compiled as SubWorkflowTask references.");
         } else {
+            resolveWebTools(config);
             // ``hasAgents`` covers any of the ways an agent can declare
             // sub-agents: the legacy ``agents=[…]`` list, OR the named
             // PLAN_EXECUTE slots (``planner=`` and/or ``fallback=``).
@@ -1348,10 +1350,13 @@ public class AgentCompiler {
         inputs.put("model", parsed.getModel());
 
         if (usesProviderNativeWebSearch(config)) {
-            String provider = parsed.getProvider().toLowerCase(Locale.ROOT);
-            if (!Set.of("openai", "anthropic").contains(provider)) {
+            // The agent's own model searches inline here; a web_search tool runs WEB_SEARCH
+            // instead. Both need a provider with built-in search.
+            if (!WebSearch.supports(parsed.getProvider())) {
                 throw new IllegalArgumentException(
-                        "Provider-native web search requires an OpenAI or Anthropic model; got '"
+                        "Provider-native web search needs a model from "
+                                + WebSearch.SUPPORTED_PROVIDERS
+                                + "; got '"
                                 + parsed.getProvider()
                                 + "'");
             }
@@ -2021,6 +2026,133 @@ public class AgentCompiler {
 
     static String ref(String path) {
         return "${" + path + "}";
+    }
+
+    /**
+     * Completes each web_search and web_fetch tool of the agent and its sub-agents. The search runs
+     * on the agent's own model unless the tool's config names a "model". A model whose provider has
+     * no built-in web search is a configuration error, reported here rather than at the first
+     * search.
+     */
+    static void resolveWebTools(AgentConfig config) {
+        if (config.getTools() != null) {
+            for (ToolConfig tool : config.getTools()) {
+                if ("web_search".equals(tool.getToolType())) {
+                    resolveWebSearchTool(tool, config.getModel());
+                    applyWebSearchToolDefaults(tool);
+                } else if ("web_fetch".equals(tool.getToolType())) {
+                    applyWebFetchToolDefaults(tool);
+                }
+            }
+        }
+        if (config.getAgents() != null) {
+            for (AgentConfig sub : config.getAgents()) {
+                resolveWebTools(sub);
+            }
+        }
+    }
+
+    private static void applyWebFetchToolDefaults(ToolConfig tool) {
+        if (tool.getDescription() == null || tool.getDescription().isBlank()) {
+            tool.setDescription(
+                    "Read a web page, PDF or text file as text. Returns about 8000 characters"
+                            + " from line offset, and nextOffset when there is more; or, with"
+                            + " find, the numbered lines from offset on that mention those words,"
+                            + " and nextOffset when more lines mention them.");
+        }
+        if (tool.getInputSchema() == null || tool.getInputSchema().isEmpty()) {
+            tool.setInputSchema(WebToolSchemas.webFetch());
+        }
+    }
+
+    /**
+     * The config keys a web_search tool accepts: "model" from the client, and "llmProvider" that
+     * resolving the model adds. Any other key is refused, so a key a later server adds (such as a
+     * search provider) fails the deploy on this server instead of being ignored.
+     */
+    static final Set<String> WEB_SEARCH_CONFIG_KEYS = Set.of("model", "llmProvider");
+
+    private static void resolveWebSearchTool(ToolConfig tool, String agentModel) {
+        Map<String, Object> cfg =
+                tool.getConfig() != null
+                        ? new LinkedHashMap<>(tool.getConfig())
+                        : new LinkedHashMap<>();
+        requireKnownKeys(tool, cfg);
+        if (cfg.containsKey("llmProvider")) {
+            // Already resolved, or sent by the client: nothing to resolve, only to check.
+            checkNamedProvider(tool, cfg);
+            return;
+        }
+        Object configured = cfg.remove("model");
+        String searchModel = configured != null ? configured.toString() : agentModel;
+        if (searchModel == null || searchModel.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Tool '"
+                            + tool.getName()
+                            + "' searches the web but has no model to search with");
+        }
+        ParsedModel parsed = ModelParser.parse(searchModel);
+        requireBuiltInSearch(tool, searchModel, parsed.getProvider());
+        cfg.put("llmProvider", parsed.getProvider());
+        cfg.put("model", parsed.getModel());
+        tool.setConfig(cfg);
+    }
+
+    private static void requireKnownKeys(ToolConfig tool, Map<String, Object> cfg) {
+        List<String> unknown =
+                cfg.keySet().stream()
+                        .filter(key -> !WEB_SEARCH_CONFIG_KEYS.contains(key))
+                        .sorted()
+                        .toList();
+        if (!unknown.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Tool '"
+                            + tool.getName()
+                            + "' has unknown config keys "
+                            + unknown
+                            + "; web_search accepts only "
+                            + new TreeSet<>(WEB_SEARCH_CONFIG_KEYS));
+        }
+    }
+
+    /** A config that names its provider needs a model, and the provider needs built-in search. */
+    private static void checkNamedProvider(ToolConfig tool, Map<String, Object> cfg) {
+        String provider = String.valueOf(cfg.get("llmProvider"));
+        Object model = cfg.get("model");
+        if (model == null || model.toString().isBlank()) {
+            throw new IllegalArgumentException(
+                    "Tool '"
+                            + tool.getName()
+                            + "' names provider '"
+                            + provider
+                            + "' but no model to search with");
+        }
+        requireBuiltInSearch(tool, provider + "/" + model, provider);
+    }
+
+    private static void requireBuiltInSearch(ToolConfig tool, String searchModel, String provider) {
+        if (!WebSearch.supports(provider)) {
+            throw new IllegalArgumentException(
+                    "Tool '"
+                            + tool.getName()
+                            + "' searches the web with '"
+                            + searchModel
+                            + "', but provider '"
+                            + provider
+                            + "' has no built-in web search. Set the tool's model to one from "
+                            + WebSearch.SUPPORTED_PROVIDERS);
+        }
+    }
+
+    private static void applyWebSearchToolDefaults(ToolConfig tool) {
+        if (tool.getDescription() == null || tool.getDescription().isBlank()) {
+            tool.setDescription(
+                    "Search the web. Returns the title, URL, publication date and a snippet of each"
+                            + " result.");
+        }
+        if (tool.getInputSchema() == null || tool.getInputSchema().isEmpty()) {
+            tool.setInputSchema(WebToolSchemas.webSearch());
+        }
     }
 
     private static boolean usesProviderNativeWebSearch(AgentConfig config) {

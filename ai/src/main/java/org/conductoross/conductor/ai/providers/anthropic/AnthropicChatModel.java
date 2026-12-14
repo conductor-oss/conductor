@@ -14,11 +14,14 @@ package org.conductoross.conductor.ai.providers.anthropic;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
+import org.conductoross.conductor.ai.model.WebSource;
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi;
+import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.Citation;
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.ContentBlock;
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.Message;
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.MessagesRequest;
@@ -27,6 +30,7 @@ import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesAp
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.ResponseContentBlock;
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.ResponseUsage;
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.Thinking;
+import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.WebSearchResult;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.messages.SystemMessage;
@@ -269,6 +273,7 @@ public class AnthropicChatModel implements ChatModel {
         List<AssistantMessage.ToolCall> toolCalls = new ArrayList<>();
         StringBuilder textBuilder = new StringBuilder();
         StringBuilder reasoningBuilder = new StringBuilder();
+        Map<String, WebSource> sources = new LinkedHashMap<>();
         String finishReason = mapStopReason(result.stopReason());
         boolean surfaceReasoning =
                 options instanceof AnthropicChatOptions aco
@@ -285,7 +290,9 @@ public class AnthropicChatModel implements ChatModel {
                             }
                             textBuilder.append(block.text());
                         }
+                        addCitedText(block.citations(), sources);
                     }
+                    case "web_search_tool_result" -> addSearchResults(block.content(), sources);
                     case "tool_use" -> {
                         String argsJson;
                         try {
@@ -314,7 +321,7 @@ public class AnthropicChatModel implements ChatModel {
                         }
                     }
                     default -> {
-                        // web_search_tool_result, code_execution_tool_result, etc.
+                        // code_execution_tool_result, etc.
                         // Server-side tool results — the text output is already in text blocks
                         log.debug("Ignoring content block type: {}", block.type());
                     }
@@ -355,8 +362,47 @@ public class AnthropicChatModel implements ChatModel {
         if (!reasoningBuilder.isEmpty()) {
             metaBuilder.keyValue("reasoning", reasoningBuilder.toString());
         }
+        if (!sources.isEmpty()) {
+            metaBuilder.keyValue(WebSource.METADATA_KEY, List.copyOf(sources.values()));
+        }
 
         return new ChatResponse(generations, metaBuilder.build());
+    }
+
+    /** Adds the pages a web_search_tool_result block lists; an error result lists none. */
+    private void addSearchResults(Object content, Map<String, WebSource> sources) {
+        if (content instanceof List<?> items) {
+            items.stream()
+                    .map(item -> objectMapper.convertValue(item, WebSearchResult.class))
+                    .filter(page -> "web_search_result".equals(page.type()) && page.url() != null)
+                    .forEach(
+                            page ->
+                                    sources.putIfAbsent(
+                                            page.url(),
+                                            new WebSource(
+                                                    page.title(),
+                                                    page.url(),
+                                                    page.pageAge(),
+                                                    null)));
+        }
+    }
+
+    /** Gives each page the text block cites the cited text as its snippet. */
+    private static void addCitedText(List<Citation> citations, Map<String, WebSource> sources) {
+        if (citations == null) {
+            return;
+        }
+        citations.stream()
+                .filter(c -> "web_search_result_location".equals(c.type()) && c.url() != null)
+                .forEach(
+                        c ->
+                                sources.merge(
+                                        c.url(),
+                                        new WebSource(c.title(), c.url(), null, c.citedText()),
+                                        (page, cited) ->
+                                                page.snippet() != null
+                                                        ? page
+                                                        : page.withSnippet(cited.snippet())));
     }
 
     /**
