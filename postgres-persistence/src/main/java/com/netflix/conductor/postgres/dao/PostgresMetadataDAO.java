@@ -18,26 +18,29 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import javax.sql.DataSource;
 
-import org.springframework.retry.support.RetryTemplate;
+import org.springframework.core.retry.RetryTemplate;
 
 import com.netflix.conductor.common.metadata.events.EventHandler;
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDefSummary;
 import com.netflix.conductor.core.exception.ConflictException;
+import com.netflix.conductor.core.exception.NonTransientException;
 import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.dao.EventHandlerDAO;
 import com.netflix.conductor.dao.MetadataDAO;
 import com.netflix.conductor.metrics.Monitors;
 import com.netflix.conductor.postgres.config.PostgresProperties;
+import com.netflix.conductor.postgres.util.ExecuteFunction;
 import com.netflix.conductor.postgres.util.ExecutorsUtil;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.base.Preconditions;
 import jakarta.annotation.*;
+import tools.jackson.databind.ObjectMapper;
 
 public class PostgresMetadataDAO extends PostgresBaseDAO implements MetadataDAO, EventHandlerDAO {
 
@@ -117,7 +120,7 @@ public class PostgresMetadataDAO extends PostgresBaseDAO implements MetadataDAO,
     public void removeTaskDef(String name) {
         final String DELETE_TASKDEF_QUERY = "DELETE FROM meta_task_def WHERE name = ?";
 
-        executeWithTransaction(
+        executeWithMetadataTransaction(
                 DELETE_TASKDEF_QUERY,
                 q -> {
                     if (!q.addParameter(name).executeDelete()) {
@@ -132,7 +135,7 @@ public class PostgresMetadataDAO extends PostgresBaseDAO implements MetadataDAO,
     public void createWorkflowDef(WorkflowDef def) {
         validate(def);
 
-        withTransaction(
+        withMetadataTransaction(
                 tx -> {
                     if (workflowExists(tx, def)) {
                         throw new ConflictException(
@@ -179,7 +182,7 @@ public class PostgresMetadataDAO extends PostgresBaseDAO implements MetadataDAO,
         final String DELETE_WORKFLOW_QUERY =
                 "DELETE from meta_workflow_def WHERE name = ? AND version = ?";
 
-        withTransaction(
+        withMetadataTransaction(
                 tx -> {
                     // remove specified workflow
                     execute(
@@ -283,7 +286,7 @@ public class PostgresMetadataDAO extends PostgresBaseDAO implements MetadataDAO,
                 "INSERT INTO meta_event_handler (name, event, active, json_data) "
                         + "VALUES (?, ?, ?, ?)";
 
-        withTransaction(
+        withMetadataTransaction(
                 tx -> {
                     if (getEventHandler(tx, eventHandler.getName()) != null) {
                         throw new ConflictException(
@@ -315,7 +318,7 @@ public class PostgresMetadataDAO extends PostgresBaseDAO implements MetadataDAO,
                         + "modified_on = CURRENT_TIMESTAMP WHERE name = ?";
         // @formatter:on
 
-        withTransaction(
+        withMetadataTransaction(
                 tx -> {
                     EventHandler existing = getEventHandler(tx, eventHandler.getName());
                     if (existing == null) {
@@ -339,7 +342,7 @@ public class PostgresMetadataDAO extends PostgresBaseDAO implements MetadataDAO,
     public void removeEventHandler(String name) {
         final String DELETE_EVENT_HANDLER_QUERY = "DELETE FROM meta_event_handler WHERE name = ?";
 
-        withTransaction(
+        withMetadataTransaction(
                 tx -> {
                     EventHandler existing = getEventHandler(tx, name);
                     if (existing == null) {
@@ -491,36 +494,23 @@ public class PostgresMetadataDAO extends PostgresBaseDAO implements MetadataDAO,
     }
 
     private void insertOrUpdateWorkflowDef(Connection tx, WorkflowDef def) {
-        final String INSERT_WORKFLOW_DEF_QUERY =
-                "INSERT INTO meta_workflow_def (name, version, json_data) VALUES (?," + " ?, ?)";
+        // One statement on the (name, version) unique index, so concurrent registrations of the
+        // same definition from several servers do not race between an existence check and an
+        // insert.
+        final String UPSERT_WORKFLOW_DEF_QUERY =
+                "INSERT INTO meta_workflow_def (name, version, json_data) VALUES (?, ?, ?) "
+                        + "ON CONFLICT (name, version) DO UPDATE SET json_data = EXCLUDED.json_data, "
+                        + "modified_on = CURRENT_TIMESTAMP";
 
         Optional<Integer> version = getLatestVersion(tx, def.getName());
-        if (!workflowExists(tx, def)) {
-            execute(
-                    tx,
-                    INSERT_WORKFLOW_DEF_QUERY,
-                    q ->
-                            q.addParameter(def.getName())
-                                    .addParameter(def.getVersion())
-                                    .addJsonParameter(def)
-                                    .executeUpdate());
-        } else {
-            // @formatter:off
-            final String UPDATE_WORKFLOW_DEF_QUERY =
-                    "UPDATE meta_workflow_def "
-                            + "SET json_data = ?, modified_on = CURRENT_TIMESTAMP "
-                            + "WHERE name = ? AND version = ?";
-            // @formatter:on
-
-            execute(
-                    tx,
-                    UPDATE_WORKFLOW_DEF_QUERY,
-                    q ->
-                            q.addJsonParameter(def)
-                                    .addParameter(def.getName())
-                                    .addParameter(def.getVersion())
-                                    .executeUpdate());
-        }
+        execute(
+                tx,
+                UPSERT_WORKFLOW_DEF_QUERY,
+                q ->
+                        q.addParameter(def.getName())
+                                .addParameter(def.getVersion())
+                                .addJsonParameter(def)
+                                .executeUpdate());
         int maxVersion = def.getVersion();
         if (version.isPresent() && version.get() > def.getVersion()) {
             maxVersion = version.get();
@@ -581,33 +571,51 @@ public class PostgresMetadataDAO extends PostgresBaseDAO implements MetadataDAO,
                 q -> q.addParameter(name).executeAndFetchFirst(TaskDef.class));
     }
 
-    private String insertOrUpdateTaskDef(TaskDef taskDef) {
-        final String UPDATE_TASKDEF_QUERY =
-                "UPDATE meta_task_def SET json_data = ?, modified_on = CURRENT_TIMESTAMP WHERE name = ?";
+    private void withMetadataExceptionHandling(Runnable runnable) {
+        try {
+            runnable.run();
+        } catch (NonTransientException e) {
+            throw unwrapMetadataException(e);
+        }
+    }
 
-        final String INSERT_TASKDEF_QUERY =
-                "INSERT INTO meta_task_def (name, json_data) VALUES (?, ?)";
+    private RuntimeException unwrapMetadataException(NonTransientException exception) {
+        Throwable current = exception;
+        while (current != null) {
+            if (current instanceof ConflictException || current instanceof NotFoundException) {
+                return (RuntimeException) current;
+            }
+            current = current.getCause();
+        }
+        return exception;
+    }
+
+    private void withMetadataTransaction(Consumer<Connection> consumer) {
+        withMetadataExceptionHandling(() -> withTransaction(consumer));
+    }
+
+    private void executeWithMetadataTransaction(String query, ExecuteFunction function) {
+        withMetadataExceptionHandling(() -> executeWithTransaction(query, function));
+    }
+
+    private String insertOrUpdateTaskDef(TaskDef taskDef) {
+        // One statement, so two servers registering the same task at once both succeed. An
+        // UPDATE followed by an INSERT when nothing was updated let both insert, and the second
+        // failed on the primary key: workers registering their tasks at the same time crashed.
+        final String UPSERT_TASKDEF_QUERY =
+                "INSERT INTO meta_task_def (name, json_data) VALUES (?, ?) "
+                        + "ON CONFLICT (name) DO UPDATE SET json_data = EXCLUDED.json_data, "
+                        + "modified_on = CURRENT_TIMESTAMP";
 
         return getWithRetriedTransactions(
                 tx -> {
                     execute(
                             tx,
-                            UPDATE_TASKDEF_QUERY,
-                            update -> {
-                                int result =
-                                        update.addJsonParameter(taskDef)
-                                                .addParameter(taskDef.getName())
-                                                .executeUpdate();
-                                if (result == 0) {
-                                    execute(
-                                            tx,
-                                            INSERT_TASKDEF_QUERY,
-                                            insert ->
-                                                    insert.addParameter(taskDef.getName())
-                                                            .addJsonParameter(taskDef)
-                                                            .executeUpdate());
-                                }
-                            });
+                            UPSERT_TASKDEF_QUERY,
+                            upsert ->
+                                    upsert.addParameter(taskDef.getName())
+                                            .addJsonParameter(taskDef)
+                                            .executeUpdate());
 
                     taskDefCache.put(taskDef.getName(), taskDef);
                     return taskDef.getName();

@@ -30,13 +30,11 @@ function getAccessToken(): string | null {
 }
 import { WorkflowDef } from "types/WorkflowDef";
 import { AuthHeaders, IObject } from "types/common";
-import {
-  getUniqueWorkflows,
-  getUniqueWorkflowsWithVersions,
-} from "utils/workflow";
+import { getUniqueWorkflowsWithVersions } from "utils/workflow";
 import {
   TASK_EXECUTIONS_SEARCH_URL,
   WORKFLOW_METADATA_SHORT_URL,
+  WORKFLOW_NAMES_URL,
 } from "./constants/api";
 import { HttpStatusCode } from "./constants/httpStatusCode";
 import { ERROR_URL } from "./constants/route";
@@ -51,6 +49,20 @@ export interface SearchObj {
   freeText?: string;
   query?: string;
   queryId?: string;
+  /**
+   * Optional classifier filter (comma-separated, e.g. "workflow" or "agent").
+   * Passed through as a dedicated REST param (not folded into `query`) so it
+   * applies uniformly whether the caller built its query via dropdowns or
+   * hand-typed it in the Advanced search editor.
+   */
+  classifier?: string;
+  /**
+   * When true, restricts agent execution search to top-level agents only
+   * (server maps this to parentWorkflowId = ""). Sent by the "Hide sub-agent
+   * executions" toggle on the agent executions page. Unknown request params
+   * are dropped harmlessly by older backends that don't yet support it.
+   */
+  topLevelOnly?: boolean;
 }
 
 export interface TaskSearchObj extends Omit<SearchObj, "page"> {
@@ -252,7 +264,8 @@ export function useSearch<T = any>(
   return useQuery<T, FetchError>(
     [fetchContext.stack, pathRoot, searchObj],
     () => {
-      const { rowsPerPage, page, sort, freeText, query } = searchObj;
+      const { rowsPerPage, page, sort, freeText, query, classifier } =
+        searchObj;
       let params: IObject = {
         start: (page - 1) * rowsPerPage,
         size: rowsPerPage,
@@ -260,6 +273,14 @@ export function useSearch<T = any>(
         freeText: freeText,
         query: query,
       };
+      if (classifier) {
+        params = { ...params, classifier };
+      }
+      if (searchObj.topLevelOnly) {
+        // Restrict to top-level agents (server maps to parentWorkflowId = "").
+        // Older backends drop this unknown request param harmlessly.
+        params = { ...params, topLevelOnly: searchObj.topLevelOnly };
+      }
       if (searchObj.queryId) {
         params = { queryId: searchObj.queryId, ...params };
       }
@@ -372,16 +393,16 @@ export function useTaskQueueInfo(taskName: string): {
   };
 }
 
-export function useAction(
+export function useAction<TData = any, TVariables = any>(
   path: string,
   method = "post",
-  callbacks?: any,
+  callbacks?: UseMutationOptions<TData, FetchError, TVariables>,
   isText?: boolean,
 ) {
   const fetchContext = useFetchContext();
   const authHeaders = useAuthHeaders();
 
-  return useMutation(
+  return useMutation<TData, FetchError, TVariables>(
     (mutateParams) =>
       fetchWithContext(
         path,
@@ -440,28 +461,45 @@ export function useUsersListing(includeApps = false) {
 
 export function useWorkflowDefs(
   optionsOverride: Partial<UseQueryOptions<WorkflowDef[], FetchError>> = {},
+  classifier?: "workflow" | "agent",
 ): UseQueryResult<WorkflowDef[], FetchError> {
-  return useFetch<WorkflowDef[]>(WORKFLOW_METADATA_SHORT_URL, {
+  const path = classifier
+    ? `${WORKFLOW_METADATA_SHORT_URL}&classifier=${classifier}`
+    : WORKFLOW_METADATA_SHORT_URL;
+  return useFetch<WorkflowDef[]>(path, {
     staleTime: DEFAULT_STALE_TIME,
     ...optionsOverride,
   });
 }
 
+/** Workflow names for dropdowns and autocompletes: names only, not every definition. */
 export function useWorkflowNames(
-  optionsOverride: Partial<UseQueryOptions<WorkflowDef[], FetchError>> = {},
+  optionsOverride: Partial<UseQueryOptions<string[], FetchError>> = {},
 ): string[] {
-  const { data } = useWorkflowDefs(optionsOverride);
+  const { data } = useFetch<string[]>(WORKFLOW_NAMES_URL, {
+    staleTime: DEFAULT_STALE_TIME,
+    ...optionsOverride,
+  });
 
-  // Filter latest versions only
-  const workflows = useMemo(() => {
-    if (data) {
-      return getUniqueWorkflows(data);
-    }
-  }, [data]);
+  // A copy, so callers that sort in place (e.g. BasicSearch) never reorder the
+  // react-query cache.
+  return useMemo(() => (Array.isArray(data) ? [...data] : []), [data]);
+}
+
+/** Registered AgentSpan definitions, used anywhere an agent—not a workflow—is selectable. */
+export function useAgentNames(
+  optionsOverride: Partial<
+    UseQueryOptions<{ name: string }[], FetchError>
+  > = {},
+): string[] {
+  const { data } = useFetch<{ name: string }[]>("/agent/list", {
+    staleTime: DEFAULT_STALE_TIME,
+    ...optionsOverride,
+  });
 
   return useMemo(
-    () => (workflows ? workflows.map((def) => def.name) : []),
-    [workflows],
+    () => (data ? data.map((agent) => agent.name).filter(Boolean) : []),
+    [data],
   );
 }
 
@@ -492,7 +530,6 @@ export const usePrefetchWorkflows = (): void => {
 
 // Version numbers do not necessarily start, or run contiguously from 1. Could arbitrary integers e.g. 52335678.
 // By convention they should be monotonic (ever increasing) wrt time.
-// @Deprecated use useWorkflowNamesAndVersionsQuery instead
 export function useWorkflowNamesAndVersions(): Map<string, number[]> {
   const { url } = useSharedQueryContext();
   const { data } = useFetch<WorkflowDef[]>(url, {
@@ -754,9 +791,6 @@ export const useAPIReleaseVersion = ({
           return false;
         }
         return failureCount - 2 > 0;
-      },
-      onSuccess: (data: string) => {
-        localStorage.setItem("version", data);
       },
       ...option,
     },

@@ -11,6 +11,7 @@ import { Dispatch } from "react";
 import { QueryDispatch, SetStateAction } from "react-router-use-location-state";
 import { TaskType } from "types/common";
 import { TaskStatus } from "types/TaskStatus";
+import { FEATURES, featureFlags } from "utils";
 import { DateControlComponent } from "../DateControlComponent";
 
 const taskTypes = Object.values(TaskType).filter(
@@ -34,11 +35,11 @@ interface BasicSearchComponentProps {
   toDisplayTime: string;
   setToDisplayTime: Dispatch<SetStateAction<string>>;
   taskType: string[];
-  setTaskDefName: QueryDispatch<SetStateAction<string>>;
-  setTaskExecutionId: QueryDispatch<SetStateAction<string>>;
-  setTaskRefName: QueryDispatch<SetStateAction<string>>;
-  setWorkflowName: QueryDispatch<SetStateAction<string>>;
-  setFreeText: QueryDispatch<SetStateAction<string>>;
+  setTaskDefName: (value: string) => void;
+  setTaskExecutionId: (value: string) => void;
+  setTaskRefName: (value: string) => void;
+  setWorkflowName: (value: string) => void;
+  setFreeText: (value: string) => void;
   setStatus: QueryDispatch<SetStateAction<string[]>>;
   setTaskType: QueryDispatch<SetStateAction<string[]>>;
   setShowCodeDialog: QueryDispatch<SetStateAction<string>>;
@@ -86,6 +87,9 @@ export const BasicSearch = ({
   onStartToChange,
   recentSearches,
 }: BasicSearchComponentProps) => {
+  const showTaskReferenceName = featureFlags.isEnabled(
+    FEATURES.SHOW_TASK_REFERENCE_NAME,
+  );
   return (
     <Grid container sx={{ width: "100%" }} spacing={3} px={6} pb={6} pt={2}>
       <Grid
@@ -134,20 +138,22 @@ export const BasicSearch = ({
           value={taskExecutionId}
         />
       </Grid>
-      <Grid
-        size={{
-          xs: 6,
-          md: 4,
-          lg: 2,
-        }}
-      >
-        <ConductorInput
-          fullWidth
-          label="Task reference name"
-          onTextInputChange={setTaskRefName}
-          value={taskRefName}
-        />
-      </Grid>
+      {showTaskReferenceName && (
+        <Grid
+          size={{
+            xs: 6,
+            md: 4,
+            lg: 2,
+          }}
+        >
+          <ConductorInput
+            fullWidth
+            label="Task reference name"
+            onTextInputChange={setTaskRefName}
+            value={taskRefName}
+          />
+        </Grid>
+      )}
       <Grid
         size={{
           xs: 6,
@@ -178,8 +184,8 @@ export const BasicSearch = ({
           onChange={(__, val: string[]) => setStatus(val)}
           value={status}
           renderTags={renderStatusTagChip}
-          renderOption={(props, option) => (
-            <Box component="li" {...props}>
+          renderOption={({ key, ...props }, option) => (
+            <Box component="li" key={key} {...props}>
               <StatusBadge status={option} />
             </Box>
           )}
@@ -188,10 +194,26 @@ export const BasicSearch = ({
       <Grid
         size={{
           xs: 12,
-          sm: 12,
-          md: 6,
+          md: 4,
           lg: 6,
         }}
+        sx={{ order: { xs: 0, md: 2 } }}
+      >
+        <ConductorInput
+          fullWidth
+          label="Free text search"
+          value={freeText}
+          onTextInputChange={setFreeText}
+          showClearButton
+        />
+      </Grid>
+      <Grid
+        size={{
+          xs: 12,
+          md: 8,
+          lg: 6,
+        }}
+        sx={{ order: { xs: 0, md: 1 } }}
       >
         <DateControlComponent
           startTime={startTime}
@@ -219,57 +241,34 @@ export const BasicSearch = ({
         />
       </Grid>
       <Grid
-        size={{
-          xs: 12,
-          sm: 6,
-          md: 3,
-          lg: 3.5,
-        }}
-      >
-        <ConductorInput
-          fullWidth
-          label="Free text search"
-          value={freeText}
-          onTextInputChange={setFreeText}
-          showClearButton
-        />
-      </Grid>
-      <Grid
         display="flex"
         justifyContent="end"
-        size={{
-          xs: 12,
-          sm: 6,
-          md: 3,
-          lg: 2.5,
-        }}
+        alignItems="center"
+        gap={1}
+        size={12}
+        sx={{ flexWrap: "nowrap", order: { xs: 0, md: 3 } }}
       >
-        <Grid alignSelf="center" size={5}>
-          <Button
-            id="reset-task-btn"
-            variant="text"
-            onClick={handleReset}
-            style={{ width: "100%" }}
-            startIcon={<ResetIcon />}
-          >
-            Reset
-          </Button>
-        </Grid>
-        <Grid alignSelf="center">
-          <SplitButton
-            id="search-task-btn"
-            startIcon={<SearchIcon />}
-            options={[
-              {
-                label: "Show as code",
-                onClick: () => setShowCodeDialog("active"),
-              },
-            ]}
-            primaryOnClick={doSearch}
-          >
-            Search
-          </SplitButton>
-        </Grid>
+        <Button
+          id="reset-task-btn"
+          variant="text"
+          onClick={handleReset}
+          startIcon={<ResetIcon />}
+        >
+          Reset
+        </Button>
+        <SplitButton
+          id="search-task-btn"
+          startIcon={<SearchIcon />}
+          options={[
+            {
+              label: "Show as code",
+              onClick: () => setShowCodeDialog("active"),
+            },
+          ]}
+          primaryOnClick={doSearch}
+        >
+          Search
+        </SplitButton>
       </Grid>
     </Grid>
   );

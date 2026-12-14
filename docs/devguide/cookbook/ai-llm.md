@@ -1,5 +1,6 @@
 ---
-description: "LLM orchestration cookbook — AI agent orchestration recipes for chat completion, RAG pipelines, MCP agents with function calling, web search, code execution, coding agents, extended thinking, image generation, LLM-to-PDF, and provider configuration."
+description: AI Cookbook moved to the dedicated recipe library.
+redirect_to: devguide/ai/cookbook/index.html
 ---
 
 # AI & LLM orchestration recipes
@@ -75,7 +76,7 @@ A vector database workflow for retrieval-augmented generation: vector search ret
         "embeddingModelProvider": "openai",
         "embeddingModel": "text-embedding-3-small",
         "query": "${workflow.input.question}",
-        "llmMaxResults": 3
+        "maxResults": 3
       }
     },
     {
@@ -198,7 +199,7 @@ curl -X POST 'http://localhost:8080/api/workflow/mcp_ai_agent_workflow' \
 
 ### Image generation
 
-Generate images from a text prompt using DALL-E or another supported provider.
+Generate images from a text prompt using gpt-image-1 or another supported provider.
 
 ```json
 {
@@ -213,7 +214,7 @@ Generate images from a text prompt using DALL-E or another supported provider.
       "type": "GENERATE_IMAGE",
       "inputParameters": {
         "llmProvider": "openai",
-        "model": "dall-e-3",
+        "model": "gpt-image-1",
         "prompt": "${workflow.input.prompt}",
         "width": 1024,
         "height": 1024,
@@ -529,7 +530,7 @@ curl -X POST 'http://localhost:8080/api/workflow/extended_thinking_workflow' \
 ```
 
 !!! note "Provider support"
-    Extended thinking is supported by Anthropic (`thinkingTokenLimit`) and Google Gemini (`thinkingBudgetTokens`). OpenAI uses `"reasoningEffort": "high"` for a similar effect.
+    Extended thinking is supported by Anthropic (`thinkingTokenLimit`) and Google Gemini (`thinkingBudgetTokens`). `"reasoningEffort": "high"` sets the effort on OpenAI, Anthropic and Gemini, and `"reasoningEffort": "none"` turns thinking off where the model allows it.
 
 ---
 

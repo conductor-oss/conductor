@@ -106,6 +106,12 @@ public class ConductorProperties {
     /** Used to enable/disable asynchronous indexing to elasticsearch. */
     private boolean asyncIndexingEnabled = false;
 
+    /**
+     * Start SUB_WORKFLOW children inside the parent's decide instead of going through the
+     * SUB_WORKFLOW queue.
+     */
+    private boolean subWorkflowSync = false;
+
     /** The number of threads to be used within the threadpool for system task workers. */
     private int systemTaskWorkerThreadCount = Runtime.getRuntime().availableProcessors() * 2;
 
@@ -133,6 +139,128 @@ public class ConductorProperties {
      * isolation group.
      */
     private int isolatedSystemTaskWorkerThreadCount = 1;
+
+    /**
+     * Per-task-type worker overrides, keyed by task type name (e.g. "HTTP", "LLM_TEXT_COMPLETE"). A
+     * positive {@code threadCount} gives the task type its own dedicated pool of that many threads,
+     * which doubles as its in-flight cap: at most {@code threadCount} tasks of the type run
+     * concurrently, and the poller never pops more messages than it has free capacity for. Types
+     * without an entry share the common pool.
+     *
+     * <p>Example (YAML):
+     *
+     * <pre>
+     * conductor:
+     *   app:
+     *     taskWorkerConfigs:
+     *       HTTP:
+     *         threadCount: 20
+     *       LLM_TEXT_COMPLETE:
+     *         threadCount: 4
+     * </pre>
+     */
+    private Map<String, TaskWorkerConfig> taskWorkerConfigs = new HashMap<>();
+
+    /** Limits and switches for native (code-first) workflows; see {@link NativeWorkflow}. */
+    private NativeWorkflow nativeWorkflow = new NativeWorkflow();
+
+    /**
+     * Native workflows grow an execution's definition one continuation completion at a time. These
+     * limits bound a single fragment and the definition it is appended to. Bound as {@code
+     * conductor.app.nativeWorkflow.*}.
+     */
+    public static class NativeWorkflow {
+
+        /** Refuse to register native (code-first) workflow definitions when false. */
+        private boolean enabled = true;
+
+        /** Maximum serialized size of one fragment. */
+        private DataSize maxFragmentBytes = DataSize.ofMegabytes(1);
+
+        /** Maximum number of tasks, nested ones included, in an execution's definition. */
+        private int maxDefinitionTasks = 5000;
+
+        /**
+         * Percentage of {@code maxDefinitionTasks} at which an execution's growing definition is
+         * logged as a warning and counted. 0 or less turns the warning off; above 100 it never
+         * fires, because a definition cannot pass the limit.
+         */
+        private int definitionTasksWarnPercent = 80;
+
+        /**
+         * How long the worker that holds an execution in memory has to take a continuation offered
+         * to it, and then again to complete it, before any worker of the code type may take it and
+         * replay. It bounds the delay a worker that died or stalled adds to an execution pinned to
+         * it; a continuation that takes its worker longer than this to complete is run by another
+         * worker as well, and the first completion applies.
+         */
+        private Duration pinTimeout = Duration.ofSeconds(5);
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public DataSize getMaxFragmentBytes() {
+            return maxFragmentBytes;
+        }
+
+        public void setMaxFragmentBytes(DataSize maxFragmentBytes) {
+            this.maxFragmentBytes = maxFragmentBytes;
+        }
+
+        public int getMaxDefinitionTasks() {
+            return maxDefinitionTasks;
+        }
+
+        public void setMaxDefinitionTasks(int maxDefinitionTasks) {
+            this.maxDefinitionTasks = maxDefinitionTasks;
+        }
+
+        public int getDefinitionTasksWarnPercent() {
+            return definitionTasksWarnPercent;
+        }
+
+        public void setDefinitionTasksWarnPercent(int definitionTasksWarnPercent) {
+            this.definitionTasksWarnPercent = definitionTasksWarnPercent;
+        }
+
+        public Duration getPinTimeout() {
+            return pinTimeout;
+        }
+
+        public void setPinTimeout(Duration pinTimeout) {
+            this.pinTimeout = pinTimeout;
+        }
+    }
+
+    public NativeWorkflow getNativeWorkflow() {
+        return nativeWorkflow;
+    }
+
+    public void setNativeWorkflow(NativeWorkflow nativeWorkflow) {
+        this.nativeWorkflow = nativeWorkflow;
+    }
+
+    public static class TaskWorkerConfig {
+
+        /**
+         * Number of dedicated threads for this task type — also its maximum in-flight task count. 0
+         * = share the common pool.
+         */
+        private int threadCount = 0;
+
+        public int getThreadCount() {
+            return threadCount;
+        }
+
+        public void setThreadCount(int threadCount) {
+            this.threadCount = threadCount;
+        }
+    }
 
     /**
      * The duration of workflow execution which qualifies a workflow as a short-running workflow
@@ -405,6 +533,14 @@ public class ConductorProperties {
         this.asyncIndexingEnabled = asyncIndexingEnabled;
     }
 
+    public boolean isSubWorkflowSync() {
+        return subWorkflowSync;
+    }
+
+    public void setSubWorkflowSync(boolean subWorkflowSync) {
+        this.subWorkflowSync = subWorkflowSync;
+    }
+
     public int getSystemTaskWorkerThreadCount() {
         return systemTaskWorkerThreadCount;
     }
@@ -451,6 +587,14 @@ public class ConductorProperties {
 
     public void setIsolatedSystemTaskWorkerThreadCount(int isolatedSystemTaskWorkerThreadCount) {
         this.isolatedSystemTaskWorkerThreadCount = isolatedSystemTaskWorkerThreadCount;
+    }
+
+    public Map<String, TaskWorkerConfig> getTaskWorkerConfigs() {
+        return taskWorkerConfigs;
+    }
+
+    public void setTaskWorkerConfigs(Map<String, TaskWorkerConfig> taskWorkerConfigs) {
+        this.taskWorkerConfigs = taskWorkerConfigs;
     }
 
     public Duration getAsyncUpdateShortRunningWorkflowDuration() {

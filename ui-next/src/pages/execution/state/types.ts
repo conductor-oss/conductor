@@ -55,6 +55,7 @@ export enum ExecutionActionTypes {
 }
 
 export enum ExecutionTabs {
+  AGENT_EXECUTION_TAB = "agentExecution",
   DIAGRAM_TAB = "diagram",
   TASK_LIST_TAB = "taskList",
   TIMELINE_TAB = "timeLine",
@@ -63,6 +64,7 @@ export enum ExecutionTabs {
   WORKFLOW_INPUT_OUTPUT_TAB = "workflowInputOutput",
   JSON_TAB = "json",
   VARIABLES_TAB = "variables",
+  RECORDED_VALUES_TAB = "recordedValues",
   TASKS_TO_DOMAIN_TAB = "tasksToDomain",
 }
 export interface CountdownContext {
@@ -140,6 +142,7 @@ export type MessageType = {
 export interface ExecutionMachineContext {
   execution?: WorkflowExecution;
   executionId?: string;
+  agentExecution?: boolean;
   flowChild?: ActorRef<FlowEvents>;
   expandedDynamic: string[];
   workflowDefinition?: Partial<WorkflowDef>;
@@ -162,6 +165,7 @@ export interface ExecutionMachineContext {
 export type UpdateExecutionEvent = {
   type: ExecutionActionTypes.UPDATE_EXECUTION;
   executionId: string;
+  agentExecution?: boolean;
 };
 
 export type ClearErrorEvent = {

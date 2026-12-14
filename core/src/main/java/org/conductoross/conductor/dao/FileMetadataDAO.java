@@ -17,6 +17,8 @@ import java.util.List;
 import org.conductoross.conductor.model.FileModel;
 import org.conductoross.conductor.model.file.FileUploadStatus;
 
+import com.netflix.conductor.common.run.SearchResult;
+
 /**
  * Persistence for {@link FileModel}. Implemented per supported DB (Postgres, MySQL, SQLite, Redis,
  * Cassandra). All methods take the bare {@code fileId} — the DAO never sees the prefixed {@code
@@ -45,13 +47,19 @@ public interface FileMetadataDAO {
 
     /**
      * Lookup for files owned by a workflow (files supplied as workflow input). Used for audit and
-     * storage-usage reporting.
+     * storage-usage reporting. Never {@code null}: empty when the workflow has no files.
      */
     List<FileModel> getFilesByWorkflowId(String workflowId);
 
     /**
      * Lookup for files produced by a task (files in task output). Used for audit and storage-usage
-     * reporting.
+     * reporting. Never {@code null}: empty when the task has no files.
      */
     List<FileModel> getFilesByTaskId(String taskId);
+
+    /**
+     * One page of the {@code UPLOADED} files owned by {@code workflowId}, ordered by {@code
+     * createdAt}, then {@code fileId}. {@code totalHits} counts every matching file.
+     */
+    SearchResult<FileModel> searchUploadedFiles(String workflowId, int start, int size);
 }

@@ -118,7 +118,7 @@ public class WorkflowBulkResource {
      * Delete the list of workflows.
      *
      * @param workflowIds - list of workflow Ids to be deleted
-     * @return bulk reponse object containing a list of successfully deleted workflows
+     * @return bulk response object containing a list of successfully deleted workflows
      */
     @DeleteMapping("/remove")
     public BulkResponse<String> deleteWorkflow(

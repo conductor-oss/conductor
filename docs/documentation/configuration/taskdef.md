@@ -4,6 +4,8 @@ description: "Task definition schema in Conductor — configure retry logic, exp
 
 # Task Definition
 
+For the complete machine-readable field contract, see [TaskDef.json](schemas.md#definition-objects).
+
 Task Definitions are used to register SIMPLE tasks (workers). Conductor maintains a registry of user task types. A task type MUST be registered before being used in a workflow.
 
 This should not be confused with [*Task Configurations*](workflowdef/index.md#task-configurations) which are part of the Workflow Definition, and are iterated in the `tasks` property in the definition.
@@ -15,16 +17,16 @@ This should not be confused with [*Task Configurations*](workflowdef/index.md#ta
 | :-------------------------- | :----------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------- |
 | name                        | string             | Task Name. Unique name of the Task that resonates with its function.                                                                                                                                          | Must be unique                                                                   |
 | description                 | string             | Description of the task.                                                                                                                                                                                       | Optional                                                                         |
-| retryCount                  | number             | Number of retries to attempt when a Task is marked as failure.                                                                                                                                                 | Defaults to 3 with maximum allowed capped at 10                                  |
+| retryCount                  | number             | Number of retries to attempt when a Task is marked as failure, or as `TIMED_OUT` by a response timeout or under `timeoutPolicy: RETRY`.                                                                                                | Defaults to 3. Must be 0 or greater                                              |
 | retryLogic                  | string (enum)      | Mechanism for the retries.                                                                                                                                                                                     | See [Retry Logic](#retry-logic)                                                  |
 | retryDelaySeconds           | number             | Base delay before the first retry. The meaning varies by `retryLogic`.                                                                                                                                        | Defaults to 60 seconds                                                           |
 | maxRetryDelaySeconds        | number             | Maximum delay between retries, in seconds. Caps the computed delay for `EXPONENTIAL_BACKOFF` and `LINEAR_BACKOFF` so delays never grow beyond this value. `0` disables the cap.                              | Defaults to 0 (no cap). See [Retry Logic](#retry-logic)                          |
 | backoffJitterMs             | number             | Adds a random jitter of up to this many milliseconds to each retry delay. Spreads simultaneous retries across time to prevent thundering herd. `0` disables jitter.                                          | Defaults to 0 (no jitter). See [Retry Logic](#retry-logic)                       |
-| totalTimeoutSeconds         | number             | Maximum wall-clock time (in seconds) across all retry attempts combined. Once exceeded, the task fails immediately with no further retries, regardless of `retryCount`. `0` disables this limit.             | Defaults to 0 (no limit). See [Timeout scenarios](../../../devguide/architecture/tasklifecycle.md#total-timeout)  |
-| timeoutPolicy               | string (enum)      | Task's timeout policy.                                                                                                                                                                                         | Defaults to `TIME_OUT_WF`; See [Timeout Policy](#timeout-policy)                 |
-| timeoutSeconds              | number             | Time in seconds, after which the task is marked as `TIMED_OUT` if it has not reached a terminal state after transitioning to `IN_PROGRESS` status for the first time.                                                                | No timeouts if set to 0                                                          |
-| responseTimeoutSeconds      | number             | If greater than 0, the task is rescheduled if not updated with a status after this time (heartbeat mechanism). Useful when the worker polls for the task but fails to complete due to errors/network failure. | Defaults to 600                                                                 |
-| pollTimeoutSeconds          | number             | Time in seconds, after which the task is marked as `TIMED_OUT` if not polled by a worker.                                                                                                                     | No timeouts if set to 0                                                          |
+| totalTimeoutSeconds         | number             | Maximum wall-clock time (in seconds) across all retry attempts combined. Once exceeded, no further retries are scheduled under any `timeoutPolicy`, regardless of `retryCount`. An attempt that is still running gets `timeoutPolicy` (under `ALERT_ONLY` it is not stopped); an attempt that failed keeps `FAILED` and the workflow is marked `FAILED`. `0` disables this limit. | Defaults to 0 (no limit). See [Timeout scenarios](../../devguide/architecture/tasklifecycle.md#total-timeout)  |
+| timeoutPolicy               | string (enum)      | What happens when the task exceeds `timeoutSeconds`, `pollTimeoutSeconds`, or `totalTimeoutSeconds`.                                                                                | Defaults to `TIME_OUT_WF`; See [Timeout Policy](#timeout-policy)                 |
+| timeoutSeconds              | number             | Time in seconds, after which `timeoutPolicy` is applied if the task has not reached a terminal state after transitioning to `IN_PROGRESS` status for the first time.                                                                 | No timeouts if set to 0                                                          |
+| responseTimeoutSeconds      | number             | Time in seconds after which an `IN_PROGRESS` task that has not been updated with a status is marked `TIMED_OUT` and rescheduled while `retryCount` allows (heartbeat mechanism). Useful when the worker polls for the task but fails to complete due to errors/network failure. With the server property `conductor.app.responseTimeoutFollowsTimeoutPolicy` set to `true` (default `false`), `timeoutPolicy` is applied instead. | Defaults to 3600. Must be at least 1 and not more than `timeoutSeconds` (when `timeoutSeconds` > 0) |
+| pollTimeoutSeconds          | number             | Time in seconds, after which `timeoutPolicy` is applied if the task is not polled by a worker.                                                                                                                 | No timeouts if set to 0                                                          |
 | inputKeys                   | array of string(s) | Array of keys of task's expected input. Used for documenting task's input.                                                                                                                                    | Optional. See [Using inputKeys and outputKeys](#using-inputkeys-and-outputkeys). |
 | outputKeys                  | array of string(s) | Array of keys of task's expected output. Used for documenting task's output.                                                                                                                                  | Optional. See [Using inputKeys and outputKeys](#using-inputkeys-and-outputkeys). |
 | inputTemplate               | object             | Define default input values.                                                                                                                                                                                  | Optional. See [Using inputTemplate](#using-inputtemplate)                        |
@@ -62,9 +64,23 @@ where `clamp` only applies when `maxRetryDelaySeconds > 0`.
 
 ### Timeout Policy
 
-* `RETRY`: Retries the task again
-* `TIME_OUT_WF`: Workflow is marked as TIMED_OUT and terminated. This is the default value.
-* `ALERT_ONLY`: Registers a counter (task_timeout)
+The timeout policy applies to `timeoutSeconds`, `pollTimeoutSeconds`, and `totalTimeoutSeconds`. Whether it also applies to `responseTimeoutSeconds` depends on the server property `conductor.app.responseTimeoutFollowsTimeoutPolicy`:
+
+| Property value | A response timeout |
+| --- | --- |
+| `false` (the default) | Marks the attempt `TIMED_OUT` and retries the task while `retryCount` allows, whatever the `timeoutPolicy`. |
+| `true` | Applies the task's `timeoutPolicy` below, the same as `timeoutSeconds`. With the default `TIME_OUT_WF`, a task whose worker goes silent times its workflow out. |
+
+```properties
+# Off by default; set to true to apply timeoutPolicy to response timeouts too.
+conductor.app.responseTimeoutFollowsTimeoutPolicy=false
+```
+
+* `RETRY`: The task is marked `TIMED_OUT` and retried like any failed attempt, while `retryCount` allows.
+* `TIME_OUT_WF`: The task and the workflow are marked as `TIMED_OUT` and the workflow is terminated. This is the default value.
+* `ALERT_ONLY`: Logs the timeout and registers a counter (`task_timeout`). The task's status is not changed.
+
+A response timeout increments the `task_response_timeout` counter, and not `task_timeout`.
 
 ### Task Concurrent Execution Limits
 
@@ -74,9 +90,6 @@ where `clamp` only applies when `maxRetryDelaySeconds > 0`.
 You have 1000 task executions waiting in the queue, and 1000 workers polling this queue for tasks, but if you have set `concurrentExecLimit` to 10, only 10 tasks would be given to workers (which would lead to starvation). If any of the workers finishes execution, a new task(s) will be removed from the queue, while still keeping the current execution count to 10.
 
 ### Task Rate Limits
-
-!!! note "Rate Limiting"
-    Rate limiting is only supported for the Redis-persistence module and is not available with other persistence layers.
 
 * `rateLimitFrequencyInSeconds` and `rateLimitPerFrequency` should be used together.
 * `rateLimitFrequencyInSeconds` sets the "frequency window", i.e the `duration` to be used in `events per duration`. Eg: 1s, 5s, 60s, 300s etc.
@@ -149,7 +162,7 @@ Retries up to 5 times with delays 2s, 4s, 8s, 16s, 32s — capped at 60s — plu
 }
 ```
 
-Retries every 5 seconds, but the entire sequence — all attempts combined — must finish within 2 minutes. Even if `retryCount` isn't exhausted, the task fails once the 2-minute budget is consumed.
+Retries every 5 seconds, but the entire sequence — all attempts combined — must finish within 2 minutes. Even if `retryCount` isn't exhausted, once the 2-minute budget is consumed no further retry is scheduled. An attempt that is still running is marked `TIMED_OUT` and the workflow is marked `TIMED_OUT` (`timeoutPolicy: TIME_OUT_WF`); an attempt that failed stays `FAILED` and the workflow is marked `FAILED`. The budget runs from when the task was first scheduled and carries across automatic retries. An operator's retry (`POST /api/workflow/{workflowId}/retry`) or a rerun starts the task with a fresh budget.
 
 ### High-throughput worker with jitter
 
@@ -177,10 +190,10 @@ When thousands of notifications fail simultaneously (e.g., downstream outage), j
   "retryDelaySeconds": 10,
   "maxRetryDelaySeconds": 120,
   "backoffJitterMs": 5000,
-  "totalTimeoutSeconds": 600,
+  "totalTimeoutSeconds": 3600,
   "timeoutSeconds": 1200,
   "timeoutPolicy": "TIME_OUT_WF",
-  "responseTimeoutSeconds": 3600,
+  "responseTimeoutSeconds": 600,
   "pollTimeoutSeconds": 3600,
   "inputKeys": [
     "sourceRequestId",

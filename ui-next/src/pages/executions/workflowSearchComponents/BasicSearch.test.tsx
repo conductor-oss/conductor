@@ -8,16 +8,25 @@ import {
 } from "@testing-library/react";
 import { createStore, Provider as JotaiProvider } from "jotai";
 import { Provider as ThemeProvider } from "theme/material/provider";
+import { humanizeStatus } from "utils/utils";
 import BasicSearch, { BasicSearchProps } from "./BasicSearch";
 
 // ─── Module mocks ─────────────────────────────────────────────────────────────
 
+// Initial values for URL query state owned by BasicSearch itself (e.g.
+// excludeSubExecutions). Cleared before each test.
+const queryStateSeed = vi.hoisted(() => ({}) as Record<string, unknown>);
+
 vi.mock("react-router-use-location-state", async () => {
   const { useState } = await import("react");
   return {
-    useQueryState: (_key: string, defaultValue: unknown) =>
-      useState(defaultValue),
+    useQueryState: (key: string, defaultValue: unknown) =>
+      useState(key in queryStateSeed ? queryStateSeed[key] : defaultValue),
   };
+});
+
+beforeEach(() => {
+  for (const key of Object.keys(queryStateSeed)) delete queryStateSeed[key];
 });
 
 vi.mock("utils/query", () => ({
@@ -104,8 +113,6 @@ function makeProps(
     setFromDisplayTime: vi.fn(),
     toDisplayTime: "Now",
     setToDisplayTime: vi.fn(),
-    excludeSubWorkflows: false,
-    setExcludeSubWorkflows: vi.fn(),
     recentSearches: { start: "", end: "" },
     ...overrides,
   };
@@ -208,7 +215,9 @@ describe("BasicSearch — Status filter", () => {
       "PAUSED",
     ]) {
       expect(
-        screen.getByRole("menuitem", { name: new RegExp(s, "i") }),
+        screen.getByRole("menuitem", {
+          name: new RegExp(humanizeStatus(s), "i"),
+        }),
       ).toBeInTheDocument();
     }
   });
@@ -362,14 +371,15 @@ describe("BasicSearch — More Filters popover", () => {
   });
 
   it("commits Exclude sub-workflows toggle when Apply is clicked", () => {
-    const setExcludeSubWorkflows = vi.fn();
-    setup({ setExcludeSubWorkflows });
+    setup();
 
     openFilters();
     fireEvent.click(screen.getByLabelText(/exclude sub-workflows/i));
     fireEvent.click(screen.getByRole("button", { name: /^apply$/i }));
 
-    expect(setExcludeSubWorkflows).toHaveBeenCalledWith(true);
+    expect(
+      screen.getByRole("button", { name: /filters \(1\)/i }),
+    ).toBeInTheDocument();
   });
 
   it("commits Workflow ID value typed in the input when Apply is clicked", () => {
@@ -413,15 +423,17 @@ describe("BasicSearch — More Filters popover", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows count (1) on Filters button when excludeSubWorkflows is true", () => {
-    setup({ excludeSubWorkflows: true });
+  it("shows count (1) on Filters button when excludeSubExecutions is true", () => {
+    queryStateSeed.excludeSubExecutions = true;
+    setup();
     expect(
       screen.getByRole("button", { name: /filters \(1\)/i }),
     ).toBeInTheDocument();
   });
 
   it("shows correct cumulative count when multiple advanced filters are active", () => {
-    setup({ freeText: "foo", excludeSubWorkflows: true });
+    queryStateSeed.excludeSubExecutions = true;
+    setup({ freeText: "foo" });
     expect(
       screen.getByRole("button", { name: /filters \(2\)/i }),
     ).toBeInTheDocument();
@@ -431,19 +443,18 @@ describe("BasicSearch — More Filters popover", () => {
 // ─── Reset All ─────────────────────────────────────────────────────────────────
 
 describe("BasicSearch — Reset All", () => {
-  it("resets status, freeText, excludeSubWorkflows and display time labels", () => {
+  it("resets status, freeText, excludeSubExecutions and display time labels", () => {
     const setStatus = vi.fn();
     const setStartTimeFrom = vi.fn();
     const setFreeText = vi.fn();
-    const setExcludeSubWorkflows = vi.fn();
     const setFromDisplayTime = vi.fn();
     const setToDisplayTime = vi.fn();
+    queryStateSeed.excludeSubExecutions = true;
 
     setup({
       setStatus,
       setStartTimeFrom,
       setFreeText,
-      setExcludeSubWorkflows,
       setFromDisplayTime,
       setToDisplayTime,
     });
@@ -452,9 +463,12 @@ describe("BasicSearch — Reset All", () => {
 
     expect(setStatus).toHaveBeenCalledWith([]);
     expect(setFreeText).toHaveBeenCalledWith("");
-    expect(setExcludeSubWorkflows).toHaveBeenCalledWith(false);
     expect(setFromDisplayTime).toHaveBeenCalledWith("Last 72 Hours");
     expect(setToDisplayTime).toHaveBeenCalledWith("Now");
+    // excludeSubExecutions is cleared, so no advanced filters are counted
+    expect(
+      screen.queryByRole("button", { name: /filters \(\d/i }),
+    ).not.toBeInTheDocument();
     // After reset, startTimeFrom is set to a 72-hour ago timestamp
     expect(setStartTimeFrom).toHaveBeenCalled();
   });

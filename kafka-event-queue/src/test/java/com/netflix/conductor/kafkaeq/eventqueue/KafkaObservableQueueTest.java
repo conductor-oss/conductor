@@ -37,10 +37,11 @@ import org.springframework.test.context.junit4.SpringJUnit4ClassRunner;
 import com.netflix.conductor.core.events.queue.Message;
 import com.netflix.conductor.kafkaeq.config.KafkaEventQueueProperties;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import rx.Observable;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
@@ -126,17 +127,14 @@ public class KafkaObservableQueueTest {
         queue.start();
 
         // Collect emitted messages
-        List<Message> found = new ArrayList<>();
+        List<Message> found = Collections.synchronizedList(new ArrayList<>());
         Observable<Message> observable = queue.observe();
         assertNotNull(observable);
         observable.subscribe(found::add);
 
-        // Allow polling to run
-        try {
-            Thread.sleep(1000); // Adjust duration if necessary
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        // Wait for the poll loop to emit all records; polling instead of a fixed sleep keeps
+        // this fast when idle and robust when CI runs many test JVMs in parallel.
+        await().atMost(Duration.ofSeconds(30)).until(() -> found.size() >= 6);
 
         // Assert results
         assertNotNull(queue);
@@ -197,17 +195,14 @@ public class KafkaObservableQueueTest {
         queue.start();
 
         // Collect emitted messages
-        List<Message> found = new ArrayList<>();
+        List<Message> found = Collections.synchronizedList(new ArrayList<>());
         Observable<Message> observable = queue.observe();
         assertNotNull(observable);
         observable.subscribe(found::add);
 
-        // Allow polling to run
-        try {
-            Thread.sleep(1000); // Adjust duration if necessary
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        // Wait for the poll loop to emit all records; polling instead of a fixed sleep keeps
+        // this fast when idle and robust when CI runs many test JVMs in parallel.
+        await().atMost(Duration.ofSeconds(30)).until(() -> found.size() >= 6);
 
         // Assert results
         assertNotNull(queue);
@@ -274,7 +269,7 @@ public class KafkaObservableQueueTest {
         try {
             objectMapper.readTree(json); // Parses the JSON to check validity
             return true;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return false;
         }
     }
@@ -285,7 +280,7 @@ public class KafkaObservableQueueTest {
         }
         try {
             return objectMapper.writeValueAsString(value);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             return null;
         }
     }

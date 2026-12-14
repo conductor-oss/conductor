@@ -61,7 +61,7 @@ public class TaskDef extends Auditable {
     private String description;
 
     @ProtoField(id = 3)
-    @Min(value = 0, message = "TaskDef retryCount: {value} must be >= 0")
+    @Min(value = 0, message = "TaskDef retryCount: ${validatedValue} must be >= {value}")
     private int retryCount = 3; // Default
 
     @ProtoField(id = 4)
@@ -73,6 +73,11 @@ public class TaskDef extends Auditable {
 
     @ProtoField(id = 6)
     private List<String> outputKeys = new ArrayList<>();
+
+    /**
+     * Names of secrets/environment variables this task needs resolved and injected at poll time.
+     */
+    private List<String> runtimeMetadata = new ArrayList<>();
 
     @ProtoField(id = 7)
     private TimeoutPolicy timeoutPolicy = TimeoutPolicy.TIME_OUT_WF;
@@ -117,26 +122,29 @@ public class TaskDef extends Auditable {
     private String ownerEmail;
 
     @ProtoField(id = 19)
-    @Min(value = 0, message = "TaskDef pollTimeoutSeconds: {value} must be >= 0")
+    @Min(value = 0, message = "TaskDef pollTimeoutSeconds: ${validatedValue} must be >= {value}")
     private Integer pollTimeoutSeconds;
 
     @ProtoField(id = 20)
-    @Min(value = 1, message = "Backoff scale factor. Applicable for LINEAR_BACKOFF")
+    @Min(
+            value = 1,
+            message =
+                    "TaskDef backoffScaleFactor: ${validatedValue} must be >= {value}. Applicable for LINEAR_BACKOFF")
     private Integer backoffScaleFactor = 1;
 
     @ProtoField(id = 24)
-    @Min(value = 0, message = "TaskDef maxRetryDelaySeconds: {value} must be >= 0")
+    @Min(value = 0, message = "TaskDef maxRetryDelaySeconds: ${validatedValue} must be >= {value}")
     private int maxRetryDelaySeconds = 0;
 
     @ProtoField(id = 25)
-    @Min(value = 0, message = "TaskDef backoffJitterMs: {value} must be >= 0")
+    @Min(value = 0, message = "TaskDef backoffJitterMs: ${validatedValue} must be >= {value}")
     private int backoffJitterMs = 0;
 
     @ProtoField(id = 21)
     private String baseType;
 
     @ProtoField(id = 22)
-    @Min(value = 0, message = "TaskDef totalTimeoutSeconds: {value} must be >= 0")
+    @Min(value = 0, message = "TaskDef totalTimeoutSeconds: ${validatedValue} must be >= {value}")
     private long totalTimeoutSeconds;
 
     @ProtoField(id = 23)
@@ -264,6 +272,21 @@ public class TaskDef extends Auditable {
     }
 
     /**
+     * @return Returns the declared secret/environment variable names this task needs
+     */
+    public List<String> getRuntimeMetadata() {
+        return runtimeMetadata;
+    }
+
+    /**
+     * @param runtimeMetadata Names of secrets/environment variables that the task needs resolved
+     *     and injected at poll time
+     */
+    public void setRuntimeMetadata(List<String> runtimeMetadata) {
+        this.runtimeMetadata = runtimeMetadata;
+    }
+
+    /**
      * @return the timeoutPolicy
      */
     public TimeoutPolicy getTimeoutPolicy() {
@@ -274,7 +297,8 @@ public class TaskDef extends Auditable {
      * @param timeoutPolicy the timeoutPolicy to set
      */
     public void setTimeoutPolicy(TimeoutPolicy timeoutPolicy) {
-        this.timeoutPolicy = timeoutPolicy;
+        // null keeps the default
+        this.timeoutPolicy = timeoutPolicy == null ? TimeoutPolicy.TIME_OUT_WF : timeoutPolicy;
     }
 
     /**
@@ -548,6 +572,7 @@ public class TaskDef extends Auditable {
                 && Objects.equals(getDescription(), taskDef.getDescription())
                 && Objects.equals(getInputKeys(), taskDef.getInputKeys())
                 && Objects.equals(getOutputKeys(), taskDef.getOutputKeys())
+                && Objects.equals(getRuntimeMetadata(), taskDef.getRuntimeMetadata())
                 && getTimeoutPolicy() == taskDef.getTimeoutPolicy()
                 && getRetryLogic() == taskDef.getRetryLogic()
                 && Objects.equals(getConcurrentExecLimit(), taskDef.getConcurrentExecLimit())
@@ -574,6 +599,7 @@ public class TaskDef extends Auditable {
                 getTimeoutSeconds(),
                 getInputKeys(),
                 getOutputKeys(),
+                getRuntimeMetadata(),
                 getTimeoutPolicy(),
                 getRetryLogic(),
                 getRetryDelaySeconds(),

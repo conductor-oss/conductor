@@ -30,6 +30,8 @@ export interface MoreFiltersPopoverProps {
   setIdempotencyKeyDraft: (val: string[]) => void;
   excludeSubWorkflowsDraft: boolean;
   setExcludeSubWorkflowsDraft: (val: boolean) => void;
+  /** Label for the exclude-sub-executions toggle. */
+  excludeSubLabel?: string;
   correlationIds: string[];
   setCorrelationIds: (val: string[]) => void;
   // Correlation ID input validation
@@ -57,6 +59,7 @@ export function MoreFiltersPopover({
   setIdempotencyKeyDraft,
   excludeSubWorkflowsDraft,
   setExcludeSubWorkflowsDraft,
+  excludeSubLabel = "Exclude sub-workflows",
   correlationIds,
   setCorrelationIds,
   correlationIdHasError,
@@ -170,7 +173,7 @@ export function MoreFiltersPopover({
               size="small"
             />
           }
-          label="Exclude sub-workflows"
+          label={excludeSubLabel}
           slotProps={{ typography: { variant: "body2" } }}
         />
       </Box>

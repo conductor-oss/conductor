@@ -14,16 +14,16 @@ package io.orkes.conductor.scheduler.config;
 
 import org.junit.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
-import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
+import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.retry.support.RetryTemplate;
+import org.springframework.core.retry.RetryTemplate;
 
 import com.netflix.conductor.common.config.ObjectMapperProvider;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.orkes.conductor.dao.scheduler.SchedulerDAO;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -45,16 +45,20 @@ public abstract class AbstractSchedulerAutoConfigurationSmokeTest {
 
     protected abstract Class<? extends SchedulerDAO> expectedDaoClass();
 
+    /**
+     * Configuration class providing backend-specific test beans, including any named {@link
+     * RetryTemplate} beans the scheduler config expects (e.g. {@code postgresRetryTemplate}). Must
+     * also register {@code onTransientErrorRetryTemplate} so the smoke test exercises the realistic
+     * two-candidate context that exists in production — otherwise an unqualified injection point
+     * would silently bind to the single available bean instead of failing.
+     */
+    protected abstract Class<?> backendTestBeansClass();
+
     @Configuration
     static class SharedTestBeans {
         @Bean
         public ObjectMapper objectMapper() {
             return new ObjectMapperProvider().getObjectMapper();
-        }
-
-        @Bean
-        public RetryTemplate postgresRetryTemplate() {
-            return new RetryTemplate();
         }
     }
 
@@ -63,7 +67,7 @@ public abstract class AbstractSchedulerAutoConfigurationSmokeTest {
                 .withConfiguration(
                         AutoConfigurations.of(
                                 DataSourceAutoConfiguration.class, persistenceAutoConfigClass()))
-                .withUserConfiguration(SharedTestBeans.class)
+                .withUserConfiguration(SharedTestBeans.class, backendTestBeansClass())
                 .withPropertyValues(
                         "spring.datasource.url=" + datasourceUrl(),
                         "spring.datasource.driver-class-name=" + driverClassName(),

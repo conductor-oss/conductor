@@ -12,7 +12,6 @@
  */
 package com.netflix.conductor.core.dal;
 
-import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +23,7 @@ import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.common.metadata.events.EventExecution;
@@ -48,9 +48,9 @@ import com.netflix.conductor.metrics.Monitors;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import static com.netflix.conductor.core.utils.Utils.DECIDER_QUEUE;
 
@@ -76,6 +76,7 @@ public class ExecutionDAOFacade {
     private final ObjectMapper objectMapper;
     private final ConductorProperties properties;
     private final ExternalPayloadStorageUtils externalPayloadStorageUtils;
+    private WorkflowMessageQueueDAO workflowMessageQueueDAO;
 
     private final ScheduledThreadPoolExecutor scheduledThreadPoolExecutor;
 
@@ -189,7 +190,7 @@ public class ExecutionDAOFacade {
                 if (!includeTasks) {
                     workflow.getTasks().clear();
                 }
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 String errorMsg = String.format("Error reading workflow: %s", workflowId);
                 LOGGER.error(errorMsg);
                 throw new TransientException(errorMsg, e);
@@ -348,6 +349,12 @@ public class ExecutionDAOFacade {
         executionDAO.removeFromPendingWorkflow(workflowType, workflowId);
     }
 
+    /** Set when the workflow message queue is enabled. */
+    @Autowired(required = false)
+    public void setWorkflowMessageQueueDAO(WorkflowMessageQueueDAO workflowMessageQueueDAO) {
+        this.workflowMessageQueueDAO = workflowMessageQueueDAO;
+    }
+
     /**
      * Removes the workflow from the data store.
      *
@@ -367,7 +374,7 @@ public class ExecutionDAOFacade {
             }
             // Idempotent deletion: missing index records should not block DAO removal.
             LOGGER.info("Workflow {} not found in index during removal, continuing", workflowId, e);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new TransientException("Workflow can not be serialized to json", e);
         }
 
@@ -388,7 +395,7 @@ public class ExecutionDAOFacade {
                                         task.getTaskId(),
                                         workflowId,
                                         e);
-                            } catch (JsonProcessingException e) {
+                            } catch (JacksonException e) {
                                 throw new TransientException(
                                         String.format(
                                                 "Task %s of workflow %s can not be serialized to json",
@@ -396,6 +403,11 @@ public class ExecutionDAOFacade {
                                         e);
                             }
                         });
+
+        // A removed workflow never ends, so its message queue is deleted here.
+        if (workflowMessageQueueDAO != null) {
+            workflowMessageQueueDAO.delete(workflowId);
+        }
 
         // Only remove from the source of truth after index operations succeed.
         executionDAO.removeWorkflow(workflowId);
@@ -424,7 +436,7 @@ public class ExecutionDAOFacade {
     }
 
     private void removeWorkflowIndex(WorkflowModel workflow, boolean archiveWorkflow)
-            throws JsonProcessingException {
+            throws JacksonException {
         if (archiveWorkflow) {
             if (workflow.getStatus().isTerminal()) {
                 // Only allow archival if workflow is in terminal state
@@ -550,6 +562,28 @@ public class ExecutionDAOFacade {
      *     payload fails.
      */
     public void updateTask(TaskModel taskModel) {
+        prepareTaskForWrite(taskModel);
+        executionDAO.updateTask(taskModel);
+        indexTask(taskModel);
+    }
+
+    /**
+     * Updates the task unless the stored task has already finished, as one atomic write in the
+     * store: two updates of the same task need no lock, and the one that reads a task before
+     * another finished it cannot put it back. For updates from workers and clients.
+     *
+     * @return false, having written nothing, when the stored task had already finished
+     */
+    public boolean updateTaskIfNotTerminal(TaskModel taskModel) {
+        prepareTaskForWrite(taskModel);
+        if (!executionDAO.updateTaskIfNotTerminal(taskModel)) {
+            return false;
+        }
+        indexTask(taskModel);
+        return true;
+    }
+
+    private void prepareTaskForWrite(TaskModel taskModel) {
         if (taskModel.getStatus() != null) {
             if (!taskModel.getStatus().isTerminal()
                     || (taskModel.getStatus().isTerminal() && taskModel.getUpdateTime() == 0)) {
@@ -560,7 +594,9 @@ public class ExecutionDAOFacade {
             }
         }
         externalizeTaskData(taskModel);
-        executionDAO.updateTask(taskModel);
+    }
+
+    private void indexTask(TaskModel taskModel) {
         try {
             /*
              * Indexing a task for every update adds a lot of volume. That is ok but if async indexing
@@ -593,7 +629,7 @@ public class ExecutionDAOFacade {
     }
 
     private void removeTaskIndex(WorkflowModel workflow, TaskModel task, boolean archiveTask)
-            throws JsonProcessingException {
+            throws JacksonException {
         if (!properties.isTaskIndexingEnabled()) {
             return;
         }
@@ -629,9 +665,14 @@ public class ExecutionDAOFacade {
         }
     }
 
+    /**
+     * Extends a running task's lease: its update time is now. The task is written back only if it
+     * has not finished meanwhile, so a lease extension racing the task's completion cannot put the
+     * task back.
+     */
     public void extendLease(TaskModel taskModel) {
         taskModel.setUpdateTime(System.currentTimeMillis());
-        executionDAO.updateTask(taskModel);
+        executionDAO.updateTaskIfNotTerminal(taskModel);
     }
 
     public List<PollData> getTaskPollData(String taskName) {

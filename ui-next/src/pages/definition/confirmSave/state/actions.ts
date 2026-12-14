@@ -1,5 +1,5 @@
 import _maxBy from "lodash/maxBy";
-import { WorkflowDef } from "types/WorkflowDef";
+import { WorkflowDefSummary } from "types/WorkflowDef";
 import { logger, tryToJson } from "utils";
 import { ActorRef, assign, DoneInvokeEvent, sendParent } from "xstate";
 import { cancel, raise, sendTo } from "xstate/lib/actions";
@@ -15,6 +15,13 @@ import {
 
 export const editChanges = assign<SaveWorkflowMachineContext, EditEvent>({
   editorChanges: (_context, { changes }) => changes,
+});
+
+export const storeResolvedAgentSnapshots = assign<
+  SaveWorkflowMachineContext,
+  DoneInvokeEvent<string>
+>({
+  editorChanges: (_context, { data }) => data,
 });
 
 export const debounceEditEvent = raise<SaveWorkflowMachineContext, EditEvent>(
@@ -118,7 +125,7 @@ export const checkForErrorsInWorkflow = sendTo<
 
 export const grabLastVersionAndPersistAsNew = assign<
   SaveWorkflowMachineContext,
-  DoneInvokeEvent<Array<WorkflowDef>>
+  DoneInvokeEvent<WorkflowDefSummary[]>
 >({
   currentVersion: (context, { data }) => {
     if (data && data.length > 0) {

@@ -25,18 +25,20 @@ import com.netflix.conductor.common.config.TestObjectMapperConfiguration
 
 import com.datastax.driver.core.ConsistencyLevel
 import com.datastax.driver.core.Session
-import com.fasterxml.jackson.databind.ObjectMapper
 import groovy.transform.PackageScope
 import spock.lang.Shared
 import spock.lang.Specification
+import tools.jackson.databind.ObjectMapper
 
 @ContextConfiguration(classes = [TestObjectMapperConfiguration.class])
 @Testcontainers
 @PackageScope
 abstract class CassandraSpec extends Specification {
 
+    // Startup timeout is a deadline, not a sleep: guards against CPU-starved container
+    // boots when CI runs many container-backed modules in parallel.
     @Shared
-    CassandraContainer cassandra = new CassandraContainer()
+    CassandraContainer cassandra = new CassandraContainer().withStartupTimeout(Duration.ofMinutes(5))
 
     @Shared
     Session session

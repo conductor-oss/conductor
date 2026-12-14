@@ -14,31 +14,61 @@ package com.netflix.conductor.redis.jedis;
 
 import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import redis.clients.jedis.ClusterPipeline;
 import redis.clients.jedis.Connection;
 import redis.clients.jedis.ConnectionPool;
+import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.JedisCluster;
+import redis.clients.jedis.Pipeline;
 import redis.clients.jedis.Protocol;
 import redis.clients.jedis.Response;
+import redis.clients.jedis.exceptions.JedisDataException;
+import redis.clients.jedis.exceptions.JedisException;
 import redis.clients.jedis.params.ScanParams;
 import redis.clients.jedis.params.SetParams;
 import redis.clients.jedis.params.ZAddParams;
+import redis.clients.jedis.providers.ClusterConnectionProvider;
 import redis.clients.jedis.resps.ScanResult;
 import redis.clients.jedis.resps.Tuple;
+import redis.clients.jedis.util.JedisClusterCRC16;
 import redis.clients.jedis.util.SafeEncoder;
 
 public class JedisClusterCommands implements JedisCommands {
 
+    private static final Logger LOG = LoggerFactory.getLogger(JedisClusterCommands.class);
+
     private final JedisCluster jedisCluster;
 
+    /**
+     * Slot cache and per-node pools of {@link #jedisCluster}, used to group batched reads by node.
+     * Null when the client was not built as a {@link ProviderAwareJedisCluster}; batched reads then
+     * fall back to single-key reads.
+     */
+    private final ClusterConnectionProvider provider;
+
     public JedisClusterCommands(redis.clients.jedis.JedisCluster jedisCluster) {
+        this(
+                jedisCluster,
+                jedisCluster instanceof ProviderAwareJedisCluster aware
+                        ? aware.clusterConnectionProvider()
+                        : null);
+    }
+
+    /** Uses {@code provider} to group batched reads; null disables grouping. */
+    public JedisClusterCommands(
+            redis.clients.jedis.JedisCluster jedisCluster, ClusterConnectionProvider provider) {
         this.jedisCluster = jedisCluster;
+        this.provider = provider;
     }
 
     @Override
@@ -339,23 +369,114 @@ public class JedisClusterCommands implements JedisCommands {
         return values;
     }
 
+    /**
+     * Reads many keys, one {@code GET} each, with one pipeline per cluster node instead of one
+     * round trip per key.
+     *
+     * <p>Algorithm:
+     *
+     * <ol>
+     *   <li>Hash every key to its slot (local CRC16) and look up the owning node in the client's
+     *       slot cache (local array read). Neither step talks to Redis.
+     *   <li>Group the keys by node. {@code MGET} cannot be used because the keys carry no hash tag
+     *       and so fall in different slots (CROSSSLOT); pipelined {@code GET}s have no such rule.
+     *   <li>For each node, borrow one connection, write all its {@code GET}s, flush once and read
+     *       the replies, all on the calling thread. {@link ClusterPipeline} is avoided on purpose:
+     *       its {@code sync()} builds a new thread pool on every call (Jedis 6.0.0 and 7.4.1).
+     *   <li>Any key whose reply is an error (MOVED or ASK after a reshard), and every key of a node
+     *       whose connection failed, is read again with a plain {@code jedisCluster.get}, which
+     *       follows redirects, refreshes the slot cache and retries.
+     * </ol>
+     *
+     * Nodes are served one after another, so a load costs about one round trip per distinct node.
+     * Missing and empty values are dropped from the result, as before.
+     */
     @Override
     public List<byte[]> mgetBytes(byte[]... keys) {
-        List<Response<byte[]>> responses = new ArrayList<>(keys.length);
-        try (ClusterPipeline pipeline = jedisCluster.pipelined()) {
-            for (byte[] key : keys) {
-                responses.add(pipeline.get(key));
-            }
-            pipeline.sync();
-        }
+        byte[][] raw = getGroupedByNode(keys);
         List<byte[]> values = new ArrayList<>(keys.length);
-        for (Response<byte[]> response : responses) {
-            byte[] value = response.get();
+        for (byte[] value : raw) {
             if (value != null && value.length > 0) {
                 values.add(value);
             }
         }
         return values;
+    }
+
+    /** Returns one value per key, in key order, null where the key does not exist. */
+    private byte[][] getGroupedByNode(byte[][] keys) {
+        byte[][] values = new byte[keys.length][];
+        if (provider == null || keys.length < 2) {
+            // No slot cache to group with, or nothing to group: plain single-key reads.
+            for (int i = 0; i < keys.length; i++) {
+                values[i] = jedisCluster.get(keys[i]);
+            }
+            return values;
+        }
+
+        Map<HostAndPort, List<Integer>> indexesByNode = new LinkedHashMap<>();
+        List<Integer> unrouted = new ArrayList<>();
+        for (int i = 0; i < keys.length; i++) {
+            HostAndPort node = provider.getNode(JedisClusterCRC16.getSlot(keys[i]));
+            if (node == null) {
+                unrouted.add(i);
+            } else {
+                indexesByNode.computeIfAbsent(node, n -> new ArrayList<>()).add(i);
+            }
+        }
+
+        for (Entry<HostAndPort, List<Integer>> entry : indexesByNode.entrySet()) {
+            readFromNode(entry.getKey(), entry.getValue(), keys, values);
+        }
+        for (int index : unrouted) {
+            values[index] = jedisCluster.get(keys[index]);
+        }
+        return values;
+    }
+
+    /** Fills {@code values} for the given key indexes with one pipeline on one connection. */
+    private void readFromNode(
+            HostAndPort node, List<Integer> indexes, byte[][] keys, byte[][] values) {
+        if (indexes.size() == 1) {
+            int index = indexes.get(0);
+            values[index] = jedisCluster.get(keys[index]);
+            return;
+        }
+
+        List<Integer> toRetry = new ArrayList<>();
+        Connection connection = null;
+        try {
+            connection = provider.getConnection(node);
+            Pipeline pipeline = new Pipeline(connection);
+            List<Response<byte[]>> responses = new ArrayList<>(indexes.size());
+            for (int index : indexes) {
+                responses.add(pipeline.get(keys[index]));
+            }
+            pipeline.sync();
+            for (int i = 0; i < indexes.size(); i++) {
+                int index = indexes.get(i);
+                try {
+                    values[index] = responses.get(i).get();
+                } catch (JedisDataException e) {
+                    // MOVED, ASK or any other error reply: let the cluster client handle this key.
+                    toRetry.add(index);
+                }
+            }
+        } catch (JedisException e) {
+            // Connection could not be borrowed, written to or read from. The slot cache may be
+            // stale as well; the single-key path below refreshes it as part of its own retries.
+            LOG.debug("Pipelined read from {} failed, reading its keys one by one", node, e);
+            toRetry.clear();
+            toRetry.addAll(indexes);
+        } finally {
+            if (connection != null) {
+                // Returns the connection to its pool, or discards it if it was marked broken.
+                connection.close();
+            }
+        }
+        for (int index : toRetry) {
+            values[index] = jedisCluster.get(keys[index]);
+        }
     }
 
     @Override

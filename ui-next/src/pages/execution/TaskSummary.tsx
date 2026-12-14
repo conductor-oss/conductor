@@ -1,12 +1,17 @@
 import _isFinite from "lodash/isFinite";
 import _get from "lodash/get";
+import { durationRenderer } from "utils/date";
 import { NavLink, KeyValueTable } from "components";
 import { Link, Paper } from "@mui/material";
 import { ExecutionTask, TaskType } from "types";
 import { ReactNode, useMemo } from "react";
+import { guardrailSummaryRows } from "./guardrailTaskSummary";
+import { continuationOf } from "./held";
 
 interface TaskSummaryProps {
   taskResult: ExecutionTask;
+  /** Why the code after this task is held, while the run is held here. */
+  held?: string;
 }
 
 type DataType = {
@@ -15,7 +20,7 @@ type DataType = {
   type?: string;
 };
 
-export default function TaskSummary({ taskResult }: TaskSummaryProps) {
+export default function TaskSummary({ taskResult, held }: TaskSummaryProps) {
   const shouldDisplayEvaluatedCase = useMemo(
     () => ["DECISION", "SWITCH"].includes(taskResult.taskType),
     [taskResult.taskType],
@@ -36,8 +41,42 @@ export default function TaskSummary({ taskResult }: TaskSummaryProps) {
     },
   ] as DataType[];
 
+  // For a guardrail detector the generic rows below describe it accurately and say nothing useful;
+  // which guardrail it was, what it inspected and what it decided goes directly under the identity.
+  data.push(...guardrailSummaryRows(taskResult));
+
+  // Native workflows record where in the source each task was called.
+  const site = (
+    taskResult.workflowTask as { metadata?: Record<string, unknown> }
+  )?.metadata?.site;
+  if (typeof site === "string" && site.length > 0) {
+    data.push({ label: "Source", value: site });
+  }
   if (taskResult.domain) {
     data.push({ label: "Domain", value: taskResult.domain });
+  }
+  // Native workflows: the code paused on this task; when it finishes, the server hands the
+  // continuation to a host of the code, which appends what comes next.
+  const continuation = continuationOf(taskResult);
+  if (continuation) {
+    if (held) {
+      data.push({
+        label: "Waiting for compatible code",
+        value: `This task finished; the code after it is waiting. ${held}`,
+        type: "error",
+      });
+    }
+    data.push({
+      label: "Continuation",
+      value: `${continuation.lane} #${continuation.n} — ${continuation.state}`,
+    });
+    if (continuation.marker.endTime) {
+      data.push({
+        label: "Continuation applied",
+        value: continuation.marker.endTime,
+        type: "date",
+      });
+    }
   }
 
   if (taskResult.taskId) {
@@ -104,10 +143,13 @@ export default function TaskSummary({ taskResult }: TaskSummaryProps) {
       value: taskResult.seq,
     });
   }
-  if (taskResult.queueWaitTime) {
+  if (_isFinite(taskResult.queueWaitTime)) {
+    // queueWaitTime is startTime - scheduledTime; sub-millisecond clock skew can
+    // make it slightly negative. Clamp to 0 and render with a unit so it reads
+    // consistently with the Duration row (e.g. "0ms") instead of a raw signed int.
     data.push({
       label: "Queue wait time",
-      value: taskResult.queueWaitTime,
+      value: durationRenderer(Math.max(0, taskResult.queueWaitTime as number)),
     });
   }
   if (shouldDisplayEvaluatedCase) {
@@ -158,6 +200,25 @@ export default function TaskSummary({ taskResult }: TaskSummaryProps) {
         ),
       });
     }
+  }
+
+  if (
+    taskResult.workflowTask.type === TaskType.AGENT &&
+    taskResult.inputData?.agentType === "conductor" &&
+    taskResult.outputData?.executionId
+  ) {
+    data.push({
+      label: "Agent execution id",
+      value: (
+        <Link
+          href={`${window.location.origin}/execution/${taskResult.outputData?.executionId}`}
+          target="_blank"
+          rel="noreferrer"
+        >
+          {taskResult.outputData?.executionId}
+        </Link>
+      ),
+    });
   }
 
   if (

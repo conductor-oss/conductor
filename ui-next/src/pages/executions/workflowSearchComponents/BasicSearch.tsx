@@ -64,9 +64,17 @@ export interface BasicSearchProps {
   setFromDisplayTime: (val: string) => void;
   toDisplayTime: string;
   setToDisplayTime: (val: string) => void;
-  excludeSubWorkflows: boolean;
-  setExcludeSubWorkflows: (val: boolean) => void;
   recentSearches: { start: string; end: string };
+  /** Classifier filter passed to /workflow/search (e.g. "workflow" or "agent"). */
+  classifier?: string;
+  /** When set, results are scoped to this agent (adds a workflowType clause). */
+  agentName?: string;
+  /**
+   * Label for the More Filters toggle that excludes sub-executions (those with
+   * a parentWorkflowId), e.g. "Exclude sub-agents". Defaults to
+   * "Exclude sub-workflows".
+   */
+  excludeSubLabel?: string;
 }
 
 // Module-level atoms for MoreFiltersPopover draft state
@@ -99,9 +107,10 @@ export default function BasicSearch({
   setFromDisplayTime,
   toDisplayTime,
   setToDisplayTime,
-  excludeSubWorkflows,
-  setExcludeSubWorkflows,
   recentSearches,
+  classifier = "workflow",
+  agentName,
+  excludeSubLabel,
 }: BasicSearchProps) {
   const [page, setPage] = useQueryState("page", 1);
   const [workflowType, setWorkflowType] = useQueryState<string[]>(
@@ -116,6 +125,10 @@ export default function BasicSearch({
   const [idempotencyKey, setIdempotencyKey] = useQueryState<string[]>(
     "idempotencyKey",
     [],
+  );
+  const [excludeSubExecutions, setExcludeSubExecutions] = useQueryState(
+    "excludeSubExecutions",
+    false,
   );
 
   const [modifiedFrom, setModifiedFrom] = useQueryState("modifiedFrom", "");
@@ -185,7 +198,7 @@ export default function BasicSearch({
     setModifiedTo("");
     setEndTimeFrom("");
     setEndTimeTo("");
-    setExcludeSubWorkflows(false);
+    setExcludeSubExecutions(false);
     setToDisplayTime("Now");
     setFromDisplayTime("Last 72 Hours");
   };
@@ -226,7 +239,7 @@ export default function BasicSearch({
     endTimeTo: string;
     modifiedFrom: string;
     modifiedTo: string;
-    excludeSubWorkflows: boolean;
+    excludeSubExecutions: boolean;
   }>;
 
   const buildQuery = useCallback(
@@ -242,8 +255,8 @@ export default function BasicSearch({
       const _modifiedTo = overrides.modifiedTo ?? modifiedTo;
       const _correlationIds = overrides.correlationIds ?? correlationIds;
       const _idempotencyKey = overrides.idempotencyKey ?? idempotencyKey;
-      const _excludeSubWorkflows =
-        overrides.excludeSubWorkflows ?? excludeSubWorkflows;
+      const _excludeSubExecutions =
+        overrides.excludeSubExecutions ?? excludeSubExecutions;
       const _freeText = overrides.freeText ?? freeText;
 
       const clauses = [];
@@ -280,7 +293,10 @@ export default function BasicSearch({
       if (!_isEmpty(_idempotencyKey)) {
         clauses.push(`idempotencyKey IN (${_idempotencyKey.join(",")})`);
       }
-      if (_excludeSubWorkflows) {
+      if (!_isEmpty(agentName)) {
+        clauses.push(`workflowType='${agentName}'`);
+      }
+      if (_excludeSubExecutions) {
         clauses.push(`parentWorkflowId=""`);
       }
 
@@ -302,7 +318,8 @@ export default function BasicSearch({
       idempotencyKey,
       endTimeFrom,
       endTimeTo,
-      excludeSubWorkflows,
+      agentName,
+      excludeSubExecutions,
     ],
   );
 
@@ -322,6 +339,9 @@ export default function BasicSearch({
       sort,
       query: currentQuery.query,
       freeText: currentQuery.freeText,
+      // Scope results to a single classifier: "workflow" for plain workflow
+      // executions, "agent" for Conductor-Agents runs on the Agents pages.
+      classifier,
     },
     {},
     {
@@ -360,9 +380,7 @@ export default function BasicSearch({
   );
 
   const handleSort = (changedColumn: string, direction: string) => {
-    const sortColumn =
-      changedColumn === "workflowType" ? "workflowName" : changedColumn;
-    const newSort = `${sortColumn}:${direction.toUpperCase()}`;
+    const newSort = `${changedColumn}:${direction.toUpperCase()}`;
 
     // Only refetch if sort actually changed
     if (sort !== newSort) {
@@ -417,7 +435,7 @@ export default function BasicSearch({
     !_isEmpty(correlationIds),
     !_isEmpty(idempotencyKey),
     !_isEmpty(freeText),
-    excludeSubWorkflows,
+    excludeSubExecutions,
   ].filter(Boolean).length;
 
   if (error?.status === 401) {
@@ -508,7 +526,7 @@ export default function BasicSearch({
               setWorkflowIdDraft(workflowId);
               setFreeTextDraft(freeText);
               setIdempotencyKeyDraft(idempotencyKey);
-              setExcludeSubWorkflowsDraft(excludeSubWorkflows);
+              setExcludeSubWorkflowsDraft(excludeSubExecutions);
               setFiltersAnchor(anchor);
             }}
             onReset={handleReset}
@@ -537,6 +555,7 @@ export default function BasicSearch({
             setIdempotencyKeyDraft={setIdempotencyKeyDraft}
             excludeSubWorkflowsDraft={excludeSubWorkflowsDraft}
             setExcludeSubWorkflowsDraft={setExcludeSubWorkflowsDraft}
+            excludeSubLabel={excludeSubLabel}
             correlationIds={correlationIds}
             setCorrelationIds={setCorrelationIds}
             correlationIdHasError={correlationIdHasError}
@@ -556,12 +575,12 @@ export default function BasicSearch({
               setWorkflowId(wfId);
               setFreeText(ft);
               setIdempotencyKey(ik);
-              setExcludeSubWorkflows(esw);
+              setExcludeSubExecutions(esw);
               triggerSearchWith({
                 workflowId: wfId,
                 freeText: ft,
                 idempotencyKey: ik,
-                excludeSubWorkflows: esw,
+                excludeSubExecutions: esw,
               });
               setFiltersAnchor(null);
             }}

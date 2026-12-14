@@ -13,13 +13,21 @@
 package com.netflix.conductor.core.execution;
 
 import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+
+import org.conductoross.conductor.common.metadata.agent.AgentConfig;
+import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
+import org.conductoross.conductor.common.metadata.agent.AgentStartResponse;
 
 import com.netflix.conductor.common.metadata.tasks.TaskResult;
 import com.netflix.conductor.common.metadata.workflow.RerunWorkflowRequest;
 import com.netflix.conductor.common.metadata.workflow.SkipTaskRequest;
+import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.run.Workflow;
 import com.netflix.conductor.core.exception.ConflictException;
 import com.netflix.conductor.core.exception.NotFoundException;
+import com.netflix.conductor.core.exception.TransientException;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
@@ -106,6 +114,18 @@ public interface WorkflowExecutor {
     WorkflowModel decide(String workflowId);
 
     /**
+     * Applies a change to the workflow and decides it, in one acquisition of the workflow's lock
+     * (the one decide takes): the change is ordered with every other decide. A change that throws
+     * is not decided and its exception propagates.
+     *
+     * @param workflowId id of the workflow to change and evaluate
+     * @param change what to do to the workflow, read with its tasks, before deciding
+     * @return updated workflow
+     * @throws TransientException when another decide holds the workflow
+     */
+    WorkflowModel decide(String workflowId, Consumer<WorkflowModel> change);
+
+    /**
      * @param workflow workflow to be evaluated
      * @return updated workflow or null if the lock cannot be acquired
      */
@@ -118,12 +138,28 @@ public interface WorkflowExecutor {
     void terminateWorkflow(String workflowId, String reason);
 
     /**
-     * @param workflow the workflow to be terminated
-     * @param reason the reason for termination
-     * @param failureWorkflow the failure workflow (if any) to be triggered as a result of this
+     * @param workflow Workflow to be terminated
+     * @param reason Reason for termination
+     * @param failureWorkflow Failure workflow (if any), to be triggered as a result of this
      *     termination
      */
-    WorkflowModel terminateWorkflow(WorkflowModel workflow, String reason, String failureWorkflow);
+    default WorkflowModel terminateWorkflow(
+            WorkflowModel workflow, String reason, String failureWorkflow) {
+        return terminateWorkflow(workflow, reason, failureWorkflow, null);
+    }
+
+    /**
+     * @param workflow Workflow to be terminated
+     * @param reason Reason for termination
+     * @param failureWorkflow Failure workflow (if any), to be triggered as a result of this
+     *     termination
+     * @param failureWorkflowVersion Failure workflow version (if any)
+     */
+    WorkflowModel terminateWorkflow(
+            WorkflowModel workflow,
+            String reason,
+            String failureWorkflow,
+            Integer failureWorkflowVersion);
 
     /**
      * @param workflowId
@@ -151,6 +187,27 @@ public interface WorkflowExecutor {
      * @return
      */
     WorkflowModel getWorkflow(String workflowId, boolean includeTasks);
+
+    /**
+     * Starts a previously deployed agent by name and optional version.
+     *
+     * @param request agent execution inputs
+     * @return started execution details
+     */
+    AgentStartResponse startAgentExecution(AgentStartRequest request);
+
+    /**
+     * @param request Request
+     * @param config Config with overrides
+     * @param def Underlying workflow definition
+     * @param executionConfig ad-hoc configuration (used by framework agents, such as openai)
+     * @return response
+     */
+    AgentStartResponse startAgentExecution(
+            AgentStartRequest request,
+            AgentConfig config,
+            WorkflowDef def,
+            Map<String, Object> executionConfig);
 
     /**
      * Used by tasks such as do while
