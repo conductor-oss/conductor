@@ -123,6 +123,15 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         this.recentExchangesToKeep = n;
     }
 
+    /**
+     * A retry keeps the conversation (earlier turns, tool calls and tool results) and the JSON
+     * instruction that this mapper builds.
+     */
+    @Override
+    public boolean rebuildsInputOnRetry() {
+        return true;
+    }
+
     @Override
     protected TaskModel getMappedTask(TaskMapperContext taskMapperContext)
             throws TerminateWorkflowException {
@@ -396,7 +405,11 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                                     .getTaskReferenceName());
             LLMResponse response = null;
             if (sameRefNameLoopIteration) {
-                if (hasPreviousResponseId) {
+                if (!task.getStatus().isSuccessful()) {
+                    // An attempt that did not succeed is not a turn: a retry of it is being
+                    // mapped.
+                    skipTask = true;
+                } else if (hasPreviousResponseId) {
                     // The provider already stores every prior turn.
                     skipTask = true;
                 } else if (providerRejectsPrefill) {
@@ -852,6 +865,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         for (TaskModel task : workflow.getTasks()) {
             if (task == currentTask) continue;
             if (!task.getStatus().isTerminal()) continue;
+            // A failed attempt is not an iteration; on a retry it is the most recent same-ref task.
+            if (!task.getStatus().isSuccessful()) continue;
             if (currentRef.equals(task.getWorkflowTask().getTaskReferenceName())) {
                 previousIteration = task; // last match = most recent iteration
             }

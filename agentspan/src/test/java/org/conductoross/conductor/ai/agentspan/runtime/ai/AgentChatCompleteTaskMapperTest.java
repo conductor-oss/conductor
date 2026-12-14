@@ -528,6 +528,40 @@ class AgentChatCompleteTaskMapperTest {
     }
 
     @Test
+    void testPreviousIterationHitTokenLimit_skipsAFailedAttempt() {
+        // On a retry, the failed attempt is the most recent task with the same reference.
+        WorkflowModel workflow = new WorkflowModel();
+        List<TaskModel> tasks = new ArrayList<>();
+
+        TaskModel prevTask = new TaskModel();
+        prevTask.setStatus(TaskModel.Status.COMPLETED);
+        prevTask.setOutputData(Map.of("finishReason", "LENGTH"));
+        WorkflowTask prevWfTask = new WorkflowTask();
+        prevWfTask.setTaskReferenceName("llm_call");
+        prevTask.setWorkflowTask(prevWfTask);
+        tasks.add(prevTask);
+
+        TaskModel failedAttempt = new TaskModel();
+        failedAttempt.setStatus(TaskModel.Status.FAILED);
+        failedAttempt.setOutputData(Map.of());
+        WorkflowTask failedWfTask = new WorkflowTask();
+        failedWfTask.setTaskReferenceName("llm_call");
+        failedAttempt.setWorkflowTask(failedWfTask);
+        tasks.add(failedAttempt);
+
+        TaskModel currentTask = new TaskModel();
+        currentTask.setStatus(TaskModel.Status.SCHEDULED);
+        WorkflowTask currentWfTask = new WorkflowTask();
+        currentWfTask.setTaskReferenceName("llm_call");
+        currentTask.setWorkflowTask(currentWfTask);
+        tasks.add(currentTask);
+
+        workflow.setTasks(tasks);
+
+        assertThat(mapper.previousIterationHitTokenLimit(currentTask, workflow)).isTrue();
+    }
+
+    @Test
     void testPreviousIterationHitTokenLimit_length() {
         WorkflowModel workflow = new WorkflowModel();
         List<TaskModel> tasks = new ArrayList<>();
