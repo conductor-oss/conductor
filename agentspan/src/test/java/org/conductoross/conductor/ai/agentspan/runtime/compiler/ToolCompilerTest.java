@@ -829,7 +829,8 @@ class ToolCompilerTest {
             assertThat(format.getInputParameters()).containsEntry("tool", tool);
         }
 
-        // The same guardrail on two tools: unique task refs, and the retry counter of the agent
+        // The same guardrail on two tools: unique task refs, and a retry counter for the guardrail
+        // of each tool (#1993 counts the retries of each guardrail, not the turns of the loop)
         List<WorkflowTask> all = flatten(toolCall);
         List<String> refs = all.stream().map(WorkflowTask::getTaskReferenceName).toList();
         assertThat(refs).doesNotHaveDuplicates();
@@ -837,11 +838,10 @@ class ToolCompilerTest {
                 all.stream().filter(t -> "pii_worker".equals(t.getName())).toList();
         assertThat(piiWorkers).hasSize(2);
         assertThat(piiWorkers)
-                .allSatisfy(
-                        t ->
-                                assertThat(t.getInputParameters())
-                                        .containsEntry(
-                                                "iteration", "${agent_loop.output.iteration}"));
+                .extracting(t -> t.getInputParameters().get("iteration"))
+                .containsExactly(
+                        "${agent_mail_tool_output_guardrail_pii_retries.output.result}",
+                        "${agent_db_tool_output_guardrail_pii_retries.output.result}");
 
         // The resolve step gets one group for each tool with guardrails
         List<?> groups =
