@@ -641,9 +641,9 @@ class AgentToolGuardrailContractEndToEndTest {
     }
 
     /**
-     * T6, D9: a provider without assistant prefill (Anthropic) gets no earlier tool calls in its
-     * history. After a blocked call, the [TOOL RESULTS] block of the next model call still says
-     * why.
+     * T6, D9: a provider without assistant prefill (Anthropic). With #2023 it gets its earlier tool
+     * calls in its history: the blocked call, without its arguments, and a tool result that says
+     * why. The [TOOL RESULTS] block of the next model call also says why.
      */
     @Test
     void agentWithoutAssistantPrefillReadsWhyACallWasBlocked() {
@@ -668,8 +668,14 @@ class AgentToolGuardrailContractEndToEndTest {
         assertNotNull(next, "a blocked call must give the model another turn");
         List<Map<String, Object>> messages = readMessageList(next);
         assertTrue(
-                messages.stream().noneMatch(m -> "tool_call".equals(String.valueOf(m.get("role")))),
-                "this provider must get no earlier tool calls in its history: " + messages);
+                messages.stream()
+                        .filter(m -> "tool".equals(String.valueOf(m.get("role"))))
+                        .anyMatch(
+                                m ->
+                                        String.valueOf(m.get("message"))
+                                                .contains("no destructive SQL")),
+                "the history must have a tool result that says why the call was blocked: "
+                        + messages);
         assertTrue(
                 messages.stream()
                         .filter(m -> "user".equals(String.valueOf(m.get("role"))))

@@ -179,8 +179,7 @@ public class GuardrailCompiler {
 
         // toolCallsRef is null: tool guardrails are supposed to evaluate tool calls, so they must
         // not short-circuit on them.
-        return compileGuardrailTasksInternal(
-                guardrails, refPrefix, contentRef, null, true);
+        return compileGuardrailTasksInternal(guardrails, refPrefix, contentRef, null, true);
     }
 
     /**
