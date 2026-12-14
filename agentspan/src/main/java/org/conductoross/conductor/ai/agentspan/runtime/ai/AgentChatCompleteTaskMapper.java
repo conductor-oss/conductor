@@ -13,6 +13,7 @@
 package org.conductoross.conductor.ai.agentspan.runtime.ai;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -489,9 +490,9 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         }
 
         String previousResponseId = chatCompletion.getPreviousResponseId();
+        boolean chainedByResponseId = previousResponseId != null && !previousResponseId.isBlank();
         boolean suppressLoopAssistantHistory =
-                (previousResponseId != null && !previousResponseId.isBlank())
-                        || !providerSupportsAssistantPrefill(chatCompletion);
+                chainedByResponseId || !providerSupportsAssistantPrefill(chatCompletion);
 
         List<ChatMessage> history = new ArrayList<>();
         // Tool results that a tool result guardrail replaced: the model sees the replacement.
@@ -523,7 +524,13 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                                     .getWorkflowTask()
                                                     .getTaskReferenceName());
             if (sameRefNameLoopIteration) {
-                skipTask = suppressLoopAssistantHistory;
+                // A provider without assistant prefill (Anthropic) rejects a request that ends
+                // with an assistant message, so earlier text answers stay out. An iteration that
+                // called tools stays in: its tool results follow its calls, so it never ends the
+                // request, and the model sees which calls it already made.
+                skipTask =
+                        suppressLoopAssistantHistory
+                                && (chainedByResponseId || !hasToolCalls(task));
             } else if (task.getParentTaskReferenceName() != null
                     && task.getParentTaskReferenceName().equals(historyContextTaskRefName)) {
                 skipTask = false;
@@ -750,6 +757,12 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
             }
         }
         chatCompletion.getMessages().addAll(history);
+    }
+
+    private static boolean hasToolCalls(TaskModel task) {
+        return task.getOutputData() != null
+                && task.getOutputData().get("toolCalls") instanceof Collection<?> calls
+                && !calls.isEmpty();
     }
 
     private boolean providerSupportsAssistantPrefill(ChatCompletion chatCompletion) {

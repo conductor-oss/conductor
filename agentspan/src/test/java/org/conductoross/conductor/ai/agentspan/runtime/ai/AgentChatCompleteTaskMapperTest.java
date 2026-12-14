@@ -12,12 +12,15 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.ai;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.conductoross.conductor.ai.AIModel;
+import org.conductoross.conductor.ai.AIModelProvider;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.ChatMessage;
 import org.conductoross.conductor.ai.model.ToolCall;
@@ -29,6 +32,9 @@ import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** Tests for AgentChatCompleteTaskMapper. */
 class AgentChatCompleteTaskMapperTest {
@@ -158,6 +164,109 @@ class AgentChatCompleteTaskMapperTest {
         ChatMessage result = completion.getMessages().get(1);
         assertThat(result.getRole()).isEqualTo(ChatMessage.Role.tool);
         assertThat(result.getMessage()).isEqualTo("Alice");
+    }
+
+    // ── Providers without assistant prefill (Anthropic) ─────────────
+
+    @Test
+    void providerWithoutPrefillKeepsTheTurnsThatCalledTools() throws Exception {
+        useProviderWithoutAssistantPrefill();
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(priorLlmTurnThatCalledATool(), completedLookupTool()));
+
+        ChatCompletion completion = new ChatCompletion();
+        completion.setLlmProvider("anthropic");
+        invokeGetHistory(workflow, currentLlmTurn(), completion);
+
+        assertThat(completion.getMessages()).hasSize(2);
+        assertThat(completion.getMessages().get(0).getRole()).isEqualTo(ChatMessage.Role.tool_call);
+        assertThat(completion.getMessages().get(0).getToolCalls())
+                .singleElement()
+                .satisfies(call -> assertThat(call.getName()).isEqualTo("lookup"));
+        ChatMessage result = completion.getMessages().get(1);
+        assertThat(result.getRole()).isEqualTo(ChatMessage.Role.tool);
+        assertThat(result.getMessage()).isEqualTo("42");
+    }
+
+    @Test
+    void providerWithoutPrefillStillDropsEarlierTextTurns() throws Exception {
+        useProviderWithoutAssistantPrefill();
+        TaskModel textTurn = priorLlmTurn(Map.of("result", "An earlier answer."));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(textTurn));
+
+        ChatCompletion completion = new ChatCompletion();
+        completion.setLlmProvider("anthropic");
+        invokeGetHistory(workflow, currentLlmTurn(), completion);
+
+        assertThat(completion.getMessages()).isEmpty();
+    }
+
+    @Test
+    void chainedByPreviousResponseIdStillDropsTheTurnsThatCalledTools() throws Exception {
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(priorLlmTurnThatCalledATool(), completedLookupTool()));
+
+        ChatCompletion completion = new ChatCompletion();
+        completion.setPreviousResponseId("resp_123");
+        invokeGetHistory(workflow, currentLlmTurn(), completion);
+
+        assertThat(completion.getMessages()).isEmpty();
+    }
+
+    private void useProviderWithoutAssistantPrefill() throws Exception {
+        AIModel model = mock(AIModel.class);
+        when(model.supportsAssistantPrefill()).thenReturn(false);
+        AIModelProvider provider = mock(AIModelProvider.class);
+        when(provider.getModel(any())).thenReturn(model);
+        Field field = AgentChatCompleteTaskMapper.class.getDeclaredField("aiModelProvider");
+        field.setAccessible(true);
+        field.set(mapper, provider);
+    }
+
+    private TaskModel priorLlmTurnThatCalledATool() {
+        return priorLlmTurn(
+                Map.of(
+                        "toolCalls",
+                        List.of(
+                                Map.of(
+                                        "name",
+                                        "lookup",
+                                        "taskReferenceName",
+                                        "call_lookup",
+                                        "type",
+                                        "SIMPLE",
+                                        "inputParameters",
+                                        Map.of("key", "answer")))));
+    }
+
+    private TaskModel priorLlmTurn(Map<String, Object> output) {
+        TaskModel priorLlm = new TaskModel();
+        WorkflowTask task = workflowTask("agent_llm");
+        task.setType("LLM_CHAT_COMPLETE");
+        priorLlm.setWorkflowTask(task);
+        priorLlm.setTaskType("LLM_CHAT_COMPLETE");
+        priorLlm.setStatus(TaskModel.Status.COMPLETED);
+        priorLlm.setIteration(1);
+        priorLlm.setOutputData(output);
+        return priorLlm;
+    }
+
+    private TaskModel completedLookupTool() {
+        TaskModel tool = new TaskModel();
+        tool.setWorkflowTask(workflowTask("call_lookup"));
+        tool.setTaskType("SIMPLE");
+        tool.setTaskDefName("lookup");
+        tool.setStatus(TaskModel.Status.COMPLETED);
+        tool.setInputData(Map.of("key", "answer"));
+        tool.setOutputData(Map.of("result", "42"));
+        return tool;
+    }
+
+    private TaskModel currentLlmTurn() {
+        TaskModel currentLlm = new TaskModel();
+        currentLlm.setWorkflowTask(workflowTask("agent_llm"));
+        return currentLlm;
     }
 
     // ── Context condensation tests ─────────────────────────────────
