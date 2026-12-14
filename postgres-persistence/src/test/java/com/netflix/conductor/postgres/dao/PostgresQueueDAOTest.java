@@ -18,6 +18,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
@@ -794,6 +795,71 @@ public class PostgresQueueDAOTest {
             assertFalse(guarded.isDone());
         } finally {
             scheduler.shutdownNow();
+        }
+    }
+
+    @Test
+    public void popIndexReplacesComboIndex() throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps =
+                        conn.prepareStatement(
+                                "SELECT c.relname, i.indisvalid, pg_get_indexdef(i.indexrelid)"
+                                        + " FROM pg_index i"
+                                        + " JOIN pg_class c ON c.oid = i.indexrelid"
+                                        + " WHERE i.indrelid = 'queue_message'::regclass")) {
+            Map<String, String> definitions = new HashMap<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    assertTrue(rs.getString(1) + " is not valid", rs.getBoolean(2));
+                    definitions.put(rs.getString(1), rs.getString(3));
+                }
+            }
+            assertFalse(
+                    "combo_queue_message should be dropped",
+                    definitions.containsKey("combo_queue_message"));
+            String popIndex = definitions.get("queue_message_pop_idx");
+            assertNotNull("queue_message_pop_idx should exist", popIndex);
+            assertTrue(
+                    popIndex,
+                    popIndex.contains(
+                            "(queue_name, deliver_on, priority DESC, created_on)"
+                                    + " INCLUDE (message_id) WHERE (popped = false)"));
+        }
+    }
+
+    /**
+     * The poll must read ready messages in index order. A Sort node means the index no longer
+     * matches the ORDER BY, and every poll would read and sort the whole queue.
+     */
+    @Test
+    public void pollUsesPopIndexWithoutSort() throws SQLException {
+        try (Connection conn = dataSource.getConnection()) {
+            conn.setAutoCommit(false);
+            try {
+                // An empty test table makes a sequential scan the cheapest plan; switch it off so
+                // the planner shows which index the query can use.
+                conn.prepareStatement("SET LOCAL enable_seqscan = off").execute();
+                conn.prepareStatement("SET LOCAL enable_bitmapscan = off").execute();
+                StringBuilder plan = new StringBuilder();
+                try (PreparedStatement ps =
+                                conn.prepareStatement(
+                                        "EXPLAIN SELECT queue_name, message_id FROM queue_message"
+                                                + " WHERE queue_name = 'pop_index_queue'"
+                                                + " AND popped = false"
+                                                + " AND deliver_on <= (current_timestamp"
+                                                + " + (1000 || ' microseconds')::interval)"
+                                                + " ORDER BY deliver_on, priority DESC, created_on"
+                                                + " LIMIT 10");
+                        ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        plan.append(rs.getString(1)).append('\n');
+                    }
+                }
+                assertTrue(plan.toString(), plan.toString().contains("queue_message_pop_idx"));
+                assertFalse(plan.toString(), plan.toString().contains("Sort"));
+            } finally {
+                conn.rollback();
+            }
         }
     }
 
