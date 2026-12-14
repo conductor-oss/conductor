@@ -287,7 +287,7 @@ Semantic search using a text query (auto-generates embeddings).
 | `embeddingModelProvider` | String | ✅ | Provider for query embedding |
 | `embeddingModel` | String | ✅ | Embedding model name |
 | `query` | String | ✅ | Search query text |
-| `llmMaxResults` | Integer | ❌ | Maximum results to return (default: 10) |
+| `maxResults` | Integer | ❌ | Maximum results to return (default: 1) |
 
 ---
 
@@ -303,7 +303,7 @@ Search using pre-computed embedding vectors.
 | `namespace` | String | ✅ | Namespace to search |
 | `index` | String | ✅ | Index name |
 | `embeddings` | Array\<Number\> | ✅ | Query embedding vector |
-| `llmMaxResults` | Integer | ❌ | Maximum results to return |
+| `maxResults` | Integer | ❌ | Maximum results to return (default: 1) |
 
 ---
 
@@ -1018,7 +1018,7 @@ docker run -d \
         "embeddingModelProvider": "openai",
         "embeddingModel": "text-embedding-3-small",
         "query": "workflow orchestration",
-        "llmMaxResults": 5
+        "maxResults": 5
       }
     }
   ]
@@ -1059,7 +1059,7 @@ A basic RAG workflow that searches a knowledge base and generates an answer:
         "embeddingModelProvider": "openai",
         "embeddingModel": "text-embedding-3-small",
         "query": "${workflow.input.question}",
-        "llmMaxResults": 3
+        "maxResults": 3
       }
     },
     {
