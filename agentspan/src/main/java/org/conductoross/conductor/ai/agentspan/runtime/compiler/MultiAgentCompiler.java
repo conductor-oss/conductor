@@ -1555,12 +1555,20 @@ public class MultiAgentCompiler {
                         + "var active=$.active_agent == null ? '0' : String($.active_agent);"
                         + "var has=function(v){return v!==null&&v!==undefined&&String(v)!=='';};"
                         // Tool outputs can be text, objects, arrays, or null. Workflow outputs
-                        // are often Java Map/List proxies: JSON.stringify(proxy) becomes "{}",
-                        // while String(proxy) preserves its values (for example
-                        // {customerName=Alice}). Native JavaScript values still use JSON.
+                        // arrive as Java Map/List proxies. Under restricted GraalJS host access
+                        // (conductor.app.graaljs.restricted-host-access=true, the 4.0 default)
+                        // String(proxy) can no longer reach Object.toString(), so deep-convert the
+                        // proxy to a plain JS value with the allowlisted collection reads, then
+                        // JSON.
                         + "var text=function(v){if(v==null)return '';if(typeof v==='string')return v;"
-                        + "if(v.get||v.entrySet)return String(v);"
-                        + "try{return JSON.stringify(v);}catch(e){return String(v);}};"
+                        + "var toPlain=function(x){if(x==null||typeof x!=='object')return x;"
+                        + "if(typeof x.entrySet==='function'){var o={};var it=x.entrySet().iterator();"
+                        + "while(it.hasNext()){var e=it.next();o[String(e.getKey())]=toPlain(e.getValue());}return o;}"
+                        + "if(typeof x.iterator==='function'){var a=[];var li=x.iterator();"
+                        + "while(li.hasNext())a.push(toPlain(li.next()));return a;}"
+                        + "if(Array.isArray(x)){var a2=[];for(var i2=0;i2<x.length;i2++)a2.push(toPlain(x[i2]));return a2;}"
+                        + "var p={};for(var k in x){if(Object.prototype.hasOwnProperty.call(x,k))p[k]=toPlain(x[k]);}return p;};"
+                        + "try{return JSON.stringify(toPlain(v));}catch(e){return '';}};"
                         + "if (($.is_transfer===true||$.is_transfer==='true') && has($.transfer_to)"
                         + " && indexes[String($.transfer_to)]!==undefined) return {handoff:true,active_agent:String(indexes[String($.transfer_to)])};"
                         + "var result=$.result==null?'':String($.result).toLowerCase();"

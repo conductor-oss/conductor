@@ -23,6 +23,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import org.conductoross.conductor.common.metadata.tasks.TaskContinuation;
+import org.conductoross.conductor.core.execution.NativeContinuationService;
+import org.conductoross.conductor.core.execution.NativeWorkflows;
+import org.conductoross.conductor.core.execution.WorkflowDriversFixture;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -36,7 +40,6 @@ import org.springframework.test.context.junit4.SpringRunner;
 import org.springframework.util.unit.DataSize;
 
 import com.netflix.conductor.common.config.TestObjectMapperConfiguration;
-import com.netflix.conductor.common.metadata.tasks.TaskContinuation;
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
@@ -1003,7 +1006,7 @@ public class TestDeciderOutcomes {
                 outcome.tasksToBeScheduled.get(0).getOutputData().get("caseOutput"));
     }
 
-    private static com.netflix.conductor.common.metadata.tasks.TaskContinuation marker(
+    private static org.conductoross.conductor.common.metadata.tasks.TaskContinuation marker(
             WorkflowModel workflow, TaskModel task) {
         return NativeWorkflows.markerOf(workflow, task);
     }
@@ -1011,9 +1014,9 @@ public class TestDeciderOutcomes {
     private static void setMarker(
             WorkflowModel workflow,
             TaskModel task,
-            com.netflix.conductor.common.metadata.tasks.TaskContinuation marker) {
+            org.conductoross.conductor.common.metadata.tasks.TaskContinuation marker) {
         if (workflow.getNativeState() == null) {
-            workflow.setNativeState(new com.netflix.conductor.common.run.NativeState());
+            workflow.setNativeState(new org.conductoross.conductor.common.run.NativeState());
         }
         if (marker == null) {
             workflow.getNativeState().getMarkers().remove(task.getTaskId());

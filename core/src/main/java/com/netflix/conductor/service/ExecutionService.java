@@ -17,6 +17,8 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.apache.commons.lang3.StringUtils;
+import org.conductoross.conductor.core.execution.NativeContinuationService;
+import org.conductoross.conductor.core.execution.NativeWorkflows;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,8 +36,6 @@ import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
 import com.netflix.conductor.core.events.queue.Message;
 import com.netflix.conductor.core.exception.NotFoundException;
-import com.netflix.conductor.core.execution.NativeContinuationService;
-import com.netflix.conductor.core.execution.NativeWorkflows;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
 import com.netflix.conductor.core.listener.TaskStatusListener;
@@ -128,6 +128,8 @@ public class ExecutionService {
 
         List<String> taskIds = new LinkedList<>();
         List<Task> tasks = new LinkedList<>();
+        // native workflow continuations handed out by this poll: their messages are not acked
+        Set<Task> continuations = Collections.newSetFromMap(new IdentityHashMap<>());
         try {
             taskIds = queueDAO.pop(queueName, count, timeoutInMilliSecond);
         } catch (Exception e) {
@@ -160,6 +162,7 @@ public class ExecutionService {
                             nativeContinuationService.lease(queueName, taskId, taskModel, workerId);
                     if (leased != null) {
                         tasks.add(leased);
+                        continuations.add(leased);
                     }
                     continue;
                 }
@@ -272,7 +275,13 @@ public class ExecutionService {
                         });
         executionDAOFacade.updateTaskLastPoll(taskType, domain, workerId);
         Monitors.recordTaskPoll(queueName);
-        tasks.forEach(this::ackTaskReceived);
+        // A task's message is acked, which removes it: a task whose worker dies is found by its
+        // response timeout. A continuation has no such timeout: its message is what gives it to
+        // another worker when the continuation timeout passes (NativeContinuationService.lease),
+        // and it is removed when the continuation applies. Acked here, the message of a bootstrap
+        // or handler continuation (a task of the code type, with the message's id) was deleted as
+        // it was handed out, and one whose worker died waited for the sweeper instead.
+        tasks.stream().filter(task -> !continuations.contains(task)).forEach(this::ackTaskReceived);
         return tasks;
     }
 

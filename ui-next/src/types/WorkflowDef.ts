@@ -34,3 +34,11 @@ export type WorkflowDef = {
   tags?: TagDto[];
   inputSchema?: Record<string, unknown>;
 } & WorkflowMetadataI;
+
+/** Lightweight summary returned by GET /metadata/workflow/{name}/versions. */
+export type WorkflowDefSummary = {
+  name: string;
+  version: number;
+  createTime?: number;
+  updateTime?: number;
+};

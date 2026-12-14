@@ -7,7 +7,7 @@
 
 services:
   app:
-    image: node:20-slim
+    image: node:22-slim
     working_dir: /app
     volumes:
       - .:/app

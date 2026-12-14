@@ -16,9 +16,9 @@ import java.util.List;
 import java.util.Map;
 
 import com.netflix.conductor.common.metadata.tasks.Task;
-import com.netflix.conductor.common.metadata.tasks.TaskContinuation;
+import org.conductoross.conductor.common.metadata.tasks.TaskContinuation;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
-import com.netflix.conductor.common.run.NativeState;
+import org.conductoross.conductor.common.run.NativeState;
 import com.netflix.conductor.common.run.Workflow;
 import com.netflix.conductor.proto.WorkflowTaskPb;
 import org.junit.Test;

@@ -115,6 +115,63 @@ describe("codeLoopsAsIterations", () => {
     expect(Object.keys(shown.tasks[0].outputData[2])).toEqual(["a"]);
   });
 
+  it("takes the passes the code counted, though each pass called a different place", () => {
+    // for (i = n - 1; i >= 0; i--) compensations.get(i).run(): each run is a lambda of its own
+    const defs = [
+      step("cancel_flight", "W.lambda$run$5:141", ["l"], {
+        metadata: { loops: ["l"], passes: [1], site: "W.lambda$run$5:141" },
+      }),
+      step("cancel_hotel", "W.lambda$run$3:137", ["l"], {
+        metadata: { loops: ["l"], passes: [2], site: "W.lambda$run$3:137" },
+      }),
+      step("cancel_car", "W.lambda$run$1:133", ["l"], {
+        metadata: { loops: ["l"], passes: [3], site: "W.lambda$run$1:133" },
+      }),
+    ];
+    const shown: any = codeLoopsAsIterations(
+      execution(
+        defs,
+        defs.map((d, i) => ran(d, i + 1)),
+      ),
+    );
+    const [loop] = shown.workflowDefinition.tasks;
+    expect(refs(loop.loopOver)).toEqual([
+      "cancel_flight",
+      "cancel_hotel",
+      "cancel_car",
+    ]);
+    const [doWhile, ...runs] = shown.tasks;
+    expect(doWhile.iteration).toBe(3);
+    expect(runs.map((t: any) => t.iteration)).toEqual([1, 2, 3]);
+  });
+
+  it("keeps two calls of one counted pass in that pass, though both come from one line", () => {
+    // for (...) both(x): a helper that calls book, then note
+    const at = (ref: string, site: string, pass: number) =>
+      step(ref, site, ["l"], {
+        metadata: { loops: ["l"], passes: [pass], site },
+      });
+    const defs = [
+      at("book", "W.both:20", 1),
+      at("note", "W.both:21", 1),
+      at("book_2", "W.both:20", 2),
+      at("note_2", "W.both:21", 2),
+    ];
+    const shown: any = codeLoopsAsIterations(
+      execution(
+        defs,
+        defs.map((d, i) => ran(d, i + 1)),
+      ),
+    );
+    expect(refs(shown.workflowDefinition.tasks[0].loopOver)).toEqual([
+      "book",
+      "note",
+    ]);
+    const [doWhile, ...runs] = shown.tasks;
+    expect(doWhile.iteration).toBe(2);
+    expect(runs.map((t: any) => t.iteration)).toEqual([1, 1, 2, 2]);
+  });
+
   it("merges the arms a switch took on different passes, preferring a step that ran over its preview", () => {
     const sw = (ref: string, taken: any[], other: any[]) =>
       step(ref, "W.run:20", ["l"], {
