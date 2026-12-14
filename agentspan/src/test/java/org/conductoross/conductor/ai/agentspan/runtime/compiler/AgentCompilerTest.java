@@ -126,7 +126,8 @@ class AgentCompilerTest {
         WorkflowTask contextInjection = loop.getLoopOver().get(0);
         assertThat(contextInjection.getType()).isEqualTo("INLINE"); // ctx_inject
         assertThat(contextInjection.getInputParameters())
-                .containsEntry("toolResults", "${workflow.variables._last_tool_results}");
+                .containsEntry("toolResults", "${workflow.variables._last_tool_results}")
+                .containsEntry("blockedToolResults", "${workflow.variables._blocked_tool_results}");
         assertThat(String.valueOf(contextInjection.getInputParameters().get("expression")))
                 .contains("[TOOL RESULTS]");
         assertThat(wf.getTasks().get(1).getInputParameters())
@@ -2109,5 +2110,79 @@ class AgentCompilerTest {
                 .as("compile must not mutate the declared tool list")
                 .hasSize(1);
         assertThat(wf.toString()).doesNotContain("ocg_agent").doesNotContain("_ocg_agent");
+    }
+
+    // ── Tool guardrails in the agent loop ────────────────────────────────────
+
+    private static AgentConfig agentWithGuardedTool(CallbackConfig... callbacks) {
+        GuardrailConfig guard =
+                GuardrailConfig.builder()
+                        .name("no_sql")
+                        .guardrailType("custom")
+                        .taskName("no_sql_worker")
+                        .position("input")
+                        .onFail("retry")
+                        .build();
+        ToolConfig tool =
+                ToolConfig.builder()
+                        .name("db")
+                        .description("Query the database")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .guardrails(List.of(guard))
+                        .build();
+        return AgentConfig.builder()
+                .name("guarded_agent")
+                .model("openai/gpt-4o")
+                .instructions("You are helpful.")
+                .tools(List.of(tool))
+                .callbacks(List.of(callbacks))
+                .build();
+    }
+
+    @Test
+    void toolGuardrailResultsStayOutOfTheLoopCondition() {
+        WorkflowDef wf = compiler.compile(agentWithGuardedTool());
+        WorkflowTask loop =
+                walkAllTasks(wf).stream()
+                        .filter(t -> "DO_WHILE".equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow();
+
+        // A tool guardrail runs only in tool-call turns. In a later turn without tool calls the
+        // condition would read a stale verdict from an earlier turn.
+        assertThat(loop.getLoopCondition()).doesNotContain("no_sql");
+        assertThat(loop.getInputParameters().keySet()).noneMatch(k -> k.contains("no_sql"));
+    }
+
+    @Test
+    void toolGuardrailsAddNoUserMessageToTheLlmCall() {
+        WorkflowDef wf = compiler.compile(agentWithGuardedTool());
+
+        // The model learns about a blocked call from the result of that call.
+        assertThat(findLlmTask(wf).getInputParameters()).doesNotContainKey("participants");
+    }
+
+    @Test
+    void afterToolCallbackRunsOnlyWhenTheToolsRan() {
+        WorkflowDef wf =
+                compiler.compile(
+                        agentWithGuardedTool(
+                                CallbackConfig.builder()
+                                        .position("after_tool")
+                                        .taskName("audit_tool")
+                                        .build()));
+        WorkflowTask runSwitch =
+                walkAllTasks(wf).stream()
+                        .filter(
+                                t ->
+                                        "guarded_agent_run_tool_calls"
+                                                .equals(t.getTaskReferenceName()))
+                        .findFirst()
+                        .orElseThrow();
+
+        List<WorkflowTask> run = runSwitch.getDecisionCases().get("run");
+        assertThat(run.get(run.size() - 1).getName()).isEqualTo("audit_tool");
+        assertThat(runSwitch.getDefaultCase()).noneMatch(t -> "audit_tool".equals(t.getName()));
     }
 }
