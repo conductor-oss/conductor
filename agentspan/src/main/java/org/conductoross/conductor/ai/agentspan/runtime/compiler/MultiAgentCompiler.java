@@ -1554,21 +1554,6 @@ public class MultiAgentCompiler {
                         + ";"
                         + "var active=$.active_agent == null ? '0' : String($.active_agent);"
                         + "var has=function(v){return v!==null&&v!==undefined&&String(v)!=='';};"
-                        // Tool outputs can be text, objects, arrays, or null. Workflow outputs
-                        // arrive as Java Map/List proxies. Under restricted GraalJS host access
-                        // (conductor.app.graaljs.restricted-host-access=true, the 4.0 default)
-                        // String(proxy) can no longer reach Object.toString(), so deep-convert the
-                        // proxy to a plain JS value with the allowlisted collection reads, then
-                        // JSON.
-                        + "var text=function(v){if(v==null)return '';if(typeof v==='string')return v;"
-                        + "var toPlain=function(x){if(x==null||typeof x!=='object')return x;"
-                        + "if(typeof x.entrySet==='function'){var o={};var it=x.entrySet().iterator();"
-                        + "while(it.hasNext()){var e=it.next();o[String(e.getKey())]=toPlain(e.getValue());}return o;}"
-                        + "if(typeof x.iterator==='function'){var a=[];var li=x.iterator();"
-                        + "while(li.hasNext())a.push(toPlain(li.next()));return a;}"
-                        + "if(Array.isArray(x)){var a2=[];for(var i2=0;i2<x.length;i2++)a2.push(toPlain(x[i2]));return a2;}"
-                        + "var p={};for(var k in x){if(Object.prototype.hasOwnProperty.call(x,k))p[k]=toPlain(x[k]);}return p;};"
-                        + "try{return JSON.stringify(toPlain(v));}catch(e){return '';}};"
                         + "if (($.is_transfer===true||$.is_transfer==='true') && has($.transfer_to)"
                         + " && indexes[String($.transfer_to)]!==undefined) return {handoff:true,active_agent:String(indexes[String($.transfer_to)])};"
                         + "var result=$.result==null?'':String($.result).toLowerCase();"
@@ -1576,12 +1561,24 @@ public class MultiAgentCompiler {
                         // Workflow variables arrive as Java List proxies in GraalJS. A direct
                         // `trs.length` only works for native arrays, silently skipping every
                         // successful JOIN output and preventing on_tool_result handoffs.
+                        // The child's state merge already matched each rule on the full result.
                         + "var trCount=trs.size?trs.size():(trs.length||0);"
                         + "for(var i=0;i<rules.length;i++){var r=rules[i]; var hit=false;"
                         + " if(r.type==='on_text_mention') hit=result.indexOf(String(r.text).toLowerCase())>=0;"
                         + " else if(r.type==='on_tool_result'){for(var j=0;j<trCount;j++){var x=(trs.get?trs.get(j):trs[j])||{};"
-                        + " var n=x.get?x.get('name'):x.name; var o=x.get?x.get('output'):x.output;"
-                        + " if(String(n)===String(r.toolName)&&text(o).toLowerCase().indexOf(String(r.resultContains).toLowerCase())>=0){hit=true;break;}}}"
+                        + " var n=x.get?x.get('"
+                        + JavaScriptBuilder.TOOL_RESULT_NAME
+                        + "'):x."
+                        + JavaScriptBuilder.TOOL_RESULT_NAME
+                        + "; var m=(x.get?x.get('"
+                        + JavaScriptBuilder.TOOL_RESULT_MATCHED
+                        + "'):x."
+                        + JavaScriptBuilder.TOOL_RESULT_MATCHED
+                        + ")||[];"
+                        + " var mCount=m.size?m.size():(m.length||0);"
+                        + " if(String(n)!==String(r.toolName)) continue;"
+                        + " for(var k=0;k<mCount;k++){if(String(m.get?m.get(k):m[k])===String(r.resultContains)){hit=true;break;}}"
+                        + " if(hit) break;}}"
                         + " else if(r.type==='on_condition'){var c=$['condition_'+r.index];"
                         + " var h=c&&(c.get?c.get('handoff'):c.handoff); if(typeof h!=='boolean') throw 'Invalid on_condition output: handoff must be boolean'; hit=h;}"
                         + " if(hit) return {handoff:true,active_agent:String(indexes[r.target])};}"
@@ -1598,7 +1595,7 @@ public class MultiAgentCompiler {
      * outputs {result, finishReason, is_transfer, transfer_to}.
      */
     WorkflowDef compileSwarmAgentWorkflow(AgentConfig agent, List<ToolConfig> transferTools) {
-        return compileSwarmAgentWorkflow(agent, transferTools, false);
+        return compileSwarmAgentWorkflow(agent, transferTools, List.of());
     }
 
     /**
@@ -1609,9 +1606,16 @@ public class MultiAgentCompiler {
      * owns the declared handoff rules and has the durable merged tool results required to select
      * the next agent. Continuing the child loop first would hide the result behind an unnecessary
      * source-model turn and allow that turn to change the routing signal.
+     *
+     * <p>{@code toolResultRules} are the parent's {@code on_tool_result} rules for this child's
+     * tools. The child's state merge matches them on each full tool result, because {@code
+     * _last_tool_results} keeps only a small result's {@code output}.
      */
     private WorkflowDef compileSwarmAgentWorkflow(
-            AgentConfig agent, List<ToolConfig> transferTools, boolean returnAfterToolResults) {
+            AgentConfig agent,
+            List<ToolConfig> transferTools,
+            List<ToolResultRule> toolResultRules) {
+        boolean returnAfterToolResults = !toolResultRules.isEmpty();
         // Claude Code agents use passthrough — no LLM loop, just a single SIMPLE task
         if (agent.getModel() != null && agent.getModel().startsWith("claude-code")) {
             // Ensure the passthrough worker tool is set
@@ -1732,15 +1736,18 @@ public class MultiAgentCompiler {
         initState.setType("SET_VARIABLE");
         initState.setTaskReferenceName(agent.getName() + "_init_state");
         // Keep the same state contract as a standalone/hybrid agent. In particular, dynamic
-        // tool JOINs append normalized {name, output} values to _last_tool_results; without an
-        // initialized list, a missing template can resolve to its parent map and the SWARM parent
-        // cannot evaluate an on_tool_result handoff from the child's durable output.
+        // tool JOINs write this turn's {name, taskReferenceName, size} entries, with output for
+        // small results and the matched on_tool_result rules, to _last_tool_results; without an
+        // initialized list, a missing template can resolve to its parent map and the SWARM
+        // parent cannot evaluate an on_tool_result handoff from the child's durable output.
         initState.setInputParameters(
                 Map.of(
                         "_agent_state",
                         "${" + ctxResolveRef + ".output.result}",
                         "_last_tool_results",
-                        List.of()));
+                        List.of(),
+                        "_tool_result_rules",
+                        toolResultRules.stream().map(ToolResultRule::toMap).toList()));
 
         // Extract the transfer message from the last LLM turn's tool calls so the parent can
         // record the delegation intent in the conversation (the check_transfer worker only
@@ -2182,15 +2189,16 @@ public class MultiAgentCompiler {
     }
 
     /**
-     * True when one of the parent's {@code on_tool_result} handoffs watches a tool owned by {@code
-     * sub}. Only then should the sub-agent's loop end right after its tool results — otherwise
-     * every sub-agent in the swarm would lose its follow-up turn just because some other agent's
-     * tool happens to be a handoff trigger, leaving that other agent's tool result never summarized
-     * in words (it calls the tool, then the loop ends before the LLM ever sees the tool's output).
+     * The parent's {@code on_tool_result} handoffs that watch a tool owned by {@code sub}, as
+     * {@code toolName} and {@code resultContains}. Only when there is one should the sub-agent's
+     * loop end right after its tool results — otherwise every sub-agent in the swarm would lose its
+     * follow-up turn just because some other agent's tool happens to be a handoff trigger, leaving
+     * that other agent's tool result never summarized in words (it calls the tool, then the loop
+     * ends before the LLM ever sees the tool's output).
      */
-    private static boolean parentHandsOffOnToolOf(AgentConfig parent, AgentConfig sub) {
+    private static List<ToolResultRule> toolResultRulesOf(AgentConfig parent, AgentConfig sub) {
         if (parent.getHandoffs() == null || sub.getTools() == null) {
-            return false;
+            return List.of();
         }
         Set<String> subToolNames =
                 sub.getTools().stream()
@@ -2199,10 +2207,16 @@ public class MultiAgentCompiler {
                         .collect(Collectors.toSet());
         return parent.getHandoffs().stream()
                 .filter(Objects::nonNull)
-                .anyMatch(
+                .filter(
                         handoff ->
                                 "on_tool_result".equals(handoff.getType())
-                                        && subToolNames.contains(handoff.getToolName()));
+                                        && subToolNames.contains(handoff.getToolName()))
+                .map(
+                        handoff ->
+                                new ToolResultRule(
+                                        handoff.getToolName(), handoff.getResultContains()))
+                .distinct()
+                .toList();
     }
 
     private List<WorkflowTask> buildSwarmCaseTasks(
@@ -2211,8 +2225,8 @@ public class MultiAgentCompiler {
         String subRef = parent.getName() + "_agent_" + idx + "_" + sub.getName();
 
         // Compile as SUB_WORKFLOW with inline transfer-aware workflow.
-        boolean returnAfterToolResults = parentHandsOffOnToolOf(parent, sub);
-        WorkflowDef agentWf = compileSwarmAgentWorkflow(sub, transferTools, returnAfterToolResults);
+        WorkflowDef agentWf =
+                compileSwarmAgentWorkflow(sub, transferTools, toolResultRulesOf(parent, sub));
         WorkflowTask task = new WorkflowTask();
         task.setType("SUB_WORKFLOW");
         task.setName(sub.getName());

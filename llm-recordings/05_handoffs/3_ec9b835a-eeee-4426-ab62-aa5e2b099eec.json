@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"output\":{\"account_id\":\"ACC-123\",\"balance\":5432.1,\"currency\":\"USD\"},\"name\":\"check_balance\"}]\n[/TOOL RESULTS]\n\nWhat's the balance on account ACC-123?\n\n[coordinator -> billing]",
+      "text" : "What's the balance on account ACC-123?\n\n[coordinator -> billing]",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
