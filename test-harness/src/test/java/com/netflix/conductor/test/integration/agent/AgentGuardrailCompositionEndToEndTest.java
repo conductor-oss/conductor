@@ -13,7 +13,7 @@
 package com.netflix.conductor.test.integration.agent;
 
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -863,7 +863,8 @@ class AgentGuardrailCompositionEndToEndTest {
     /**
      * Polls and completes the tool and guardrail tasks, server side, as a worker would. A failing
      * worker fails its task for good. For a task type in reverse order, the test holds the tasks
-     * until it has the expected number, then finishes the last one first.
+     * until it has the expected number, then finishes them in the reverse order of their call
+     * references. The queue does not return tasks in a fixed order.
      */
     private void serveWorkerTasks(Workers workers) {
         for (String taskType : workers.taskTypes()) {
@@ -876,7 +877,7 @@ class AgentGuardrailCompositionEndToEndTest {
                 }
                 tasks = new ArrayList<>(workers.held(taskType));
                 workers.held(taskType).clear();
-                Collections.reverse(tasks);
+                tasks.sort(Comparator.comparing(Task::getReferenceTaskName).reversed());
             }
             for (Task task : tasks) {
                 TaskResult result = new TaskResult(task);
@@ -1108,7 +1109,7 @@ class AgentGuardrailCompositionEndToEndTest {
             return add(taskType, input -> Map.of());
         }
 
-        /** Holds {@code count} tasks of {@code taskType}, then finishes the last one first. */
+        /** Holds {@code count} tasks of {@code taskType}, then finishes the last call first. */
         Workers finishInReverseOrder(String taskType, int count) {
             reverseOrder.put(taskType, count);
             heldTasks.put(taskType, new CopyOnWriteArrayList<>());
