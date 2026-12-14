@@ -58,6 +58,10 @@ import static org.mockito.Mockito.mock;
  *
  * <p>Each test asserts the correct behavior. They use only the public compile and task APIs, so the
  * same tests run against any implementation. On {@code main} every test here fails.
+ *
+ * <p>#2049 fixes all of them except the two retry tests at the end. Those are not fixed: they need
+ * proposal E2 in specs/agent-guardrails/tool-guardrails.md (a retried LLM task keeps the input that
+ * the history mapper built).
  */
 class AgentGuardrailDefectsTest {
 
@@ -219,9 +223,10 @@ class AgentGuardrailDefectsTest {
     // ── 7. LLM task retry ────────────────────────────────────────────────────
 
     /**
-     * For JSON output, the server adds a user message that asks for JSON (OpenAI's JSON mode
-     * requires the word "json" in a user message). A retried call must still have it, or the
-     * provider rejects every retry.
+     * Not fixed by #2049 (proposal E2). For JSON output, the server adds a user message that asks
+     * for JSON (OpenAI's JSON mode requires the word "json" in a user message). A retried call must
+     * still have it in its stored input. #2049 adds the instruction when it sends the request
+     * (#2024), so the provider gets it, but the stored input of the retried task still lacks it.
      */
     @Test
     void retriedJsonOutputLlmCallStillAsksForJson() throws Exception {
@@ -265,8 +270,9 @@ class AgentGuardrailDefectsTest {
     }
 
     /**
-     * The server builds an agent LLM call's conversation (earlier turns, tool calls and tool
-     * results) when it schedules the task. A retried call must keep that conversation.
+     * Not fixed by #2049 (proposal E2). The server builds an agent LLM call's conversation (earlier
+     * turns, tool calls and tool results) when it schedules the task. A retried call must keep that
+     * conversation.
      */
     @Test
     void retriedAgentLlmCallKeepsTheConversation() throws Exception {
@@ -418,7 +424,7 @@ class AgentGuardrailDefectsTest {
                         MetadataDAO.class,
                         com.netflix.conductor.core.utils.ExternalPayloadStorageUtils.class,
                         com.netflix.conductor.core.execution.tasks.SystemTaskRegistry.class,
-                        com.netflix.conductor.core.execution.WorkflowDrivers.class,
+                        org.conductoross.conductor.core.execution.WorkflowDrivers.class,
                         Map.class,
                         Map.class,
                         Duration.class);

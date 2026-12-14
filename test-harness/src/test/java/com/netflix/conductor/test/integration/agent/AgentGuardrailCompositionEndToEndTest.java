@@ -1,0 +1,1039 @@
+/*
+ * Copyright 2026 Conductor Authors.
+ * <p>
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ * <p>
+ * http://www.apache.org/licenses/LICENSE-2.0
+ * <p>
+ * Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+ * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations under the License.
+ */
+package com.netflix.conductor.test.integration.agent;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+
+import org.awaitility.Awaitility;
+import org.conductoross.conductor.ai.agentspan.runtime.service.AgentService;
+import org.conductoross.conductor.common.metadata.agent.AgentConfig;
+import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
+import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
+import org.conductoross.conductor.common.metadata.agent.ToolConfig;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.utility.DockerImageName;
+
+import com.netflix.conductor.ConductorTestApp;
+import com.netflix.conductor.common.metadata.tasks.Task;
+import com.netflix.conductor.common.metadata.tasks.TaskResult;
+import com.netflix.conductor.common.run.Workflow;
+import com.netflix.conductor.core.execution.AsyncSystemTaskExecutor;
+import com.netflix.conductor.core.execution.WorkflowExecutor;
+import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
+import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
+import com.netflix.conductor.dao.QueueDAO;
+import com.netflix.conductor.service.ExecutionService;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Tool guardrails that work together, checked on the real engine. Each test combines two or more
+ * fixes of CCOR-13801 (specs/agent-guardrails/tool-guardrails.md): several guardrails on one tool,
+ * several calls to one tool, failures after a fix, and a retried LLM call.
+ *
+ * <p>The test scripts the model's turns and serves the tool and custom guardrail tasks itself,
+ * through the server's own services. It needs no provider key, only Redis. Its engine driver is the
+ * same as the one of {@code AgentToolGuardrailContractEndToEndTest}.
+ *
+ * <p>Providers get the output of each tool call, not the text of the tool message (LLMHelper). The
+ * tests read that output with {@link #readToolResultsForProvider(Task)}.
+ */
+@Tag("agentspan-deterministic-e2e")
+@SpringBootTest(classes = ConductorTestApp.class)
+@TestPropertySource(
+        locations = "classpath:application-integrationtest.properties",
+        properties = {
+            "conductor.db.type=redis_standalone",
+            "conductor.queue.type=redis_standalone",
+            "conductor.app.sweeperThreadCount=1",
+            "conductor.app.sweeper.sweepBatchSize=10",
+            "conductor.app.sweeper.queuePopTimeout=10",
+            "conductor.integrations.ai.enabled=true"
+        })
+class AgentGuardrailCompositionEndToEndTest {
+
+    private static final String MODEL = "openai/gpt-4o-mini";
+    private static final String WORKER_ID = "guardrail-composition-test";
+    private static final String BLOCKED = "[A guardrail blocked this call";
+
+    @SuppressWarnings("resource")
+    private static final GenericContainer<?> REDIS =
+            new GenericContainer<>(DockerImageName.parse("redis:6.2-alpine"))
+                    .withExposedPorts(6379);
+
+    static {
+        REDIS.start();
+    }
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+        registry.add("conductor.redis.availability-zone", () -> "us-east-1c");
+        registry.add("conductor.redis.data-center-region", () -> "us-east-1");
+        registry.add("conductor.redis.workflow-namespace-prefix", () -> "guardrail-composition");
+        registry.add("conductor.redis.queue-namespace-prefix", () -> "guardrail-composition");
+        registry.add(
+                "conductor.redis.hosts",
+                () -> "localhost:" + REDIS.getFirstMappedPort() + ":us-east-1c");
+        registry.add(
+                "conductor.redis-lock.serverAddress",
+                () -> "redis://localhost:" + REDIS.getFirstMappedPort());
+    }
+
+    @Autowired private AgentService agentService;
+    @Autowired private WorkflowExecutor workflowExecutor;
+    @Autowired private ExecutionService executionService;
+    @Autowired private QueueDAO queueDAO;
+    @Autowired private AsyncSystemTaskExecutor asyncSystemTaskExecutor;
+
+    @Autowired
+    @Qualifier(SystemTaskRegistry.ASYNC_SYSTEM_TASKS_QUALIFIER)
+    private Set<WorkflowSystemTask> asyncSystemTasks;
+
+    // ── Two fixes on one result ────────────────────────────────────────────────
+
+    /**
+     * T3: two result guardrails fix the same result. The second guardrail checks the first fix, and
+     * the model gets both fixes and none of the removed values.
+     */
+    @Test
+    void twoResultFixesBothReachTheModel() {
+        String tool = makeName("crm");
+        String names = makeName("names");
+        String ssn = makeName("ssn");
+        Workers workers =
+                new Workers()
+                        .add(names, fixByReplacing("Alice", "[NAME]"))
+                        .add(ssn, fixByReplacing("123-45-6789", "[REDACTED]"))
+                        .add(tool, returnResult("Customer Alice, SSN 123-45-6789"));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(
+                                        tool,
+                                        buildGuardrail(names, "output", "fix"),
+                                        buildGuardrail(ssn, "output", "fix"))),
+                        "Look up the customer");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("id", "c1"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get the result");
+        assertEquals(1, workers.inputsOf(tool).size(), "the tool must run once");
+        assertTrue(
+                readContent(workers.inputsOf(ssn).get(0)).contains("[NAME]"),
+                "the second guardrail must check the first fix: "
+                        + readContent(workers.inputsOf(ssn).get(0)));
+        String messages = readMessages(next);
+        assertFalse(messages.contains("Alice"), "the model saw the name: " + messages);
+        assertFalse(messages.contains("123-45-6789"), "the model saw the SSN: " + messages);
+        String results = String.valueOf(readToolResultsForProvider(next));
+        assertTrue(
+                results.contains("Customer [NAME], SSN [REDACTED]"),
+                "the provider must get both fixes: " + results);
+    }
+
+    // ── T5: retry budgets of several guardrails ────────────────────────────────
+
+    /**
+     * T5: two guardrails on one tool fail in turn. Each has {@code maxRetries} 2 and counts only
+     * its own failures: the run ends at the third failure of the first guardrail, in turn 5.
+     */
+    @Test
+    void twoGuardrailsOnOneToolKeepTheirOwnRetryBudgets() {
+        String tool = makeName("steps");
+        String alpha = makeName("alpha");
+        String beta = makeName("beta");
+        Workers workers =
+                new Workers()
+                        .add(alpha, rejectWhenContains("alpha", "no alpha"))
+                        .add(beta, rejectWhenContains("beta", "no beta"))
+                        .add(tool, returnResult("ok"));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(
+                                        tool,
+                                        buildRetryGuardrail(alpha, null, 2),
+                                        buildRetryGuardrail(beta, null, 2))),
+                        "Run the steps");
+
+        Task next = runToNextLlmCall(run, workers);
+        String[] words = {"alpha", "beta", "alpha", "beta"};
+        for (int turn = 1; turn <= words.length; turn++) {
+            completeScriptedLlm(
+                    next,
+                    buildToolCallTurn(
+                            buildToolCall("call_" + turn, tool, Map.of("q", words[turn - 1]))));
+            next = runToNextLlmCall(run, workers);
+            assertNotNull(
+                    next,
+                    "turn "
+                            + turn
+                            + ": the failure must be retried; run status: "
+                            + executionService.getExecutionStatus(run, false).getStatus());
+        }
+        completeScriptedLlm(
+                next, buildToolCallTurn(buildToolCall("call_5", tool, Map.of("q", "alpha"))));
+
+        assertNull(runToNextLlmCall(run, workers), "the third failure of alpha must end the run");
+        assertEquals(
+                Workflow.WorkflowStatus.FAILED,
+                executionService.getExecutionStatus(run, false).getStatus());
+        assertEquals(List.of(), workers.inputsOf(tool), "no blocked call may run");
+    }
+
+    /**
+     * T1, T5: the same guardrail on two tools keeps a budget for each tool. With one shared budget,
+     * the run would end in turn 3.
+     */
+    @Test
+    void sameGuardrailOnTwoToolsKeepsABudgetForEachTool() {
+        String mail = makeName("mail");
+        String db = makeName("db");
+        String guard = makeName("no_bad");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("forbidden", "no forbidden input"))
+                        .add(mail, returnResult("sent"))
+                        .add(db, returnResult("done"));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(mail, buildRetryGuardrail(guard, null, 2)),
+                                buildWorkerTool(db, buildRetryGuardrail(guard, null, 2))),
+                        "Do both");
+
+        Task next = runToNextLlmCall(run, workers);
+        String[] tools = {mail, db, mail, db};
+        for (int turn = 1; turn <= tools.length; turn++) {
+            completeScriptedLlm(
+                    next,
+                    buildToolCallTurn(
+                            buildToolCall(
+                                    "call_" + turn, tools[turn - 1], Map.of("q", "forbidden"))));
+            next = runToNextLlmCall(run, workers);
+            assertNotNull(
+                    next,
+                    "turn "
+                            + turn
+                            + ": the failure must be retried; run status: "
+                            + executionService.getExecutionStatus(run, false).getStatus());
+        }
+        completeScriptedLlm(
+                next, buildToolCallTurn(buildToolCall("call_5", mail, Map.of("q", "forbidden"))));
+
+        assertNull(
+                runToNextLlmCall(run, workers),
+                "the third failure for the mail tool must end the run");
+        assertEquals(
+                Workflow.WorkflowStatus.FAILED,
+                executionService.getExecutionStatus(run, false).getStatus());
+    }
+
+    /**
+     * T2, T5: the same guardrail checks the call and the result of one tool. The call check and the
+     * result check keep separate budgets. With one shared budget, the run would end in turn 3.
+     */
+    @Test
+    void sameGuardrailAtBothPositionsOfOneToolKeepsABudgetForEach() {
+        String tool = makeName("lookup");
+        String guard = makeName("no_secrets");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContainsAny("not allowed", "forbidden", "secret"))
+                        .add(tool, returnResult("secret data"));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(
+                                        tool,
+                                        buildRetryGuardrail(guard, "input", 2),
+                                        buildRetryGuardrail(guard, "output", 2))),
+                        "Look it up");
+
+        Task next = runToNextLlmCall(run, workers);
+        String[] queries = {"forbidden", "ok", "forbidden", "ok"};
+        for (int turn = 1; turn <= queries.length; turn++) {
+            completeScriptedLlm(
+                    next,
+                    buildToolCallTurn(
+                            buildToolCall("call_" + turn, tool, Map.of("q", queries[turn - 1]))));
+            next = runToNextLlmCall(run, workers);
+            assertNotNull(
+                    next,
+                    "turn "
+                            + turn
+                            + ": the failure must be retried; run status: "
+                            + executionService.getExecutionStatus(run, false).getStatus());
+        }
+        assertEquals(
+                2, workers.inputsOf(tool).size(), "only the calls that passed may run: turns 2, 4");
+        completeScriptedLlm(
+                next, buildToolCallTurn(buildToolCall("call_5", tool, Map.of("q", "forbidden"))));
+
+        assertNull(
+                runToNextLlmCall(run, workers),
+                "the third failure of the call check must end the run");
+        assertEquals(
+                Workflow.WorkflowStatus.FAILED,
+                executionService.getExecutionStatus(run, false).getStatus());
+    }
+
+    // ── Several calls to one tool ──────────────────────────────────────────────
+
+    /**
+     * T4: a fix with two calls to one tool cannot map back to one call, so the server blocks both.
+     * Each call still gets a tool result, and the fixed-away text never comes back.
+     */
+    @Test
+    void aFixWithTwoCallsToOneToolBlocksBothCalls() {
+        String tool = makeName("process");
+        String guard = makeName("safety");
+        Workers workers =
+                new Workers()
+                        .add(guard, fixByReplacing("DANGER", "SAFE"))
+                        .add(tool, echoQuery("processed "));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "fix"))),
+                        "Process both");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", tool, Map.of("q", "DANGER one")),
+                        buildToolCall("call_2", tool, Map.of("q", "DANGER two"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "a blocked call must give the model another turn");
+        assertEquals(List.of(), workers.inputsOf(tool), "neither call may run");
+        List<Object> results = readToolResultsForProvider(next);
+        assertEquals(2, results.size(), "each call must get one result: " + results);
+        assertTrue(
+                results.stream().allMatch(r -> String.valueOf(r).contains(BLOCKED)),
+                "both results must say that the call was blocked: " + results);
+        assertFalse(
+                readMessages(next).contains("DANGER"),
+                "the next call must not send the rejected arguments again: " + readMessages(next));
+    }
+
+    /**
+     * T4: a result fix with two calls to one tool cannot map back to one result, so the server
+     * blocks both results. The tool ran twice; the model gets neither raw result.
+     */
+    @Test
+    void aResultFixWithTwoCallsToOneToolBlocksBothResults() {
+        String tool = makeName("records");
+        String guard = makeName("ssn");
+        Workers workers =
+                new Workers()
+                        .add(guard, fixByReplacing("123-45-6789", "[REDACTED]"))
+                        .add(tool, echoQuery("SSN 123-45-6789 for "));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, "output", "fix"))),
+                        "Fetch both records");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", tool, Map.of("q", "one")),
+                        buildToolCall("call_2", tool, Map.of("q", "two"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get a result for each call");
+        assertEquals(2, workers.inputsOf(tool).size(), "both calls ran before the result check");
+        String messages = readMessages(next);
+        assertFalse(messages.contains("123-45-6789"), "the model saw a raw result: " + messages);
+        List<Object> results = readToolResultsForProvider(next);
+        assertEquals(2, results.size(), "each call must get one result: " + results);
+        assertFalse(
+                String.valueOf(results).contains("123-45-6789"),
+                "the provider got a raw result: " + results);
+    }
+
+    /**
+     * T1, T6: a guardrail blocks two calls to tool A. The call to tool B in the same turn runs, and
+     * each of the three calls gets exactly one result.
+     */
+    @Test
+    void blockedCallsToOneToolDoNotStopACallToAnotherTool() {
+        String db = makeName("db");
+        String ping = makeName("ping");
+        String guard = makeName("no_drop");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("DROP TABLE", "no destructive SQL"))
+                        .add(db, returnResult("dropped"))
+                        .add(ping, returnResult("pong"));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(db, buildGuardrail(guard, null, "retry")),
+                                buildWorkerTool(ping)),
+                        "Clean up and check");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", db, Map.of("q", "DROP TABLE users")),
+                        buildToolCall("call_2", db, Map.of("q", "DROP TABLE orders")),
+                        buildToolCall("call_3", ping, Map.of("q", "now"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get another turn");
+        assertEquals(List.of(), workers.inputsOf(db), "the blocked calls may not run");
+        assertEquals(1, workers.inputsOf(ping).size(), "the call to the other tool must run");
+        List<Object> results = readToolResultsForProvider(next);
+        assertEquals(3, results.size(), "each call must get exactly one result: " + results);
+        assertEquals(
+                1,
+                results.stream().filter(r -> String.valueOf(r).contains("pong")).count(),
+                "one result must be the result of the other tool: " + results);
+        assertEquals(
+                2,
+                results.stream().filter(r -> String.valueOf(r).contains(BLOCKED)).count(),
+                "two results must say that the call was blocked: " + results);
+    }
+
+    // ── Fail closed after a fix ────────────────────────────────────────────────
+
+    /**
+     * D10: a guardrail returns no verdict after an earlier fix. The run ends, the call never runs.
+     */
+    @Test
+    void aGuardrailWithoutAVerdictAfterAFixEndsTheRun() {
+        assertFailsClosedAfterAFix(input -> Map.of("allowed", true));
+    }
+
+    /** D10: a guardrail returns {@code passed} as text, not a boolean. It must not pass. */
+    @Test
+    void aGuardrailWithATextVerdictAfterAFixEndsTheRun() {
+        assertFailsClosedAfterAFix(input -> Map.of("passed", "yes"));
+    }
+
+    /**
+     * T4: the second fix of a call has arguments that are not valid JSON. The server cannot apply
+     * it, so it blocks the call.
+     */
+    @Test
+    void aFixWithArgumentsThatAreNotJsonBlocksTheCall() {
+        assertSecondFixBlocksTheCall("{not json");
+    }
+
+    /**
+     * T4: the second fix of a call has valid JSON arguments of the wrong type (an array). The
+     * server cannot apply it, so it blocks the call.
+     */
+    @Test
+    void aFixWithArgumentsOfTheWrongTypeBlocksTheCall() {
+        assertSecondFixBlocksTheCall("[1, 2]");
+    }
+
+    /**
+     * T4: a reviewer rejects a tool result after the tool ran. The run ends, and no model call gets
+     * the result.
+     */
+    @Test
+    void rejectedToolResultEndsTheRunWithoutShowingTheResult() {
+        String tool = makeName("records");
+        String guard = makeName("review");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("123-45-6789", "an SSN needs review"))
+                        .add(tool, returnResult("SSN 123-45-6789"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, "output", "human"))),
+                        "Fetch the record");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("id", "r1"))));
+        answerHumanReview(
+                runToHumanReview(run, workers),
+                Map.of("approved", false, "reason", "do not share SSNs"));
+
+        assertNull(runToNextLlmCall(run, workers), "the run must end");
+        assertEquals(Workflow.WorkflowStatus.FAILED, statusOf(run));
+        assertEquals(1, workers.inputsOf(tool).size(), "the tool ran before the result check");
+        assertFalse(
+                llmInputs(run).contains("123-45-6789"),
+                "no model call may get the rejected result: " + llmInputs(run));
+    }
+
+    // ── A retried LLM call ─────────────────────────────────────────────────────
+
+    /**
+     * T6: a result guardrail fixed the result, then the next LLM call failed and the engine retried
+     * it. A retried task is built again from the workflow definition, without the history mapper (E
+     * in the note), so it keeps only the {@code [TOOL RESULTS]} block. That block must have the
+     * fixed result, not the raw one.
+     */
+    @Test
+    void retriedLlmCallStillGetsOnlyTheFixedResult() {
+        String tool = makeName("records");
+        String guard = makeName("ssn");
+        Workers workers =
+                new Workers()
+                        .add(guard, fixByReplacing("123-45-6789", "[REDACTED]"))
+                        .add(tool, returnResult("SSN 123-45-6789"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, "output", "fix"))),
+                        "Fetch the record");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("id", "r1"))));
+        Task first = runToNextLlmCall(run, workers);
+        assertNotNull(first, "the model must get the result");
+        assertFalse(readMessages(first).contains("123-45-6789"), "the first call saw the SSN");
+        failScriptedLlm(first, "the provider timed out");
+        Task retried = runToNextLlmCall(run, workers);
+
+        assertNotNull(retried, "the engine must retry the LLM call: " + statusOf(run));
+        assertNotEquals(first.getTaskId(), retried.getTaskId(), "expected a new attempt");
+        String messages = readMessages(retried);
+        assertFalse(messages.contains("123-45-6789"), "the retried call saw the SSN: " + messages);
+        assertTrue(
+                messages.contains("[REDACTED]"),
+                "the retried call must still get the fixed result: " + messages);
+        assertFalse(
+                String.valueOf(readToolResultsForProvider(retried)).contains("123-45-6789"),
+                "the provider would get the SSN: " + readToolResultsForProvider(retried));
+    }
+
+    // ── Scenarios ──────────────────────────────────────────────────────────────
+
+    /**
+     * A fix guardrail changes the call, then a second guardrail returns {@code verdict}. The run
+     * must end as FAILED, and the call must never run.
+     */
+    private void assertFailsClosedAfterAFix(
+            Function<Map<String, Object>, Map<String, Object>> verdict) {
+        String tool = makeName("process");
+        String fixer = makeName("safety");
+        String second = makeName("second");
+        Workers workers =
+                new Workers()
+                        .add(fixer, fixByReplacing("DANGER", "SAFE"))
+                        .add(second, verdict)
+                        .add(tool, echoQuery("processed "));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(
+                                        tool,
+                                        buildGuardrail(fixer, null, "fix"),
+                                        buildGuardrail(second, null, "retry"))),
+                        "Process it");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("q", "DANGER zone"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertEquals(List.of(), workers.inputsOf(tool), "the call may not run");
+        assertNull(next, "the run must end: " + statusOf(run));
+        assertEquals(Workflow.WorkflowStatus.FAILED, statusOf(run));
+    }
+
+    /**
+     * A fix guardrail changes the call, then a second fix guardrail returns {@code arguments} as
+     * the new arguments. The server cannot apply them: the call is blocked, and the model gets a
+     * tool result that says so.
+     */
+    private void assertSecondFixBlocksTheCall(String arguments) {
+        String tool = makeName("process");
+        String fixer = makeName("safety");
+        String broken = makeName("broken_fix");
+        Workers workers =
+                new Workers()
+                        .add(fixer, fixByReplacing("DANGER", "SAFE"))
+                        .add(
+                                broken,
+                                input ->
+                                        Map.of(
+                                                "passed",
+                                                false,
+                                                "message",
+                                                "rewritten",
+                                                "fixed_output",
+                                                "Tool: " + tool + "\nArguments: " + arguments))
+                        .add(tool, echoQuery("processed "));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(
+                                        tool,
+                                        buildGuardrail(fixer, null, "fix"),
+                                        buildGuardrail(broken, null, "fix"))),
+                        "Process it");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("q", "DANGER zone"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertEquals(List.of(), workers.inputsOf(tool), "a fix that does not apply must block");
+        assertNotNull(next, "a blocked call must give the model another turn: " + statusOf(run));
+        String results = String.valueOf(readToolResultsForProvider(next));
+        assertTrue(results.contains(BLOCKED), "the call must show as blocked: " + results);
+    }
+
+    // ── Engine driver ──────────────────────────────────────────────────────────
+
+    /** Deploys and starts an agent with these tools. Returns the execution id. */
+    private String startAgent(List<ToolConfig> tools, String prompt) {
+        String name = makeName("agent");
+        agentService.deploy(
+                AgentStartRequest.builder()
+                        .agentConfig(
+                                AgentConfig.builder()
+                                        .name(name)
+                                        .model(MODEL)
+                                        .tools(tools)
+                                        .guardrails(List.of())
+                                        .maxTurns(10)
+                                        .build())
+                        .build());
+        return agentService
+                .start(AgentStartRequest.builder().name(name).prompt(prompt).build())
+                .getExecutionId();
+    }
+
+    /**
+     * Runs the engine and serves the worker tasks until the agent schedules its next LLM call.
+     * Returns that task, or null when the run ends first.
+     */
+    private Task runToNextLlmCall(String workflowId, Workers workers) {
+        AtomicReference<Task> next = new AtomicReference<>();
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .until(
+                        () -> {
+                            drainAsyncSystemTasksExceptLlm();
+                            serveWorkerTasks(workers);
+                            workflowExecutor.decide(workflowId);
+                            Workflow workflow =
+                                    executionService.getExecutionStatus(workflowId, true);
+                            if (workflow == null || workflow.getTasks() == null) {
+                                return false;
+                            }
+                            Optional<Task> scheduled =
+                                    workflow.getTasks().stream()
+                                            .filter(
+                                                    t ->
+                                                            "LLM_CHAT_COMPLETE"
+                                                                    .equals(t.getTaskType()))
+                                            .filter(t -> t.getStatus() == Task.Status.SCHEDULED)
+                                            .reduce((first, second) -> second);
+                            if (scheduled.isPresent()) {
+                                next.set(scheduled.get());
+                                return true;
+                            }
+                            return workflow.getStatus().isTerminal();
+                        });
+        return next.get();
+    }
+
+    /**
+     * Runs the engine and serves the worker tasks until a human review waits for an answer. Returns
+     * that HUMAN task, or null when the run ends or schedules an LLM call first.
+     */
+    private Task runToHumanReview(String workflowId, Workers workers) {
+        AtomicReference<Task> review = new AtomicReference<>();
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .until(
+                        () -> {
+                            drainAsyncSystemTasksExceptLlm();
+                            serveWorkerTasks(workers);
+                            workflowExecutor.decide(workflowId);
+                            Workflow workflow =
+                                    executionService.getExecutionStatus(workflowId, true);
+                            if (workflow == null || workflow.getTasks() == null) {
+                                return false;
+                            }
+                            Optional<Task> waiting =
+                                    workflow.getTasks().stream()
+                                            .filter(t -> "HUMAN".equals(t.getTaskType()))
+                                            .filter(t -> t.getStatus() == Task.Status.IN_PROGRESS)
+                                            .findFirst();
+                            if (waiting.isPresent()) {
+                                review.set(waiting.get());
+                                return true;
+                            }
+                            boolean llmScheduled =
+                                    workflow.getTasks().stream()
+                                            .anyMatch(
+                                                    t ->
+                                                            "LLM_CHAT_COMPLETE"
+                                                                            .equals(t.getTaskType())
+                                                                    && t.getStatus()
+                                                                            == Task.Status
+                                                                                    .SCHEDULED);
+                            return llmScheduled || workflow.getStatus().isTerminal();
+                        });
+        return review.get();
+    }
+
+    private void completeScriptedLlm(Task llm, Map<String, Object> output) {
+        assertNotNull(llm, "expected a scheduled LLM call");
+        TaskResult result = new TaskResult();
+        result.setTaskId(llm.getTaskId());
+        result.setWorkflowInstanceId(llm.getWorkflowInstanceId());
+        result.setStatus(TaskResult.Status.COMPLETED);
+        result.setOutputData(output);
+        workflowExecutor.updateTask(result);
+    }
+
+    /** Fails an LLM call as a provider error would: the engine may retry it. */
+    private void failScriptedLlm(Task llm, String reason) {
+        assertNotNull(llm, "expected a scheduled LLM call");
+        TaskResult result = new TaskResult();
+        result.setTaskId(llm.getTaskId());
+        result.setWorkflowInstanceId(llm.getWorkflowInstanceId());
+        result.setStatus(TaskResult.Status.FAILED);
+        result.setReasonForIncompletion(reason);
+        workflowExecutor.updateTask(result);
+    }
+
+    /** Completes a human review with the answer of the reviewer, as the task API does. */
+    private void answerHumanReview(Task review, Map<String, Object> answer) {
+        assertNotNull(review, "expected a human review");
+        TaskResult result = new TaskResult();
+        result.setTaskId(review.getTaskId());
+        result.setWorkflowInstanceId(review.getWorkflowInstanceId());
+        result.setStatus(TaskResult.Status.COMPLETED);
+        result.setOutputData(answer);
+        workflowExecutor.updateTask(result);
+    }
+
+    /**
+     * Polls and completes the tool and guardrail tasks, server side, as a worker would. A failing
+     * worker fails its task for good. For a task type in reverse order, the test holds the tasks
+     * until it has the expected number, then finishes them in the reverse order of their call
+     * references. The queue does not return tasks in a fixed order.
+     */
+    private void serveWorkerTasks(Workers workers) {
+        for (String taskType : workers.taskTypes()) {
+            List<Task> tasks = new ArrayList<>(executionService.poll(taskType, WORKER_ID, 10, 0));
+            Integer hold = workers.reverseOrderCount(taskType);
+            if (hold != null) {
+                workers.held(taskType).addAll(tasks);
+                if (workers.held(taskType).size() < hold) {
+                    continue;
+                }
+                tasks = new ArrayList<>(workers.held(taskType));
+                workers.held(taskType).clear();
+                tasks.sort(Comparator.comparing(Task::getReferenceTaskName).reversed());
+            }
+            for (Task task : tasks) {
+                TaskResult result = new TaskResult(task);
+                if (workers.isFailing(taskType)) {
+                    workers.record(taskType, task.getInputData());
+                    result.setStatus(TaskResult.Status.FAILED_WITH_TERMINAL_ERROR);
+                    result.setReasonForIncompletion("the guardrail worker crashed");
+                } else {
+                    result.setStatus(TaskResult.Status.COMPLETED);
+                    result.setOutputData(workers.execute(taskType, task.getInputData()));
+                }
+                workflowExecutor.updateTask(result);
+            }
+        }
+    }
+
+    private void drainAsyncSystemTasksExceptLlm() {
+        for (WorkflowSystemTask task : asyncSystemTasks) {
+            if ("LLM_CHAT_COMPLETE".equals(task.getTaskType())) {
+                continue;
+            }
+            for (String taskId : queueDAO.pop(task.getTaskType(), 5, 0)) {
+                asyncSystemTaskExecutor.execute(task, taskId);
+            }
+        }
+    }
+
+    private Workflow.WorkflowStatus statusOf(String workflowId) {
+        return executionService.getExecutionStatus(workflowId, false).getStatus();
+    }
+
+    /** The input of every LLM task of the run, as text. */
+    private String llmInputs(String workflowId) {
+        Workflow workflow = executionService.getExecutionStatus(workflowId, true);
+        return String.valueOf(
+                workflow.getTasks().stream()
+                        .filter(t -> "LLM_CHAT_COMPLETE".equals(t.getTaskType()))
+                        .map(Task::getInputData)
+                        .toList());
+    }
+
+    // ── Builders ───────────────────────────────────────────────────────────────
+
+    private static String makeName(String prefix) {
+        return prefix + "_" + UUID.randomUUID().toString().replace('-', '_');
+    }
+
+    private static ToolConfig buildWorkerTool(String name, GuardrailConfig... guardrails) {
+        return ToolConfig.builder()
+                .name(name)
+                .description("Test tool " + name)
+                .toolType("worker")
+                .guardrails(List.of(guardrails))
+                .build();
+    }
+
+    /** A custom guardrail served by the test. A null position keeps the default. */
+    private static GuardrailConfig buildGuardrail(String taskName, String position, String onFail) {
+        GuardrailConfig.GuardrailConfigBuilder builder =
+                GuardrailConfig.builder()
+                        .name(taskName)
+                        .guardrailType("custom")
+                        .taskName(taskName)
+                        .onFail(onFail);
+        if (position != null) {
+            builder.position(position);
+        }
+        return builder.build();
+    }
+
+    /** A custom retry guardrail with a retry budget of {@code maxRetries}. */
+    private static GuardrailConfig buildRetryGuardrail(
+            String taskName, String position, int maxRetries) {
+        GuardrailConfig.GuardrailConfigBuilder builder =
+                GuardrailConfig.builder()
+                        .name(taskName)
+                        .guardrailType("custom")
+                        .taskName(taskName)
+                        .onFail("retry")
+                        .maxRetries(maxRetries);
+        if (position != null) {
+            builder.position(position);
+        }
+        return builder.build();
+    }
+
+    @SafeVarargs
+    private static Map<String, Object> buildToolCallTurn(Map<String, Object>... calls) {
+        return Map.of("finishReason", "TOOL_CALLS", "result", "", "toolCalls", List.of(calls));
+    }
+
+    private static Map<String, Object> buildToolCall(
+            String reference, String tool, Map<String, Object> arguments) {
+        return Map.of(
+                "taskReferenceName",
+                reference,
+                "name",
+                tool,
+                "type",
+                "SIMPLE",
+                "inputParameters",
+                arguments);
+    }
+
+    // ── Worker behaviors ───────────────────────────────────────────────────────
+
+    private static Function<Map<String, Object>, Map<String, Object>> passAlways() {
+        return input -> Map.of("passed", true);
+    }
+
+    /** Fails when the content contains {@code needle}. The configured on_fail applies. */
+    private static Function<Map<String, Object>, Map<String, Object>> rejectWhenContains(
+            String needle, String message) {
+        return rejectWhenContainsAny(message, needle);
+    }
+
+    /** Fails when the content contains any of {@code needles}. */
+    private static Function<Map<String, Object>, Map<String, Object>> rejectWhenContainsAny(
+            String message, String... needles) {
+        return input -> {
+            String content = readContent(input);
+            for (String needle : needles) {
+                if (content.contains(needle)) {
+                    return Map.of("passed", false, "message", message);
+                }
+            }
+            return Map.of("passed", true);
+        };
+    }
+
+    /**
+     * Fixes the content by replacing {@code needle}, as a custom guardrail with on_fail=fix. The
+     * message does not repeat the needle, so a test can look for the needle in what the model gets.
+     */
+    private static Function<Map<String, Object>, Map<String, Object>> fixByReplacing(
+            String needle, String replacement) {
+        return input -> {
+            String content = readContent(input);
+            return content.contains(needle)
+                    ? Map.of(
+                            "passed",
+                            false,
+                            "message",
+                            "content fixed",
+                            "fixed_output",
+                            content.replace(needle, replacement))
+                    : Map.of("passed", true);
+        };
+    }
+
+    private static Function<Map<String, Object>, Map<String, Object>> returnResult(String result) {
+        return input -> Map.of("result", result);
+    }
+
+    /** Returns {@code prefix} followed by the {@code q} argument of the call. */
+    private static Function<Map<String, Object>, Map<String, Object>> echoQuery(String prefix) {
+        return input -> Map.of("result", prefix + input.get("q"));
+    }
+
+    private static String readContent(Map<String, Object> guardrailInput) {
+        return String.valueOf(guardrailInput.get("content"));
+    }
+
+    private static Set<String> queriesOf(List<Map<String, Object>> inputs) {
+        Set<String> queries = new HashSet<>();
+        inputs.forEach(i -> queries.add(String.valueOf(i.get("q"))));
+        assertEquals(inputs.size(), queries.size(), "a call ran more than once: " + inputs);
+        return queries;
+    }
+
+    /** The messages that the scheduled LLM call will send to the model. */
+    private static String readMessages(Task llm) {
+        return String.valueOf(llm.getInputData().get("messages"));
+    }
+
+    /** The messages that the scheduled LLM call will send to the model, one map each. */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> readMessageList(Task llm) {
+        return (List<Map<String, Object>>) llm.getInputData().get("messages");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> readToolCalls(Map<String, Object> message) {
+        Object calls = message.get("toolCalls");
+        return calls == null ? List.of() : (List<Map<String, Object>>) calls;
+    }
+
+    /**
+     * The tool results that the provider gets in the scheduled LLM call: the output of each tool
+     * call in a tool message. LLMHelper sends that output, not the text of the message.
+     */
+    private static List<Object> readToolResultsForProvider(Task llm) {
+        List<Object> outputs = new ArrayList<>();
+        if (llm.getInputData().get("messages") instanceof List<?> messages) {
+            for (Object m : messages) {
+                if (m instanceof Map<?, ?> message
+                        && "tool".equals(String.valueOf(message.get("role")))
+                        && message.get("toolCalls") instanceof List<?> calls) {
+                    for (Object c : calls) {
+                        if (c instanceof Map<?, ?> call) {
+                            outputs.add(call.get("output"));
+                        }
+                    }
+                }
+            }
+        }
+        return outputs;
+    }
+
+    /** The tool and guardrail tasks the test serves, and the input of each task it ran. */
+    private static final class Workers {
+
+        private final Map<String, Function<Map<String, Object>, Map<String, Object>>> handlers =
+                new LinkedHashMap<>();
+        private final Map<String, List<Map<String, Object>>> inputs = new ConcurrentHashMap<>();
+        private final Set<String> failing = ConcurrentHashMap.newKeySet();
+        private final Map<String, Integer> reverseOrder = new ConcurrentHashMap<>();
+        private final Map<String, List<Task>> heldTasks = new ConcurrentHashMap<>();
+
+        Workers add(String taskType, Function<Map<String, Object>, Map<String, Object>> handler) {
+            handlers.put(taskType, handler);
+            inputs.put(taskType, new CopyOnWriteArrayList<>());
+            return this;
+        }
+
+        /** A worker that fails each task of {@code taskType} for good. */
+        Workers addFailing(String taskType) {
+            failing.add(taskType);
+            return add(taskType, input -> Map.of());
+        }
+
+        /** Holds {@code count} tasks of {@code taskType}, then finishes the last call first. */
+        Workers finishInReverseOrder(String taskType, int count) {
+            reverseOrder.put(taskType, count);
+            heldTasks.put(taskType, new CopyOnWriteArrayList<>());
+            return this;
+        }
+
+        Set<String> taskTypes() {
+            return handlers.keySet();
+        }
+
+        boolean isFailing(String taskType) {
+            return failing.contains(taskType);
+        }
+
+        Integer reverseOrderCount(String taskType) {
+            return reverseOrder.get(taskType);
+        }
+
+        List<Task> held(String taskType) {
+            return heldTasks.get(taskType);
+        }
+
+        void record(String taskType, Map<String, Object> input) {
+            inputs.get(taskType).add(new LinkedHashMap<>(input));
+        }
+
+        Map<String, Object> execute(String taskType, Map<String, Object> input) {
+            record(taskType, input);
+            return handlers.get(taskType).apply(input);
+        }
+
+        List<Map<String, Object>> inputsOf(String taskType) {
+            return inputs.get(taskType);
+        }
+    }
+}
