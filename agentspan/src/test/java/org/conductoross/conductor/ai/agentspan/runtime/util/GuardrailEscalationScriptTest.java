@@ -253,6 +253,23 @@ class GuardrailEscalationScriptTest {
     // a retry would get the same answer, so the result is raise.
 
     @Test
+    void passedThatIsNotTrueOrFalseHasNoVerdictAndRaises() {
+        for (String passed : new String[] {"'yes'", "'true'", "1", "null"}) {
+            Value result =
+                    normalize(
+                            "{worker_output: {passed: "
+                                    + passed
+                                    + ", on_fail: 'retry'}, guardrail_name: 'g', "
+                                    + "default_on_fail: 'retry', iteration: 0, max_retries: 3}");
+            assertThat(result.getMember("passed").asBoolean()).as(passed).isFalse();
+            assertThat(result.getMember("on_fail").asString()).as(passed).isEqualTo("raise");
+            assertThat(result.getMember("message").asString())
+                    .as(passed)
+                    .isEqualTo("g returned no verdict: its passed field is not true or false");
+        }
+    }
+
+    @Test
     void nullWorkerOutputHasNoVerdictAndRaises() {
         assertNoVerdict("null");
     }

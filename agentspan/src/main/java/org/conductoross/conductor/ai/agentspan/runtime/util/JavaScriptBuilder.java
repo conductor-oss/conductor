@@ -866,9 +866,9 @@ public class JavaScriptBuilder {
      * guardrail contract.
      *
      * <p>An output without a verdict fails closed with {@code on_fail: raise}: an empty output, an
-     * output that is not an object, or an object without {@code passed}, a non-null {@code on_fail}
-     * or the tripwire fields (decision D10 of specs/agent-guardrails/tool-guardrails.md). A retry
-     * would get the same answer.
+     * output that is not an object, an object without {@code passed}, a non-null {@code on_fail} or
+     * the tripwire fields, or a {@code passed} that is not {@code true} or {@code false} (decision
+     * D10 of specs/agent-guardrails/tool-guardrails.md). A retry would get the same answer.
      */
     public static String customGuardrailNormalizeScript() {
         return iife(
@@ -895,9 +895,10 @@ public class JavaScriptBuilder {
                         + "    if (raw.passed !== undefined) return raw.passed === true;"
                         + "    return onFail === 'pass';"
                         + "  }"
-                        + "  function noVerdict() {"
+                        + "  function noVerdict(why) {"
                         + "    return {passed: false,"
-                        + "            message: guardrailName + ' returned no verdict: its output has no passed or on_fail field',"
+                        + "            message: guardrailName + ' returned no verdict: '"
+                        + "                + (why || 'its output has no passed or on_fail field'),"
                         + "            on_fail: 'raise', fixed_output: null, guardrail_name: guardrailName,"
                         + "            should_continue: false};"
                         + "  }"
@@ -915,6 +916,9 @@ public class JavaScriptBuilder {
                         + "    var existingOnFail = raw.on_fail !== undefined ? raw.on_fail : raw.onFail;"
                         + "    var fixedOutput = raw.fixed_output !== undefined ? raw.fixed_output : raw.fixedOutput;"
                         + "    if (raw.passed === undefined && existingOnFail == null) return noVerdict();"
+                        + "    if (raw.passed !== undefined && typeof raw.passed !== 'boolean') {"
+                        + "      return noVerdict('its passed field is not true or false');"
+                        + "    }"
                         + "    var passed = didPass(raw, existingOnFail);"
                         + "    var actualOnFail = passed ? (existingOnFail === 'pass' ? 'pass' : null) : escalate(existingOnFail || defaultOnFail, fixedOutput);"
                         + "    return {passed: passed, message: raw.message || '', on_fail: actualOnFail,"
