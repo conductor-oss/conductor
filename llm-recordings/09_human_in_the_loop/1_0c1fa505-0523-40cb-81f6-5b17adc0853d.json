@@ -1,0 +1,99 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You are a banking assistant. Use check_balance for balance inquiries. When asked to transfer money, first check the balance, then call transfer_funds to request the transfer. The runtime will pause for human approval before the transfer executes.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "Transfer $500 from ACC-789 to ACC-456. Check the balance first.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    } ],
+    "tools" : [ {
+      "name" : "check_balance",
+      "description" : "Check the balance of an account.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "account_id" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "account_id" ]
+      }
+    }, {
+      "name" : "transfer_funds",
+      "description" : "Request a funds transfer; runtime pauses for human approval before execution.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "to_acct" : {
+            "type" : "string"
+          },
+          "amount" : {
+            "type" : "number"
+          },
+          "from_acct" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "from_acct", "to_acct", "amount" ]
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "temperature" : 0.0,
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_0573f0100e586c4e006b1ae90a335c87d282884115be852421",
+      "model" : "gpt-5.6-luna",
+      "usage" : {
+        "promptTokens" : 151,
+        "completionTokens" : 39,
+        "totalTokens" : 190,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_0573f0100e586c4e006b1ae90a335c87d282884115be852421",
+        "reasoning_tokens" : 16
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ {
+          "id" : "call_3fb2f2f7d86e434186c50ae3a299d027",
+          "type" : "function",
+          "name" : "check_balance",
+          "arguments" : "{\"account_id\":\"ACC-789\"}"
+        } ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "TOOL_CALLS",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}

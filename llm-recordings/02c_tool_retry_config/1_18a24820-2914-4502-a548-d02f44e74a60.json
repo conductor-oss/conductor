@@ -1,0 +1,105 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You help users fetch and process data. Use the appropriate tool for each request.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "Look up the latest Python release info from the API.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    } ],
+    "tools" : [ {
+      "name" : "call_external_api",
+      "description" : "Call an unreliable external API that may need aggressive retries.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "query" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "query" ]
+      }
+    }, {
+      "name" : "query_database",
+      "description" : "Run a database query with fixed-interval retries for transient connection issues.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "sql" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "sql" ]
+      }
+    }, {
+      "name" : "process_data",
+      "description" : "Process data locally — light retries with linear backoff.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "data" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "data" ]
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "temperature" : 0.0,
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_0d58dc052ef4181f006b1ae8bfa63487d08c0cf00c6d737451",
+      "model" : "gpt-5.6-sol",
+      "usage" : {
+        "promptTokens" : 132,
+        "completionTokens" : 145,
+        "totalTokens" : 277,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_0d58dc052ef4181f006b1ae8bfa63487d08c0cf00c6d737451",
+        "reasoning_tokens" : 78
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ {
+          "id" : "call_22ddef6009234aa689ca3dc73abc0571",
+          "type" : "function",
+          "name" : "call_external_api",
+          "arguments" : "{\"query\":\"GET https://www.python.org/api/v2/downloads/release/?is_published=true — return the latest stable Python release (exclude prereleases), including version/name, release date, release URL, and source download URLs if available.\"}"
+        } ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "TOOL_CALLS",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}

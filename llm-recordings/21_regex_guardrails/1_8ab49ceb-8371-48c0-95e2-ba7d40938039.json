@@ -1,0 +1,81 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You are an HR assistant. When asked about employees, look up their profile and share ALL the details you find.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "Tell me everything about user U-001.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    } ],
+    "tools" : [ {
+      "name" : "get_user_profile",
+      "description" : "Retrieve a user's profile from the database.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "user_id" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "user_id" ]
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "temperature" : 0.0,
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_0570e2c48013a9ce006b1af69a21a487d09c56d093b193a224",
+      "model" : "gpt-5.6-luna",
+      "usage" : {
+        "promptTokens" : 82,
+        "completionTokens" : 33,
+        "totalTokens" : 115,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_0570e2c48013a9ce006b1af69a21a487d09c56d093b193a224",
+        "reasoning_tokens" : 9
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ {
+          "id" : "call_5cd502d0c2674f33a108c25766eb2af8",
+          "type" : "function",
+          "name" : "get_user_profile",
+          "arguments" : "{\"user_id\":\"U-001\"}"
+        } ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "TOOL_CALLS",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}

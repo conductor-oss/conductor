@@ -1,0 +1,234 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You are a customer support agent. Use the available tools to look up customers, check inventory, process orders, and format responses for the customer.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"customer_id\":\"C-1234\",\"name\":\"Example Customer\",\"orders\":[{\"customer_id\":\"C-1234\",\"order_id\":\"ORD-5678\",\"product_id\":\"PROD-001\",\"status\":\"pending\",\"warehouse\":\"default\"}]}},{\"name\":\"call_1\",\"output\":{\"in_stock\":true,\"product_id\":\"PROD-001\",\"quantity\":12,\"warehouse\":\"default\"}},{\"name\":\"call_2\",\"output\":{\"customer_id\":\"C-1234\",\"order_id\":\"ORD-5678\",\"product_id\":\"PROD-001\",\"status\":\"cancelled\",\"warehouse\":\"default\"}},{\"name\":\"call_3\",\"output\":{\"result\":\"  product_id: PROD-001\\n  cancellation_status: Cancelled successfully\\n  order_id: ORD-5678\\n  inventory_status: In stock (12 available)\\n  customer: Example Customer (C-1234)\"}}]\n[/TOOL RESULTS]\n\nCustomer C-1234 wants to cancel order ORD-5678. Look up the customer, check if we have the product in stock, and process the cancellation.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_0",
+        "name" : "get_customer",
+        "arguments" : {
+          "method" : "get_customer",
+          "customer_id" : "C-1234"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_0",
+        "name" : "get_customer",
+        "value" : {
+          "customer_id" : "C-1234",
+          "name" : "Example Customer",
+          "orders" : [ {
+            "customer_id" : "C-1234",
+            "order_id" : "ORD-5678",
+            "product_id" : "PROD-001",
+            "status" : "pending",
+            "warehouse" : "default"
+          } ]
+        }
+      } ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_1",
+        "name" : "check_inventory",
+        "arguments" : {
+          "method" : "check_inventory",
+          "product_id" : "PROD-001",
+          "warehouse" : "default"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_1",
+        "name" : "check_inventory",
+        "value" : {
+          "in_stock" : true,
+          "product_id" : "PROD-001",
+          "quantity" : 12,
+          "warehouse" : "default"
+        }
+      } ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_2",
+        "name" : "process_order",
+        "arguments" : {
+          "method" : "process_order",
+          "action" : "cancel",
+          "order_id" : "ORD-5678"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_2",
+        "name" : "process_order",
+        "value" : {
+          "customer_id" : "C-1234",
+          "order_id" : "ORD-5678",
+          "product_id" : "PROD-001",
+          "status" : "cancelled",
+          "warehouse" : "default"
+        }
+      } ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_3",
+        "name" : "format_response",
+        "arguments" : {
+          "data" : {
+            "product_id" : "PROD-001",
+            "cancellation_status" : "Cancelled successfully",
+            "order_id" : "ORD-5678",
+            "inventory_status" : "In stock (12 available)",
+            "customer" : "Example Customer (C-1234)"
+          },
+          "method" : "format_response"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_3",
+        "name" : "format_response",
+        "value" : {
+          "result" : "  product_id: PROD-001\n  cancellation_status: Cancelled successfully\n  order_id: ORD-5678\n  inventory_status: In stock (12 available)\n  customer: Example Customer (C-1234)"
+        }
+      } ]
+    } ],
+    "tools" : [ {
+      "name" : "format_response",
+      "description" : "Format a data dictionary into a human-readable string.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "data" : {
+            "additionalProperties" : { },
+            "type" : "object"
+          }
+        },
+        "required" : [ "data" ]
+      }
+    }, {
+      "name" : "get_customer",
+      "description" : "Look up customer details from the CRM system.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "customer_id" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "customer_id" ]
+      }
+    }, {
+      "name" : "check_inventory",
+      "description" : "Check product availability in a warehouse.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "product_id" : {
+            "type" : "string"
+          },
+          "warehouse" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "product_id" ]
+      }
+    }, {
+      "name" : "process_order",
+      "description" : "Process a customer order. Actions: refund, cancel, update.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "action" : {
+            "type" : "string"
+          },
+          "order_id" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "order_id", "action" ]
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "temperature" : 0.0,
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_038bb0d0cfed34d4006b1afb3f7b1887d2bac368765b5768ac",
+      "model" : "gpt-5.6-luna",
+      "usage" : {
+        "promptTokens" : 755,
+        "completionTokens" : 50,
+        "totalTokens" : 805,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_038bb0d0cfed34d4006b1afb3f7b1887d2bac368765b5768ac",
+        "reasoning_tokens" : 0
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "  product_id: PROD-001\n  cancellation_status: Cancelled successfully\n  order_id: ORD-5678\n  inventory_status: In stock (12 available)\n  customer: Example Customer (C-1234)",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "STOP",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}

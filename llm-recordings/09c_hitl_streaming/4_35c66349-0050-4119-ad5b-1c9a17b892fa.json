@@ -1,0 +1,184 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You are an operations assistant. Work through the request one tool call at a time, in this order:\n1. Check the service with check_service.\n2. If it is unhealthy, restart it with restart_service.\n3. Last, if the user asked you to clear or delete data, call delete_service_data.\nA human approves the deletion, not you — delete_service_data pauses for that approval by itself, so never ask for approval in your own reply.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"service\":\"payments\",\"status\":\"unhealthy\",\"uptime\":\"0m\"}},{\"name\":\"call_1\",\"output\":{\"new_uptime\":\"0m\",\"service\":\"payments\",\"status\":\"restarted\"}},{\"name\":\"call_2\",\"output\":{\"data_type\":\"stale cache\",\"service\":\"payments\",\"status\":\"deleted\"}}]\n[/TOOL RESULTS]\n\nThe payments service is down. Check it, restart it, and clear its stale cache data.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "system",
+      "text" : "Human reviewer feedback: Reason: y.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_0",
+        "name" : "check_service",
+        "arguments" : {
+          "method" : "check_service",
+          "service_name" : "payments"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_0",
+        "name" : "check_service",
+        "value" : {
+          "service" : "payments",
+          "status" : "unhealthy",
+          "uptime" : "0m"
+        }
+      } ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_1",
+        "name" : "restart_service",
+        "arguments" : {
+          "method" : "restart_service",
+          "service_name" : "payments"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_1",
+        "name" : "restart_service",
+        "value" : {
+          "new_uptime" : "0m",
+          "service" : "payments",
+          "status" : "restarted"
+        }
+      } ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_2",
+        "name" : "delete_service_data",
+        "arguments" : {
+          "method" : "delete_service_data",
+          "service_name" : "payments",
+          "data_type" : "stale cache"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_2",
+        "name" : "delete_service_data",
+        "value" : {
+          "data_type" : "stale cache",
+          "service" : "payments",
+          "status" : "deleted"
+        }
+      } ]
+    } ],
+    "tools" : [ {
+      "name" : "check_service",
+      "description" : "Check the health of a service.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "service_name" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "service_name" ]
+      }
+    }, {
+      "name" : "restart_service",
+      "description" : "Restart a service. Safe operation, no approval needed.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "service_name" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "service_name" ]
+      }
+    }, {
+      "name" : "delete_service_data",
+      "description" : "Delete service data. Destructive — requires human approval.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "service_name" : {
+            "type" : "string"
+          },
+          "data_type" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "service_name", "data_type" ]
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "temperature" : 0.0,
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_0c39223a31045aa1006b1aea22b6d487d0a918e09b5aeb7413",
+      "model" : "gpt-5.6-luna",
+      "usage" : {
+        "promptTokens" : 473,
+        "completionTokens" : 24,
+        "totalTokens" : 497,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_0c39223a31045aa1006b1aea22b6d487d0a918e09b5aeb7413",
+        "reasoning_tokens" : 0
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "The payments service was unhealthy, so it was restarted. Its stale cache data was also cleared successfully.",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "STOP",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}

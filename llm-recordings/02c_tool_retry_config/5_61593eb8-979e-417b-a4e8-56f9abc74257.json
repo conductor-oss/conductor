@@ -1,0 +1,272 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You help users fetch and process data. Use the appropriate tool for each request.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"result\":\"Data for: GET https://www.python.org/api/v2/downloads/release/?is_published=true — return the latest stable Python release (exclude prereleases), including version/name, release date, release URL, and source download URLs if available.\",\"source\":\"external_api\"}},{\"name\":\"call_1\",\"output\":{\"result\":\"Data for: Fetch and parse JSON from https://www.python.org/api/v2/downloads/release/?is_published=true. Identify the newest stable final release, excluding alpha, beta, and release candidates. Report its name/version, release date, python.org release page URL, and all source archive download URLs in the API response.\",\"source\":\"external_api\"}},{\"name\":\"call_2\",\"output\":{\"result\":\"Data for: Retrieve the raw JSON response body from https://www.python.org/api/v2/downloads/release/?is_published=true and return the first 10 release objects verbatim.\",\"source\":\"external_api\"}},{\"name\":\"call_3\",\"output\":{\"result\":\"Data for: Using python.org API data, what is the latest final (non-alpha, non-beta, non-RC) Python release as of today? Return concrete values and direct URLs, not a description of the request.\",\"source\":\"external_api\"}},{\"name\":\"call_4\",\"output\":{\"result\":\"Data for: Directly fetch https://www.python.org/api/v2/downloads/release/?is_published=true and output valid JSON values for the latest stable release. Do not echo this instruction.\",\"source\":\"external_api\"}},{\"name\":\"call_5\",\"output\":{\"result\":\"Data for: GET https://www.python.org/api/v2/downloads/release/?is_published=true&pre_release=false and return the HTTP response body.\",\"source\":\"external_api\"}},{\"name\":\"call_6\",\"output\":{\"result\":\"Data for: Fetch the python.org downloads release API now. Return only: latest stable version; release date; release-page URL; source tarball URLs.\",\"source\":\"external_api\"}},{\"name\":\"call_7\",\"output\":{\"result\":\"Data for: Query Python.org API endpoint /api/v2/downloads/release/?is_published=true. Extract actual fields from the newest final release object and associated files.\",\"source\":\"external_api\"}}]\n[/TOOL RESULTS]\n\nLook up the latest Python release info from the API.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_0",
+        "name" : "call_external_api",
+        "arguments" : {
+          "method" : "call_external_api",
+          "query" : "GET https://www.python.org/api/v2/downloads/release/?is_published=true — return the latest stable Python release (exclude prereleases), including version/name, release date, release URL, and source download URLs if available."
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_0",
+        "name" : "call_external_api",
+        "value" : {
+          "result" : "Data for: GET https://www.python.org/api/v2/downloads/release/?is_published=true — return the latest stable Python release (exclude prereleases), including version/name, release date, release URL, and source download URLs if available.",
+          "source" : "external_api"
+        }
+      } ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_1",
+        "name" : "call_external_api",
+        "arguments" : {
+          "method" : "call_external_api",
+          "query" : "Fetch and parse JSON from https://www.python.org/api/v2/downloads/release/?is_published=true. Identify the newest stable final release, excluding alpha, beta, and release candidates. Report its name/version, release date, python.org release page URL, and all source archive download URLs in the API response."
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_1",
+        "name" : "call_external_api",
+        "value" : {
+          "result" : "Data for: Fetch and parse JSON from https://www.python.org/api/v2/downloads/release/?is_published=true. Identify the newest stable final release, excluding alpha, beta, and release candidates. Report its name/version, release date, python.org release page URL, and all source archive download URLs in the API response.",
+          "source" : "external_api"
+        }
+      } ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_2",
+        "name" : "call_external_api",
+        "arguments" : {
+          "method" : "call_external_api",
+          "query" : "Retrieve the raw JSON response body from https://www.python.org/api/v2/downloads/release/?is_published=true and return the first 10 release objects verbatim."
+        }
+      }, {
+        "reference" : "call_3",
+        "name" : "call_external_api",
+        "arguments" : {
+          "method" : "call_external_api",
+          "query" : "Using python.org API data, what is the latest final (non-alpha, non-beta, non-RC) Python release as of today? Return concrete values and direct URLs, not a description of the request."
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_2",
+        "name" : "call_external_api",
+        "value" : {
+          "result" : "Data for: Retrieve the raw JSON response body from https://www.python.org/api/v2/downloads/release/?is_published=true and return the first 10 release objects verbatim.",
+          "source" : "external_api"
+        }
+      } ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_3",
+        "name" : "call_external_api",
+        "value" : {
+          "result" : "Data for: Using python.org API data, what is the latest final (non-alpha, non-beta, non-RC) Python release as of today? Return concrete values and direct URLs, not a description of the request.",
+          "source" : "external_api"
+        }
+      } ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_4",
+        "name" : "call_external_api",
+        "arguments" : {
+          "method" : "call_external_api",
+          "query" : "Directly fetch https://www.python.org/api/v2/downloads/release/?is_published=true and output valid JSON values for the latest stable release. Do not echo this instruction."
+        }
+      }, {
+        "reference" : "call_5",
+        "name" : "call_external_api",
+        "arguments" : {
+          "method" : "call_external_api",
+          "query" : "GET https://www.python.org/api/v2/downloads/release/?is_published=true&pre_release=false and return the HTTP response body."
+        }
+      }, {
+        "reference" : "call_6",
+        "name" : "call_external_api",
+        "arguments" : {
+          "method" : "call_external_api",
+          "query" : "Fetch the python.org downloads release API now. Return only: latest stable version; release date; release-page URL; source tarball URLs."
+        }
+      }, {
+        "reference" : "call_7",
+        "name" : "call_external_api",
+        "arguments" : {
+          "method" : "call_external_api",
+          "query" : "Query Python.org API endpoint /api/v2/downloads/release/?is_published=true. Extract actual fields from the newest final release object and associated files."
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_4",
+        "name" : "call_external_api",
+        "value" : {
+          "result" : "Data for: Directly fetch https://www.python.org/api/v2/downloads/release/?is_published=true and output valid JSON values for the latest stable release. Do not echo this instruction.",
+          "source" : "external_api"
+        }
+      } ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_5",
+        "name" : "call_external_api",
+        "value" : {
+          "result" : "Data for: GET https://www.python.org/api/v2/downloads/release/?is_published=true&pre_release=false and return the HTTP response body.",
+          "source" : "external_api"
+        }
+      } ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_6",
+        "name" : "call_external_api",
+        "value" : {
+          "result" : "Data for: Fetch the python.org downloads release API now. Return only: latest stable version; release date; release-page URL; source tarball URLs.",
+          "source" : "external_api"
+        }
+      } ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_7",
+        "name" : "call_external_api",
+        "value" : {
+          "result" : "Data for: Query Python.org API endpoint /api/v2/downloads/release/?is_published=true. Extract actual fields from the newest final release object and associated files.",
+          "source" : "external_api"
+        }
+      } ]
+    } ],
+    "tools" : [ {
+      "name" : "call_external_api",
+      "description" : "Call an unreliable external API that may need aggressive retries.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "query" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "query" ]
+      }
+    }, {
+      "name" : "query_database",
+      "description" : "Run a database query with fixed-interval retries for transient connection issues.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "sql" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "sql" ]
+      }
+    }, {
+      "name" : "process_data",
+      "description" : "Process data locally — light retries with linear backoff.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "data" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "data" ]
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "temperature" : 0.0,
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_0210ff7997c5cc6f006b1ae8ca055087d09098f31894f32141",
+      "model" : "gpt-5.6-sol",
+      "usage" : {
+        "promptTokens" : 1623,
+        "completionTokens" : 178,
+        "totalTokens" : 1801,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_0210ff7997c5cc6f006b1ae8ca055087d09098f31894f32141",
+        "reasoning_tokens" : 113
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "I couldn’t retrieve the release data: the external API repeatedly echoed the request instead of returning Python.org’s JSON payload. I therefore can’t reliably identify the latest release without fabricating details.\n\nEndpoint attempted:  \nhttps://www.python.org/api/v2/downloads/release/?is_published=true",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "STOP",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}

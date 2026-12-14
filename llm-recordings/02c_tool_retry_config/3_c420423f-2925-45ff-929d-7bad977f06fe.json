@@ -1,0 +1,158 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You help users fetch and process data. Use the appropriate tool for each request.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"result\":\"Data for: GET https://www.python.org/api/v2/downloads/release/?is_published=true — return the latest stable Python release (exclude prereleases), including version/name, release date, release URL, and source download URLs if available.\",\"source\":\"external_api\"}},{\"name\":\"call_1\",\"output\":{\"result\":\"Data for: Fetch and parse JSON from https://www.python.org/api/v2/downloads/release/?is_published=true. Identify the newest stable final release, excluding alpha, beta, and release candidates. Report its name/version, release date, python.org release page URL, and all source archive download URLs in the API response.\",\"source\":\"external_api\"}}]\n[/TOOL RESULTS]\n\nLook up the latest Python release info from the API.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_0",
+        "name" : "call_external_api",
+        "arguments" : {
+          "method" : "call_external_api",
+          "query" : "GET https://www.python.org/api/v2/downloads/release/?is_published=true — return the latest stable Python release (exclude prereleases), including version/name, release date, release URL, and source download URLs if available."
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_0",
+        "name" : "call_external_api",
+        "value" : {
+          "result" : "Data for: GET https://www.python.org/api/v2/downloads/release/?is_published=true — return the latest stable Python release (exclude prereleases), including version/name, release date, release URL, and source download URLs if available.",
+          "source" : "external_api"
+        }
+      } ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_1",
+        "name" : "call_external_api",
+        "arguments" : {
+          "method" : "call_external_api",
+          "query" : "Fetch and parse JSON from https://www.python.org/api/v2/downloads/release/?is_published=true. Identify the newest stable final release, excluding alpha, beta, and release candidates. Report its name/version, release date, python.org release page URL, and all source archive download URLs in the API response."
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_1",
+        "name" : "call_external_api",
+        "value" : {
+          "result" : "Data for: Fetch and parse JSON from https://www.python.org/api/v2/downloads/release/?is_published=true. Identify the newest stable final release, excluding alpha, beta, and release candidates. Report its name/version, release date, python.org release page URL, and all source archive download URLs in the API response.",
+          "source" : "external_api"
+        }
+      } ]
+    } ],
+    "tools" : [ {
+      "name" : "call_external_api",
+      "description" : "Call an unreliable external API that may need aggressive retries.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "query" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "query" ]
+      }
+    }, {
+      "name" : "query_database",
+      "description" : "Run a database query with fixed-interval retries for transient connection issues.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "sql" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "sql" ]
+      }
+    }, {
+      "name" : "process_data",
+      "description" : "Process data locally — light retries with linear backoff.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "data" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "data" ]
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "temperature" : 0.0,
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_08cd8c8618f6e2f7006b1ae8c45f0487d2ad803973e74a3cfd",
+      "model" : "gpt-5.6-sol",
+      "usage" : {
+        "promptTokens" : 610,
+        "completionTokens" : 152,
+        "totalTokens" : 762,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_08cd8c8618f6e2f7006b1ae8c45f0487d2ad803973e74a3cfd",
+        "reasoning_tokens" : 25
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ {
+          "id" : "call_60a5f955e3fd4c1180d6f2ee5f14bfe7",
+          "type" : "function",
+          "name" : "call_external_api",
+          "arguments" : "{\"query\": \"Retrieve the raw JSON response body from https://www.python.org/api/v2/downloads/release/?is_published=true and return the first 10 release objects verbatim.\"}"
+        }, {
+          "id" : "call_1ad2d184d0af473c86582c3b0129d2e7",
+          "type" : "function",
+          "name" : "call_external_api",
+          "arguments" : "{\"query\": \"Using python.org API data, what is the latest final (non-alpha, non-beta, non-RC) Python release as of today? Return concrete values and direct URLs, not a description of the request.\"}"
+        } ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "TOOL_CALLS",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}
