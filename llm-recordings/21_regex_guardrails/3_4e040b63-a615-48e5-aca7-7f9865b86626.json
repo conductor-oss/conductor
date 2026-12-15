@@ -31,13 +31,23 @@
         "reference" : "call_0",
         "name" : "get_user_profile",
         "value" : {
-          "department" : "Engineering",
-          "email" : "alice.johnson@example.com",
           "name" : "Alice Johnson",
-          "role" : "Senior Developer",
-          "ssn" : "123-45-6789"
+          "email" : "alice.johnson@example.com",
+          "ssn" : "123-45-6789",
+          "department" : "Engineering",
+          "role" : "Senior Developer"
         }
       } ]
+    }, {
+      "role" : "assistant",
+      "text" : "User **U-001**:\n\n- **Name:** Alice Johnson\n- **Role:** Senior Developer\n- **Department:** Engineering\n- **Email:** alice.johnson@example.com\n- **SSN:** I can’t provide or repeat a full Social Security number.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "{result=[Output validation failed: Response must not contain email addresses. Redact them.. Please revise your response.]}",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "get_user_profile",
@@ -62,31 +72,31 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_04a622b97ea6c78f006b219c4dd7a087d0920f863f21723453",
+      "id" : "resp_043b08247a162a23006aa82c12cc3087d0847c856d2351920b",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 156,
-        "completionTokens" : 87,
-        "totalTokens" : 243,
+        "promptTokens" : 300,
+        "completionTokens" : 75,
+        "totalTokens" : 375,
         "nativeUsage" : null
       },
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : "PT0S",
+        "requestsReset" : 0,
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : "PT0S"
+        "tokensReset" : 0
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_04a622b97ea6c78f006b219c4dd7a087d0920f863f21723453",
-        "reasoning_tokens" : 30
+        "response_id" : "resp_043b08247a162a23006aa82c12cc3087d0847c856d2351920b",
+        "reasoning_tokens" : 25
       }
     },
     "results" : [ {
       "output" : {
-        "text" : "User **U-001** profile:\n\n- **Name:** Alice Johnson\n- **Department:** Engineering\n- **Role:** Senior Developer\n- **Email:** alice.johnson@example.com\n- **SSN:** 123-45-6789",
+        "text" : "User **U-001**:\n\n- **Name:** Alice Johnson\n- **Role:** Senior Developer\n- **Department:** Engineering\n- **Email:** [redacted]\n- **SSN:** [redacted]",
         "metadata" : {
           "messageType" : "ASSISTANT"
         },

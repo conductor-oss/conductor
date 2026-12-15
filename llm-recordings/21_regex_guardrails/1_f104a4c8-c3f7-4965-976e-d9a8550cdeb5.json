@@ -35,7 +35,7 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_067601aea0ac52ed006b219c4c98d887d080878450444148cb",
+      "id" : "resp_048722550284514c006aa82c0f506487d08ed9f474e5127eca",
       "model" : "gpt-5.6-luna",
       "usage" : {
         "promptTokens" : 82,
@@ -46,14 +46,14 @@
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : "PT0S",
+        "requestsReset" : 0,
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : "PT0S"
+        "tokensReset" : 0
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_067601aea0ac52ed006b219c4c98d887d080878450444148cb",
+        "response_id" : "resp_048722550284514c006aa82c0f506487d08ed9f474e5127eca",
         "reasoning_tokens" : 9
       }
     },
@@ -64,7 +64,7 @@
           "messageType" : "ASSISTANT"
         },
         "toolCalls" : [ {
-          "id" : "call_f486961a6fc441f492a816cb6ef06212",
+          "id" : "call_8nuk8yIY6ImHVETsCbdTaEj4",
           "type" : "function",
           "name" : "get_user_profile",
           "arguments" : "{\"user_id\":\"U-001\"}"
