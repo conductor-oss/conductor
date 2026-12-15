@@ -233,6 +233,29 @@ public class RedisWorkflowMessageQueueDAOClusterTest extends WorkflowMessageQueu
         assertEquals("keys left after delete", Set.of(), left);
     }
 
+    /**
+     * A workflow id from another id generator can hold braces, which Redis Cluster reads as a hash
+     * tag. The script still gets keys of one slot.
+     */
+    @Test
+    public void aWorkflowIdWithBracesIsClaimedOnTheCluster() {
+        flushCluster();
+        RedisWorkflowMessageQueueDAO dao = dao(clientA, 100);
+        for (String workflowId :
+                List.of("a}b", "{tag}x", "x{tag}", "x{", "{}y", "}{", "{a}{b}", "a}{b}c")) {
+            dao.push(workflowId, message("a", workflowId));
+            dao.push(workflowId, message("b", workflowId));
+            assertEquals(workflowId, List.of("a"), ids(dao.claim(workflowId, 1, "pull", 1)));
+            assertEquals(workflowId, List.of("a"), ids(dao.claim(workflowId, 1, "pull", 1)));
+            assertEquals(workflowId, List.of("b"), ids(dao.claim(workflowId, 1, "pull", 2)));
+            assertEquals(workflowId, List.of(), ids(dao.pop(workflowId, 1)));
+            dao.delete(workflowId);
+        }
+        Set<String> left = new HashSet<>();
+        onEachNode(left, (node, keys) -> keys.addAll(node.keys("*")));
+        assertEquals("keys left after delete", Set.of(), left);
+    }
+
     /** Two servers, each with its own cluster client, many runs at once. */
     @Test
     public void runsOnTwoServersGiveEachMessageToOneOrdinal() throws Exception {
