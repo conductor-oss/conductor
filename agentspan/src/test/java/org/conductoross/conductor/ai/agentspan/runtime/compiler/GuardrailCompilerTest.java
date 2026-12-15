@@ -154,6 +154,31 @@ class GuardrailCompilerTest {
         assertThat(parserScript(results.get(0))).contains("var fail_message = null;");
     }
 
+    /**
+     * An LLM judge gets only its own messages: the policy and the content. In the agent loop, the
+     * history mapper otherwise adds the judge's earlier verdicts, and a retry judges the wrong
+     * text.
+     */
+    @Test
+    void everyLlmJudgeCallGetsNoConversationHistory() {
+        GuardrailCompiler gc = new GuardrailCompiler();
+        var agentOutput =
+                gc.compileGuardrailTasks(List.of(llmGuardrail("output")), "agent", "${ref}");
+        var toolCall =
+                gc.compileToolGuardrailTasks(List.of(llmGuardrail("input")), "agent", "${ref}");
+        var toolResult =
+                gc.compileToolGuardrailTasks(List.of(llmGuardrail("output")), "agent", "${ref}");
+
+        for (var result : List.of(agentOutput.get(0), toolCall.get(0), toolResult.get(0))) {
+            assertThat(result.getTasks().get(0).getType()).isEqualTo("LLM_CHAT_COMPLETE");
+            assertThat(result.getTasks().get(0).getInputParameters())
+                    .containsEntry(
+                            org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder
+                                    .NO_HISTORY,
+                            true);
+        }
+    }
+
     @Test
     void toolResultFailMessageWithoutAPolicy() {
         GuardrailConfig noPolicy =

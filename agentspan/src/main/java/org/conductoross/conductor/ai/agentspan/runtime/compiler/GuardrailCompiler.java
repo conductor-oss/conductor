@@ -313,6 +313,8 @@ public class GuardrailCompiler {
         llmInputs.put("temperature", 0);
         llmInputs.put("maxTokens", guard.getMaxTokens() != null ? guard.getMaxTokens() : 256);
         llmInputs.put("jsonOutput", true);
+        // Each check judges its content alone, also on a retry (no earlier verdicts).
+        llmInputs.put(JavaScriptBuilder.NO_HISTORY, true);
         llmTask.setInputParameters(llmInputs);
 
         // Task 2: InlineTask parser - parse LLM JSON into guardrail schema

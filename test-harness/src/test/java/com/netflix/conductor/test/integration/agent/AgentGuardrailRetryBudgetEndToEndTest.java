@@ -56,6 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The retry budget of agent guardrails (rule T5 of specs/agent-guardrails/tool-guardrails.md),
@@ -253,6 +254,64 @@ class AgentGuardrailRetryBudgetEndToEndTest {
 
         assertNull(runToNextLlmCall(run, workers), "maxTurns leaves no turn for another retry");
         assertRunFailedWithoutTheRejectedAnswer(run, "draft two");
+    }
+
+    /**
+     * An agent-level LLM guardrail judges each answer alone. On the retry, the judge got its own
+     * earlier verdict as an assistant turn and then "Please continue where you left off.", and it
+     * judged that sentence instead of the answer: it passed, and the rejected answer became the
+     * result. The judge must get the policy and the new answer only, as on the first turn.
+     */
+    @Test
+    void llmOutputGuardrailJudgesTheRetriedAnswerAlone() {
+        String run =
+                startAgent(
+                        List.of(),
+                        List.of(llmRetryCheck(makeName("price_judge"))),
+                        "How much is the Pro plan?",
+                        5);
+        Workers workers = new Workers();
+
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("It costs $49."));
+        Task firstJudge = runToNextLlmCall(run, workers);
+        assertJudgeSeesOnly(firstJudge, "It costs $49.");
+        completeScriptedLlm(firstJudge, buildJudgeVerdict(false, "states a price"));
+
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("It costs exactly $49."));
+        assertJudgeSeesOnly(runToNextLlmCall(run, workers), "It costs exactly $49.");
+    }
+
+    /** The judge call has the policy, the answer and the JSON instruction, nothing else. */
+    @SuppressWarnings("unchecked")
+    private static void assertJudgeSeesOnly(Task judge, String answer) {
+        assertNotNull(judge, "expected a judge call");
+        assertTrue(
+                judge.getReferenceTaskName().contains("_llm_guardrail_"),
+                "expected the judge call, got " + judge.getReferenceTaskName());
+        List<Map<String, Object>> messages =
+                (List<Map<String, Object>>) judge.getInputData().get("messages");
+        List<String> roles = messages.stream().map(m -> String.valueOf(m.get("role"))).toList();
+        assertEquals(List.of("system", "user", "user"), roles, "judge messages: " + messages);
+        assertEquals(answer, messages.get(1).get("message"), "judge messages: " + messages);
+        assertTrue(
+                String.valueOf(messages.get(2).get("message")).startsWith("Formatting instruction"),
+                "judge messages: " + messages);
+    }
+
+    private static GuardrailConfig llmRetryCheck(String name) {
+        return GuardrailConfig.builder()
+                .name(name)
+                .guardrailType("llm")
+                .model(MODEL)
+                .policy("Reject content that states a specific price.")
+                .position("output")
+                .onFail("retry")
+                .maxRetries(3)
+                .build();
+    }
+
+    private static Map<String, Object> buildJudgeVerdict(boolean passed, String reason) {
+        return Map.of("finishReason", "STOP", "result", Map.of("passed", passed, "reason", reason));
     }
 
     private void assertRunFailedWithoutTheRejectedAnswer(String run, String rejected) {

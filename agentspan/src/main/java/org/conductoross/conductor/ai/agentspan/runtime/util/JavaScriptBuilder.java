@@ -65,6 +65,14 @@ public class JavaScriptBuilder {
     public static final String BLOCKED_CALLS = "_blocked_calls";
 
     /**
+     * Input key of an LLM call that must not get the conversation history: with {@code true}, the
+     * history mapper sends only the call's own messages. An LLM guardrail judge sets it: in the
+     * agent loop, the mapper otherwise adds the judge's earlier verdicts as assistant turns, and
+     * the judge then judges the wrong text.
+     */
+    public static final String NO_HISTORY = "_no_history";
+
+    /**
      * JavaScript {@code readVerdicts(group)}: reads the guardrail results of one tool and returns
      * {@code {blocked, fixers}}. {@code blocked} lists a reason for each guardrail that blocks:
      * {@code retry}, or any failed verdict that is not a {@code fix}, a human approval or a human

@@ -158,8 +158,11 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
             if (chatCompletion.getUserInput() != null && history.isEmpty()) {
                 history.add(new ChatMessage(ChatMessage.Role.user, chatCompletion.getUserInput()));
             }
-            getHistory(workflowModel, taskModel, chatCompletion);
-            condenseIfNeeded(chatCompletion, taskModel, workflowModel);
+            // A call marked NO_HISTORY (an LLM guardrail judge) gets only its own messages.
+            if (!Boolean.TRUE.equals(taskModel.getInputData().get(JavaScriptBuilder.NO_HISTORY))) {
+                getHistory(workflowModel, taskModel, chatCompletion);
+                condenseIfNeeded(chatCompletion, taskModel, workflowModel);
+            }
             updateTaskModel(chatCompletion, taskModel);
             sanitizeMessages(chatCompletion);
             validateRunnableConversation(chatCompletion);
