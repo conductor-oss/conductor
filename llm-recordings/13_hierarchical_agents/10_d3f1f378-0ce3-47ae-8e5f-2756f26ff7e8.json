@@ -3,7 +3,7 @@
   "request" : {
     "messages" : [ {
       "role" : "system",
-      "text" : "You are the marketing lead. Route marketing questions to the right specialist: content_writer for blog posts/copy, seo_specialist for SEO/keywords/rankings.\n\nBased on the work done by the agents above, provide your final response to the user. IMPORTANT: Include ALL details from every agent's response — do NOT summarize or omit code examples, technical specifications, or specific recommendations. Organize the information coherently but preserve completeness.",
+      "text" : "You write the final answer to the user. The user message holds the user's request and the work of the team's agents. Answer the request directly, from that work. Do not route, delegate, transfer or write to an agent: the agents' work is done. Include all details from the agents' answers; do not summarize or omit code examples, technical specifications or specific recommendations. Organize the information coherently.\n\nThe team's instructions follow. They were written for the team's routing step. Ignore their rules on routing, delegation and transfers, such as a rule to reply with only an agent's name: that work is done. Apply all their other rules to your answer, such as rules on persona, tone, language and format.\n\n<team_instructions>\nYou are the marketing lead. Route marketing questions to the right specialist: content_writer for blog posts/copy, seo_specialist for SEO/keywords/rankings.\n</team_instructions>",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {

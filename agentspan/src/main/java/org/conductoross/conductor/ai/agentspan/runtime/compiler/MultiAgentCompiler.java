@@ -401,17 +401,7 @@ public class MultiAgentCompiler {
         finalInputs.put("llmProvider", parsed.getProvider());
         finalInputs.put("model", parsed.getModel());
         finalInputs.put("maxTokens", config.getMaxTokens() != null ? config.getMaxTokens() : 16384);
-        String finalSystemPrompt =
-                (instructions.isEmpty() ? "" : instructions + "\n\n")
-                        + "Based on the work done by the agents above, provide your final response to the user. "
-                        + "IMPORTANT: Include ALL details from every agent's response — do NOT summarize or omit "
-                        + "code examples, technical specifications, or specific recommendations. "
-                        + "Organize the information coherently but preserve completeness.";
-        finalInputs.put(
-                "messages",
-                List.of(
-                        Map.of("role", "system", "message", finalSystemPrompt),
-                        Map.of("role", "user", "message", "${workflow.variables.conversation}")));
+        finalInputs.put("messages", finalAnswerMessages(instructions));
         finalLlm.setInputParameters(finalInputs);
 
         List<WorkflowTask> tasks = new ArrayList<>(instructionsPlan.getPreTasks());
@@ -1355,17 +1345,7 @@ public class MultiAgentCompiler {
         finalInputs.put("model", parsed.getModel());
         finalInputs.put("maxTokens", config.getMaxTokens() != null ? config.getMaxTokens() : 16384);
         String instructions = instructionsPlan.getText();
-        String finalSystemPrompt =
-                (instructions.isEmpty() ? "" : instructions + "\n\n")
-                        + "Based on the work done by the agents above, provide your final response to the user. "
-                        + "IMPORTANT: Include ALL details from every agent's response — do NOT summarize or omit "
-                        + "code examples, technical specifications, or specific recommendations. "
-                        + "Organize the information coherently but preserve completeness.";
-        finalInputs.put(
-                "messages",
-                List.of(
-                        Map.of("role", "system", "message", finalSystemPrompt),
-                        Map.of("role", "user", "message", "${workflow.variables.conversation}")));
+        finalInputs.put("messages", finalAnswerMessages(instructions));
         finalLlm.setInputParameters(finalInputs);
 
         List<WorkflowTask> tasks = new ArrayList<>(instructionsPlan.getPreTasks());
@@ -2361,8 +2341,21 @@ public class MultiAgentCompiler {
                 + "Important: Review the full conversation to check which parts have been handled. "
                 + "Do NOT say DONE until every distinct in-scope part of the request has received a "
                 + "response from a suitable agent.\n\n"
-                + "Respond with a single word — either an agent name or DONE. No other text.";
+                + "Respond with a single word — either an agent name or DONE. No other text."
+                + ROUTER_TRANSCRIPT_FORMAT;
     }
+
+    /**
+     * Tells the router how to read the team's transcript. Without it, some models (gpt-6.2-sol at
+     * temperature 0, for example) do not count an agent's response line as an answer, delegate the
+     * same part again on every turn, and stop only at the team's turn limit.
+     */
+    static final String ROUTER_TRANSCRIPT_FORMAT =
+            "\n\nHow to read the conversation: it starts with the user's request. A line"
+                    + " '[<sender> -> <agent>]' is an earlier decision to delegate to that agent. A"
+                    + " line '[<agent>]: <text>' is that agent's response. A part of the request is"
+                    + " addressed when the response of a suitable agent covers it. Do not delegate a"
+                    + " part again once a suitable agent has responded to it.";
 
     /**
      * Build the INLINE task that normalizes the raw router output (LLM or user worker) to a
@@ -2452,17 +2445,7 @@ public class MultiAgentCompiler {
         finalInputs.put("model", parsed.getModel());
         finalInputs.put("maxTokens", config.getMaxTokens() != null ? config.getMaxTokens() : 16384);
         String instructions = parentInstructions.getText();
-        String finalSystemPrompt =
-                (instructions.isEmpty() ? "" : instructions + "\n\n")
-                        + "Based on the work done by the agents above, provide your final response to the user. "
-                        + "IMPORTANT: Include ALL details from every agent's response — do NOT summarize or omit "
-                        + "code examples, technical specifications, or specific recommendations. "
-                        + "Organize the information coherently but preserve completeness.";
-        finalInputs.put(
-                "messages",
-                List.of(
-                        Map.of("role", "system", "message", finalSystemPrompt),
-                        Map.of("role", "user", "message", "${workflow.variables.conversation}")));
+        finalInputs.put("messages", finalAnswerMessages(instructions));
         finalLlm.setInputParameters(finalInputs);
         return finalLlm;
     }
@@ -2497,6 +2480,43 @@ public class MultiAgentCompiler {
         return random
                 ? JavaScriptBuilder.randomSelectScript(numAgents)
                 : JavaScriptBuilder.roundRobinSelectScript(numAgents);
+    }
+
+    /** The instruction of a team's final step, which writes the answer to the user. */
+    static final String FINAL_ANSWER_INSTRUCTION =
+            "You write the final answer to the user. The user message holds the user's request and the"
+                    + " work of the team's agents. Answer the request directly, from that work. Do not"
+                    + " route, delegate, transfer or write to an agent: the agents' work is done. Include"
+                    + " all details from the agents' answers; do not summarize or omit code examples,"
+                    + " technical specifications or specific recommendations. Organize the information"
+                    + " coherently.";
+
+    /** Gives the team's instructions to the final step as background; %s is the instructions. */
+    static final String FINAL_ANSWER_TEAM_INSTRUCTIONS =
+            "\n\nThe team's instructions follow. They were written for the team's routing step."
+                    + " Ignore their rules on routing, delegation and transfers, such as a rule to"
+                    + " reply with only an agent's name: that work is done. Apply all their other"
+                    + " rules to your answer, such as rules on persona, tone, language and format."
+                    + "\n\n<team_instructions>\n%s\n</team_instructions>";
+
+    /**
+     * The messages of a team's final step: the LLM call that writes the answer to the user from the
+     * team's transcript (handoff, swarm and router strategies).
+     *
+     * <p>The step has its own instruction. The team's instructions are only background, because
+     * they are written for routing ("always delegate, never answer directly"). A model that obeys
+     * them in this step writes another routing decision, for example "[coordinator -> order_agent]"
+     * or only an agent name, instead of the answer.
+     */
+    static List<Map<String, String>> finalAnswerMessages(String teamInstructions) {
+        String system =
+                teamInstructions == null || teamInstructions.isBlank()
+                        ? FINAL_ANSWER_INSTRUCTION
+                        : FINAL_ANSWER_INSTRUCTION
+                                + FINAL_ANSWER_TEAM_INSTRUCTIONS.formatted(teamInstructions);
+        return List.of(
+                Map.of("role", "system", "message", system),
+                Map.of("role", "user", "message", "${workflow.variables.conversation}"));
     }
 
     private String buildIntroductions(AgentConfig config) {

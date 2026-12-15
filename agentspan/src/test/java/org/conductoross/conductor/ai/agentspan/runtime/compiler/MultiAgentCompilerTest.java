@@ -622,6 +622,143 @@ class MultiAgentCompilerTest {
     }
 
     @Test
+    void finalStepOfEveryTeamWritesTheAnswerWithTheTeamInstructionsAsBackground() {
+        String routing =
+                "Route each question to the right agent. Always delegate, never answer directly.";
+        for (AgentConfig.Strategy strategy : FINAL_STEP_STRATEGIES) {
+            List<Map<String, String>> messages = finalStepMessages(strategy, routing);
+
+            String system = messages.get(0).get("message");
+            assertThat(messages.get(0)).as(strategy.name()).containsEntry("role", "system");
+            assertThat(system)
+                    .as(strategy.name())
+                    .startsWith(MultiAgentCompiler.FINAL_ANSWER_INSTRUCTION)
+                    .contains("Ignore their rules on routing, delegation and transfers")
+                    .endsWith("<team_instructions>\n" + routing + "\n</team_instructions>");
+            assertThat(messages.get(1))
+                    .as(strategy.name())
+                    .containsEntry("role", "user")
+                    .containsEntry("message", "${workflow.variables.conversation}");
+        }
+    }
+
+    @Test
+    void finalStepOfATeamWithoutInstructionsHasOnlyItsOwnInstruction() {
+        for (AgentConfig.Strategy strategy : FINAL_STEP_STRATEGIES) {
+            List<Map<String, String>> messages = finalStepMessages(strategy, null);
+
+            assertThat(messages.get(0).get("message"))
+                    .as(strategy.name())
+                    .isEqualTo(MultiAgentCompiler.FINAL_ANSWER_INSTRUCTION);
+        }
+    }
+
+    @Test
+    void routerPromptExplainsHowToReadTheTeamTranscript() {
+        for (AgentConfig.Strategy strategy :
+                List.of(AgentConfig.Strategy.HANDOFF, AgentConfig.Strategy.ROUTER)) {
+            AgentConfig.AgentConfigBuilder builder =
+                    AgentConfig.builder()
+                            .name("support_team")
+                            .model("openai/gpt-4o")
+                            .strategy(strategy)
+                            .instructions("Always delegate, never answer directly.")
+                            .agents(
+                                    List.of(
+                                            simpleSubAgent(
+                                                    "order_agent", "Answer order questions."),
+                                            simpleSubAgent("shipping_agent", "Quote shipping.")));
+            if (strategy == AgentConfig.Strategy.ROUTER) {
+                builder.router(simpleSubAgent("picker", "Pick an agent."));
+            }
+            List<WorkflowTask> llmTasks = new java.util.ArrayList<>();
+            collectTasksOfType(
+                    compiler.compile(builder.build()).getTasks(), "LLM_CHAT_COMPLETE", llmTasks);
+
+            List<String> routerPrompts =
+                    llmTasks.stream()
+                            .map(MultiAgentCompilerTest::systemMessageOf)
+                            .filter(m -> m != null && m.contains("You are a coordinator"))
+                            .toList();
+            assertThat(routerPrompts).as(strategy.name()).hasSize(1);
+            assertThat(routerPrompts.get(0))
+                    .as(strategy.name())
+                    .endsWith(MultiAgentCompiler.ROUTER_TRANSCRIPT_FORMAT)
+                    .contains("'[<agent>]: <text>' is that agent's response")
+                    .contains("Do not delegate a part again once a suitable agent has responded");
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String systemMessageOf(WorkflowTask llmTask) {
+        Object messages = llmTask.getInputParameters().get("messages");
+        if (!(messages instanceof List<?> list) || list.isEmpty()) {
+            return null;
+        }
+        Object first = list.get(0);
+        return first instanceof Map<?, ?> m && "system".equals(m.get("role"))
+                ? String.valueOf(m.get("message"))
+                : null;
+    }
+
+    private static void collectTasksOfType(
+            List<WorkflowTask> tasks, String type, List<WorkflowTask> found) {
+        if (tasks == null) {
+            return;
+        }
+        for (WorkflowTask t : tasks) {
+            if (type.equals(t.getType())) {
+                found.add(t);
+            }
+            collectTasksOfType(t.getLoopOver(), type, found);
+            if (t.getDecisionCases() != null) {
+                t.getDecisionCases().values().forEach(c -> collectTasksOfType(c, type, found));
+            }
+            collectTasksOfType(t.getDefaultCase(), type, found);
+            if (t.getForkTasks() != null) {
+                t.getForkTasks().forEach(f -> collectTasksOfType(f, type, found));
+            }
+            if (t.getSubWorkflowParam() != null
+                    && t.getSubWorkflowParam().getWorkflowDefinition() instanceof WorkflowDef sub) {
+                collectTasksOfType(sub.getTasks(), type, found);
+            }
+        }
+    }
+
+    /** The strategies whose team ends with a final LLM step that writes the answer. */
+    private static final List<AgentConfig.Strategy> FINAL_STEP_STRATEGIES =
+            List.of(
+                    AgentConfig.Strategy.HANDOFF,
+                    AgentConfig.Strategy.SWARM,
+                    AgentConfig.Strategy.ROUTER);
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, String>> finalStepMessages(
+            AgentConfig.Strategy strategy, String instructions) {
+        AgentConfig.AgentConfigBuilder builder =
+                AgentConfig.builder()
+                        .name("support_team")
+                        .model("openai/gpt-4o")
+                        .strategy(strategy)
+                        .instructions(instructions)
+                        .agents(
+                                List.of(
+                                        simpleSubAgent("order_agent", "Answer order questions."),
+                                        simpleSubAgent("shipping_agent", "Quote shipping.")));
+        if (strategy == AgentConfig.Strategy.ROUTER) {
+            builder.router(simpleSubAgent("picker", "Pick an agent."));
+        }
+        WorkflowDef wf = compiler.compile(builder.build());
+        WorkflowTask finalStep =
+                wf.getTasks().stream()
+                        .filter(t -> "support_team_final".equals(t.getTaskReferenceName()))
+                        .findFirst()
+                        .orElseThrow(() -> new AssertionError(strategy + " has no final step"));
+        assertThat(finalStep.getType()).isEqualTo("LLM_CHAT_COMPLETE");
+        return (List<Map<String, String>>) finalStep.getInputParameters().get("messages");
+    }
+
+    @Test
     void testManual() {
         AgentConfig config =
                 AgentConfig.builder()
