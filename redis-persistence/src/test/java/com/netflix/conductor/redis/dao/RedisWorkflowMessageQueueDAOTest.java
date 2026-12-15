@@ -54,10 +54,9 @@ public class RedisWorkflowMessageQueueDAOTest {
         ConductorProperties conductorProperties = mock(ConductorProperties.class);
         RedisProperties redisProperties = mock(RedisProperties.class);
 
-        // the claim lock is free
-        when(jedisProxy.setWithExpiryInMilliIfNotExists(anyString(), anyString(), anyLong()))
-                .thenReturn("OK");
-
+        // this mock loads no script, as the in-memory store: the DAO then sends the commands of
+        // that store. RedisWorkflowMessageQueueDAOAtomicityTest covers the scripts on a real
+        // Redis.
         dao =
                 new RedisWorkflowMessageQueueDAO(
                         jedisProxy,
