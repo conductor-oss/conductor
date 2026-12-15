@@ -23,7 +23,6 @@
 -- A failed CREATE INDEX CONCURRENTLY leaves an INVALID index behind. The DROP removes it so the
 -- migration can run again after flyway repair.
 -- flyway:nonTransactional
-DROP INDEX CONCURRENTLY IF EXISTS queue_message_pop_idx;
 DROP INDEX CONCURRENTLY IF EXISTS combo_queue_message;
 
 CREATE INDEX CONCURRENTLY combo_queue_message
