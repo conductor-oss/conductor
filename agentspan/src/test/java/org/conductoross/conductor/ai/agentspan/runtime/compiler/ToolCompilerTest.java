@@ -708,22 +708,12 @@ class ToolCompilerTest {
         assertThat(caseTasks)
                 .extracting(WorkflowTask::getTaskReferenceName)
                 .noneMatch(ref -> ref.startsWith("agent_tool_calls_blocked"));
-        // The results of blocked calls are kept for the [TOOL RESULTS] block of the next call.
+        // The calls that are left run right after the resolution; no blocked results are kept
+        // in a workflow variable.
         assertThat(caseTasks)
                 .extracting(WorkflowTask::getTaskReferenceName)
-                .containsSubsequence(
-                        "agent_resolve_tool_calls",
-                        "agent_blocked_tool_results",
-                        "agent_blocked_tool_results_set",
-                        "agent_run_tool_calls");
-        assertThat(findTaskByRef(caseTasks, "agent_blocked_tool_results").getInputParameters())
-                .containsEntry("previous", "${workflow.variables._blocked_tool_results}")
-                .containsEntry(
-                        "current", "${agent_resolve_tool_calls.output.result.blockedResults}");
-        assertThat(findTaskByRef(caseTasks, "agent_blocked_tool_results_set").getInputParameters())
-                .containsEntry(
-                        "_blocked_tool_results",
-                        "${agent_blocked_tool_results.output.result.results}");
+                .containsSubsequence("agent_resolve_tool_calls", "agent_run_tool_calls")
+                .noneMatch(ref -> ref.contains("blocked_tool_results"));
         assertThat(result.getExecutionTasks()).isSameAs(runSwitch.getDecisionCases().get("run"));
     }
 

@@ -65,16 +65,6 @@ public class JavaScriptBuilder {
     public static final String BLOCKED_CALLS = "_blocked_calls";
 
     /**
-     * Workflow variable with the results of the tool calls that a guardrail blocked, in the {@code
-     * {name, output}} shape of {@code _last_tool_results}. The context injection shows them in its
-     * {@code [TOOL RESULTS]} block (see {@link #contextInjectionScript()}): a provider without
-     * assistant prefill gets no earlier tool calls in its history, so that block is where it learns
-     * why a call did not run. It is a separate variable because swarm handoffs read {@code
-     * _last_tool_results} as the results of tools that ran.
-     */
-    public static final String BLOCKED_TOOL_RESULTS = "_blocked_tool_results";
-
-    /**
      * JavaScript {@code readVerdicts(group)}: reads the guardrail results of one tool and returns
      * {@code {blocked, fixers}}. {@code blocked} lists a reason for each guardrail that blocks:
      * {@code retry}, or any failed verdict that is not a {@code fix}, a human approval or a human
@@ -655,13 +645,11 @@ public class JavaScriptBuilder {
      * {@code content} and {@code changed} are the formatted calls after the last guardrail, and
      * whether a guardrail changed them (see {@link #carryGuardrailContentScript()}).
      *
-     * <p>Output: {@code {run, toolCalls, blocked, blockedResults, _tool_call_overrides,
-     * _blocked_calls}}: {@code blockedResults} holds the result of each blocked call for {@link
-     * #BLOCKED_TOOL_RESULTS}. The rest: the calls that run, one reason for each tool whose calls
-     * were blocked, the arguments of each call that a guardrail changed (see {@link
-     * #TOOL_CALL_OVERRIDES}), and the message for each blocked call (see {@link #BLOCKED_CALLS}).
-     * Both maps are by call reference. The message does not repeat the arguments, which can hold
-     * the content a guardrail rejected.
+     * <p>Output: {@code {run, toolCalls, blocked, _tool_call_overrides, _blocked_calls}}: the calls
+     * that run, one reason for each tool whose calls were blocked, the arguments of each call that
+     * a guardrail changed (see {@link #TOOL_CALL_OVERRIDES}), and the message for each blocked call
+     * (see {@link #BLOCKED_CALLS}). Both maps are by call reference. The message does not repeat
+     * the arguments, which can hold the content a guardrail rejected.
      *
      * <p>A group counts only when the model calls its tool in this turn. The guardrails of a tool
      * run only in such a turn, so the results of a group whose tool is not called are from an
@@ -687,7 +675,6 @@ public class JavaScriptBuilder {
                         + "  var groups = toPlain($.groups) || [];"
                         + "  var blockedTools = {};"
                         + "  var blockedCalls = {};"
-                        + "  var blockedResults = [];"
                         + "  var reasons = [];"
                         + "  var changedCalls = {};"
                         + "  function parseFix(tool, toolCalls, text) {"
@@ -746,10 +733,8 @@ public class JavaScriptBuilder {
                         + "    var message = '[A guardrail blocked this call, so it did not run: ' + parts.join('; ')"
                         + "      + '. Call the tool again with arguments that comply, or answer without it.]';"
                         + "    blockedCalls[String(calls[r].taskReferenceName || calls[r].name)] = message;"
-                        + "    blockedResults.push({name: String(calls[r].name), output: {result: message}});"
                         + "  }"
-                        + "  var out = {run: run.length > 0, toolCalls: run, blocked: reasons,"
-                        + "             blockedResults: blockedResults};"
+                        + "  var out = {run: run.length > 0, toolCalls: run, blocked: reasons};"
                         + "  out['"
                         + TOOL_CALL_OVERRIDES
                         + "'] = changedCalls;"
@@ -757,24 +742,6 @@ public class JavaScriptBuilder {
                         + BLOCKED_CALLS
                         + "'] = blockedCalls;"
                         + "  return out;");
-    }
-
-    /**
-     * Append the results of the calls that a tool guardrail blocked in this turn to the earlier
-     * ones.
-     *
-     * <p>Input: {@code $.previous}, the value of {@link #BLOCKED_TOOL_RESULTS}, and {@code
-     * $.current}, the {@code blockedResults} of {@link #resolveToolCallsScript()}. Output: {@code
-     * {results}}, the list to store in {@link #BLOCKED_TOOL_RESULTS}.
-     */
-    public static String appendBlockedToolResultsScript() {
-        return iife(
-                TO_PLAIN
-                        + "  var previous = toPlain($.previous);"
-                        + "  var current = toPlain($.current);"
-                        + "  var results = Array.isArray(previous) ? previous : [];"
-                        + "  if (Array.isArray(current)) results = results.concat(current);"
-                        + "  return {results: results};");
     }
 
     /**
