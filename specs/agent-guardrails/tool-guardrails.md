@@ -1,8 +1,8 @@
 # Tool guardrails: behavior contract
 
-Status: proposal, 2026-12-09; decisions D7-D11 added 2026-12-10; D1, D2 and D7 revised and D12 added 2026-12-11. Ticket: CCOR-13801. Code references are to `main` at `27989da47` unless a line names another repository. `main` has moved since (for example #1881 and #2017), so line numbers can differ on a newer `main`.
+Status: proposal, 2026-12-09; decisions D7-D11 added 2026-12-10; D1, D2 and D7 revised and D12 added 2026-12-11. Updated 2026-12-15: merged with `main` (#1930, #1981, #1995) and the E2 fix (#2054); M22, M23 and D13 added. Ticket: CCOR-13801. Code references are to `main` at `27989da47` unless a line names another repository. `main` has moved since (for example #1881 and #2017), so line numbers can differ on a newer `main`.
 
-This note defines what a guardrail attached to a tool must guarantee in a Conductor agent. It replaces the approach of #1977. The PRs in [Work split](#work-split) implement it one step at a time.
+This note defines what a guardrail attached to a tool must guarantee in a Conductor agent. It replaces the approach of #1977. #2049 implements it: it combines the PRs in [Work split](#work-split).
 
 ## Summary
 
@@ -52,6 +52,8 @@ These facts come from the code. Each one is a reason for an invariant below.
 | M19 | The Python SDK checks agent-level `input` guardrails (M3) on the client: on the prompt of each run that it starts, for the top agent only. The Go SDK does not check them. The normalizer of OpenAI Agents SDK agents maps `input_guardrails` to `input`, so the server drops those too. The user guide promises agent input guardrails. | python-sdk `runtime/runtime.py:2600` at `908f991c`; go-sdk `sdk/ai/guardrail.go:24` at `553eeb9`; `OpenAINormalizerTest.java:62`; `docs/devguide/ai/agent-guardrails.md:32` |
 | M20 | The history mapper adds a tool call to the history only when a tool task ran for it, so a blocked call leaves the history. OpenAI response chaining (`previous_response_id`) is in the code but not called. With chaining, the provider keeps each call and requires a result for it. | `AgentChatCompleteTaskMapper.java:469`; `AIModelTaskMapper.java:138` |
 | M21 | For a provider without assistant prefill (Anthropic), the history mapper drops every earlier turn of the agent, also its tool calls and their results. Such a provider sees earlier tool results only in the `[TOOL RESULTS]` block that the context injection puts before the user's prompt. Anthropic's API rejects only a request whose last message is from the assistant. | `AgentChatCompleteTaskMapper.java:367`, `:393`; `Anthropic.java:73`; `AIModel.java:87`; `AgentCompiler.java:1827` |
+| M22 | Since #1930 (merged 2026-12-14), the context injection has no `[TOOL RESULTS]` block. `_last_tool_results` holds the name and size of each result, and the text only for a result of at most 1 KB. A provider without assistant prefill keeps the agent's tool-call turns (the same rule as #2023). The Anthropic adapter no longer sends `{}` with a tool call. A retried agent LLM call then kept no tool result at all, until E2 (#2054). | `JavaScriptBuilder.stateMergeScript`, `TOOL_RESULT_INLINE_LIMIT`; `AgentChatCompleteTaskMapper` (history rule) |
+| M23 | When an agent-level output guardrail asks for a retry on the last turn that `maxTurns` allows, the loop still ends after that turn. The rejected answer becomes the agent's result, and the run completes. This is on `main` and on the releases. | `AgentCompiler` (loop condition, `buildSynthesizeOutputTask`) |
 
 ## Decisions
 
@@ -69,6 +71,7 @@ These facts come from the code. Each one is a reason for an invariant below.
 | D10 | A custom guardrail output without a verdict (M17), or with a `passed` that is not `true` or `false` | Fail closed: `raise`, with the message "guardrail returned no verdict". | A broken worker, or a worker that returns another shape, must not let content through. A retry gets the same answer. Before the change, check what each SDK sends for a pass. |
 | D11 | The client-side checks of the Python and Go tool workers (M15) | Remove them in an SDK follow-up. With #1991 the server checks both the call and the result. | See [Client-side checks in the SDKs](#client-side-checks-in-the-sdks). Was open question 4. |
 | D12 | The message for a tool result that an LLM guardrail blocked | The policy of the guardrail: "the result breaks this policy: <policy>". The guardrail task keeps the judge's reason in its output (`judge_reason`). The server does not send it to the model. | The judge's reason often quotes the content that it rejected, for example PII. With #1991, the model got that reason, so the rejected content reached the model. The JavaScript SDK e2e suite 17 (case #22) showed it with Sonnet 5.5 and Haiku 5.5 as judges. Regex and custom guardrails keep their messages, because the developer writes them. LLM checks of a call or of the agent's output keep the judge's reason, because the content is the model's own text. Fixed in #2025 (J). |
+| D13 | An agent-level output guardrail asks for a retry on the last turn that `maxTurns` allows (M23) | `raise`: the run ends as `FAILED` with the message of the guardrail. | No turn is left for the retry, so the run would complete with content that the guardrail rejected. An exhausted retry budget does the same (T5). The JavaScript SDK e2e suite 17 found it with `gpt-6.2-sol` (case 1: the final answer had the blocked `MARKER42`). Fixed in #2049. |
 
 ## Invariants
 
@@ -82,7 +85,7 @@ Each invariant has a real-engine test (see [Tests](#tests)).
 
 **T4 Verdicts.** The [verdict table](#verdict-table) defines each verdict.
 
-**T5 Retry budget.** `maxRetries` counts the failures of that guardrail in the run, not the loop turns. After `maxRetries` retries, the next failure raises.
+**T5 Retry budget.** `maxRetries` counts the failures of that guardrail in the run, not the loop turns. After `maxRetries` retries, the next failure raises. On the last turn that `maxTurns` allows, a `retry` of an agent-level output guardrail also raises (D13).
 
 **T6 What the model is told.** In the next LLM call:
 
@@ -91,7 +94,7 @@ Each invariant has a real-engine test (see [Tests](#tests)).
 - a fixed call shows the arguments that ran, and its result says that a guardrail changed them;
 - the tool-call history does not send content again that a guardrail rejected or removed;
 - the message for a blocked result does not quote the result: for an LLM guardrail, it gives the policy, not the judge's reason (D12);
-- for a provider without assistant prefill (M21), the `[TOOL RESULTS]` block also lists the result of each blocked call.
+- a provider without assistant prefill (M21) gets the same tool-call turns, with the same tool results (M22). No `[TOOL RESULTS]` block repeats them.
 
 **T7 Final answer.** Tool guardrails never write `_fixed_output` or `_human_edited_output`. Only agent-level guardrails change the final answer of the agent.
 
@@ -122,7 +125,7 @@ The approval step of a tool with `approval_required` comes after the call checks
 
 T6 needs a tool result for each call, also for a blocked call. There are two candidates. The decision is (a) (D9). C1 (#1989) ships (b), because (b) needs no change to the history mapper. #2003 (G), on top of D, moves to (a).
 
-- **(a) Tool result.** The resolve step records a message for each blocked call (`_blocked_calls`). The history mapper adds the blocked call, without its arguments, and that message as its result. #2003 does this. For a provider without assistant prefill (M21), the `[TOOL RESULTS]` block also lists it. An `INLINE` task in the fork for each blocked call would also work, but the approval step, the result checks and the state merge would have to skip it.
+- **(a) Tool result.** The resolve step records a message for each blocked call (`_blocked_calls`). The history mapper adds the blocked call, without its arguments, and that message as its result. #2003 does this. A provider without assistant prefill gets it the same way (M22). An `INLINE` task in the fork for each blocked call would also work, but the approval step, the result checks and the state merge would have to skip it.
 - **(b) User message (#1977).** The server drops the blocked calls from the history (M20) and adds the guardrail message as a `user` message. The provider gets a valid history, but the model's own call leaves it, and the text has the voice and the authority of the user. For an LLM guardrail, the judge model writes that text, and it can quote the blocked arguments. A model can read it as a new request, as it did with "Please continue where you left off.". With response chaining (M20), (b) fails, because the provider then requires a result for each call.
 
 ## Compiled shape
@@ -143,7 +146,8 @@ SWITCH tool_call
     SWITCH "X ran in this turn"
       yes: format the results of X -> R1 -> carry -> ... -> verdict X
   apply: replace the fixed or blocked results of that tool only
-  state merge: _last_tool_results reads the applied results
+  state merge: _last_tool_results reads the applied results (metadata, and the text of
+               a result of at most 1 KB, M22); swarm handoff rules read its matches
 ```
 
 A `carry` task is an `INLINE` task. It outputs the fixed content when the guardrail before it fixed, else the content that guardrail checked.
@@ -191,13 +195,19 @@ Migration: an agent that uses `output` to check tool results needs no change; wi
   - Proposed: make the agent settings mean what they say. Without `thinkingConfig`, send the model's off switch (the lowest effort where the model cannot turn thinking off). With it, send the form that the model accepts. This changes the requests of existing Anthropic agents, so it needs agreement first.
 - **An empty human answer fails the run.** The human-review pipeline (`HumanTaskBuilder`) validates the answer. An answer that does not validate goes to an LLM normalizer. For `{}`, the normalizer gets nothing to normalize, and the run fails. Proposed: treat an empty answer as no answer, or fail the human step with a clear message. Found through the Go `runWithApproval` bug (see [SDK follow-up work](#sdk-follow-up-work)).
 - **A custom guardrail output without a verdict passes (M17).** Decided: fail closed (D10), in #2006.
-- **Anthropic agents do not see their own earlier tool calls (M21).** Moved into this split: see [PR I](#pr-i-anthropic-agents-keep-their-tool-calls-m21).
+- **Anthropic agents do not see their own earlier tool calls (M21).** Fixed twice: by #2023 in this split, and by #1930 on `main`. The merge keeps the code of #1930 and the tests of both. See [PR I](#pr-i-anthropic-agents-keep-their-tool-calls-m21).
 - **The model gets back its earlier tool calls with changes it did not make.** In a later LLM call, the server sends each earlier tool-call turn of the model again. That turn differs from what the model wrote:
   - The arguments have one more key, `method`, with the tool name. `LLMHelper` adds it to each tool call that it stores (`args.put("method", name)`). The history mapper sends the stored arguments back (`AgentChatCompleteTaskMapper`, `uniqueToolCall`). `stripInternalFields` removes `method` only from the tool task input.
-  - The turn has the text `{}` next to the tool call (`LLMHelper`, `.content("{}")` for a `tool_call` message). Anthropic gets it as a text block before the `tool_use` block.
+  - The turn has the text `{}` next to the tool call (`LLMHelper`, `.content("{}")` for a `tool_call` message). Anthropic got it as a text block before the `tool_use` block, until #1930 (M22).
   - OpenAI agents always got these changes. Anthropic agents get them with #2023, which sends them their tool-call turns.
   - Seen in the JavaScript SDK e2e suite 17, case #13, on `claude-haiku-5-5`: the model said that it "sent an empty `{}`" and that its call "included an extra `method` parameter that isn't in the tool's schema". The run did not fail because of it.
   - Proposed: part of [Proposal: send tool results the standard way](#proposal-send-tool-results-the-standard-way).
+- **A large tool result with a custom result guardrail.** A custom guardrail worker gets its content under six input names (`content`, `input`, `input_text`, `output`, `agentOutput`, `agent_output`), for the SDK workers. `main` does this for agent output; #2049 also checks tool results, so a result goes to the worker six times. With the default limits, a task input above 3 MB goes to external storage, and above 10 MB the task fails. So a tool result above about 1.7 MB with a custom result guardrail ends the run (closed, not open). Proposed: send the content once, after the SDKs agree on one name.
+- **State that a tool's code sets is not checked.** A tool can change the agent state (`ToolContext.state`, sent as `_state_updates`). Output guardrails check the tool result only. A replaced or blocked result keeps its `_state_updates`, and the state can reach the model through the context injection. The developer has to write the data into the state, so this is out of scope. Proposed: drop the pending state update when a guardrail blocks the result, and document the rule.
+- **A swarm ends after a tool result that matches no rule.** In a swarm with `on_tool_result` rules, a member returns to the swarm after each tool turn, and the swarm goes on only after a handoff. So a tool result that matches no rule ends the swarm with an empty answer. On `main` since July 2026 (3ea601884d). Not a guardrail change.
+- **The final step of a handoff team can delegate instead of answering.** Its system prompt is the coordinator's instructions, then "provide your final response to the user". A coordinator that says "never answer directly" makes a literal model write another delegation line as the final answer. Seen with `gpt-6.2-astra` in the JavaScript SDK e2e suite 15, on `main` and on #2049. Proposed: give the final step its own instruction, and keep the coordinator's instructions as background. Not a guardrail change.
+- **Regex guardrails are case-sensitive.** The server builds each pattern with `new RegExp(pattern)`, without flags, and `RegexGuardrail` has no option for case. Models also pass a regex with other forms: `Password`, `pass**w**ord`, a plural. Proposed: an option for case; use an LLM guardrail when the meaning matters.
+- **The retry message of an agent-level guardrail is a Java map.** The model gets `{result=[Output validation failed: <message>. Please revise your response.]}`, with a double period when the message ends with one. Cosmetic.
 - **Each call to `claude-haiku-5-5` goes to Anthropic twice.** The adapter sends `temperature`. The model rejects it with HTTP 400 ("`temperature` is deprecated for this model"), and the adapter sends the request again without it. It costs one round trip for each call, not tokens. Seen in the recorded requests of the JavaScript SDK e2e suite 17, case #18. Other models were not checked.
 
 ## SDK follow-up work
@@ -253,6 +263,8 @@ Neither one changes a recording.
 
 ## Work split
 
+Status on 2026-12-15: #2049 combines the PRs in this table, which are closed with their branches kept. It also has #2050 (tests, and the text verdict of D10) and the fix of D13. It merges `main` with #1930, #1981 and #1995, and the E2 fix (#2054). It removes the blocked results from the context injection (`_blocked_tool_results`), because the block is gone (M22).
+
 | PR | Scope | Base |
 |---|---|---|
 | #1987 | API key not logged when a provider fails to start. Not a guardrail change. | `main` |
@@ -264,8 +276,8 @@ Neither one changes a recording.
 | F, #1993 | T5 retry budget, for tool and agent-level guardrails. | `main` |
 | B, #2007 | No "Please continue where you left off." after a tool result; re-recorded playback recordings. Not a guardrail change. | `main` |
 | E1, #2024 | A retried JSON-output call still asks for JSON: the call adds the instruction when it is missing. Not a guardrail change. | `main` |
-| E2 | A retried LLM task keeps its conversation. Proposal, see [E](#e-a-retried-llm-task-keeps-its-input). Earlier attempts: #1480, #1523. | `main` |
-| G, #2003 | D9: a blocked call gets a tool result (candidate (a)). The history mapper adds it from the output of the resolve step. For a provider without assistant prefill, the `[TOOL RESULTS]` block lists it too (M21). | D |
+| E2, #2054 | A retried LLM task keeps its conversation: option A of [E](#e-a-retried-llm-task-keeps-its-input). Earlier attempts: #1480, #1523. | `main` |
+| G, #2003 | D9: a blocked call gets a tool result (candidate (a)). The history mapper adds it from the output of the resolve step. #2003 also listed it in the `[TOOL RESULTS]` block for a provider without assistant prefill; the merge with #1930 removes that part (M22). | D |
 | J, #2025 | D12: when an LLM guardrail blocks a tool result, the model gets the policy, not the judge's reason. | G |
 | H, #2006 | D10: a custom guardrail output without a verdict ends the run. | `main` |
 | I, #2023 | M21: a provider without assistant prefill keeps the agent's tool-call turns. Not a guardrail change. | B |
@@ -277,7 +289,9 @@ PR #1978 holds the tests below until the PR that fixes each defect takes them ov
 
 ### PR I: Anthropic agents keep their tool calls (M21)
 
-On `main`, an Anthropic agent sees its earlier tool results only as JSON in the `[TOOL RESULTS]` block, without the calls that produced them. It cannot see that it already made a call. #2023 fixes this.
+Status on 2026-12-15: #1930 on `main` has the same rule (M22). The merge keeps the code of #1930 and the tests of #2023. The rest of this section is the record of #2023.
+
+On `main`, an Anthropic agent saw its earlier tool results only as JSON in the `[TOOL RESULTS]` block, without the calls that produced them. It could not see that it already made a call. #2023 fixes this.
 
 - **Cause.** `supportsAssistantPrefill()` is `false` for Anthropic, because Claude Sonnet 4.6 and later reject a request that ends with an assistant message (`Anthropic.java:62`). The history mapper uses the flag to drop every earlier turn of the agent, not only a last assistant message. The Javadoc of the flag says that tool calls are unaffected (`AIModel.java:81`). In the history mapper they are not.
 - **Evidence.**
@@ -300,6 +314,8 @@ On `main`, an Anthropic agent sees its earlier tool results only as JSON in the 
 - **Replaces the smaller step.** That step named the call of each entry in the `[TOOL RESULTS]` block. In one run per model, `claude-sonnet-5-5` passed 10 of 10, and five other models passed. `claude-haiku-5-5` failed: it called the tool again until the variable limit.
 
 ### E: a retried LLM task keeps its input
+
+Status on 2026-12-15: E2 is #2054 (option A), a PR to `main`. #1930 made it urgent: without the `[TOOL RESULTS]` block, a retried agent call kept no tool result at all. A real-engine probe (`AgentLlmRetryEndToEndTest`) passes on `main` before #1930, fails on `main` after it, and passes with #2054. The rest of this section is the record of the proposal.
 
 - **Defect.** On a retry, Conductor copies the failed task, resolves its inputs again from the workflow definition, and writes them over the copy. Automatic retries use `DeciderService.retry`, manual ones `WorkflowExecutorOps.taskToBeRescheduled`. The history mapper does not run. The definition holds only the authored `[system, user]` template, so the retry loses what the mapper built:
   - The instruction that asks for JSON. OpenAI's JSON mode then rejects every retry (HTTP 400), and one transient error fails the run. JS SDK suite 17 found this (its bug "d").
@@ -346,14 +362,17 @@ The tests in this table run the real engine in `AgentToolGuardrailContractEndToE
 | A blocked call has a tool result in the next LLM call. | T6, D9 | #2003 |
 | A custom guardrail output without a verdict ends the run. | D10 | #2006 (test in #1978) |
 | The judge's reason for a blocked result never reaches the model: `judgeReasonForABlockedResultNeverReachesTheModel` | T6, D12 | #2025 |
+| An output guardrail that rejects the answer of the last allowed turn ends the run, for an agent with and without tools (`AgentGuardrailRetryBudgetEndToEndTest`) | D13 | #2049 |
+| With the history and state of #1930 (`AgentGuardrailCompositionEndToEndTest`): a result above the inline limit reaches the model and stays out of the workflow variables; a result guardrail checks the whole result and only its fixed text reaches the model; every call of a turn blocked; a blocked, a fixed and an allowed call in one turn; a swarm handoff never reads a rejected result, and reads a fixed result after the fix | T1, T2, T6, D6 | #2049 |
+| A retried agent LLM call keeps the tool call and its result, and the tool runs once (`AgentLlmRetryEndToEndTest`) | E2 | #2054 |
 
 Unit tests in #1978 for the PRs that are not guardrail changes. They call the mapper and the retry code directly.
 
 | Test | Class | Checks | Green after |
 |---|---|---|---|
 | "Please continue where you left off." is not added after a tool result: `nothingIsAppendedAfterAToolResult` | `LLMDefectsTest` (`ai`) | B | #2007 |
-| A retried JSON-output call still asks for JSON: `retriedJsonOutputLlmCallStillAsksForJson` | `AgentGuardrailDefectsTest` (`agentspan`) | E | E2. The test checks the stored input of the retried task; E1 adds the instruction only to the request. |
-| A retried agent LLM call keeps its conversation: `retriedAgentLlmCallKeepsTheConversation` | `AgentGuardrailDefectsTest` (`agentspan`) | E | E2 |
+| A retried JSON-output call still asks for JSON: `retriedJsonOutputLlmCallStillAsksForJson` | `AgentGuardrailDefectsTest` (`agentspan`) | E | E2 (#2054). The test checks the stored input of the retried task; E1 adds the instruction only to the request. |
+| A retried agent LLM call keeps its conversation: `retriedAgentLlmCallKeepsTheConversation` | `AgentGuardrailDefectsTest` (`agentspan`) | E | E2 (#2054) |
 
 ## Proposal: live model checks in CI
 
@@ -378,6 +397,8 @@ The live suite is the task `:conductor-test-harness:agentspanRealE2E` (class `Ag
 ## Proposal: send tool results the standard way
 
 The server sends tool calls and tool results to the model in a layout that differs from the layout that the providers document. Because of it, models call a tool again or misread their own turns. This section records the evidence. The change is outside this split.
+
+Status on 2026-12-15: #1930 removed the `[TOOL RESULTS]` block, and E2 (#2054) keeps the history on a retry. The JavaScript SDK e2e suites then ran on 8 models with both. The loop of the `gpt-6.2` models did not change: `gpt-6.2-sol` failed the same 11 cases as before, in the same time. So the block alone does not cause the loop. The rest of the proposal (the model's turns as the provider returned them, and the notes in the tool result) is the follow-up.
 
 **What the server sends today.** These facts come from recorded requests of the JavaScript SDK e2e suite 17, case #18 (conductor-oss/javascript-sdk#198), on `main` with all CCOR-13801 PRs:
 
@@ -404,8 +425,8 @@ The server sends tool calls and tool results to the model in a layout that diffe
 - Put each note of the server (fixed, blocked, failed) in the tool result.
 - Do not change the message of the user. Remove the `[TOOL RESULTS]` block when the history has the tool turns.
 - For a fixed call, this is an exception to T6: the call shows the arguments that the model sent. They are the text of the model, for the same reason as D12. A result that a guardrail rejected still never goes back to the model.
-- **Prerequisite: E2.** A retried LLM task loses the history that the mapper built. The `[TOOL RESULTS]` block is then the only copy of the tool results. Remove the block only after E2.
-- **Scope.** The history mapper and each provider adapter. It replaces the lines that #2003 adds to the `[TOOL RESULTS]` block, and the suppression logic that #2023 changes. It is a follow-up after this split.
+- **Prerequisite: E2.** A retried LLM task loses the history that the mapper built. The `[TOOL RESULTS]` block is then the only copy of the tool results. Remove the block only after E2. Done: #1930 removed the block, and #2054 is E2.
+- **Scope.** The history mapper and each provider adapter. It is a follow-up after this split.
 - **Test method.** Record the requests that the server sends, through a proxy between the server and the provider APIs. Then replay each request in both layouts on the 8 models. Do this for each case: a fixed call, a blocked call, a blocked result, several calls in one turn, and a retry.
 
 ## Alternatives considered
@@ -422,4 +443,4 @@ The server sends tool calls and tool results to the model in a layout that diffe
 
 1. Agent-level `input` guardrails (M19): should the server check them before the first LLM call? Proposed: an issue outside this split (see [Known issues](#known-issues-outside-this-split)).
 
-Decided on 2026-12-10: the name `result` (D7), no re-check after a fix (D8), candidate (a) for blocked calls (D9), fail closed without a verdict (D10), and removal of the client-side checks (D11). Revised on 2026-12-11: `output` checks the tool result and no position checks the call (D1, D2); `result` is gone (D7). Added on 2026-12-11: the message for a result that an LLM guardrail blocked gives the policy (D12).
+Decided on 2026-12-10: the name `result` (D7), no re-check after a fix (D8), candidate (a) for blocked calls (D9), fail closed without a verdict (D10), and removal of the client-side checks (D11). Revised on 2026-12-11: `output` checks the tool result and no position checks the call (D1, D2); `result` is gone (D7). Added on 2026-12-11: the message for a result that an LLM guardrail blocked gives the policy (D12). Added on 2026-12-15: a retry on the last allowed turn raises (D13).
