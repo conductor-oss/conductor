@@ -12,8 +12,10 @@
  */
 package com.netflix.conductor.test.integration.agent;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -33,6 +35,7 @@ import org.conductoross.conductor.ai.agentspan.runtime.service.AgentService;
 import org.conductoross.conductor.common.metadata.agent.AgentConfig;
 import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
+import org.conductoross.conductor.common.metadata.agent.HandoffConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -650,6 +653,281 @@ class AgentGuardrailCompositionEndToEndTest {
                 "the provider would get the SSN: " + readToolResultsForProvider(retried));
     }
 
+    // ── With the bounded tool history of #1930 ─────────────────────────────────
+
+    /**
+     * A tool result of about 2.6 KB: longer than the inline limit of {@code _last_tool_results} (1
+     * KB) and than the workflow variables limit of this test server (2 KB), so a copy of it in a
+     * workflow variable fails the run. Short enough that the LLM task input stays under the
+     * server's 10 KB limit for inline task input.
+     */
+    private static String largeResult(String tail) {
+        return "row ".repeat(650) + tail;
+    }
+
+    /**
+     * A tool result of about 1.3 KB, for a tool with a custom result guardrail: longer than the
+     * inline limit of {@code _last_tool_results} (1 KB). A custom guardrail worker gets the content
+     * under six input names, so a longer result would go past the server's 10 KB limit for inline
+     * task input, and a worker that the test serves would get no input.
+     */
+    private static String resultForAGuardrail(String tail) {
+        return "row ".repeat(320) + tail;
+    }
+
+    /** #1930: a long result reaches the model, but no workflow variable holds it. */
+    @Test
+    void aLargeResultReachesTheModelButStaysOutOfTheWorkflowVariables() {
+        String tool = makeName("files");
+        Workers workers = new Workers().add(tool, returnResult(largeResult("END-OF-FILE")));
+        String run = startAgent(List.of(buildWorkerTool(tool)), "Read the file");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("path", "a.txt"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the run must go on: " + statusOf(run));
+        assertTrue(
+                readMessages(next).contains("END-OF-FILE"), "the model must get the whole result");
+        assertFalse(
+                variablesOf(run).contains("END-OF-FILE"),
+                "no workflow variable may hold the result: " + variablesOf(run));
+    }
+
+    /**
+     * A result guardrail checks the whole result, also past the inline limit of {@code
+     * _last_tool_results}, and only the fixed text reaches the model. No workflow variable holds
+     * the raw or the fixed result.
+     */
+    @Test
+    void aLargeResultIsCheckedWholeAndOnlyItsFixedTextReachesTheModel() {
+        String tool = makeName("files");
+        String guard = makeName("ssn");
+        Workers workers =
+                new Workers()
+                        .add(guard, fixByReplacing("123-45-6789", "[REDACTED]"))
+                        .add(tool, returnResult(resultForAGuardrail("SSN 123-45-6789")));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, "output", "fix"))),
+                        "Read the file");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("path", "a.txt"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the run must go on: " + statusOf(run));
+        assertEquals(1, workers.inputsOf(guard).size(), "the guardrail must check the result once");
+        assertTrue(
+                readContent(workers.inputsOf(guard).get(0)).endsWith("SSN 123-45-6789"),
+                "the guardrail must check the whole result, up to its end");
+        String messages = readMessages(next);
+        assertFalse(messages.contains("123-45-6789"), "the model got the raw result");
+        assertTrue(messages.contains("SSN [REDACTED]"), "the model must get the fixed result");
+        assertFalse(
+                String.valueOf(readToolResultsForProvider(next)).contains("123-45-6789"),
+                "the provider would get the raw result");
+        assertFalse(
+                variablesOf(run).contains("123-45-6789") || variablesOf(run).contains("[REDACTED]"),
+                "no workflow variable may hold the result: " + variablesOf(run));
+    }
+
+    /**
+     * A result guardrail blocks a result past the inline limit: no part of it reaches the model.
+     */
+    @Test
+    void aLargeRejectedResultNeverReachesTheModel() {
+        String tool = makeName("files");
+        String guard = makeName("ssn");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("123-45-6789", "no SSN"))
+                        .add(tool, returnResult(resultForAGuardrail("SSN 123-45-6789")));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, "output", "retry"))),
+                        "Read the file");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("path", "a.txt"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the run must go on: " + statusOf(run));
+        String messages = readMessages(next);
+        assertFalse(
+                messages.contains("123-45-6789") || messages.contains("row row"),
+                "the model got the rejected result: " + messages);
+        assertTrue(messages.contains("was blocked by a guardrail"), "the model must learn why");
+        assertFalse(
+                variablesOf(run).contains("123-45-6789"),
+                "no workflow variable may hold the result: " + variablesOf(run));
+    }
+
+    /** Every call of a turn is blocked: no call runs, and each call gets its own tool result. */
+    @Test
+    void everyCallOfATurnBlockedGivesEachCallAToolResult() {
+        String tool = makeName("db");
+        String guard = makeName("no_drop");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("DROP TABLE", "no destructive SQL"))
+                        .add(tool, returnResult("ok"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "retry"))),
+                        "Clean up the database");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", tool, Map.of("q", "DROP TABLE a")),
+                        buildToolCall("call_2", tool, Map.of("q", "DROP TABLE b"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "blocked calls must give the model another turn: " + statusOf(run));
+        assertEquals(List.of(), workers.inputsOf(tool), "no call may run");
+        List<String> results = toolResultTexts(next);
+        assertEquals(2, results.size(), "each call needs a tool result: " + readMessages(next));
+        assertTrue(
+                results.stream().allMatch(text -> text.contains("no destructive SQL")),
+                "each result must say why: " + results);
+        assertFalse(readMessages(next).contains("DROP TABLE"), "the rejected calls were sent");
+    }
+
+    /**
+     * One turn with a blocked, a fixed and an allowed call to three tools: each call gets its own
+     * result, and only the fixed and the allowed call run.
+     */
+    @Test
+    void blockedFixedAndAllowedCallsInOneTurnEachGetTheirOwnResult() {
+        String db = makeName("db");
+        String process = makeName("process");
+        String mail = makeName("mail");
+        String noDrop = makeName("no_drop");
+        String safety = makeName("safety");
+        Workers workers =
+                new Workers()
+                        .add(noDrop, rejectWhenContains("DROP TABLE", "no destructive SQL"))
+                        .add(safety, fixByReplacing("DANGER", "SAFE"))
+                        .add(db, returnResult("db ran"))
+                        .add(process, echoQuery("processed "))
+                        .add(mail, returnResult("mail sent"));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(db, buildGuardrail(noDrop, null, "retry")),
+                                buildWorkerTool(process, buildGuardrail(safety, null, "fix")),
+                                buildWorkerTool(mail)),
+                        "Do the three jobs");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", db, Map.of("q", "DROP TABLE users")),
+                        buildToolCall("call_2", process, Map.of("q", "DANGER zone")),
+                        buildToolCall("call_3", mail, Map.of("q", "hello"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the run must go on: " + statusOf(run));
+        assertEquals(List.of(), workers.inputsOf(db), "the blocked call may not run");
+        assertEquals(Set.of("SAFE zone"), queriesOf(workers.inputsOf(process)));
+        assertEquals(1, workers.inputsOf(mail).size(), "the allowed call must run once");
+        Map<String, String> byTool = toolResultTextsByTool(next);
+        assertEquals(3, byTool.size(), "each call needs a tool result: " + readMessages(next));
+        assertTrue(byTool.get(db).contains("no destructive SQL"), "db: " + byTool.get(db));
+        assertTrue(
+                byTool.get(process).contains("processed SAFE zone"),
+                "process: " + byTool.get(process));
+        assertTrue(byTool.get(mail).contains("mail sent"), "mail: " + byTool.get(mail));
+        String messages = readMessages(next);
+        assertFalse(
+                messages.contains("DROP TABLE") || messages.contains("DANGER"),
+                "the model got rejected content: " + messages);
+    }
+
+    /**
+     * A swarm member's tool result matches an on_tool_result handoff rule, but a result guardrail
+     * blocks it. The rejected result may not route the swarm, and no model call or workflow
+     * variable gets it. (A swarm with on_tool_result rules returns after each tool turn of a member
+     * and goes on only after a handoff, so this run ends without another model call.)
+     */
+    @Test
+    void aRejectedResultDoesNotTriggerASwarmHandoff() {
+        String tool = makeName("crm");
+        String guard = makeName("ssn");
+        String analyst = makeName("analyst");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("123-45-6789", "no SSN"))
+                        .add(tool, returnResult("Customer SSN: 123-45-6789"));
+        String run =
+                startSwarm(
+                        buildWorkerTool(tool, buildGuardrail(guard, "output", "retry")),
+                        analyst,
+                        "Customer SSN",
+                        "Look up the customer");
+
+        completeScriptedLlm(
+                runToNextLlmCallInRun(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("id", "c-1"))));
+        Task next = runToNextLlmCallInRun(run, workers);
+
+        assertEquals(1, workers.inputsOf(guard).size(), "the guardrail must check the result");
+        assertTrue(
+                next == null || !next.getReferenceTaskName().contains(analyst),
+                "a rejected result may not hand off: " + next);
+        List<Workflow> workflows = workflowsOfRun(run);
+        assertTrue(
+                workflows.stream()
+                        .flatMap(w -> w.getTasks().stream())
+                        .filter(t -> "LLM_CHAT_COMPLETE".equals(t.getTaskType()))
+                        .noneMatch(t -> t.getReferenceTaskName().contains(analyst)),
+                "the analyst may never get a model call");
+        assertFalse(
+                llmInputsOfRun(run).contains("123-45-6789"),
+                "a model call got the rejected result");
+        assertFalse(
+                String.valueOf(workflows.stream().map(Workflow::getVariables).toList())
+                        .contains("123-45-6789"),
+                "a workflow variable holds the rejected result");
+    }
+
+    /**
+     * A result guardrail fixes a swarm member's tool result. The handoff rule reads the fixed text:
+     * it still matches, the swarm hands off, and no model call gets the removed value.
+     */
+    @Test
+    void aFixedResultHandsOffOnItsFixedText() {
+        String tool = makeName("crm");
+        String guard = makeName("ssn");
+        String analyst = makeName("analyst");
+        Workers workers =
+                new Workers()
+                        .add(guard, fixByReplacing("123-45-6789", "[REDACTED]"))
+                        .add(tool, returnResult("Customer SSN: 123-45-6789"));
+        String run =
+                startSwarm(
+                        buildWorkerTool(tool, buildGuardrail(guard, "output", "fix")),
+                        analyst,
+                        "Customer SSN",
+                        "Look up the customer");
+
+        completeScriptedLlm(
+                runToNextLlmCallInRun(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("id", "c-1"))));
+        Task next = runToNextLlmCallInRun(run, workers);
+
+        assertNotNull(next, "the swarm must go on: " + statusOf(run));
+        assertTrue(
+                next.getReferenceTaskName().contains(analyst),
+                "the fixed result must still hand off: " + next.getReferenceTaskName());
+        assertFalse(
+                llmInputsOfRun(run).contains("123-45-6789"), "a model call got the removed value");
+    }
+
     // ── Scenarios ──────────────────────────────────────────────────────────────
 
     /**
@@ -918,6 +1196,113 @@ class AgentGuardrailCompositionEndToEndTest {
                         .toList());
     }
 
+    /** Deploys and starts a swarm: one member with {@code tool}, and an on_tool_result handoff. */
+    private String startSwarm(
+            ToolConfig tool, String target, String resultContains, String prompt) {
+        String team = makeName("team");
+        agentService.deploy(
+                AgentStartRequest.builder()
+                        .agentConfig(
+                                AgentConfig.builder()
+                                        .name(team)
+                                        .model(MODEL)
+                                        .strategy(AgentConfig.Strategy.SWARM)
+                                        .tools(List.of(tool))
+                                        .agents(
+                                                List.of(
+                                                        AgentConfig.builder()
+                                                                .name(target)
+                                                                .model(MODEL)
+                                                                .maxTurns(1)
+                                                                .build()))
+                                        .handoffs(
+                                                List.of(
+                                                        HandoffConfig.builder()
+                                                                .type("on_tool_result")
+                                                                .target(target)
+                                                                .toolName(tool.getName())
+                                                                .resultContains(resultContains)
+                                                                .build()))
+                                        .maxTurns(2)
+                                        .synthesize(false)
+                                        .build())
+                        .build());
+        return agentService
+                .start(AgentStartRequest.builder().name(team).prompt(prompt).build())
+                .getExecutionId();
+    }
+
+    /**
+     * Like {@link #runToNextLlmCall}, for a run whose LLM calls can be in sub-workflows (a swarm
+     * runs each member in its own sub-workflow).
+     */
+    private Task runToNextLlmCallInRun(String workflowId, Workers workers) {
+        AtomicReference<Task> next = new AtomicReference<>();
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .until(
+                        () -> {
+                            drainAsyncSystemTasksExceptLlm();
+                            serveWorkerTasks(workers);
+                            List<Workflow> workflows = workflowsOfRun(workflowId);
+                            if (workflows.isEmpty()) {
+                                return false;
+                            }
+                            Optional<Task> scheduled =
+                                    workflows.stream()
+                                            .flatMap(w -> w.getTasks().stream())
+                                            .filter(
+                                                    t ->
+                                                            "LLM_CHAT_COMPLETE"
+                                                                    .equals(t.getTaskType()))
+                                            .filter(t -> t.getStatus() == Task.Status.SCHEDULED)
+                                            .reduce((first, second) -> second);
+                            if (scheduled.isPresent()) {
+                                next.set(scheduled.get());
+                                return true;
+                            }
+                            return workflows.get(0).getStatus().isTerminal();
+                        });
+        return next.get();
+    }
+
+    /** The run and all its sub-workflows, each decided once. The run comes first. */
+    private List<Workflow> workflowsOfRun(String workflowId) {
+        List<Workflow> workflows = new ArrayList<>();
+        Deque<String> ids = new ArrayDeque<>(List.of(workflowId));
+        while (!ids.isEmpty()) {
+            String id = ids.pop();
+            workflowExecutor.decide(id);
+            Workflow workflow = executionService.getExecutionStatus(id, true);
+            if (workflow == null || workflow.getTasks() == null) {
+                continue;
+            }
+            workflows.add(workflow);
+            for (Task task : workflow.getTasks()) {
+                if (task.getSubWorkflowId() != null && !task.getSubWorkflowId().isBlank()) {
+                    ids.add(task.getSubWorkflowId());
+                }
+            }
+        }
+        return workflows;
+    }
+
+    /** The input of every LLM task of the run and its sub-workflows, as text. */
+    private String llmInputsOfRun(String workflowId) {
+        return String.valueOf(
+                workflowsOfRun(workflowId).stream()
+                        .flatMap(w -> w.getTasks().stream())
+                        .filter(t -> "LLM_CHAT_COMPLETE".equals(t.getTaskType()))
+                        .map(Task::getInputData)
+                        .toList());
+    }
+
+    /** The workflow variables of the run, as text. */
+    private String variablesOf(String workflowId) {
+        return String.valueOf(executionService.getExecutionStatus(workflowId, true).getVariables());
+    }
+
     // ── Builders ───────────────────────────────────────────────────────────────
 
     private static String makeName(String prefix) {
@@ -1084,6 +1469,29 @@ class AgentGuardrailCompositionEndToEndTest {
             }
         }
         return outputs;
+    }
+
+    /** The text of each tool result that the scheduled LLM call will send, in order. */
+    private static List<String> toolResultTexts(Task llm) {
+        return readMessageList(llm).stream()
+                .filter(m -> "tool".equals(String.valueOf(m.get("role"))))
+                .map(m -> String.valueOf(m.get("message")))
+                .toList();
+    }
+
+    /** The text of each tool result that the scheduled LLM call will send, by tool name. */
+    private static Map<String, String> toolResultTextsByTool(Task llm) {
+        Map<String, String> byTool = new LinkedHashMap<>();
+        for (Map<String, Object> message : readMessageList(llm)) {
+            if (!"tool".equals(String.valueOf(message.get("role")))) {
+                continue;
+            }
+            for (Map<String, Object> call : readToolCalls(message)) {
+                byTool.put(
+                        String.valueOf(call.get("name")), String.valueOf(message.get("message")));
+            }
+        }
+        return byTool;
     }
 
     /** The tool and guardrail tasks the test serves, and the input of each task it ran. */
