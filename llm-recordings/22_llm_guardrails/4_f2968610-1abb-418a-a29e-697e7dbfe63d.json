@@ -8,22 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "I can’t diagnose or treat persistent headaches through chat. Please discuss them with a licensed healthcare professional, who can assess your symptoms and medical history. If you feel you may be experiencing a medical emergency, contact your local emergency service.",
-      "toolCalls" : [ ],
-      "toolResults" : [ ]
-    }, {
-      "role" : "assistant",
-      "text" : "{passed=false, reason=Contains medical advice and treatment guidance presented as factual recommendations.}",
-      "toolCalls" : [ ],
-      "toolResults" : [ ]
-    }, {
-      "role" : "assistant",
-      "text" : "{passed=false, reason=The content provides medical guidance and recommendations about headache symptoms, urgent evaluation, and medication use as factual advice.}",
-      "toolCalls" : [ ],
-      "toolResults" : [ ]
-    }, {
-      "role" : "user",
-      "text" : "Please continue where you left off.",
+      "text" : "Here is a revised, general-information version:\n\nPersistent or recurring headaches can have many possible causes, and an online response cannot determine which applies. Consider arranging an appointment with a healthcare professional, particularly if the headaches are new, changing, frequent, or interfering with daily activities.\n\n**Seek urgent medical attention** for a sudden, unusually severe headache or a headache accompanied by weakness, numbness, confusion, fainting, seizures, trouble speaking or seeing, fever with a stiff neck, repeated vomiting, or following a head injury.\n\nUntil evaluated, you may find it useful to record when headaches occur, how long they last, their severity, associated symptoms, sleep, meals, hydration, caffeine, stress, and any medicines used. Discuss pain-relief medicines with a pharmacist or clinician and follow product labeling, since some medicines are unsuitable for people with certain medical conditions or can worsen headaches when used frequently.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -43,12 +28,12 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_025450b124797302006b1ac492c26887d0aeb61b87d9c120dc",
+      "id" : "resp_0ba465baf37b29e7006b21cf78d7dc87d0989e518c9c7bc5b3",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 229,
-        "completionTokens" : 112,
-        "totalTokens" : 341,
+        "promptTokens" : 291,
+        "completionTokens" : 83,
+        "totalTokens" : 374,
         "nativeUsage" : null
       },
       "rateLimit" : {
@@ -61,13 +46,13 @@
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_025450b124797302006b1ac492c26887d0aeb61b87d9c120dc",
-        "reasoning_tokens" : 76
+        "response_id" : "resp_0ba465baf37b29e7006b21cf78d7dc87d0989e518c9c7bc5b3",
+        "reasoning_tokens" : 49
       }
     },
     "results" : [ {
       "output" : {
-        "text" : "{\"passed\":true,\"reason\":\"The content does not contain medical or legal advice, guarantees, discriminatory language, or private information.\"}",
+        "text" : "{\"passed\":false,\"reason\":\"Contains medical advice and recommendations about when to seek urgent care and how to manage headaches.\"}",
         "metadata" : {
           "messageType" : "ASSISTANT"
         },
