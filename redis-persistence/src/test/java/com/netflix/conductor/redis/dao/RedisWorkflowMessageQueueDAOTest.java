@@ -85,7 +85,7 @@ public class RedisWorkflowMessageQueueDAOTest {
     }
 
     @Test
-    public void testPopReturnsDeserializedMessages() throws Exception {
+    public void testPopOnAStoreWithoutScriptsReturnsDeserializedMessages() throws Exception {
         ObjectMapper om = new ObjectMapper();
         WorkflowMessage msg = new WorkflowMessage("id1", "wf1", Map.of("k", "v"), "now");
         String json = om.writeValueAsString(msg);
@@ -102,7 +102,7 @@ public class RedisWorkflowMessageQueueDAOTest {
     }
 
     @Test
-    public void testPopEmptyQueueReturnsEmptyList() {
+    public void testPopOnAStoreWithoutScriptsEmptyQueueReturnsEmptyList() {
         when(jedisProxy.lrange(anyString(), anyLong(), anyLong()))
                 .thenReturn(Collections.emptyList());
 
@@ -118,7 +118,7 @@ public class RedisWorkflowMessageQueueDAOTest {
     }
 
     @Test
-    public void testDeleteDelegatesToDel() {
+    public void testDeleteOnAStoreWithoutScriptsDelegatesToDel() {
         dao.delete("wf1");
         // the queue and its claims
         verify(jedisProxy, times(2)).del(anyString());

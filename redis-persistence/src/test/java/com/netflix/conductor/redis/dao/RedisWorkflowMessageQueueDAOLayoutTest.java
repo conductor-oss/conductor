@@ -69,7 +69,9 @@ public class RedisWorkflowMessageQueueDAOLayoutTest {
 
     @AfterClass
     public static void stop() {
-        pool.close();
+        if (pool != null) {
+            pool.close();
+        }
         redis.stop();
     }
 
@@ -137,6 +139,31 @@ public class RedisWorkflowMessageQueueDAOLayoutTest {
         assertEquals(List.of("old-1", "old-2"), ids(dao.claim(WF, 2, "pull", 1)));
         assertEquals(List.of("new-1"), ids(dao.pop(WF, 5)));
         assertEquals(Set.of(CLAIMS), jedis.keys("*"));
+    }
+
+    /**
+     * A limit of a rolling upgrade and of a rollback: an older server that ends a workflow deletes
+     * only the list. The claims stay until they expire. An execution that starts again with the
+     * same id on a new server then finds them: a run with a stored ordinal gets the old messages,
+     * and a run with a lower ordinal gets nothing. A delete by a new server removes them.
+     */
+    @Test
+    public void theDeleteOfAnOlderServerLeavesTheClaims() {
+        push("a", "b");
+        assertEquals(List.of("a"), ids(dao.claim(WF, 1, "pull", 0)));
+        assertEquals(List.of("b"), ids(dao.claim(WF, 1, "loop", 3)));
+
+        jedis.del(QUEUE); // the delete of the older server
+        push("x", "y");
+
+        assertEquals(List.of("a"), ids(dao.claim(WF, 1, "pull", 0)));
+        assertTrue(dao.claim(WF, 1, "loop", 1).isEmpty());
+        assertEquals(2, dao.size(WF));
+
+        dao.delete(WF);
+        push("x", "y");
+        assertEquals(List.of("x"), ids(dao.claim(WF, 1, "pull", 0)));
+        assertEquals(List.of("y"), ids(dao.claim(WF, 1, "loop", 1)));
     }
 
     /** A claim returns each message as it was pushed: the script does not decode the JSON. */

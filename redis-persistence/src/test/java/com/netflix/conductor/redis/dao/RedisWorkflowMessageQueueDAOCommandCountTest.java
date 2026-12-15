@@ -68,7 +68,9 @@ public class RedisWorkflowMessageQueueDAOCommandCountTest {
 
     @AfterClass
     public static void stop() {
-        pool.close();
+        if (pool != null) {
+            pool.close();
+        }
         redis.stop();
     }
 

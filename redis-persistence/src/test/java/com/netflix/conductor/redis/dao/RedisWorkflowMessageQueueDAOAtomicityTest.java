@@ -70,8 +70,12 @@ public class RedisWorkflowMessageQueueDAOAtomicityTest {
 
     @AfterClass
     public static void stop() {
-        poolA.close();
-        poolB.close();
+        if (poolA != null) {
+            poolA.close();
+        }
+        if (poolB != null) {
+            poolB.close();
+        }
         redis.stop();
     }
 
@@ -284,6 +288,9 @@ public class RedisWorkflowMessageQueueDAOAtomicityTest {
         try (Jedis older = poolB.getResource()) {
             String queue = older.keys("*wmq:" + WF).iterator().next();
             List<String> read = older.lrange(queue, 0, 1);
+            // the older server has read a and b, which the claim takes too
+            assertEquals(2, read.size());
+            assertTrue(read.get(0).contains("\"a\"") && read.get(1).contains("\"b\""));
 
             assertEquals(List.of("a", "b"), ids(dao.claim(WF, 2, "pull", 1)));
             assertEquals(4, dao.size(WF));
@@ -293,6 +300,23 @@ public class RedisWorkflowMessageQueueDAOAtomicityTest {
         assertEquals(List.of("a", "b"), ids(dao.claim(WF, 2, "pull", 1)));
         assertEquals(List.of("e", "f"), ids(dao.claim(WF, 2, "pull", 2)));
         assertTrue(dao.claim(WF, 2, "pull", 3).isEmpty());
+    }
+
+    /**
+     * A limit of a rolling upgrade and of a rollback: an older server does not read the claims. A
+     * run that claimed on a new server and is repeated on an older server gets the next messages.
+     * The claimed messages stay in the claims and no older server delivers them.
+     */
+    @Test
+    public void aRunRepeatedOnAnOlderServerDoesNotGetTheClaimedMessages() {
+        RedisWorkflowMessageQueueDAO dao = dao(new JedisStandalone(poolA));
+        push(dao, "a", "b", "c", "d");
+        assertEquals(List.of("a", "b"), ids(dao.claim(WF, 2, "pull", 1)));
+
+        assertEquals(List.of("c", "d"), popAsAnOlderServer(2));
+
+        // a new server that repeats the run still gets them
+        assertEquals(List.of("a", "b"), ids(dao.claim(WF, 2, "pull", 1)));
     }
 
     private interface AfterClaim {
@@ -341,7 +365,12 @@ public class RedisWorkflowMessageQueueDAOAtomicityTest {
         }
     }
 
-    /** Lets every lock key in Redis expire, as it does while its holder is stalled. */
+    /**
+     * Lets every lock key in Redis expire, as it does while its holder is stalled. A claim that is
+     * one script has no lock key and no point between two commands: {@link #atEachPointOfAClaim}
+     * then runs server B before server A. These tests fail again if a claim becomes several
+     * commands.
+     */
     private static void expireClaimLocks() {
         try (Jedis jedis = poolB.getResource()) {
             for (String key : jedis.keys("*lock*")) {

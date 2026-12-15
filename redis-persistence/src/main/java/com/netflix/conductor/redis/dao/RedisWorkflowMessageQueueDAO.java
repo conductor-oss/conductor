@@ -50,6 +50,20 @@ import tools.jackson.databind.ObjectMapper;
  * that puts it in the slot of the list key (see {@link #claimsKey(String)}), so the list key keeps
  * the name that older servers use.
  *
+ * <p>Limits while servers of the version before claims use the same Redis, in a rolling upgrade or
+ * after a rollback. No script on this side can remove them:
+ *
+ * <ul>
+ *   <li>Such a server pops with LRANGE and then LTRIM, with no lock. A claim that runs between
+ *       those two commands gets messages that the older server also returns, and the older server
+ *       then trims messages that no server read.
+ *   <li>Such a server does not read the claims. A run that claimed here and is repeated there does
+ *       not get the claimed messages again.
+ *   <li>Such a server deletes only the list when a workflow ends. The claims stay until they
+ *       expire. An execution that starts again with the same id then gets the old messages for a
+ *       stored ordinal, and nothing for a lower ordinal.
+ * </ul>
+ *
  * <p>The in-memory store runs no scripts. On it, the same steps run in Java under a lock of this
  * JVM, which is the only user of that store.
  */
@@ -202,6 +216,12 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
         jedisProxy.expire(key, (int) wmqProperties.getTtlSeconds());
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>A pop cannot be repeated: when Redis ran it and the answer was lost, the messages are
+     * lost. Use {@link #claim(String, int, String, long)} for messages that must not be lost.
+     */
     @Override
     public List<WorkflowMessage> pop(String workflowId, int maxCount) {
         String queue = queueKey(workflowId);

@@ -59,7 +59,10 @@ import static org.junit.Assert.assertTrue;
  */
 public class RedisWorkflowMessageQueueDAOClusterTest extends WorkflowMessageQueueClaimContract {
 
-    /** The nodes announce ports 7000-7005; the host reaches them on these ports. */
+    /**
+     * The nodes announce ports 7000-7005; the host reaches them on 17100-17105. The cluster test of
+     * the redis-configuration module uses 17000-17005 and can run at the same time.
+     */
     private static final int PORT_OFFSET = 10_100;
 
     /** A container whose ports are the same on the host each time, as the nodes need. */
