@@ -79,6 +79,7 @@ export interface A2AAgentTaskInput {
   maxDurationSeconds?: number;
   maxPollFailures?: number;
   historyLength?: number;
+  traceMode?: "summary" | "turns";
   streaming?: boolean;
   pushNotification?: boolean;
   pushBackstopPollSeconds?: number;

@@ -265,6 +265,11 @@ public abstract class JdbcWorkflowMessageQueueDAO implements WorkflowMessageQueu
     }
 
     @Override
+    public boolean supportsClaims() {
+        return true;
+    }
+
+    @Override
     public long size(String workflowId) {
         return inTransaction(c -> count(c, workflowId));
     }

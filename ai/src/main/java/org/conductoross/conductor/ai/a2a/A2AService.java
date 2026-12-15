@@ -352,8 +352,20 @@ public class A2AService {
     /** Retrieves the current state of a task ({@code tasks/get}). */
     public A2ATask getTask(
             String endpoint, String taskId, Integer historyLength, Map<String, String> headers) {
+        return getTask(endpoint, taskId, historyLength, headers, Map.of());
+    }
+
+    public A2ATask getTask(
+            String endpoint,
+            String taskId,
+            Integer historyLength,
+            Map<String, String> headers,
+            Map<String, Object> metadata) {
         ObjectNode params = objectMapper.createObjectNode();
         params.put("id", taskId);
+        if (!metadata.isEmpty()) {
+            params.set("metadata", objectMapper.valueToTree(metadata));
+        }
         if (historyLength != null) {
             params.put("historyLength", historyLength);
         }

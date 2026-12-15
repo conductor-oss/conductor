@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"output\":{\"result\":\"Data for: Fetch the latest stable Python release information from an authoritative API (prefer Python.org if available). Return version, release date, release page/download URL, and source/API URL. Exclude prereleases.\",\"source\":\"external_api\"},\"name\":\"call_external_api\"}]\n[/TOOL RESULTS]\n\nLook up the latest Python release info from the API.",
+      "text" : "Look up the latest Python release info from the API.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {

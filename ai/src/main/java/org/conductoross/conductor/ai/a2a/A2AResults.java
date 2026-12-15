@@ -12,7 +12,9 @@
  */
 package org.conductoross.conductor.ai.a2a;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -46,6 +48,23 @@ public final class A2AResults {
     public static final String KEY_POLL_FAILURES = "a2aPollFailures";
 
     private A2AResults() {}
+
+    /**
+     * A poll or terminal callback may carry only the newest messages. Keep earlier observations.
+     */
+    public static void retainHistory(A2ATask remote, Object prior, ObjectMapper mapper) {
+        if (prior == null || remote.getId() == null) return;
+        A2ATask previous = mapper.convertValue(prior, A2ATask.class);
+        if (!remote.getId().equals(previous.getId()) || previous.getHistory() == null) return;
+        var messages = new LinkedHashMap<String, A2AMessage>();
+        for (A2AMessage message : previous.getHistory())
+            if (message.getMessageId() != null) messages.put(message.getMessageId(), message);
+        if (remote.getHistory() != null) {
+            for (A2AMessage message : remote.getHistory())
+                if (message.getMessageId() != null) messages.put(message.getMessageId(), message);
+        }
+        remote.setHistory(new ArrayList<>(messages.values()));
+    }
 
     /** Output for a remote {@link A2ATask}: normalized state, ids, artifacts, text, full task. */
     public static Map<String, Object> taskOutput(A2ATask task, ObjectMapper objectMapper) {
@@ -98,7 +117,7 @@ public final class A2AResults {
         return sb.length() == 0 ? null : sb.toString();
     }
 
-    static String partsText(List<Part> parts) {
+    public static String partsText(List<Part> parts) {
         StringBuilder sb = new StringBuilder();
         appendParts(sb, parts);
         return sb.length() == 0 ? null : sb.toString();

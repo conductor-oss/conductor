@@ -52,7 +52,8 @@ class AnthropicThinkingOffTest {
                                 "assistant",
                                 List.of(
                                         new ResponseContentBlock(
-                                                "text", "ok", null, null, null, null, null, null)),
+                                                "text", "ok", null, null, null, null, null, null,
+                                                null)),
                                 model,
                                 "end_turn",
                                 null,
