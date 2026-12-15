@@ -1,0 +1,138 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You are a customer support agent. Use the available tools to look up customers, check inventory, process orders, and format responses for the customer.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "Customer C-1234 wants to cancel order ORD-5678. Look up the customer, check if we have the product in stock, and process the cancellation.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    } ],
+    "tools" : [ {
+      "name" : "format_response",
+      "description" : "Format the case details into a human-readable string.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "product_id" : {
+            "type" : "string"
+          },
+          "cancellation_status" : {
+            "type" : "string"
+          },
+          "order_id" : {
+            "type" : "string"
+          },
+          "inventory_status" : {
+            "type" : "string"
+          },
+          "customer" : {
+            "type" : "string"
+          },
+          "quantity_available" : {
+            "type" : "integer"
+          }
+        },
+        "required" : [ "customer", "order_id", "product_id", "cancellation_status", "inventory_status", "quantity_available" ]
+      }
+    }, {
+      "name" : "get_customer",
+      "description" : "Look up customer details from the CRM system.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "customer_id" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "customer_id" ]
+      }
+    }, {
+      "name" : "check_inventory",
+      "description" : "Check product availability in a warehouse.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "product_id" : {
+            "type" : "string"
+          },
+          "warehouse" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "product_id" ]
+      }
+    }, {
+      "name" : "process_order",
+      "description" : "Process a customer order. Actions: refund, cancel, update.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "action" : {
+            "type" : "string"
+          },
+          "order_id" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "order_id", "action" ]
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "temperature" : 0.0,
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_03e245e390523452006b219c7c715487d0840336c33e2e153c",
+      "model" : "gpt-5.6-luna",
+      "usage" : {
+        "promptTokens" : 219,
+        "completionTokens" : 69,
+        "totalTokens" : 288,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_03e245e390523452006b219c7c715487d0840336c33e2e153c",
+        "reasoning_tokens" : 45
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ {
+          "id" : "call_bd6407831b4b4ae2aad54d6f7841c677",
+          "type" : "function",
+          "name" : "get_customer",
+          "arguments" : "{\"customer_id\":\"C-1234\"}"
+        } ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "TOOL_CALLS",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}
