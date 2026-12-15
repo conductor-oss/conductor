@@ -12,10 +12,16 @@
  */
 package org.conductoross.conductor.ai;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.net.URLConnection;
 import java.util.HashMap;
 import java.util.Map;
 
 public class MimeExtensionResolver {
+
+    /** The type of content whose type is unknown. */
+    public static final String OCTET_STREAM = "application/octet-stream";
 
     private static final Map<String, String> mimeToExt = new HashMap<>();
     private static final Map<String, String> extToMime = new HashMap<>();
@@ -133,7 +139,7 @@ public class MimeExtensionResolver {
     public static String getMimeType(String ext) {
         if (ext == null || ext.isEmpty()) return "";
         if (ext.startsWith(".")) ext = ext.substring(1);
-        return extToMime.getOrDefault(ext.toLowerCase(), "application/octet-stream");
+        return extToMime.getOrDefault(ext.toLowerCase(), OCTET_STREAM);
     }
 
     /**
@@ -175,5 +181,20 @@ public class MimeExtensionResolver {
         }
 
         return defaultMimeType;
+    }
+
+    /**
+     * Detects the MIME type from the first bytes of the content, for content with no known type and
+     * no file extension. Returns {@code application/octet-stream} when the bytes are not
+     * recognized, never an empty value.
+     */
+    public static String getMimeTypeFromContent(byte[] data) {
+        try {
+            String guessed =
+                    URLConnection.guessContentTypeFromStream(new ByteArrayInputStream(data));
+            return guessed != null ? guessed : OCTET_STREAM;
+        } catch (IOException e) {
+            return OCTET_STREAM;
+        }
     }
 }

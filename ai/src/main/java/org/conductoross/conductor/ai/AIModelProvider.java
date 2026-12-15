@@ -18,7 +18,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
+import org.conductoross.conductor.ai.document.GeneratedFileLocation;
 import org.conductoross.conductor.ai.model.LLMWorkerInput;
+import org.conductoross.conductor.model.file.FileIdToFileHandleIdConverter;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
@@ -36,19 +38,17 @@ public class AIModelProvider {
 
     public AIModelProvider(
             List<ModelConfiguration<? extends AIModel>> modelConfigurations, Environment env) {
-        String defaultPayloadStoreLocation = System.getProperty("user.home") + "/worker-payload/";
-
         for (ModelConfiguration<? extends AIModel> modelConfiguration : modelConfigurations) {
             try {
                 AIModel llm = modelConfiguration.get();
-                payloadStoreLocation =
-                        env.getProperty(
-                                "conductor.file-storage.parentDir", defaultPayloadStoreLocation);
-                boolean result = new File(payloadStoreLocation).mkdirs();
-                log.info(
-                        "Created directory {} ? {} for storing worker payload data",
-                        payloadStoreLocation,
-                        result);
+                payloadStoreLocation = GeneratedFileLocation.base(env);
+                if (!FileIdToFileHandleIdConverter.isFileHandleId(payloadStoreLocation)) {
+                    boolean result = new File(payloadStoreLocation).mkdirs();
+                    log.info(
+                            "Created directory {} ? {} for storing worker payload data",
+                            payloadStoreLocation,
+                            result);
+                }
                 providerToLLM.put(llm.getModelProvider(), llm);
                 for (String alias : llm.getProviderAliases()) {
                     providerToLLM.put(alias, llm);

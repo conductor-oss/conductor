@@ -14,7 +14,6 @@ package org.conductoross.conductor.ai;
 
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.function.Consumer;
 
 import org.conductoross.conductor.ai.document.DocumentLoader;
@@ -132,6 +131,11 @@ public class LLMs {
         return prompt;
     }
 
+    /**
+     * The base location for files a task generates. It is the same when the server runs one
+     * scheduled task again, so the task gets the files it already stored. A retry is a new task,
+     * and a rerun from this task schedules it again; both get a new location.
+     */
     public String getPayloadStoreLocation(Task task) {
         return payloadStoreLocation
                 + "/"
@@ -139,6 +143,8 @@ public class LLMs {
                 + "/"
                 + task.getTaskId()
                 + "/"
-                + UUID.randomUUID();
+                + task.getTaskId()
+                + "-"
+                + task.getScheduledTime();
     }
 }

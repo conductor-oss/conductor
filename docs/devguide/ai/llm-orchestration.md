@@ -224,6 +224,7 @@ Native system tasks for multimodal content generation:
 | Generate Audio | `GENERATE_AUDIO` | Text-to-speech synthesis |
 | Generate Video | `GENERATE_VIDEO` | Text/image-to-video generation (async) |
 | Generate PDF | `GENERATE_PDF` | Markdown-to-PDF document conversion |
+| Convert Document | `CONVERT_DOCUMENT` | Markdown to a document format (`pdf`, `html`) |
 
 
 ## Examples
