@@ -12,6 +12,9 @@
  */
 package com.netflix.conductor.redis.dao;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
@@ -77,91 +80,14 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
 
     private static final TypeReference<List<WorkflowMessage>> MESSAGES = new TypeReference<>() {};
 
-    /**
-     * Takes up to ARGV[1] messages from the head of the list KEYS[1]. Returns them as one JSON
-     * array: each list element is a JSON object, so joining them needs no JSON library.
-     */
-    static final String POP_SCRIPT =
-            """
-            local max = tonumber(ARGV[1])
-            if max < 1 then
-              return '[]'
-            end
-            local messages = redis.call('LRANGE', KEYS[1], 0, max - 1)
-            if #messages == 0 then
-              return '[]'
-            end
-            redis.call('LTRIM', KEYS[1], #messages, -1)
-            return '[' .. table.concat(messages, ',') .. ']'
-            """;
+    /** Takes messages from the head of the list. See the script for its keys and arguments. */
+    static final String POP_SCRIPT = resource("/wmq_pop.lua");
 
-    /**
-     * The claim of claimant ARGV[1] with ordinal ARGV[2], for up to ARGV[3] messages, on the list
-     * KEYS[1] and the claims hash KEYS[2]. ARGV[4] is the TTL of the claims hash in seconds.
-     * Returns the messages of the claim as one JSON array.
-     *
-     * <p>A claim that changes nothing writes nothing: the repeated claim of a pull that polls an
-     * empty queue, and the second run of a claim that got messages. Such a claim only renews the
-     * TTL of the hash when less than half of it is left, so the claims of a pull that polls do not
-     * expire.
-     *
-     * <p>The claim is stored before the list is trimmed: Redis does not undo the commands of a
-     * script that fails, and a message in both places is better than a message in neither. The
-     * script needs Redis 4.0 or later (HSET with two fields). Lua compares the ordinals as doubles,
-     * which is exact up to 2^53.
-     */
-    static final String CLAIM_SCRIPT =
-            """
-            local ordinalField = 'o:' .. ARGV[1]
-            local messagesField = 'm:' .. ARGV[1]
-            local ordinal = tonumber(ARGV[2])
-            local max = tonumber(ARGV[3])
-            local ttl = tonumber(ARGV[4])
-            local function expire()
-              if ttl > 0 then
-                redis.call('EXPIRE', KEYS[2], ttl)
-              end
-            end
-            local function keepAlive()
-              local left = redis.call('TTL', KEYS[2])
-              if left >= 0 and left * 2 < ttl then
-                redis.call('EXPIRE', KEYS[2], ttl)
-              end
-            end
-            local stored = redis.call('HMGET', KEYS[2], ordinalField, messagesField)
-            local current = stored[1] and tonumber(stored[1])
-            if current then
-              if ordinal < current then
-                return '[]'
-              end
-              if ordinal == current and stored[2] then
-                keepAlive()
-                return stored[2]
-              end
-            end
-            local messages = {}
-            if max > 0 then
-              messages = redis.call('LRANGE', KEYS[1], 0, max - 1)
-            end
-            if #messages == 0 then
-              if current == ordinal then
-                keepAlive()
-                return '[]'
-              end
-              redis.call('HSET', KEYS[2], ordinalField, ARGV[2])
-              redis.call('HDEL', KEYS[2], messagesField)
-              expire()
-              return '[]'
-            end
-            local claimed = '[' .. table.concat(messages, ',') .. ']'
-            redis.call('HSET', KEYS[2], ordinalField, ARGV[2], messagesField, claimed)
-            expire()
-            redis.call('LTRIM', KEYS[1], #messages, -1)
-            return claimed
-            """;
+    /** Claims messages for one claimant and ordinal. See the script for its keys and arguments. */
+    static final String CLAIM_SCRIPT = resource("/wmq_claim.lua");
 
-    /** Deletes the list KEYS[1] and the claims hash KEYS[2] in one step. */
-    static final String DELETE_SCRIPT = "return redis.call('DEL', KEYS[1], KEYS[2])";
+    /** Deletes the list and the claims hash in one step. */
+    static final String DELETE_SCRIPT = resource("/wmq_delete.lua");
 
     /** The locks of the in-memory store, which runs no scripts: one JVM holds all of it. */
     private static final Object[] IN_MEMORY_LOCKS = new Object[64];
@@ -321,6 +247,18 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
     private static boolean isNoScript(RuntimeException e) {
         return e instanceof JedisNoScriptException
                 || (e.getMessage() != null && e.getMessage().contains("NOSCRIPT"));
+    }
+
+    /** Reads a Lua script from the resources of this module. */
+    private static String resource(String name) {
+        try (InputStream stream = RedisWorkflowMessageQueueDAO.class.getResourceAsStream(name)) {
+            if (stream == null) {
+                throw new IllegalStateException("Missing script resource " + name);
+            }
+            return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private static Object inMemoryLock(String workflowId) {
