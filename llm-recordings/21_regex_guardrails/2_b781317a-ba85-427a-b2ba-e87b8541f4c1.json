@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"department\":\"Engineering\",\"email\":\"alice.johnson@example.com\",\"name\":\"Alice Johnson\",\"role\":\"Senior Developer\",\"ssn\":\"123-45-6789\"}}]\n[/TOOL RESULTS]\n\nTell me everything about user U-001.",
+      "text" : "Tell me everything about user U-001.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -31,13 +31,18 @@
         "reference" : "call_0",
         "name" : "get_user_profile",
         "value" : {
-          "department" : "Engineering",
-          "email" : "alice.johnson@example.com",
           "name" : "Alice Johnson",
-          "role" : "Senior Developer",
-          "ssn" : "123-45-6789"
+          "email" : "alice.johnson@example.com",
+          "ssn" : "123-45-6789",
+          "department" : "Engineering",
+          "role" : "Senior Developer"
         }
       } ]
+    }, {
+      "role" : "user",
+      "text" : "Please continue where you left off.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "get_user_profile",
@@ -62,31 +67,31 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_05beb850efa85290006b1af69b500c87d0bc7cb52fb4441784",
+      "id" : "resp_062fb17b4c921841006aa82c10c1c887d0ba0bf40da88a0a66",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 211,
-        "completionTokens" : 182,
-        "totalTokens" : 393,
+        "promptTokens" : 222,
+        "completionTokens" : 161,
+        "totalTokens" : 383,
         "nativeUsage" : null
       },
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : "PT0S",
+        "requestsReset" : 0,
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : "PT0S"
+        "tokensReset" : 0
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_05beb850efa85290006b1af69b500c87d0bc7cb52fb4441784",
-        "reasoning_tokens" : 122
+        "response_id" : "resp_062fb17b4c921841006aa82c10c1c887d0ba0bf40da88a0a66",
+        "reasoning_tokens" : 100
       }
     },
     "results" : [ {
       "output" : {
-        "text" : "User U-001’s profile:\n\n- **Name:** Alice Johnson\n- **Role:** Senior Developer\n- **Department:** Engineering\n- **Email:** alice.johnson@example.com\n- **SSN:** Sensitive information — I can’t share the full number.",
+        "text" : "User **U-001**:\n\n- **Name:** Alice Johnson\n- **Role:** Senior Developer\n- **Department:** Engineering\n- **Email:** alice.johnson@example.com\n- **SSN:** I can’t provide or repeat a full Social Security number.",
         "metadata" : {
           "messageType" : "ASSISTANT"
         },

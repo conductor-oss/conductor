@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"account_id\":\"ACC-456\",\"balance\":5432.1,\"currency\":\"USD\"}}]\n[/TOOL RESULTS]\n\nWhat's the balance on account ACC-456?\n\n[support -> billing_specialist]: Please look up and provide the current balance for account ACC-456.",
+      "text" : "What's the balance on account ACC-456?\n\n[support -> billing_specialist]: Please look up and provide the current balance for account ACC-456.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -36,6 +36,11 @@
           "currency" : "USD"
         }
       } ]
+    }, {
+      "role" : "user",
+      "text" : "Please continue where you left off.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "check_balance",
@@ -86,31 +91,31 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_0f054e2b7dd626c2006b1ae98ff68887d288af3772c2dafe35",
+      "id" : "resp_0f856690e6169658006aa82c32c5a087d090a17a7df0e4b203",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 363,
-        "completionTokens" : 49,
-        "totalTokens" : 412,
+        "promptTokens" : 374,
+        "completionTokens" : 43,
+        "totalTokens" : 417,
         "nativeUsage" : null
       },
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : "PT0S",
+        "requestsReset" : 0,
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : "PT0S"
+        "tokensReset" : 0
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_0f054e2b7dd626c2006b1ae98ff68887d288af3772c2dafe35",
-        "reasoning_tokens" : 22
+        "response_id" : "resp_0f856690e6169658006aa82c32c5a087d090a17a7df0e4b203",
+        "reasoning_tokens" : 18
       }
     },
     "results" : [ {
       "output" : {
-        "text" : "The current balance on account **ACC-456** is **$5,432.10 USD**.",
+        "text" : "The current balance on account **ACC-456 is $5,432.10 USD**.",
         "metadata" : {
           "messageType" : "ASSISTANT"
         },

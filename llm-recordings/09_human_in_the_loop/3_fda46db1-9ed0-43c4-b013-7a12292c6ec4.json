@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"account_id\":\"ACC-789\",\"balance\":15000.0}},{\"name\":\"call_1\",\"output\":{\"amount\":500,\"from\":\"ACC-789\",\"status\":\"completed\",\"to\":\"ACC-456\"}}]\n[/TOOL RESULTS]\n\nTransfer $500 from ACC-789 to ACC-456. Check the balance first.",
+      "text" : "Transfer $500 from ACC-789 to ACC-456. Check the balance first.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -62,12 +62,17 @@
         "reference" : "call_1",
         "name" : "transfer_funds",
         "value" : {
-          "amount" : 500,
-          "from" : "ACC-789",
           "status" : "completed",
-          "to" : "ACC-456"
+          "from" : "ACC-789",
+          "to" : "ACC-456",
+          "amount" : 500
         }
       } ]
+    }, {
+      "role" : "user",
+      "text" : "Please continue where you left off.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "check_balance",
@@ -110,31 +115,31 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_09c12d9ebf0ee2bb006b1ae90e03c087d09d2f02bc3d2749ff",
+      "id" : "resp_0d1e1589cd648443006aa8302b950487d08e03f76e43edfbea",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 346,
-        "completionTokens" : 21,
-        "totalTokens" : 367,
+        "promptTokens" : 357,
+        "completionTokens" : 90,
+        "totalTokens" : 447,
         "nativeUsage" : null
       },
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : "PT0S",
+        "requestsReset" : 0,
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : "PT0S"
+        "tokensReset" : 0
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_09c12d9ebf0ee2bb006b1ae90e03c087d09d2f02bc3d2749ff",
-        "reasoning_tokens" : 0
+        "response_id" : "resp_0d1e1589cd648443006aa8302b950487d08e03f76e43edfbea",
+        "reasoning_tokens" : 46
       }
     },
     "results" : [ {
       "output" : {
-        "text" : "The transfer of $500 from ACC-789 to ACC-456 was completed successfully.",
+        "text" : "The transfer is complete: **$500 was transferred from ACC-789 to ACC-456**. The balance of ACC-789 was checked first and was **$15,000**.",
         "metadata" : {
           "messageType" : "ASSISTANT"
         },

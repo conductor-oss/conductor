@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"eta\":\"2 days\",\"order_id\":\"ORD-789\",\"status\":\"shipped\"}}]\n[/TOOL RESULTS]\n\nWhere is my order ORD-789?\n\n[support -> order_specialist]: Please look up order ORD-789 and provide its current shipping status and estimated delivery date to the customer.\n\n[order_specialist]: Order ORD-789 has shipped and is estimated to arrive in 2 days.",
+      "text" : "Where is my order ORD-789?\n\n[support -> order_specialist]: Please check order ORD-789 and provide its current shipping status and estimated delivery date to the customer.\n\n[order_specialist]: Your order **ORD-789** has **shipped** and is estimated to arrive in **2 days**.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -31,11 +31,16 @@
         "reference" : "call_0",
         "name" : "lookup_order",
         "value" : {
-          "eta" : "2 days",
           "order_id" : "ORD-789",
-          "status" : "shipped"
+          "status" : "shipped",
+          "eta" : "2 days"
         }
       } ]
+    }, {
+      "role" : "user",
+      "text" : "Please continue where you left off.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "lookup_order",
@@ -86,31 +91,31 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_066a27aa43fa4686006b1ae9967fe487d0b628f6c472459d73",
+      "id" : "resp_0c3a6b681f4f3f4d006aa82c3f78c887d087f5d7af3a46a441",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 389,
-        "completionTokens" : 26,
-        "totalTokens" : 415,
+        "promptTokens" : 406,
+        "completionTokens" : 49,
+        "totalTokens" : 455,
         "nativeUsage" : null
       },
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : "PT0S",
+        "requestsReset" : 0,
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : "PT0S"
+        "tokensReset" : 0
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_066a27aa43fa4686006b1ae9967fe487d0b628f6c472459d73",
-        "reasoning_tokens" : 0
+        "response_id" : "resp_0c3a6b681f4f3f4d006aa82c3f78c887d087f5d7af3a46a441",
+        "reasoning_tokens" : 20
       }
     },
     "results" : [ {
       "output" : {
-        "text" : "Order **ORD-789** has **shipped** and is estimated to arrive in **2 days**.",
+        "text" : "Your order **ORD-789** has **shipped** and is estimated to arrive in **2 days**.",
         "metadata" : {
           "messageType" : "ASSISTANT"
         },

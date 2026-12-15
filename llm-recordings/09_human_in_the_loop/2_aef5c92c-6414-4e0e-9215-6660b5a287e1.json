@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"account_id\":\"ACC-789\",\"balance\":15000.0}}]\n[/TOOL RESULTS]\n\nTransfer $500 from ACC-789 to ACC-456. Check the balance first.",
+      "text" : "Transfer $500 from ACC-789 to ACC-456. Check the balance first.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -35,6 +35,11 @@
           "balance" : 15000.0
         }
       } ]
+    }, {
+      "role" : "user",
+      "text" : "Please continue where you left off.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "check_balance",
@@ -77,26 +82,26 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_0d327600b6e13854006b1ae90b59d487d1b1320aac33e41120",
+      "id" : "resp_09bc0323d4a7da6c006aa8302935b487d0bf9e6cba9408a704",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 235,
-        "completionTokens" : 46,
-        "totalTokens" : 281,
+        "promptTokens" : 246,
+        "completionTokens" : 53,
+        "totalTokens" : 299,
         "nativeUsage" : null
       },
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : "PT0S",
+        "requestsReset" : 0,
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : "PT0S"
+        "tokensReset" : 0
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_0d327600b6e13854006b1ae90b59d487d1b1320aac33e41120",
-        "reasoning_tokens" : 9
+        "response_id" : "resp_09bc0323d4a7da6c006aa8302935b487d0bf9e6cba9408a704",
+        "reasoning_tokens" : 16
       }
     },
     "results" : [ {
@@ -106,7 +111,7 @@
           "messageType" : "ASSISTANT"
         },
         "toolCalls" : [ {
-          "id" : "call_f65d1d75504a456e8631a7c40edaee85",
+          "id" : "call_zOXlIbc3GKV6cyVpL3RiadmP",
           "type" : "function",
           "name" : "transfer_funds",
           "arguments" : "{\"to_acct\":\"ACC-456\",\"amount\":500,\"from_acct\":\"ACC-789\"}"

@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"content\":[{\"parsed\":{\"result\":\"dlrow olleh\"},\"text\":\"{\\\"result\\\": \\\"dlrow olleh\\\"}\",\"type\":\"text\"}],\"isError\":false}},{\"name\":\"call_1\",\"output\":{\"content\":[{\"parsed\":{\"result\":54.0},\"text\":\"{\\\"result\\\": 54.0}\",\"type\":\"text\"}],\"isError\":false}}]\n[/TOOL RESULTS]\n\nReverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
+      "text" : "Reverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -32,11 +32,11 @@
         "name" : "string_reverse",
         "value" : {
           "content" : [ {
+            "type" : "text",
+            "text" : "{\"result\": \"dlrow olleh\"}",
             "parsed" : {
               "result" : "dlrow olleh"
-            },
-            "text" : "{\"result\": \"dlrow olleh\"}",
-            "type" : "text"
+            }
           } ],
           "isError" : false
         }
@@ -63,15 +63,20 @@
         "name" : "math_add",
         "value" : {
           "content" : [ {
+            "type" : "text",
+            "text" : "{\"result\": 54.0}",
             "parsed" : {
               "result" : 54.0
-            },
-            "text" : "{\"result\": 54.0}",
-            "type" : "text"
+            }
           } ],
           "isError" : false
         }
       } ]
+    }, {
+      "role" : "user",
+      "text" : "Please continue where you left off.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "format_report",
@@ -118,26 +123,6 @@
         },
         "required" : [ "text" ]
       }
-    }, {
-      "name" : "string_join",
-      "description" : "Join a list of strings with a delimiter.",
-      "inputSchema" : {
-        "type" : "object",
-        "properties" : {
-          "delimiter" : {
-            "title" : "Delimiter",
-            "type" : "string"
-          },
-          "items" : {
-            "title" : "Items",
-            "type" : "array",
-            "items" : {
-              "type" : "string"
-            }
-          }
-        },
-        "required" : [ "items", "delimiter" ]
-      }
     } ],
     "jsonOutput" : false,
     "outputSchema" : null,
@@ -148,26 +133,26 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_08f658e0f276aa3f006b1af3f1f72487d1adcf9bf60aee8a41",
+      "id" : "resp_025aaaea4f993674006aa83c7816a487d0adac008670cce95f",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 471,
-        "completionTokens" : 30,
-        "totalTokens" : 501,
+        "promptTokens" : 444,
+        "completionTokens" : 75,
+        "totalTokens" : 519,
         "nativeUsage" : null
       },
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : "PT0S",
+        "requestsReset" : 0,
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : "PT0S"
+        "tokensReset" : 0
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_08f658e0f276aa3f006b1af3f1f72487d1adcf9bf60aee8a41",
-        "reasoning_tokens" : 0
+        "response_id" : "resp_025aaaea4f993674006aa83c7816a487d0adac008670cce95f",
+        "reasoning_tokens" : 43
       }
     },
     "results" : [ {
@@ -177,10 +162,10 @@
           "messageType" : "ASSISTANT"
         },
         "toolCalls" : [ {
-          "id" : "call_8873a9e4778b42d397552c08c8e6ccea",
+          "id" : "call_sqCvdRz7nIdugvaiqPgTAFK2",
           "type" : "function",
           "name" : "format_report",
-          "arguments" : "{\"title\":\"Reversed String and Sum\",\"body\":\"dlrow olleh54\"}"
+          "arguments" : "{\"title\":\"Reversed String with Sum\",\"body\":\"dlrow olleh54\"}"
         } ],
         "media" : [ ]
       },

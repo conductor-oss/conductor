@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"account_id\":\"ACC-123\",\"balance\":5432.1,\"currency\":\"USD\"}}]\n[/TOOL RESULTS]\n\nWhat's the balance on account ACC-123?\n\n[coordinator -> billing]",
+      "text" : "What's the balance on account ACC-123?\n\n[coordinator -> billing]",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -36,6 +36,11 @@
           "currency" : "USD"
         }
       } ]
+    }, {
+      "role" : "user",
+      "text" : "Please continue where you left off.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "check_balance",
@@ -60,26 +65,26 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_0e92f4c7831d864e006b1ae8f64ff487d297f203512862687e",
+      "id" : "resp_01be3824e69e36ce006aa82af7d52c87d08eff7450e1b9753e",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 170,
-        "completionTokens" : 57,
-        "totalTokens" : 227,
+        "promptTokens" : 181,
+        "completionTokens" : 44,
+        "totalTokens" : 225,
         "nativeUsage" : null
       },
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : "PT0S",
+        "requestsReset" : 0,
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : "PT0S"
+        "tokensReset" : 0
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_0e92f4c7831d864e006b1ae8f64ff487d297f203512862687e",
-        "reasoning_tokens" : 31
+        "response_id" : "resp_01be3824e69e36ce006aa82af7d52c87d08eff7450e1b9753e",
+        "reasoning_tokens" : 18
       }
     },
     "results" : [ {

@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"service\":\"payments\",\"status\":\"unhealthy\",\"uptime\":\"0m\"}},{\"name\":\"call_1\",\"output\":{\"new_uptime\":\"0m\",\"service\":\"payments\",\"status\":\"restarted\"}},{\"name\":\"call_2\",\"output\":{\"data_type\":\"stale cache\",\"service\":\"payments\",\"status\":\"deleted\"}}]\n[/TOOL RESULTS]\n\nThe payments service is down. Check it, restart it, and clear its stale cache data.",
+      "text" : "The payments service is down. Check it, restart it, and clear its stale cache data.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -61,9 +61,9 @@
         "reference" : "call_1",
         "name" : "restart_service",
         "value" : {
-          "new_uptime" : "0m",
           "service" : "payments",
-          "status" : "restarted"
+          "status" : "restarted",
+          "new_uptime" : "0m"
         }
       } ]
     }, {
@@ -87,11 +87,16 @@
         "reference" : "call_2",
         "name" : "delete_service_data",
         "value" : {
-          "data_type" : "stale cache",
           "service" : "payments",
+          "data_type" : "stale cache",
           "status" : "deleted"
         }
       } ]
+    }, {
+      "role" : "user",
+      "text" : "Please continue where you left off.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "check_service",
@@ -143,31 +148,31 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_0c39223a31045aa1006b1aea22b6d487d0a918e09b5aeb7413",
+      "id" : "resp_0472c0e7eafe01ad006aa83035d15c87d0b82b833df45921d2",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 473,
-        "completionTokens" : 24,
-        "totalTokens" : 497,
+        "promptTokens" : 484,
+        "completionTokens" : 80,
+        "totalTokens" : 564,
         "nativeUsage" : null
       },
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : "PT0S",
+        "requestsReset" : 0,
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : "PT0S"
+        "tokensReset" : 0
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_0c39223a31045aa1006b1aea22b6d487d0a918e09b5aeb7413",
-        "reasoning_tokens" : 0
+        "response_id" : "resp_0472c0e7eafe01ad006aa83035d15c87d0b82b833df45921d2",
+        "reasoning_tokens" : 48
       }
     },
     "results" : [ {
       "output" : {
-        "text" : "The payments service was unhealthy, so it was restarted. Its stale cache data was also cleared successfully.",
+        "text" : "The requested work is complete:\n\n- Checked `payments`: unhealthy\n- Restarted the service successfully\n- Deleted its stale cache data",
         "metadata" : {
           "messageType" : "ASSISTANT"
         },

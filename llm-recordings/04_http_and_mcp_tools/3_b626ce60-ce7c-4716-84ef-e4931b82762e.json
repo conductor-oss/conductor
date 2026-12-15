@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"content\":[{\"parsed\":{\"result\":\"dlrow olleh\"},\"text\":\"{\\\"result\\\": \\\"dlrow olleh\\\"}\",\"type\":\"text\"}],\"isError\":false}}]\n[/TOOL RESULTS]\n\nReverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
+      "text" : "Reverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -32,15 +32,20 @@
         "name" : "string_reverse",
         "value" : {
           "content" : [ {
+            "type" : "text",
+            "text" : "{\"result\": \"dlrow olleh\"}",
             "parsed" : {
               "result" : "dlrow olleh"
-            },
-            "text" : "{\"result\": \"dlrow olleh\"}",
-            "type" : "text"
+            }
           } ],
           "isError" : false
         }
       } ]
+    }, {
+      "role" : "user",
+      "text" : "Please continue where you left off.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "format_report",
@@ -87,26 +92,6 @@
         },
         "required" : [ "text" ]
       }
-    }, {
-      "name" : "string_join",
-      "description" : "Join a list of strings with a delimiter.",
-      "inputSchema" : {
-        "type" : "object",
-        "properties" : {
-          "delimiter" : {
-            "title" : "Delimiter",
-            "type" : "string"
-          },
-          "items" : {
-            "title" : "Items",
-            "type" : "array",
-            "items" : {
-              "type" : "string"
-            }
-          }
-        },
-        "required" : [ "items", "delimiter" ]
-      }
     } ],
     "jsonOutput" : false,
     "outputSchema" : null,
@@ -117,26 +102,26 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_015c7499fc37612c006b1af3f0dc0c87d18f8d1c090d56b7d5",
+      "id" : "resp_0a4491b1cfc55d75006aa83c76595087d0a5b40b18eef0d4c7",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 345,
-        "completionTokens" : 22,
-        "totalTokens" : 367,
+        "promptTokens" : 318,
+        "completionTokens" : 62,
+        "totalTokens" : 380,
         "nativeUsage" : null
       },
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : "PT0S",
+        "requestsReset" : 0,
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : "PT0S"
+        "tokensReset" : 0
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_015c7499fc37612c006b1af3f0dc0c87d18f8d1c090d56b7d5",
-        "reasoning_tokens" : 0
+        "response_id" : "resp_0a4491b1cfc55d75006aa83c76595087d0a5b40b18eef0d4c7",
+        "reasoning_tokens" : 38
       }
     },
     "results" : [ {
@@ -146,7 +131,7 @@
           "messageType" : "ASSISTANT"
         },
         "toolCalls" : [ {
-          "id" : "call_3d81ab65962841ebb2a59c7295336711",
+          "id" : "call_HNWq5ZGOjyFmmU43qTxfCemx",
           "type" : "function",
           "name" : "math_add",
           "arguments" : "{\"a\":33,\"b\":21}"

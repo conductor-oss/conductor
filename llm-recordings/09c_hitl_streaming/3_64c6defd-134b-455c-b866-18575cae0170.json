@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"service\":\"payments\",\"status\":\"unhealthy\",\"uptime\":\"0m\"}},{\"name\":\"call_1\",\"output\":{\"new_uptime\":\"0m\",\"service\":\"payments\",\"status\":\"restarted\"}}]\n[/TOOL RESULTS]\n\nThe payments service is down. Check it, restart it, and clear its stale cache data.",
+      "text" : "The payments service is down. Check it, restart it, and clear its stale cache data.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -56,11 +56,16 @@
         "reference" : "call_1",
         "name" : "restart_service",
         "value" : {
-          "new_uptime" : "0m",
           "service" : "payments",
-          "status" : "restarted"
+          "status" : "restarted",
+          "new_uptime" : "0m"
         }
       } ]
+    }, {
+      "role" : "user",
+      "text" : "Please continue where you left off.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "check_service",
@@ -112,26 +117,26 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_0c87f92c1eeab33a006b1aea211ae487d0bb9a333a4a9c6e39",
+      "id" : "resp_0a3b177063370edc006aa83031d31487d0b426423bc5a50110",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 380,
-        "completionTokens" : 50,
-        "totalTokens" : 430,
+        "promptTokens" : 391,
+        "completionTokens" : 79,
+        "totalTokens" : 470,
         "nativeUsage" : null
       },
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : "PT0S",
+        "requestsReset" : 0,
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : "PT0S"
+        "tokensReset" : 0
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_0c87f92c1eeab33a006b1aea211ae487d0bb9a333a4a9c6e39",
-        "reasoning_tokens" : 21
+        "response_id" : "resp_0a3b177063370edc006aa83031d31487d0b426423bc5a50110",
+        "reasoning_tokens" : 50
       }
     },
     "results" : [ {
@@ -141,7 +146,7 @@
           "messageType" : "ASSISTANT"
         },
         "toolCalls" : [ {
-          "id" : "call_4c52aaf17ba740448c5180bafecbfe3b",
+          "id" : "call_8HArpYDQvXPjQsof1l2i5EII",
           "type" : "function",
           "name" : "delete_service_data",
           "arguments" : "{\"service_name\":\"payments\",\"data_type\":\"stale cache\"}"

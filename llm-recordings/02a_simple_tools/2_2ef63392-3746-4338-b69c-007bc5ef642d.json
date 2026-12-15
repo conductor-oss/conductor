@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"city\":\"San Francisco\",\"condition\":\"Sunny\",\"temp_f\":72}}]\n[/TOOL RESULTS]\n\nWhat's the weather like in San Francisco?",
+      "text" : "What's the weather like in San Francisco?",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -32,10 +32,15 @@
         "name" : "get_weather",
         "value" : {
           "city" : "San Francisco",
-          "condition" : "Sunny",
-          "temp_f" : 72
+          "temp_f" : 72,
+          "condition" : "Sunny"
         }
       } ]
+    }, {
+      "role" : "user",
+      "text" : "Please continue where you left off.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "get_weather",
@@ -72,31 +77,31 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_024bdeb1af7c196f006b1ae8adaa9887d094d4dbe2f6661f91",
+      "id" : "resp_039abe276c3a4f79006aa82a40f53887d0be365d9ab4a1c533",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 177,
-        "completionTokens" : 15,
-        "totalTokens" : 192,
+        "promptTokens" : 188,
+        "completionTokens" : 14,
+        "totalTokens" : 202,
         "nativeUsage" : null
       },
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : "PT0S",
+        "requestsReset" : 0,
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : "PT0S"
+        "tokensReset" : 0
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_024bdeb1af7c196f006b1ae8adaa9887d094d4dbe2f6661f91",
+        "response_id" : "resp_039abe276c3a4f79006aa82a40f53887d0be365d9ab4a1c533",
         "reasoning_tokens" : 0
       }
     },
     "results" : [ {
       "output" : {
-        "text" : "It’s sunny in San Francisco and 72°F.",
+        "text" : "San Francisco is currently sunny and 72°F.",
         "metadata" : {
           "messageType" : "ASSISTANT"
         },

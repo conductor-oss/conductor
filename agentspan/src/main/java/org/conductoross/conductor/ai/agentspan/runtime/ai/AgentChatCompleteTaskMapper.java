@@ -13,12 +13,12 @@
 package org.conductoross.conductor.ai.agentspan.runtime.ai;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 
@@ -47,10 +47,13 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
+import com.netflix.conductor.annotations.VisibleForTesting;
 import com.netflix.conductor.core.exception.TerminateWorkflowException;
 import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
+
+import tools.jackson.core.JacksonException;
 
 import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_HTTP;
 import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_SIMPLE;
@@ -108,17 +111,28 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
     private AgentStreamRegistry streamRegistry;
 
     /** The primary mapper also serves ordinary AI workflows, so honor provider prefill support. */
-    @Autowired(required = false)
-    private AIModelProvider aiModelProvider;
+    private final AIModelProvider aiModelProvider;
 
-    public AgentChatCompleteTaskMapper() {
+    @Autowired
+    public AgentChatCompleteTaskMapper(Optional<AIModelProvider> aiModelProvider) {
         super(ChatCompletion.NAME);
+        this.aiModelProvider = aiModelProvider.orElse(null);
         this.recentExchangesToKeep = 5; // default; overridden by @Value in Spring context
     }
 
-    /** Package-private for testing — {@code @Value} is not injected outside of Spring. */
+    /** {@code @Value} is not injected outside of Spring. */
+    @VisibleForTesting
     void setRecentExchangesToKeep(int n) {
         this.recentExchangesToKeep = n;
+    }
+
+    /**
+     * A retry keeps the conversation (earlier turns, tool calls and tool results) and the JSON
+     * instruction that this mapper builds.
+     */
+    @Override
+    public boolean rebuildsInputOnRetry() {
+        return true;
     }
 
     @Override
@@ -490,9 +504,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         }
 
         String previousResponseId = chatCompletion.getPreviousResponseId();
-        boolean chainedByResponseId = previousResponseId != null && !previousResponseId.isBlank();
-        boolean suppressLoopAssistantHistory =
-                chainedByResponseId || !providerSupportsAssistantPrefill(chatCompletion);
+        boolean hasPreviousResponseId = previousResponseId != null && !previousResponseId.isBlank();
+        boolean providerRejectsPrefill = !providerSupportsAssistantPrefill(chatCompletion);
 
         List<ChatMessage> history = new ArrayList<>();
         // Tool results that a tool result guardrail replaced: the model sees the replacement.
@@ -523,14 +536,24 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                             chatCompleteTask
                                                     .getWorkflowTask()
                                                     .getTaskReferenceName());
+            LLMResponse response = null;
             if (sameRefNameLoopIteration) {
-                // A provider without assistant prefill (Anthropic) rejects a request that ends
-                // with an assistant message, so earlier text answers stay out. An iteration that
-                // called tools stays in: its tool results follow its calls, so it never ends the
-                // request, and the model sees which calls it already made.
-                skipTask =
-                        suppressLoopAssistantHistory
-                                && (chainedByResponseId || !hasToolCalls(task));
+                if (!task.getStatus().isSuccessful()) {
+                    // An attempt that did not succeed is not a turn: a retry of it is being
+                    // mapped.
+                    skipTask = true;
+                } else if (hasPreviousResponseId) {
+                    // The provider already stores every prior turn.
+                    skipTask = true;
+                } else if (providerRejectsPrefill) {
+                    // Keep the tool call history: it is the only place the model sees its earlier
+                    // tool calls and results. A tool turn ends with its results, so the provider
+                    // accepts it. Drop text-only turns, which could end the request as prefill.
+                    response = toLlmResponse(task);
+                    skipTask = !hasToolCalls(response);
+                } else {
+                    skipTask = false;
+                }
             } else if (task.getParentTaskReferenceName() != null
                     && task.getParentTaskReferenceName().equals(historyContextTaskRefName)) {
                 skipTask = false;
@@ -554,11 +577,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                     task.getReferenceTaskName(),
                     task.getTaskType());
 
-            LLMResponse response = null;
-            try {
-                response = objectMapper.convertValue(task.getOutputData(), LLMResponse.class);
-            } catch (Exception ignore) {
-                response = LLMResponse.builder().result(task.getOutputData()).build();
+            if (response == null) {
+                response = toLlmResponse(task);
             }
 
             if (TOOL_TASK_TYPES.contains(task.getWorkflowTask().getType())) {
@@ -581,7 +601,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                         "Skipping direct SUB_WORKFLOW entry for {} — handled via toolCalls path",
                         task.getReferenceTaskName());
 
-            } else if (response.getToolCalls() != null && !response.getToolCalls().isEmpty()) {
+            } else if (hasToolCalls(response)) {
                 // LLM task with toolCalls — look up executed tasks and build
                 // ONE assistant message with ALL tool calls, then individual
                 // tool response messages. This matches the OpenAI API format
@@ -759,10 +779,24 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         chatCompletion.getMessages().addAll(history);
     }
 
-    private static boolean hasToolCalls(TaskModel task) {
-        return task.getOutputData() != null
-                && task.getOutputData().get("toolCalls") instanceof Collection<?> calls
-                && !calls.isEmpty();
+    private LLMResponse toLlmResponse(TaskModel task) {
+        try {
+            return objectMapper.convertValue(task.getOutputData(), LLMResponse.class);
+        } catch (JacksonException e) {
+            // History is rebuilt on every LLM call: one warn line, the stack trace at debug.
+            log.warn(
+                    "Output of task {} ({}) in workflow {} is not an LLM response; using it as plain text: {}",
+                    task.getTaskId(),
+                    task.getReferenceTaskName(),
+                    task.getWorkflowInstanceId(),
+                    e.getMessage());
+            log.debug("Conversion failure for task {}", task.getTaskId(), e);
+            return LLMResponse.builder().result(task.getOutputData()).build();
+        }
+    }
+
+    private static boolean hasToolCalls(LLMResponse response) {
+        return response.getToolCalls() != null && !response.getToolCalls().isEmpty();
     }
 
     private boolean providerSupportsAssistantPrefill(ChatCompletion chatCompletion) {
@@ -995,6 +1029,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         for (TaskModel task : workflow.getTasks()) {
             if (task == currentTask) continue;
             if (!task.getStatus().isTerminal()) continue;
+            // A failed attempt is not an iteration; on a retry it is the most recent same-ref task.
+            if (!task.getStatus().isSuccessful()) continue;
             if (currentRef.equals(task.getWorkflowTask().getTaskReferenceName())) {
                 previousIteration = task; // last match = most recent iteration
             }

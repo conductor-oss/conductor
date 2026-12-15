@@ -18,6 +18,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.conductoross.conductor.ai.agentspan.runtime.compiler.ToolCompiler;
+import org.conductoross.conductor.ai.agentspan.runtime.util.AgentExecutionTokenUsageAggregator;
 import org.conductoross.conductor.common.metadata.agent.AgentSSEEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,9 +52,9 @@ public class AgentEventListener implements TaskStatusListener, WorkflowStatusLis
 
     private static final Logger logger = LoggerFactory.getLogger(AgentEventListener.class);
 
-    /** Conductor AI task types that consume LLM/generation API calls. */
-    private static final Set<String> AI_TASK_TYPES =
-            Set.of("LLM_CHAT_COMPLETE", "GENERATE_IMAGE", "GENERATE_AUDIO", "GENERATE_VIDEO");
+    /** Generation task types: counted as AI requests, but they report no LLM tokens. */
+    private static final Set<String> GENERATION_TASK_TYPES =
+            Set.of("GENERATE_IMAGE", "GENERATE_AUDIO", "GENERATE_VIDEO");
 
     /**
      * Input key naming the tool a task was dispatched for, set by {@code
@@ -310,7 +311,7 @@ public class AgentEventListener implements TaskStatusListener, WorkflowStatusLis
 
         for (TaskModel task : workflow.getTasks()) {
             String taskType = task.getTaskType();
-            if (taskType == null || !AI_TASK_TYPES.contains(taskType)) continue;
+            if (taskType == null || !isAiTask(taskType)) continue;
 
             Map<String, Object> input = task.getInputData();
             Map<String, Object> output = task.getOutputData();
@@ -384,6 +385,12 @@ public class AgentEventListener implements TaskStatusListener, WorkflowStatusLis
         }
     }
 
+    /** Whether a task type makes an AI request that the metrics count. */
+    private static boolean isAiTask(String taskType) {
+        return AgentExecutionTokenUsageAggregator.reportsTokens(taskType)
+                || GENERATION_TASK_TYPES.contains(taskType);
+    }
+
     private static int toInt(Object value) {
         if (value instanceof Number n) return n.intValue();
         if (value instanceof String s) {
@@ -413,6 +420,10 @@ public class AgentEventListener implements TaskStatusListener, WorkflowStatusLis
         if (taskType == null) return false;
         // Skip framework passthrough wrapper tasks — they emit their own fine-grained events
         if (task.getReferenceTaskName() != null && task.getReferenceTaskName().startsWith("_fw_")) {
+            return false;
+        }
+        if (AgentTokenCheckTask.TASK_TYPE.equals(taskType)) {
+            // The per-turn token check is the loop's own machinery.
             return false;
         }
         Map<String, Object> input = task.getInputData();

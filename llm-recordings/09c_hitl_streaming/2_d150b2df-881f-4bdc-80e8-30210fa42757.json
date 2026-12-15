@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"name\":\"call_0\",\"output\":{\"service\":\"payments\",\"status\":\"unhealthy\",\"uptime\":\"0m\"}}]\n[/TOOL RESULTS]\n\nThe payments service is down. Check it, restart it, and clear its stale cache data.",
+      "text" : "The payments service is down. Check it, restart it, and clear its stale cache data.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
@@ -36,6 +36,11 @@
           "uptime" : "0m"
         }
       } ]
+    }, {
+      "role" : "user",
+      "text" : "Please continue where you left off.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "check_service",
@@ -87,26 +92,26 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_09e57ae40ac23c5d006b1aea201e2087d2818b8512b66ea037",
+      "id" : "resp_01a645189e7fd327006aa83030af0c87d0a814c69c9545901b",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 304,
-        "completionTokens" : 19,
-        "totalTokens" : 323,
+        "promptTokens" : 315,
+        "completionTokens" : 39,
+        "totalTokens" : 354,
         "nativeUsage" : null
       },
       "rateLimit" : {
         "requestsLimit" : 0,
         "requestsRemaining" : 0,
-        "requestsReset" : "PT0S",
+        "requestsReset" : 0,
         "tokensLimit" : 0,
         "tokensRemaining" : 0,
-        "tokensReset" : "PT0S"
+        "tokensReset" : 0
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_09e57ae40ac23c5d006b1aea201e2087d2818b8512b66ea037",
-        "reasoning_tokens" : 0
+        "response_id" : "resp_01a645189e7fd327006aa83030af0c87d0a814c69c9545901b",
+        "reasoning_tokens" : 18
       }
     },
     "results" : [ {
@@ -116,7 +121,7 @@
           "messageType" : "ASSISTANT"
         },
         "toolCalls" : [ {
-          "id" : "call_b1f2527da5374d2eb2aeca3c03f43cb4",
+          "id" : "call_AJLp4XJ1cGIS98Qgon0sztNk",
           "type" : "function",
           "name" : "restart_service",
           "arguments" : "{\"service_name\":\"payments\"}"
