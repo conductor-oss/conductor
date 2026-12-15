@@ -438,7 +438,9 @@ public class AgentCompiler {
                             config.getName(),
                             suffix,
                             gr.isInline(),
-                            config.getModel());
+                            config.getModel(),
+                            loopTurnRef(config),
+                            maxTurnsOf(config));
             loopTasks.addAll(gr.getTasks());
             loopTasks.add(routing.getSwitchTask());
             guardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
@@ -715,7 +717,9 @@ public class AgentCompiler {
                                 config.getName(),
                                 suffix,
                                 gr.isInline(),
-                                config.getModel());
+                                config.getModel(),
+                                loopTurnRef(config),
+                                maxTurnsOf(config));
                 loopTasks.addAll(gr.getTasks());
                 loopTasks.add(routing.getSwitchTask());
                 guardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
@@ -1108,7 +1112,9 @@ public class AgentCompiler {
                                 config.getName(),
                                 suffix,
                                 gr.isInline(),
-                                config.getModel());
+                                config.getModel(),
+                                loopTurnRef(config),
+                                maxTurnsOf(config));
                 loopTasks.addAll(gr.getTasks());
                 loopTasks.add(routing.getSwitchTask());
                 guardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
@@ -2078,6 +2084,16 @@ public class AgentCompiler {
         task.setInputParameters(inputs);
 
         return task;
+    }
+
+    /** The current turn of the agent's loop, for tasks in the loop body. */
+    private static String loopTurnRef(AgentConfig config) {
+        return "${" + toRef(config.getName()) + "_loop.output.iteration}";
+    }
+
+    /** The last turn that the agent's loop allows. */
+    private static int maxTurnsOf(AgentConfig config) {
+        return config.getMaxTurns() > 0 ? config.getMaxTurns() : 25;
     }
 
     /**

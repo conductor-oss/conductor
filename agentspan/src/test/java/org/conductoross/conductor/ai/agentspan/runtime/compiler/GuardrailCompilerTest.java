@@ -12,12 +12,15 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.compiler;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.junit.jupiter.api.Test;
 
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.events.ScriptEvaluator;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -284,6 +287,105 @@ class GuardrailCompilerTest {
         assertThat(routing.getSwitchTask().getType()).isEqualTo("SWITCH");
         assertThat(routing.getSwitchTask().getDecisionCases()).containsKey("retry");
         assertThat(routing.getRetryRef()).isEqualTo("agent_guardrail_retry");
+    }
+
+    /**
+     * An output guardrail of an agent loop: on the last turn that the loop allows, {@code retry}
+     * routes to {@code raise}, because no turn is left for the retry. Before that, it retries.
+     */
+    @Test
+    void retryOnTheLastTurnOfTheLoopRoutesToRaise() {
+        GuardrailConfig g =
+                GuardrailConfig.builder()
+                        .name("test")
+                        .guardrailType("custom")
+                        .taskName("test_worker")
+                        .position("output")
+                        .onFail("retry")
+                        .build();
+
+        WorkflowTask sw =
+                new GuardrailCompiler()
+                        .compileGuardrailRouting(
+                                g,
+                                "guard_ref",
+                                "${content}",
+                                "agent",
+                                "",
+                                false,
+                                null,
+                                "${agent_loop.output.iteration}",
+                                3)
+                        .getSwitchTask();
+
+        assertThat(sw.getEvaluatorType()).isEqualTo("graaljs");
+        assertThat(sw.getInputParameters())
+                .containsEntry("switchCaseValue", "${guard_ref.output.on_fail}")
+                .containsEntry("turn", "${agent_loop.output.iteration}")
+                .containsEntry("maxTurns", 3);
+        assertThat(route(sw, "retry", 1)).isEqualTo("retry");
+        assertThat(route(sw, "retry", 2)).isEqualTo("retry");
+        assertThat(route(sw, "retry", 3)).isEqualTo("raise");
+        assertThat(route(sw, "raise", 3)).isEqualTo("raise");
+        assertThat(route(sw, "pass", 3)).isEqualTo("pass");
+        assertThat(sw.getDecisionCases()).containsKeys("retry", "raise");
+    }
+
+    @Test
+    void raiseGuardrailOfAnAgentLoopKeepsTheValueSwitch() {
+        GuardrailConfig g =
+                GuardrailConfig.builder()
+                        .name("test")
+                        .guardrailType("regex")
+                        .position("output")
+                        .onFail("raise")
+                        .build();
+
+        WorkflowTask sw =
+                new GuardrailCompiler()
+                        .compileGuardrailRouting(
+                                g,
+                                "guard_ref",
+                                "${content}",
+                                "agent",
+                                "",
+                                true,
+                                null,
+                                "${agent_loop.output.iteration}",
+                                3)
+                        .getSwitchTask();
+
+        assertThat(sw.getEvaluatorType()).isEqualTo("value-param");
+        assertThat(sw.getInputParameters()).doesNotContainKey("turn");
+    }
+
+    @Test
+    void toolGuardrailRetryRoutingHasNoTurnLimit() {
+        GuardrailConfig g =
+                GuardrailConfig.builder()
+                        .name("test")
+                        .guardrailType("regex")
+                        .position("input")
+                        .onFail("retry")
+                        .build();
+
+        WorkflowTask sw =
+                new GuardrailCompiler()
+                        .compileToolGuardrailRouting(
+                                g, "guard_ref", "${content}", "agent", "", true)
+                        .getSwitchTask();
+
+        assertThat(sw.getEvaluatorType()).isEqualTo("value-param");
+        assertThat(sw.getInputParameters()).doesNotContainKey("turn");
+    }
+
+    /** The case that the switch picks for this verdict on this turn. */
+    private static Object route(WorkflowTask sw, String onFail, int turn) {
+        Map<String, Object> input = new HashMap<>();
+        input.put("switchCaseValue", onFail);
+        input.put("turn", turn);
+        input.put("maxTurns", sw.getInputParameters().get("maxTurns"));
+        return ScriptEvaluator.eval(sw.getExpression(), input);
     }
 
     @Test

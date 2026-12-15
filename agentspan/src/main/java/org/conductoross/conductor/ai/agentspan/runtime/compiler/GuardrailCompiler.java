@@ -469,7 +469,48 @@ public class GuardrailCompiler {
             boolean isInline,
             String agentModel) {
         return compileRouting(
-                guard, guardrailRef, contentRef, agentName, suffix, isInline, agentModel, false);
+                guard,
+                guardrailRef,
+                contentRef,
+                agentName,
+                suffix,
+                isInline,
+                agentModel,
+                false,
+                null,
+                0);
+    }
+
+    /**
+     * Same as {@link #compileGuardrailRouting(GuardrailConfig, String, String, String, String,
+     * boolean, String)}, for an output guardrail of an agent loop. On the last turn that the loop
+     * allows ({@code turnRef} is at least {@code maxTurns}), {@code retry} routes to {@code raise}:
+     * no turn is left for the retry, so the rejected answer may not become the agent's result.
+     *
+     * @param turnRef Conductor expression for the current turn of the loop (its iteration).
+     * @param maxTurns The last turn that the loop allows.
+     */
+    public GuardrailRoutingResult compileGuardrailRouting(
+            GuardrailConfig guard,
+            String guardrailRef,
+            String contentRef,
+            String agentName,
+            String suffix,
+            boolean isInline,
+            String agentModel,
+            String turnRef,
+            int maxTurns) {
+        return compileRouting(
+                guard,
+                guardrailRef,
+                contentRef,
+                agentName,
+                suffix,
+                isInline,
+                agentModel,
+                false,
+                turnRef,
+                maxTurns);
     }
 
     /**
@@ -487,7 +528,7 @@ public class GuardrailCompiler {
             String suffix,
             boolean isInline) {
         return compileRouting(
-                guard, guardrailRef, contentRef, agentName, suffix, isInline, null, true);
+                guard, guardrailRef, contentRef, agentName, suffix, isInline, null, true, null, 0);
     }
 
     private GuardrailRoutingResult compileRouting(
@@ -498,7 +539,9 @@ public class GuardrailCompiler {
             String suffix,
             boolean isInline,
             String agentModel,
-            boolean toolGuardrail) {
+            boolean toolGuardrail,
+            String turnRef,
+            int maxTurns) {
 
         // InlineTask outputs live under output.result.*; worker outputs at output.*
         String outPath = isInline ? guardrailRef + ".output.result" : guardrailRef + ".output";
@@ -515,6 +558,16 @@ public class GuardrailCompiler {
 
         Map<String, Object> switchInputs = new LinkedHashMap<>();
         switchInputs.put("switchCaseValue", "${" + outPath + ".on_fail}");
+        if (turnRef != null && "retry".equals(onFail)) {
+            // On the last turn of the loop a retry has no turn left: the loop ends after this
+            // turn, and the rejected answer would become the agent's result. Raise instead.
+            sw.setEvaluatorType("graaljs");
+            sw.setExpression(
+                    "$.switchCaseValue == 'retry' && $.turn >= $.maxTurns ? 'raise' :"
+                            + " $.switchCaseValue");
+            switchInputs.put("turn", turnRef);
+            switchInputs.put("maxTurns", maxTurns);
+        }
         sw.setInputParameters(switchInputs);
 
         Map<String, List<WorkflowTask>> decisionCases = new LinkedHashMap<>();

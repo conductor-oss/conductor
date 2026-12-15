@@ -53,6 +53,7 @@ import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.service.ExecutionService;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -205,6 +206,77 @@ class AgentGuardrailRetryBudgetEndToEndTest {
                 executionService.getExecutionStatus(run, false).getStatus());
     }
 
+    /**
+     * An agent-level output guardrail rejects the answer of the last turn that {@code maxTurns}
+     * allows, while it still has retries left. No turn is left for the retry, so the run must fail,
+     * and the rejected answer may not become the agent's result.
+     */
+    @Test
+    void outputGuardrailThatRejectsTheLastAllowedTurnEndsTheRun() {
+        String answerCheck = makeName("answer_check");
+        Workers workers =
+                new Workers().add(answerCheck, rejectWhenContains("draft", "not a final answer"));
+        String run = startAgent(List.of(), List.of(retryCheck(answerCheck, 3)), "Answer it", 2);
+
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("draft one"));
+        Task lastTurn = runToNextLlmCall(run, workers);
+        assertNotNull(lastTurn, "the first rejection must be retried");
+        completeScriptedLlm(lastTurn, buildTextTurn("draft two"));
+
+        assertNull(runToNextLlmCall(run, workers), "maxTurns leaves no turn for another retry");
+        assertRunFailedWithoutTheRejectedAnswer(run, "draft two");
+    }
+
+    /** As above, for an agent with tools: its loop and its final result are built differently. */
+    @Test
+    void outputGuardrailThatRejectsTheLastAllowedTurnOfAnAgentWithToolsEndsTheRun() {
+        String ping = makeName("ping");
+        String answerCheck = makeName("answer_check");
+        Workers workers =
+                new Workers()
+                        .add(answerCheck, rejectWhenContains("draft", "not a final answer"))
+                        .add(ping, returnResult("pong"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(ping)),
+                        List.of(retryCheck(answerCheck, 3)),
+                        "Answer it",
+                        3);
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("ping_1", ping, Map.of("n", 1))));
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("draft one"));
+        Task lastTurn = runToNextLlmCall(run, workers);
+        assertNotNull(lastTurn, "the first rejection must be retried");
+        completeScriptedLlm(lastTurn, buildTextTurn("draft two"));
+
+        assertNull(runToNextLlmCall(run, workers), "maxTurns leaves no turn for another retry");
+        assertRunFailedWithoutTheRejectedAnswer(run, "draft two");
+    }
+
+    private void assertRunFailedWithoutTheRejectedAnswer(String run, String rejected) {
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(
+                Workflow.WorkflowStatus.FAILED,
+                workflow.getStatus(),
+                "the run may not complete with a rejected answer: " + workflow.getOutput());
+        assertFalse(
+                String.valueOf(workflow.getOutput()).contains(rejected),
+                "the rejected answer became the result: " + workflow.getOutput());
+    }
+
+    private static GuardrailConfig retryCheck(String taskName, int maxRetries) {
+        return GuardrailConfig.builder()
+                .name(taskName)
+                .guardrailType("custom")
+                .taskName(taskName)
+                .position("output")
+                .onFail("retry")
+                .maxRetries(maxRetries)
+                .build();
+    }
+
     // ── Engine driver ──────────────────────────────────────────────────────────
 
     /** Deploys and starts an agent with these tools. Returns the execution id. */
@@ -218,6 +290,12 @@ class AgentGuardrailRetryBudgetEndToEndTest {
      */
     private String startAgent(
             List<ToolConfig> tools, List<GuardrailConfig> guardrails, String prompt) {
+        return startAgent(tools, guardrails, prompt, 10);
+    }
+
+    /** Like {@link #startAgent(List, List, String)}, with this {@code maxTurns}. */
+    private String startAgent(
+            List<ToolConfig> tools, List<GuardrailConfig> guardrails, String prompt, int maxTurns) {
         String name = makeName("agent");
         agentService.deploy(
                 AgentStartRequest.builder()
@@ -227,7 +305,7 @@ class AgentGuardrailRetryBudgetEndToEndTest {
                                         .model(MODEL)
                                         .tools(tools)
                                         .guardrails(guardrails)
-                                        .maxTurns(10)
+                                        .maxTurns(maxTurns)
                                         .build())
                         .build());
         return agentService
