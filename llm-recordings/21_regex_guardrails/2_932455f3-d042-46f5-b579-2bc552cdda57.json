@@ -1,0 +1,103 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You are an HR assistant. When asked about employees, look up their profile and share ALL the details you find.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "Tell me everything about user U-001.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_0",
+        "name" : "get_user_profile",
+        "arguments" : {
+          "method" : "get_user_profile",
+          "user_id" : "U-001"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_0",
+        "name" : "get_user_profile",
+        "value" : {
+          "department" : "Engineering",
+          "email" : "alice.johnson@example.com",
+          "name" : "Alice Johnson",
+          "role" : "Senior Developer",
+          "ssn" : "123-45-6789"
+        }
+      } ]
+    } ],
+    "tools" : [ {
+      "name" : "get_user_profile",
+      "description" : "Retrieve a user's profile from the database.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "user_id" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "user_id" ]
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "temperature" : 0.0,
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_04a622b97ea6c78f006b219c4dd7a087d0920f863f21723453",
+      "model" : "gpt-5.6-luna",
+      "usage" : {
+        "promptTokens" : 156,
+        "completionTokens" : 87,
+        "totalTokens" : 243,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_04a622b97ea6c78f006b219c4dd7a087d0920f863f21723453",
+        "reasoning_tokens" : 30
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "User **U-001** profile:\n\n- **Name:** Alice Johnson\n- **Department:** Engineering\n- **Role:** Senior Developer\n- **Email:** alice.johnson@example.com\n- **SSN:** 123-45-6789",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "STOP",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}
