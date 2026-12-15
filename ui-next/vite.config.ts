@@ -6,7 +6,7 @@ import { fileURLToPath } from "url";
 import { defineConfig, loadEnv, Plugin } from "vite";
 import svgr from "vite-plugin-svgr";
 import tsconfigPaths from "vite-tsconfig-paths";
-import { injectContextJsHash } from "./context-js-hash";
+import { injectContextJsHash } from "./src/utils/contextJsHash";
 import { vitePluginCspNonce } from "./vite-plugin-csp-nonce";
 import { isLibPeerExternal } from "./vite.lib-peer-external";
 

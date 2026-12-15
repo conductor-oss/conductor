@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { injectContextJsHash } from "../../../context-js-hash";
+import { injectContextJsHash } from "../contextJsHash";
 
 describe("injectContextJsHash", () => {
   it("adds a cache-busting query to the root context.js script", () => {

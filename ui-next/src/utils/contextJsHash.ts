@@ -2,7 +2,9 @@
  * Cache-busting for the runtime config script.
  *
  * Kept as a pure function so the transformation can be tested without loading
- * Vite. The prefix already present on the script tag is preserved, which makes
+ * Vite, and under `src/` so the library build's declaration step (rooted at
+ * `src/`) stays valid. The prefix already present on the script tag is
+ * preserved, which makes
  * this safe for both root and non-root builds.
  */
 export function injectContextJsHash(html: string, buildHash: string): string {
