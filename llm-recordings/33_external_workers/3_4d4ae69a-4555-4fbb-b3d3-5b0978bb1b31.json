@@ -43,10 +43,55 @@
         }
       } ]
     }, {
-      "role" : "user",
-      "text" : "Please continue where you left off.",
-      "toolCalls" : [ ],
+      "role" : "assistant",
+      "text" : "{}",
+      "toolCalls" : [ {
+        "reference" : "call_1",
+        "name" : "check_inventory",
+        "arguments" : {
+          "method" : "check_inventory",
+          "product_id" : "PROD-001",
+          "warehouse" : "default"
+        }
+      }, {
+        "reference" : "call_2",
+        "name" : "process_order",
+        "arguments" : {
+          "method" : "process_order",
+          "action" : "cancel",
+          "order_id" : "ORD-5678"
+        }
+      } ],
       "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_1",
+        "name" : "check_inventory",
+        "value" : {
+          "product_id" : "PROD-001",
+          "warehouse" : "default",
+          "in_stock" : true,
+          "quantity" : 12
+        }
+      } ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_2",
+        "name" : "process_order",
+        "value" : {
+          "order_id" : "ORD-5678",
+          "customer_id" : "C-1234",
+          "product_id" : "PROD-001",
+          "warehouse" : "default",
+          "status" : "cancelled"
+        }
+      } ]
     } ],
     "tools" : [ {
       "name" : "format_response",
@@ -114,12 +159,12 @@
   },
   "response" : {
     "metadata" : {
-      "id" : "resp_088aaaaf369f406e006aa8303ac78087d09d00c79232fee818",
+      "id" : "resp_0b1c2e95a39e0e9c006aa8303d679487d0b91a16e32518207c",
       "model" : "gpt-5.6-luna",
       "usage" : {
-        "promptTokens" : 370,
-        "completionTokens" : 126,
-        "totalTokens" : 496,
+        "promptTokens" : 589,
+        "completionTokens" : 109,
+        "totalTokens" : 698,
         "nativeUsage" : null
       },
       "rateLimit" : {
@@ -132,8 +177,8 @@
       },
       "promptMetadata" : [ ],
       "properties" : {
-        "response_id" : "resp_088aaaaf369f406e006aa8303ac78087d09d00c79232fee818",
-        "reasoning_tokens" : 60
+        "response_id" : "resp_0b1c2e95a39e0e9c006aa8303d679487d0b91a16e32518207c",
+        "reasoning_tokens" : 46
       }
     },
     "results" : [ {
@@ -143,15 +188,10 @@
           "messageType" : "ASSISTANT"
         },
         "toolCalls" : [ {
-          "id" : "call_hlFPnFq9zfUnH0DFxXlhaV74",
+          "id" : "call_ICLnQETSyGwlQJ7wZCptyzv0",
           "type" : "function",
-          "name" : "check_inventory",
-          "arguments" : "{\"product_id\":\"PROD-001\",\"warehouse\":\"default\"}"
-        }, {
-          "id" : "call_mDjXHwF3pKdzWkPl6O6CqED3",
-          "type" : "function",
-          "name" : "process_order",
-          "arguments" : "{\"action\":\"cancel\",\"order_id\":\"ORD-5678\"}"
+          "name" : "format_response",
+          "arguments" : "{\"data\":{\"customer\":\"Example Customer (C-1234)\",\"order_id\":\"ORD-5678\",\"product_id\":\"PROD-001\",\"cancellation_status\":\"Cancelled successfully\",\"inventory_status\":\"In stock\",\"quantity_available\":12}}"
         } ],
         "media" : [ ]
       },
