@@ -160,6 +160,21 @@ public class RedisWorkflowMessageQueueDAOCommandCountTest {
         assertEquals("write commands Redis ran", Map.of(), writesRunByRedis());
     }
 
+    /** The queue and its claims go in one step, so no claim runs between the two. */
+    @Test
+    public void aDeleteIsOneCommand() {
+        dao.push("wf", message("a", "wf"));
+        dao.push("wf", message("b", "wf"));
+        assertEquals(List.of("a"), ids(dao.claim("wf", 1, "pull", 1)));
+        dao.delete("warm-up");
+        startCounting();
+        dao.delete("wf");
+        assertEquals("commands sent: " + interceptor.sent(), 1, interceptor.sent().size());
+        try (Jedis jedis = pool.getResource()) {
+            assertEquals(Set.of(), jedis.keys("*wf*"));
+        }
+    }
+
     @Test
     public void aPopIsOneCommand() {
         dao.push("wf", message("a", "wf"));

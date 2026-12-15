@@ -218,6 +218,37 @@ public class RedisWorkflowMessageQueueDAOLayoutTest {
         assertTrue(key + " expires in " + ttl + " s", ttl <= expected && ttl > expected - 30);
     }
 
+    /** A batch size below 1 takes nothing, as on the SQL stores. */
+    @Test
+    public void aClaimOrAPopOfNoMessagesTakesNothing() {
+        push("a", "b", "c");
+        for (int maxCount : new int[] {0, -1, -5}) {
+            assertTrue(dao.claim(WF, maxCount, "pull", 1).isEmpty());
+            assertTrue(dao.pop(WF, maxCount).isEmpty());
+        }
+        assertEquals(3, dao.size(WF));
+        assertEquals(List.of("a", "b", "c"), ids(dao.claim(WF, 5, "pull", 1)));
+    }
+
+    /** A queue that never expires keeps its claims: no expiry of 0 seconds deletes them. */
+    @Test
+    public void aTimeToLiveOfZeroDoesNotDeleteTheClaims() {
+        WorkflowMessageQueueProperties wmq = new WorkflowMessageQueueProperties();
+        wmq.setTtlSeconds(0);
+        ConductorProperties conductorProperties = new ConductorProperties();
+        RedisWorkflowMessageQueueDAO noExpiry =
+                new RedisWorkflowMessageQueueDAO(
+                        new JedisProxy(new JedisStandalone(pool)),
+                        new ObjectMapperProvider().getObjectMapper(),
+                        conductorProperties,
+                        new RedisProperties(conductorProperties),
+                        wmq);
+        push("a", "b");
+        assertEquals(List.of("a"), ids(noExpiry.claim(WF, 1, "pull", 1)));
+        assertEquals(List.of("a"), ids(noExpiry.claim(WF, 1, "pull", 1)));
+        assertEquals(-1, jedis.ttl(CLAIMS));
+    }
+
     // ---------------------------------------------------------------- scripts
 
     /** Redis lost its scripts, as after a restart or a failover: the claim loads its script. */

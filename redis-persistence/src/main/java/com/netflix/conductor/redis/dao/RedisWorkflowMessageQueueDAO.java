@@ -69,7 +69,11 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
      */
     static final String POP_SCRIPT =
             """
-            local messages = redis.call('LRANGE', KEYS[1], 0, tonumber(ARGV[1]) - 1)
+            local max = tonumber(ARGV[1])
+            if max < 1 then
+              return '[]'
+            end
+            local messages = redis.call('LRANGE', KEYS[1], 0, max - 1)
             if #messages == 0 then
               return '[]'
             end
@@ -86,13 +90,24 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
      * empty queue, and the second run of a claim that got messages. Such a claim only renews the
      * TTL of the hash when less than half of it is left, so the claims of a pull that polls do not
      * expire.
+     *
+     * <p>The claim is stored before the list is trimmed: Redis does not undo the commands of a
+     * script that fails, and a message in both places is better than a message in neither. The
+     * script needs Redis 4.0 or later (HSET with two fields). Lua compares the ordinals as doubles,
+     * which is exact up to 2^53.
      */
     static final String CLAIM_SCRIPT =
             """
             local ordinalField = 'o:' .. ARGV[1]
             local messagesField = 'm:' .. ARGV[1]
             local ordinal = tonumber(ARGV[2])
+            local max = tonumber(ARGV[3])
             local ttl = tonumber(ARGV[4])
+            local function expire()
+              if ttl > 0 then
+                redis.call('EXPIRE', KEYS[2], ttl)
+              end
+            end
             local function keepAlive()
               local left = redis.call('TTL', KEYS[2])
               if left >= 0 and left * 2 < ttl then
@@ -110,7 +125,10 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
                 return stored[2]
               end
             end
-            local messages = redis.call('LRANGE', KEYS[1], 0, tonumber(ARGV[3]) - 1)
+            local messages = {}
+            if max > 0 then
+              messages = redis.call('LRANGE', KEYS[1], 0, max - 1)
+            end
             if #messages == 0 then
               if current == ordinal then
                 keepAlive()
@@ -118,15 +136,18 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
               end
               redis.call('HSET', KEYS[2], ordinalField, ARGV[2])
               redis.call('HDEL', KEYS[2], messagesField)
-              redis.call('EXPIRE', KEYS[2], ttl)
+              expire()
               return '[]'
             end
-            redis.call('LTRIM', KEYS[1], #messages, -1)
             local claimed = '[' .. table.concat(messages, ',') .. ']'
             redis.call('HSET', KEYS[2], ordinalField, ARGV[2], messagesField, claimed)
-            redis.call('EXPIRE', KEYS[2], ttl)
+            expire()
+            redis.call('LTRIM', KEYS[1], #messages, -1)
             return claimed
             """;
+
+    /** Deletes the list KEYS[1] and the claims hash KEYS[2] in one step. */
+    static final String DELETE_SCRIPT = "return redis.call('DEL', KEYS[1], KEYS[2])";
 
     /** The locks of the in-memory store, which runs no scripts: one JVM holds all of it. */
     private static final Object[] IN_MEMORY_LOCKS = new Object[64];
@@ -149,6 +170,7 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
 
     private final Script popScript = new Script(POP_SCRIPT);
     private final Script claimScript = new Script(CLAIM_SCRIPT);
+    private final Script deleteScript = new Script(DELETE_SCRIPT);
 
     /** Set when the store answered that it runs no scripts: the in-memory store. */
     private volatile boolean storeRunsNoScripts;
@@ -183,7 +205,8 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
     @Override
     public List<WorkflowMessage> pop(String workflowId, int maxCount) {
         String queue = queueKey(workflowId);
-        String popped = run(popScript, List.of(queue), List.of(Integer.toString(maxCount)));
+        String popped =
+                (String) run(popScript, List.of(queue), List.of(Integer.toString(maxCount)));
         if (popped == null) {
             synchronized (inMemoryLock(workflowId)) {
                 popped = takeFromHead(queue, maxCount);
@@ -198,14 +221,15 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
         String queue = queueKey(workflowId);
         String claims = claimsKey(queue);
         String claimed =
-                run(
-                        claimScript,
-                        List.of(queue, claims),
-                        List.of(
-                                claimant,
-                                Long.toString(ordinal),
-                                Integer.toString(maxCount),
-                                Long.toString(wmqProperties.getTtlSeconds())));
+                (String)
+                        run(
+                                claimScript,
+                                List.of(queue, claims),
+                                List.of(
+                                        claimant,
+                                        Long.toString(ordinal),
+                                        Integer.toString(maxCount),
+                                        Long.toString(wmqProperties.getTtlSeconds())));
         if (claimed == null) {
             synchronized (inMemoryLock(workflowId)) {
                 claimed = claimInMemory(queue, claims, maxCount, claimant, ordinal);
@@ -227,16 +251,21 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
     @Override
     public void delete(String workflowId) {
         String queue = queueKey(workflowId);
-        jedisProxy.del(queue);
+        String claims = claimsKey(queue);
         // the claims go too, so a restarted execution's pulls start from iteration 1
-        jedisProxy.del(claimsKey(queue));
+        if (run(deleteScript, List.of(queue, claims), List.of()) == null) {
+            synchronized (inMemoryLock(workflowId)) {
+                jedisProxy.del(queue);
+                jedisProxy.del(claims);
+            }
+        }
     }
 
     /**
      * Runs {@code script} with EVALSHA, which is one round trip once the node has the script.
      * Returns null when the store runs no scripts.
      */
-    private String run(Script script, List<String> keys, List<String> args) {
+    private Object run(Script script, List<String> keys, List<String> args) {
         if (storeRunsNoScripts) {
             return null;
         }
@@ -246,7 +275,7 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
             return null;
         }
         try {
-            return (String) jedisProxy.evalsha(sha, keys, args);
+            return jedisProxy.evalsha(sha, keys, args);
         } catch (RuntimeException e) {
             if (!isNoScript(e)) {
                 throw e;
@@ -254,7 +283,7 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
             // the node lost its scripts (a restart, a failover) or never had this one (another
             // node of the cluster): the script did not run, so it runs now
             sha = load(script, keys.get(0));
-            return (String) jedisProxy.evalsha(sha, keys, args);
+            return jedisProxy.evalsha(sha, keys, args);
         }
     }
 
@@ -280,7 +309,7 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
 
     /** {@link #POP_SCRIPT} in Java, for the in-memory store. The caller holds the lock. */
     private String takeFromHead(String queue, int maxCount) {
-        List<String> messages = jedisProxy.lrange(queue, 0, maxCount - 1L);
+        List<String> messages = maxCount < 1 ? null : jedisProxy.lrange(queue, 0, maxCount - 1L);
         if (messages == null || messages.isEmpty()) {
             return NO_MESSAGES;
         }
@@ -312,12 +341,20 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
             if (current == null || current != ordinal) {
                 jedisProxy.hset(claims, ordinalField, Long.toString(ordinal));
                 jedisProxy.hdel(claims, messagesField);
+                expireClaims(claims);
             }
             return NO_MESSAGES;
         }
         jedisProxy.hset(claims, ordinalField, Long.toString(ordinal));
         jedisProxy.hset(claims, messagesField, claimed);
+        expireClaims(claims);
         return claimed;
+    }
+
+    private void expireClaims(String claims) {
+        if (wmqProperties.getTtlSeconds() > 0) {
+            jedisProxy.expire(claims, wmqProperties.getTtlSeconds());
+        }
     }
 
     private List<WorkflowMessage> messages(String jsonArray) {
