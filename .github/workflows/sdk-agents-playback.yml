@@ -44,11 +44,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-      - name: Checkout ${{ matrix.sdk }}-sdk main
+      # DEMO, revert before merge: replay the SDK branches that fix example 33's
+      # format_response (named, required fields). Their recording is in llm-recordings
+      # next to the one for the current example.
+      - name: Checkout ${{ matrix.sdk }}-sdk fix/example-33-format-response-named-fields
         uses: actions/checkout@v7
         with:
           repository: conductor-oss/${{ matrix.sdk }}-sdk
-          ref: main
+          ref: fix/example-33-format-response-named-fields
           path: tmp/sdk
       # start-playback runs server/build/libs/*-boot.jar from this checkout.
       - uses: actions/download-artifact@v8
