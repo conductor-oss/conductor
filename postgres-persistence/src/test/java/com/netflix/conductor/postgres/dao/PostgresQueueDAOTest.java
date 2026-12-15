@@ -799,7 +799,7 @@ public class PostgresQueueDAOTest {
     }
 
     @Test
-    public void popIndexReplacesComboIndex() throws SQLException {
+    public void comboIndexHasCorrectColumnOrder() throws SQLException {
         try (Connection conn = dataSource.getConnection();
                 PreparedStatement ps =
                         conn.prepareStatement(
@@ -814,16 +814,16 @@ public class PostgresQueueDAOTest {
                     definitions.put(rs.getString(1), rs.getString(3));
                 }
             }
-            assertFalse(
-                    "combo_queue_message should be dropped",
-                    definitions.containsKey("combo_queue_message"));
-            String popIndex = definitions.get("queue_message_pop_idx");
-            assertNotNull("queue_message_pop_idx should exist", popIndex);
+            String comboIndex = definitions.get("combo_queue_message");
+            assertNotNull("combo_queue_message should exist", comboIndex);
+            // V23 reorders columns so the poll query reads rows in ORDER BY order.
+            // Key columns: (queue_name, popped, deliver_on, priority DESC, created_on)
+            // Included column: message_id
             assertTrue(
-                    popIndex,
-                    popIndex.contains(
-                            "(queue_name, deliver_on, priority DESC, created_on)"
-                                    + " INCLUDE (message_id) WHERE (popped = false)"));
+                    comboIndex,
+                    comboIndex.contains(
+                            "(queue_name, popped, deliver_on, priority DESC, created_on)"
+                                    + " INCLUDE (message_id)"));
         }
     }
 
@@ -855,7 +855,7 @@ public class PostgresQueueDAOTest {
                         plan.append(rs.getString(1)).append('\n');
                     }
                 }
-                assertTrue(plan.toString(), plan.toString().contains("queue_message_pop_idx"));
+                assertTrue(plan.toString(), plan.toString().contains("combo_queue_message"));
                 assertFalse(plan.toString(), plan.toString().contains("Sort"));
             } finally {
                 conn.rollback();
