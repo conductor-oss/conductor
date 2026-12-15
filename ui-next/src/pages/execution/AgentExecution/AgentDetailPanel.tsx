@@ -34,6 +34,7 @@ import {
   transformWorkflowExecutionToAgentRun,
 } from "./agentExecutionUtils";
 import { WorkflowExecution } from "types/Execution";
+import { durationRenderer } from "utils/date";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -1250,7 +1251,11 @@ function SummaryContent({
           {meta?.queueWaitTime != null && (
             <SummaryRow
               label="Queue wait time"
-              value={String(meta.queueWaitTime)}
+              // Milliseconds. String() printed the number with no unit at all.
+              // durationRenderer rather than the local formatDuration because a
+              // 0ms wait is a real answer and formatDuration renders 0 as an em
+              // dash, which reads as "not measured".
+              value={durationRenderer(Math.max(0, meta.queueWaitTime))}
             />
           )}
           {meta?.reasonForIncompletion && (
