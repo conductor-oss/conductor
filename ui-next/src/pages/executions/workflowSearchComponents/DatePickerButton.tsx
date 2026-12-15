@@ -1,5 +1,7 @@
 import CalendarTodayIcon from "@mui/icons-material/CalendarToday";
-import { Box, ButtonBase } from "@mui/material";
+import { Box, ButtonBase, Tooltip } from "@mui/material";
+import MuiTypography from "components/ui/MuiTypography";
+import { colors } from "theme/tokens/variables";
 import {
   DateControlComponent,
   DateControlComponentProps,
@@ -34,6 +36,47 @@ export const DatePickerButton = forwardRef<
   useImperativeHandle(ref, () => ({
     close: () => innerRef.current?.close(),
   }));
+
+  // DateControlComponent declares `disabled` but never reads it, so a picker
+  // the query has taken over would keep showing a range that is not applied.
+  // Render the truth instead: the label and "Set in query", not interactive.
+  if (pickerProps.disabled) {
+    return (
+      <Tooltip
+        title={`Your query sets ${pickerProps.startTimeLabel ?? "this time"}, so this picker is off. Remove it from the query to use the picker.`}
+      >
+        <Box
+          tabIndex={0}
+          role="note"
+          aria-label={`${pickerProps.startTimeLabel ?? "Time"}: set in query`}
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 0.75,
+            height: 36,
+            pl: 1.25,
+            pr: 1.5,
+            border: "1px dashed",
+            borderColor: colors.sidebarFaintGrey,
+            borderRadius: 1,
+            color: colors.gray06,
+            "&:focus-visible": {
+              outline: (t) => `2px solid ${t.palette.primary.main}`,
+              outlineOffset: 2,
+            },
+          }}
+        >
+          <CalendarTodayIcon sx={{ fontSize: 14, flexShrink: 0 }} />
+          <MuiTypography sx={{ fontSize: 13, fontWeight: 500, lineHeight: 1 }}>
+            {pickerProps.startTimeLabel}:
+          </MuiTypography>
+          <MuiTypography sx={{ fontSize: 13, lineHeight: 1, color: "inherit" }}>
+            Set in query
+          </MuiTypography>
+        </Box>
+      </Tooltip>
+    );
+  }
 
   return (
     <ButtonBase
