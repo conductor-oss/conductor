@@ -27,6 +27,7 @@ import org.conductoross.conductor.ai.agentspan.runtime.compiler.AgentCompiler;
 import org.conductoross.conductor.ai.agentspan.runtime.compiler.MultiAgentCompiler;
 import org.conductoross.conductor.ai.agentspan.runtime.normalizer.NormalizerRegistry;
 import org.conductoross.conductor.ai.agentspan.runtime.util.AgentExecutionTokenUsageAggregator;
+import org.conductoross.conductor.ai.agentspan.runtime.util.ExecutionLimits;
 import org.conductoross.conductor.ai.agentspan.runtime.util.WorkflowClassifiers;
 import org.conductoross.conductor.common.metadata.agent.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -751,7 +752,7 @@ public class AgentService {
                             .outputData(task.getOutputData());
             tasks.add(tb.build());
 
-            if ("LLM_CHAT_COMPLETE".equalsIgnoreCase(task.getTaskType())) {
+            if (AgentExecutionTokenUsageAggregator.reportsTokens(task.getTaskType())) {
                 Map<String, Object> out = task.getOutputData();
                 if (out != null) {
                     promptTokens += toInt(out.get("promptTokens"));
@@ -1161,8 +1162,16 @@ public class AgentService {
      * Pre-register child agent workflows for any agent_tool type tools. Called before compilation
      * so the enrichment script can reference the child workflow by name.
      */
-    @SuppressWarnings("unchecked")
     private void registerAgentToolWorkflows(AgentConfig config) {
+        registerAgentToolWorkflows(config, ExecutionLimits.ofTree(config) != null);
+    }
+
+    /**
+     * @param underLimits whether the agent tree has a token or time limit; each child is compiled
+     *     with it, because the child runs inside its parent's execution
+     */
+    @SuppressWarnings("unchecked")
+    private void registerAgentToolWorkflows(AgentConfig config, boolean underLimits) {
         if (config.getTools() != null) {
             for (ToolConfig tool : config.getTools()) {
                 if (!"agent_tool".equals(tool.getToolType()) || tool.getConfig() == null) {
@@ -1196,10 +1205,10 @@ public class AgentService {
                 }
 
                 // Recursively register any nested agent_tool workflows
-                registerAgentToolWorkflows(childConfig);
+                registerAgentToolWorkflows(childConfig, underLimits);
 
                 // Compile and register the child agent workflow
-                WorkflowDef childDef = agentCompiler.compile(childConfig);
+                WorkflowDef childDef = agentCompiler.compile(childConfig, underLimits);
                 upsertWorkflowDef(childDef);
                 log.info(
                         "Registered agent_tool child workflow: {} for tool '{}'",
@@ -1218,7 +1227,7 @@ public class AgentService {
         if (config.getAgents() != null) {
             for (AgentConfig sub : config.getAgents()) {
                 if (!sub.isExternal()) {
-                    registerAgentToolWorkflows(sub);
+                    registerAgentToolWorkflows(sub, underLimits);
                 }
             }
         }

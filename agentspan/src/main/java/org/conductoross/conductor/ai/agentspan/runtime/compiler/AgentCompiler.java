@@ -16,6 +16,8 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 import org.conductoross.conductor.ai.WebSearch;
+import org.conductoross.conductor.ai.agentspan.runtime.service.AgentTokenCheckTask;
+import org.conductoross.conductor.ai.agentspan.runtime.util.ExecutionLimits;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.ai.agentspan.runtime.util.WorkflowTaskUtils;
 import org.conductoross.conductor.common.metadata.agent.*;
@@ -48,6 +50,17 @@ public class AgentCompiler {
      * maxTokens emitted by {@link #buildLlmTask}.
      */
     static final int DEFAULT_THINKING_BUDGET_TOKENS = 8192;
+
+    /** Task types that spend no tokens. Any other task after the loop may start an LLM call. */
+    private static final Set<String> DATA_TASK_TYPES =
+            Set.of("INLINE", "SET_VARIABLE", "JSON_JQ_TRANSFORM");
+
+    /**
+     * Whether the agent tree being compiled has a token or time limit. {@link #compile(AgentConfig,
+     * boolean)} binds it for the whole compile, sub-agents included, so a loop gets a limit check
+     * only when a limit can stop it.
+     */
+    private static final ScopedValue<Boolean> LIMITS_IN_TREE = ScopedValue.newInstance();
 
     private static final List<String> WORKFLOW_INPUTS =
             List.of("prompt", "session_id", "media", "cwd");
@@ -115,6 +128,25 @@ public class AgentCompiler {
      * from the SDK, never injected here.
      */
     public WorkflowDef compile(AgentConfig config) {
+        return compile(config, false);
+    }
+
+    /**
+     * Compiles an agent that can run under limits it does not declare itself: an agent tool's
+     * child, which is registered as its own workflow but runs inside its parent's execution.
+     *
+     * @param underLimits whether the execution the agent runs in has a token or time limit
+     */
+    public WorkflowDef compile(AgentConfig config, boolean underLimits) {
+        if (LIMITS_IN_TREE.isBound()) {
+            // A sub-agent compiled inside its parent's compile: the parent's tree includes it.
+            return compileAgent(config);
+        }
+        boolean limitsInTree = underLimits || ExecutionLimits.ofTree(config) != null;
+        return ScopedValue.where(LIMITS_IN_TREE, limitsInTree).call(() -> compileAgent(config));
+    }
+
+    private WorkflowDef compileAgent(AgentConfig config) {
         WorkflowDef wf;
 
         // Passthrough check MUST be first — passthrough configs have null model.
@@ -226,6 +258,7 @@ public class AgentCompiler {
         // classifier is what execution search indexes, so agent runs do not appear in the
         // workflow-only execution list.
         stampAgentMetadata(wf, config);
+        addLimitReasonOutput(wf, config);
 
         // Ensure every task has a name (Conductor requires it for execution)
         if (wf.getTasks() != null) {
@@ -244,6 +277,47 @@ public class AgentCompiler {
     }
 
     /**
+     * When the agent has enforced token or time limits, its output gets {@code limitReason}: the
+     * reason from a limit check when a limit was reached, else null. A check reports the usage at
+     * the time it runs, so the reason comes from a check after every task that can spend tokens.
+     * When the last top-level task that can spend tokens is a loop, that is the loop's own check.
+     * Otherwise (a hybrid agent's transfer to a sub-agent after its loop; sequential, parallel,
+     * plan_execute, a single call) a token check is added as the last task.
+     */
+    private static void addLimitReasonOutput(WorkflowDef wf, AgentConfig config) {
+        // stampAgentMetadata has already walked the agent tree and stored the limits.
+        if (wf.getMetadata() == null
+                || !wf.getMetadata().containsKey(ExecutionLimits.METADATA_KEY)
+                || wf.getTasks() == null) {
+            return;
+        }
+        // The tree has limits, so buildDoWhile gave every loop a check.
+        String checkRef =
+                wf.getTasks().reversed().stream()
+                        .filter(task -> !DATA_TASK_TYPES.contains(task.getType()))
+                        .findFirst()
+                        .filter(task -> "DO_WHILE".equals(task.getType()))
+                        .map(loop -> TerminationCompiler.tokenCheckRef(loop.getTaskReferenceName()))
+                        .orElseGet(() -> appendFinalCheck(wf, config));
+        Map<String, Object> outputs =
+                wf.getOutputParameters() != null
+                        ? new LinkedHashMap<>(wf.getOutputParameters())
+                        : new LinkedHashMap<>();
+        outputs.put("limitReason", "${" + checkRef + ".output.reason}");
+        wf.setOutputParameters(outputs);
+    }
+
+    /** Adds a token check as the last task and returns its reference name. */
+    private static String appendFinalCheck(WorkflowDef wf, AgentConfig config) {
+        String checkRef = TerminationCompiler.tokenCheckRef(toRef(config.getName()));
+        List<WorkflowTask> tasks = new ArrayList<>(wf.getTasks());
+        // Only an agent whose tree has limits gets the final check.
+        tasks.add(buildTokenCheckTask(checkRef, true));
+        wf.setTasks(tasks);
+        return checkRef;
+    }
+
+    /**
      * Marks a generated workflow definition as an agent and retains the source definition needed to
      * render its details. Embedded swarm workflows call this directly because they are built as
      * inline {@code SUB_WORKFLOW} definitions and bypass {@link #compile(AgentConfig)}.
@@ -255,6 +329,14 @@ public class AgentCompiler {
                         : new LinkedHashMap<>();
         metadata.put("classifier", WorkflowClassifier.AGENT);
         metadata.put("agent_capabilities", new ArrayList<>(collectCapabilities(config)));
+        // Token and time limits the server enforces with the per-turn limit check. On the root
+        // of an execution they limit the whole execution; on a sub-agent, its own loop.
+        ExecutionLimits limits = ExecutionLimits.ofTree(config);
+        if (limits != null) {
+            metadata.put(ExecutionLimits.METADATA_KEY, limits.toMap());
+        } else {
+            metadata.remove(ExecutionLimits.METADATA_KEY);
+        }
         try {
             metadata.put("agentDef", MAPPER.convertValue(config, Map.class));
         } catch (Exception e) {
@@ -664,7 +746,7 @@ public class AgentCompiler {
 
         // Optional termination condition
         String terminationRef = null;
-        if (config.getTermination() != null) {
+        if (TerminationCompiler.needsWorker(config.getTermination())) {
             WorkflowTask termTask =
                     TerminationCompiler.compileTermination(
                             config.getTermination(), config.getName(), llmRef);
@@ -1043,6 +1125,16 @@ public class AgentCompiler {
             for (String rr : retryRefs) participants.put(rr, "user");
             llmTask.getInputParameters().put("participants", participants);
         }
+
+        // Optional termination condition, as in compileWithTools
+        String terminationRef = null;
+        if (TerminationCompiler.needsWorker(config.getTermination())) {
+            loopTasks.add(
+                    TerminationCompiler.compileTermination(
+                            config.getTermination(), config.getName(), llmRef));
+            terminationRef = toRef(config.getName()) + "_termination";
+        }
+
         // DoWhile loop
         String loopRef = toRef(config.getName()) + "_loop";
         int maxTurns = config.getMaxTurns() > 0 ? config.getMaxTurns() : 25;
@@ -1061,16 +1153,29 @@ public class AgentCompiler {
             loopReason = hasToolCalls;
         }
 
+        String terminationClause =
+                terminationRef == null
+                        ? ""
+                        : String.format(" && $.%s.should_continue == true", terminationRef);
         String termCondition =
                 String.format(
-                        "if ( $.%s['iteration'] < %d && $._stop_requested != true && ($.%s['finishReason'] == 'LENGTH' || $.%s['finishReason'] == 'MAX_TOKENS' || (%s && %s)) ) { true; } else { false; }",
-                        loopRef, maxTurns, llmRef, llmRef, loopReason, notTransfer);
+                        "if ( $.%s['iteration'] < %d && $._stop_requested != true && ($.%s['finishReason'] == 'LENGTH' || $.%s['finishReason'] == 'MAX_TOKENS' || (%s && %s))%s ) { true; } else { false; }",
+                        loopRef,
+                        maxTurns,
+                        llmRef,
+                        llmRef,
+                        loopReason,
+                        notTransfer,
+                        terminationClause);
 
         Map<String, Object> loopInputs = new LinkedHashMap<>();
         loopInputs.put(loopRef, "${" + loopRef + "}");
         loopInputs.put(llmRef, "${" + llmRef + "}");
         loopInputs.put("_stop_requested", "${workflow.variables._stop_requested}");
         loopInputs.put(checkTransferRef, "${" + checkTransferRef + "}");
+        if (terminationRef != null) {
+            loopInputs.put(terminationRef, "${" + terminationRef + "}");
+        }
         addGuardrailInputs(loopInputs, guardrailRefs);
         WorkflowTask loop = buildDoWhile(loopRef, termCondition, loopTasks, loopInputs);
 
@@ -1807,18 +1912,90 @@ public class AgentCompiler {
         return mergeTask;
     }
 
+    /**
+     * Builds an agent loop. A loop gets the per-turn token check ({@link AgentTokenCheckTask}) when
+     * the agent tree has a limit or the loop's termination worker reads token usage or time: it
+     * goes before the termination task, or at the end of the body. The loop goes on only while the
+     * check does not ask to stop.
+     */
     WorkflowTask buildDoWhile(
             String loopRef,
             String termCondition,
             List<WorkflowTask> loopTasks,
             Map<String, Object> inputParams) {
+        List<WorkflowTask> body = new ArrayList<>(loopTasks);
+        Map<String, Object> inputs =
+                inputParams == null ? new LinkedHashMap<>() : new LinkedHashMap<>(inputParams);
+        int terminationIndex = terminationIndex(body);
+        boolean terminationReadsUsage =
+                terminationIndex < body.size() && readsCheckOutputs(body.get(terminationIndex));
+        String loopCondition = termCondition;
+        // Outside a compile nothing says whether the tree has a limit; keeping the check is safe.
+        boolean limitsInTree = LIMITS_IN_TREE.orElse(true);
+        if (terminationReadsUsage || limitsInTree) {
+            String checkRef = TerminationCompiler.tokenCheckRef(loopRef);
+            WorkflowTask check = buildTokenCheckTask(checkRef, limitsInTree);
+            if (terminationReadsUsage) {
+                // The termination worker reads the check's token_usage, so the check must compute
+                // it even when no agent in the tree has a limit.
+                check.getInputParameters().put(AgentTokenCheckTask.NEEDS_USAGE_INPUT, true);
+            }
+            body.add(terminationIndex, check);
+            inputs.put(checkRef, "${" + checkRef + "}");
+            loopCondition = stopWhenTokenCheckSaysSo(checkRef, termCondition);
+        }
         WorkflowTask doWhile = new WorkflowTask();
         doWhile.setType("DO_WHILE");
         doWhile.setTaskReferenceName(loopRef);
-        doWhile.setLoopCondition(termCondition);
-        doWhile.setLoopOver(loopTasks);
-        doWhile.setInputParameters(inputParams);
+        doWhile.setLoopCondition(loopCondition);
+        doWhile.setLoopOver(body);
+        doWhile.setInputParameters(inputs);
         return doWhile;
+    }
+
+    /**
+     * Wraps the loop condition instead of editing it, so it works for any condition form: the loop
+     * ends when the token check asks to stop, and otherwise the condition decides.
+     */
+    static String stopWhenTokenCheckSaysSo(String checkRef, String termCondition) {
+        return "if ( $.%s['stop'] == true ) { false; } else { %s }"
+                .formatted(checkRef, termCondition);
+    }
+
+    /** Whether a termination task reads the check's outputs; see TerminationCompiler. */
+    private static boolean readsCheckOutputs(WorkflowTask termination) {
+        return termination.getInputParameters() != null
+                && termination
+                        .getInputParameters()
+                        .containsKey(AgentTokenCheckTask.TOKEN_USAGE_OUTPUT);
+    }
+
+    private static int terminationIndex(List<WorkflowTask> body) {
+        for (int i = 0; i < body.size(); i++) {
+            String ref = body.get(i).getTaskReferenceName();
+            if (ref != null && ref.endsWith("_termination")) {
+                return i;
+            }
+        }
+        return body.size();
+    }
+
+    private static WorkflowTask buildTokenCheckTask(String checkRef, boolean limitsInTree) {
+        WorkflowTask check = new WorkflowTask();
+        // The name matches the reference name; see TerminationCompiler.tokenCheckRef.
+        check.setName(checkRef);
+        check.setTaskReferenceName(checkRef);
+        check.setType(AgentTokenCheckTask.TASK_TYPE);
+        check.setInputParameters(new LinkedHashMap<>());
+        if (limitsInTree) {
+            check.getInputParameters().put(AgentTokenCheckTask.LIMITS_IN_TREE_INPUT, true);
+        }
+        // Inline definition: the system task needs no registered task definition.
+        TaskDef checkDef = new TaskDef();
+        checkDef.setName(checkRef);
+        checkDef.setRetryCount(0);
+        check.setTaskDefinition(checkDef);
+        return check;
     }
 
     /**
