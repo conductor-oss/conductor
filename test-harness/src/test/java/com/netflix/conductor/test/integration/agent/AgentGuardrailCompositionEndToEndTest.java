@@ -613,9 +613,8 @@ class AgentGuardrailCompositionEndToEndTest {
 
     /**
      * T6: a result guardrail fixed the result, then the next LLM call failed and the engine retried
-     * it. A retried task is built again from the workflow definition, without the history mapper (E
-     * in the note), so it keeps only the {@code [TOOL RESULTS]} block. That block must have the
-     * fixed result, not the raw one.
+     * it. The retry runs the history mapper again (E2, #2054), so the retried call has the
+     * conversation again: with the fixed result, never the raw one.
      */
     @Test
     void retriedLlmCallStillGetsOnlyTheFixedResult() {

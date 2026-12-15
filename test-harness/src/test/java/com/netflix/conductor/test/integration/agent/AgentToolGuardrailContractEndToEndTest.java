@@ -632,18 +632,13 @@ class AgentToolGuardrailContractEndToEndTest {
                         .toList();
         assertTrue(
                 userTexts.stream()
-                        .anyMatch(t -> readToolResultsBlock(t).contains("no destructive SQL")),
-                "the [TOOL RESULTS] block must show the blocked call: " + userTexts);
-        assertTrue(
-                userTexts.stream()
                         .noneMatch(t -> withoutToolResultsBlock(t).contains("no destructive SQL")),
                 "the reason must not come as a message from the user: " + userTexts);
     }
 
     /**
-     * T6, D9: a provider without assistant prefill (Anthropic). With #2023 it gets its earlier tool
-     * calls in its history: the blocked call, without its arguments, and a tool result that says
-     * why. The [TOOL RESULTS] block of the next model call also says why.
+     * T6, D9: a provider without assistant prefill (Anthropic) gets its earlier tool calls in its
+     * history (#1930): the blocked call, without its arguments, and a tool result that says why.
      */
     @Test
     void agentWithoutAssistantPrefillReadsWhyACallWasBlocked() {
@@ -676,14 +671,6 @@ class AgentToolGuardrailContractEndToEndTest {
                                                 .contains("no destructive SQL")),
                 "the history must have a tool result that says why the call was blocked: "
                         + messages);
-        assertTrue(
-                messages.stream()
-                        .filter(m -> "user".equals(String.valueOf(m.get("role"))))
-                        .anyMatch(
-                                m ->
-                                        readToolResultsBlock(String.valueOf(m.get("message")))
-                                                .contains("no destructive SQL")),
-                "the [TOOL RESULTS] block must say why the call was blocked: " + messages);
         assertFalse(
                 String.valueOf(messages).contains("DROP TABLE"),
                 "the next call must not send the rejected arguments again: " + messages);

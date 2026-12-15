@@ -45,27 +45,6 @@ class ContextInjectionScriptTest {
         }
     }
 
-    /** The results of blocked calls show in the [TOOL RESULTS] block, after the other results. */
-    @Test
-    void showsBlockedToolCallsInTheToolResults() {
-        String rendered =
-                render(
-                        List.of(Map.of("name", "search", "output", Map.of("result", "3 stories"))),
-                        List.of(blockedResult("db")));
-
-        assertThat(rendered)
-                .contains("[TOOL RESULTS]", "3 stories", "A guardrail blocked this call")
-                .containsSubsequence("3 stories", "A guardrail blocked this call");
-    }
-
-    /** A turn in which every call was blocked still has a [TOOL RESULTS] block. */
-    @Test
-    void showsBlockedToolCallsWithoutOtherToolResults() {
-        String rendered = render(List.of(), List.of(blockedResult("db")));
-
-        assertThat(rendered).contains("[TOOL RESULTS]", "A guardrail blocked this call");
-    }
-
     @Test
     void noResultsAndNoBlockedCallsGiveNoPrefix() {
         assertThat(render(List.of(), List.of())).isEmpty();
