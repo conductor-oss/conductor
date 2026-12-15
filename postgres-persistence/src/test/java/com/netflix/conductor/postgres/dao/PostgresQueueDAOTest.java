@@ -799,7 +799,7 @@ public class PostgresQueueDAOTest {
     }
 
     @Test
-    public void comboIndexHasCorrectColumnOrder() throws SQLException {
+    public void pollIndexReplacesComboIndex() throws SQLException {
         try (Connection conn = dataSource.getConnection();
                 PreparedStatement ps =
                         conn.prepareStatement(
@@ -814,14 +814,17 @@ public class PostgresQueueDAOTest {
                     definitions.put(rs.getString(1), rs.getString(3));
                 }
             }
-            String comboIndex = definitions.get("combo_queue_message");
-            assertNotNull("combo_queue_message should exist", comboIndex);
-            // V23 reorders columns so the poll query reads rows in ORDER BY order.
+            assertFalse(
+                    "combo_queue_message should be dropped",
+                    definitions.containsKey("combo_queue_message"));
+            String pollIndex = definitions.get("queue_message_poll_idx");
+            assertNotNull("queue_message_poll_idx should exist", pollIndex);
+            // V23 creates queue_message_poll_idx with columns ordered for the poll query.
             // Key columns: (queue_name, popped, deliver_on, priority DESC, created_on)
             // Included column: message_id
             assertTrue(
-                    comboIndex,
-                    comboIndex.contains(
+                    pollIndex,
+                    pollIndex.contains(
                             "(queue_name, popped, deliver_on, priority DESC, created_on)"
                                     + " INCLUDE (message_id)"));
         }
@@ -855,7 +858,7 @@ public class PostgresQueueDAOTest {
                         plan.append(rs.getString(1)).append('\n');
                     }
                 }
-                assertTrue(plan.toString(), plan.toString().contains("combo_queue_message"));
+                assertTrue(plan.toString(), plan.toString().contains("queue_message_poll_idx"));
                 assertFalse(plan.toString(), plan.toString().contains("Sort"));
             } finally {
                 conn.rollback();
