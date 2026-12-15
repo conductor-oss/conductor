@@ -504,6 +504,57 @@ public class LLMHelperChatCompleteTest {
     }
 
     @Test
+    void chatComplete_jsonOutputInAFenceFollowedByText_parsesTheFencedJson() {
+        // A reply of claude-haiku-4-5 as an LLM guardrail judge: the JSON verdict in a fence, then
+        // a note. The note must not make the call fail; the verdict is the JSON in the fence.
+        StagedChatModel model = new StagedChatModel();
+        model.stage(
+                responseOf(
+                        new AssistantMessage(
+                                "```json\n{\n  \"passed\": false,\n  \"reason\": \"states a price\"\n}\n```"
+                                        + "\n\n**Note on your meta-question:** I appreciate you"
+                                        + " highlighting the apparent conflict."),
+                        "stop",
+                        metaWithUsage(1, 5, 6)));
+
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        in.setJsonOutput(true);
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, "Judge this, as json."));
+
+        LLMResponse out =
+                helper.chatComplete(task("t11b"), new FakeAIModel(model), in, null, x -> {});
+        assertTrue(
+                out.getResult() instanceof Map,
+                "the JSON in the fence must parse; result was: " + out.getResult());
+        assertEquals(false, ((Map<?, ?>) out.getResult()).get("passed"));
+    }
+
+    @Test
+    void chatComplete_jsonOutputInAFenceWithoutALanguage_parsesIt() {
+        StagedChatModel model = new StagedChatModel();
+        model.stage(
+                responseOf(
+                        new AssistantMessage("```\n{\"k\":2}\n```"),
+                        "stop",
+                        metaWithUsage(1, 5, 6)));
+
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        in.setJsonOutput(true);
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, "Return json in a fence."));
+
+        LLMResponse out =
+                helper.chatComplete(task("t11c"), new FakeAIModel(model), in, null, x -> {});
+        assertTrue(
+                out.getResult() instanceof Map,
+                "fenced JSON must still parse cleanly; result was: " + out.getResult());
+        assertEquals(2, ((Map<?, ?>) out.getResult()).get("k"));
+    }
+
+    @Test
     void chatComplete_jsonOutputFalse_nonJsonText_isReturnedVerbatim() {
         StagedChatModel model = new StagedChatModel();
         model.stage(

@@ -290,7 +290,9 @@ public class LLMHelper {
     private Object tryToConvertToJSON(String responseText, ChatCompletion chatCompletion) {
         try {
             responseText = responseText.trim();
-            if (responseText.startsWith("```json")) {
+            if (chatCompletion.isJsonOutput()) {
+                responseText = jsonInFence(responseText);
+            } else if (responseText.startsWith("```json")) {
                 responseText = responseText.substring("```json".length());
                 responseText =
                         responseText.substring(0, responseText.length() - "```".length() - 1);
@@ -320,6 +322,23 @@ public class LLMHelper {
             }
             return responseText;
         }
+    }
+
+    /**
+     * The JSON of a reply that puts it in a code fence ("```json", "```"): the text between the
+     * fences, without a language tag and without any text after the closing fence. Some models
+     * write a note after the fence. A reply without a fence comes back unchanged.
+     */
+    static String jsonInFence(String text) {
+        if (!text.startsWith("```")) {
+            return text;
+        }
+        int start = 3;
+        while (start < text.length() && Character.isLetter(text.charAt(start))) {
+            start++; // the language tag, for example "json"
+        }
+        int close = text.indexOf("```", start);
+        return (close < 0 ? text.substring(start) : text.substring(start, close)).trim();
     }
 
     /** Validates data against schema; returns the error message or null on success. */
