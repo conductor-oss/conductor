@@ -15,10 +15,13 @@ package com.netflix.conductor.core.dao;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
+import java.util.function.LongSupplier;
 
 import com.netflix.conductor.common.model.WorkflowMessage;
 import com.netflix.conductor.core.config.WorkflowMessageQueueProperties;
@@ -34,6 +37,10 @@ import com.netflix.conductor.dao.WorkflowMessageQueueDAO;
  * <p>A claim moves messages from the head of the queue to the claimant's claim, so a second run of
  * the same claimant gets them again. Claimed messages do not count in {@link #size} or toward the
  * maximum queue size.
+ *
+ * <p>As Redis expires its keys, a workflow's queue and claims are dropped once neither has been
+ * pushed to or claimed from for {@code ttlSeconds}: a claim that another server makes after the
+ * workflow ended and its queue was deleted is then not kept for ever.
  */
 public class InMemoryWorkflowMessageQueueDAO implements WorkflowMessageQueueDAO {
 
@@ -47,12 +54,55 @@ public class InMemoryWorkflowMessageQueueDAO implements WorkflowMessageQueueDAO 
 
     private final int maxQueueSize;
 
+    /** The idle time after which a workflow is dropped; 0 or less keeps it for ever. */
+    private final long ttlMillis;
+
+    private final LongSupplier clock;
+
+    /** When each workflow's queue or claims were last pushed to or claimed from. */
+    private final Map<String, Long> lastUsed = new HashMap<>();
+
+    private long nextExpiry;
+
     public InMemoryWorkflowMessageQueueDAO(WorkflowMessageQueueProperties properties) {
+        this(properties, System::currentTimeMillis);
+    }
+
+    InMemoryWorkflowMessageQueueDAO(WorkflowMessageQueueProperties properties, LongSupplier clock) {
         this.maxQueueSize = properties.getMaxQueueSize();
+        this.ttlMillis = properties.getTtlSeconds() * 1000;
+        this.clock = clock;
+    }
+
+    /** Marks {@code workflowId} in use, and drops the workflows idle for the TTL. */
+    private void used(String workflowId) {
+        long now = clock.getAsLong();
+        lastUsed.put(workflowId, now);
+        if (ttlMillis > 0 && now >= nextExpiry) {
+            nextExpiry = now + ttlMillis / 2;
+            lastUsed.entrySet()
+                    .removeIf(
+                            e -> {
+                                boolean idle = now - e.getValue() > ttlMillis;
+                                if (idle) {
+                                    queues.remove(e.getKey());
+                                    claimsByWorkflowId.remove(e.getKey());
+                                }
+                                return idle;
+                            });
+        }
+    }
+
+    /** The number of workflows with a queue or claims. */
+    synchronized int workflowsHeld() {
+        Set<String> held = new HashSet<>(queues.keySet());
+        held.addAll(claimsByWorkflowId.keySet());
+        return held.size();
     }
 
     @Override
     public synchronized void push(String workflowId, WorkflowMessage message) {
+        used(workflowId);
         Queue<WorkflowMessage> queue = queues.computeIfAbsent(workflowId, k -> new LinkedList<>());
         if (queue.size() >= maxQueueSize) {
             throw new IllegalStateException(
@@ -80,6 +130,7 @@ public class InMemoryWorkflowMessageQueueDAO implements WorkflowMessageQueueDAO 
     @Override
     public synchronized List<WorkflowMessage> claim(
             String workflowId, int maxCount, String claimant, long ordinal) {
+        used(workflowId);
         Map<String, Claim> mine =
                 claimsByWorkflowId.computeIfAbsent(workflowId, k -> new HashMap<>());
         Claim current = mine.get(claimant);
@@ -112,5 +163,6 @@ public class InMemoryWorkflowMessageQueueDAO implements WorkflowMessageQueueDAO 
     public synchronized void delete(String workflowId) {
         queues.remove(workflowId);
         claimsByWorkflowId.remove(workflowId);
+        lastUsed.remove(workflowId);
     }
 }
