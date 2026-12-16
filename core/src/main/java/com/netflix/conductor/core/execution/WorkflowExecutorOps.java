@@ -3019,6 +3019,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         }
         // If the task Id is null it implies that the entire workflow has to be rerun
         if (taskId == null) {
+            // reset first, so a refused reset leaves the workflow and its tasks unchanged
+            drivers.of(workflow).resetForRerun(workflow);
             // remove all tasks
             workflow.getTasks().forEach(task -> executionDAOFacade.removeTask(task.getTaskId()));
             workflow.setTasks(new ArrayList<>());
@@ -3036,7 +3038,6 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             if (workflowInput != null) {
                 workflow.setInput(workflowInput);
             }
-            drivers.of(workflow).resetForRerun(workflow);
 
             queueDAO.push(
                     DECIDER_QUEUE,

@@ -61,6 +61,39 @@ describe("withCodePreview", () => {
     expect(tasks[1].metadata.preview).toBeUndefined();
   });
 
+  it("previews the graph the execution started with, whatever is registered now", async () => {
+    const fetchDefinition = vi.fn().mockResolvedValue({
+      tasks: [at("a", 1), at("other", 2), at("another", 3)],
+    });
+    const startedWith = (graph: any[], tasks: any[]) => {
+      const e = execution(tasks);
+      e.workflowDefinition.metadata.native.graph = graph;
+      return e;
+    };
+    const graph = [at("a", 1), at("b", 2)];
+
+    const pending = await withCodePreview(
+      startedWith(graph, []),
+      fetchDefinition,
+    );
+    expect(pending.codePreview).toBe(true);
+    expect(pending.workflowDefinition.tasks).toEqual(graph);
+
+    const running = await withCodePreview(
+      startedWith(graph, [at("a", 1)]),
+      fetchDefinition,
+    );
+    expect(running.codeAhead).toBe(true);
+    expect(
+      running.workflowDefinition.tasks.map((t: any) => t.taskReferenceName),
+    ).toEqual(["a", "b"]);
+
+    // code that calls nothing has nothing ahead
+    const empty = startedWith([], []);
+    expect(await withCodePreview(empty, fetchDefinition)).toBe(empty);
+    expect(fetchDefinition).not.toHaveBeenCalled();
+  });
+
   it("leaves a workflow that is not native, or a definition it cannot fetch, as it is", async () => {
     const plain = { status: "RUNNING", workflowDefinition: { tasks: [] } };
     expect(await withCodePreview(plain, vi.fn())).toBe(plain);
