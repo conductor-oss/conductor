@@ -54,10 +54,9 @@ public class RedisWorkflowMessageQueueDAOTest {
         ConductorProperties conductorProperties = mock(ConductorProperties.class);
         RedisProperties redisProperties = mock(RedisProperties.class);
 
-        // the claim lock is free
-        when(jedisProxy.setWithExpiryInMilliIfNotExists(anyString(), anyString(), anyLong()))
-                .thenReturn("OK");
-
+        // this mock loads no script, as the in-memory store: the DAO then sends the commands of
+        // that store. RedisWorkflowMessageQueueDAOAtomicityTest covers the scripts on a real
+        // Redis.
         dao =
                 new RedisWorkflowMessageQueueDAO(
                         jedisProxy,
@@ -86,7 +85,7 @@ public class RedisWorkflowMessageQueueDAOTest {
     }
 
     @Test
-    public void testPopReturnsDeserializedMessages() throws Exception {
+    public void testPopOnAStoreWithoutScriptsReturnsDeserializedMessages() throws Exception {
         ObjectMapper om = new ObjectMapper();
         WorkflowMessage msg = new WorkflowMessage("id1", "wf1", Map.of("k", "v"), "now");
         String json = om.writeValueAsString(msg);
@@ -103,7 +102,7 @@ public class RedisWorkflowMessageQueueDAOTest {
     }
 
     @Test
-    public void testPopEmptyQueueReturnsEmptyList() {
+    public void testPopOnAStoreWithoutScriptsEmptyQueueReturnsEmptyList() {
         when(jedisProxy.lrange(anyString(), anyLong(), anyLong()))
                 .thenReturn(Collections.emptyList());
 
@@ -119,7 +118,7 @@ public class RedisWorkflowMessageQueueDAOTest {
     }
 
     @Test
-    public void testDeleteDelegatesToDel() {
+    public void testDeleteOnAStoreWithoutScriptsDelegatesToDel() {
         dao.delete("wf1");
         // the queue and its claims
         verify(jedisProxy, times(2)).del(anyString());
