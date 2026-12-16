@@ -27,6 +27,7 @@ import com.netflix.conductor.dao.WorkflowMessageQueueDAO;
 import com.netflix.conductor.redis.config.RedisProperties;
 import com.netflix.conductor.redis.jedis.JedisProxy;
 
+import redis.clients.jedis.exceptions.JedisConnectionException;
 import redis.clients.jedis.exceptions.JedisNoScriptException;
 import redis.clients.jedis.util.JedisClusterCRC16;
 import redis.clients.jedis.util.JedisClusterHashTag;
@@ -77,6 +78,9 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
     private static final String CLAIMS_SUFFIX = ".wmq-claims";
     private static final String POPS_SUFFIX = ".wmq-pops";
     private static final String IDS_SUFFIX = ".wmq-ids";
+
+    /** How many times a push is sent when the connection fails. */
+    private static final int PUSH_ATTEMPTS = 3;
 
     /** How long the answer of a pop is kept for the same pop sent again: a client's retries. */
     private static final String POP_ANSWER_SECONDS = "60";
@@ -141,15 +145,26 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
     @Override
     public void push(String workflowId, WorkflowMessage message) {
         String queue = queueKey(workflowId);
-        Object pushed =
-                run(
-                        pushScript,
-                        List.of(queue, slotKey(queue, IDS_SUFFIX)),
-                        List.of(
-                                message.getId(),
-                                toJson(message),
-                                Integer.toString(wmqProperties.getMaxQueueSize()),
-                                Long.toString(wmqProperties.getTtlSeconds())));
+        List<String> keys = List.of(queue, slotKey(queue, IDS_SUFFIX));
+        List<String> args =
+                List.of(
+                        message.getId(),
+                        toJson(message),
+                        Integer.toString(wmqProperties.getMaxQueueSize()),
+                        Long.toString(wmqProperties.getTtlSeconds()));
+        Object pushed;
+        for (int attempt = 1; ; attempt++) {
+            try {
+                pushed = run(pushScript, keys, args);
+                break;
+            } catch (JedisConnectionException e) {
+                // Redis may have run the push before the answer was lost. The script stores an
+                // id once, so the same message is sent again: the caller then knows it is stored.
+                if (attempt >= PUSH_ATTEMPTS) {
+                    throw e;
+                }
+            }
+        }
         if (pushed == null) {
             synchronized (inMemoryLock(workflowId)) {
                 pushed = pushInMemory(queue, message);

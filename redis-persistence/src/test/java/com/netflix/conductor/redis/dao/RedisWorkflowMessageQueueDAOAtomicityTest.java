@@ -163,6 +163,45 @@ public class RedisWorkflowMessageQueueDAOAtomicityTest {
         assertTrue(scenarios >= 2);
     }
 
+    /**
+     * The push of a message fails: Redis did not get it, or Redis ran it and the answer was lost.
+     * The server cannot tell which, so it sends the same message again: it is stored once, and the
+     * push succeeds.
+     */
+    @Test
+    public void aPushWhoseAnswerIsLostStoresTheMessageOnce() {
+        for (boolean executed : new boolean[] {false, true}) {
+            flush();
+            InterceptingJedisCommands interceptor =
+                    InterceptingJedisCommands.of(new JedisStandalone(poolA));
+            RedisWorkflowMessageQueueDAO dao = dao(interceptor.commands());
+            push(dao, "warm-up"); // the script is loaded: what fails is the push itself
+            dao.claim(WF, 5, "warm-up", 1);
+            interceptor.start(
+                    new InterceptingJedisCommands.Hook() {
+                        @Override
+                        public void before(int index, String command) {
+                            if (!executed && index == 1) {
+                                throw new JedisConnectionException("test: connection lost");
+                            }
+                        }
+
+                        @Override
+                        public void after(int index, String command) {
+                            if (executed && index == 1) {
+                                throw new JedisConnectionException("test: answer lost");
+                            }
+                        }
+                    });
+            push(dao, "a");
+            interceptor.start(null);
+            assertEquals(
+                    executed ? "answer lost" : "not sent",
+                    List.of("a"),
+                    ids(dao.claim(WF, 5, "pull", 1)));
+        }
+    }
+
     /** Runs a claim of ordinal 1 whose command {@code failAt} fails; false if it did not fail. */
     private static boolean failCommand(
             InterceptingJedisCommands interceptor,
