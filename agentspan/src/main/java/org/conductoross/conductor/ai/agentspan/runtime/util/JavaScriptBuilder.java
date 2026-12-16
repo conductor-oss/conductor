@@ -473,6 +473,13 @@ public class JavaScriptBuilder {
                         + "            fixed_output: null, guardrail_name: '', should_continue: false};"
                         + "  }"
                         + "  var content = $.content;"
+                        // An answer that is valid JSON arrives parsed (a Java Map or List). Test
+                        // its JSON text: a RegExp tests an object as "[object Object]".
+                        + TO_PLAIN
+                        + "  if (content != null && typeof content !== 'string') {"
+                        + "    try { content = JSON.stringify(toPlain(content)); }"
+                        + "    catch (e) { content = String(content); }"
+                        + "  }"
                         + "  var iteration = $.iteration;"
                         + "  var patterns = "
                         + patternsJson
