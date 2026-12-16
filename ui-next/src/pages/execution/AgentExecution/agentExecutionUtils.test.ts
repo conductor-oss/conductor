@@ -1010,3 +1010,213 @@ it.each([
     expect(run.turns[1].strategy).toBe(AgentStrategy.SEQUENTIAL);
   },
 );
+
+describe("workflow tool calls", () => {
+  const loopTask = (overrides: Record<string, unknown>) =>
+    task({
+      loopOverTask: true,
+      seq: "1",
+      startTime: 10,
+      endTime: 20,
+      ...overrides,
+    });
+  const llm = loopTask({
+    referenceTaskName: "agent_llm__1",
+    taskType: "LLM_CHAT_COMPLETE",
+    inputData: { model: "gpt", messages: [] },
+    outputData: { finishReason: "TOOL_CALLS", result: "" },
+  });
+  const toolEvents = (run: AgentRunData) =>
+    run.turns
+      .flatMap((turn) => turn.events)
+      .filter((e) => e.type === EventType.TOOL_CALL);
+
+  it("names a workflow tool call by the tool the LLM called and links its workflow", () => {
+    const run = transformWorkflowExecutionToAgentRun(
+      execution([
+        llm,
+        loopTask({
+          referenceTaskName: "call_1__1",
+          taskType: "AGENT_WORKFLOW_TOOL",
+          inputData: {
+            _agent_tool_name: "start_server",
+            workflowName: "wt_slow",
+          },
+          outputData: { workflowId: "wf-1", status: "RUNNING" },
+        }),
+      ]),
+    );
+
+    const [call] = toolEvents(run);
+    expect(call.toolName).toBe("start_server");
+    expect(call.startedWorkflowId).toBe("wf-1");
+  });
+
+  it("hides the end checks that passed and the end wait", () => {
+    const run = transformWorkflowExecutionToAgentRun(
+      execution([
+        llm,
+        loopTask({
+          referenceTaskName: "agent_workflow_end_check__1",
+          taskType: "AGENT_WORKFLOW_END_CHECK",
+          outputData: { passed: true },
+        }),
+        task({
+          referenceTaskName: "agent_workflow_end_wait",
+          taskType: "AGENT_WORKFLOW_END_WAIT",
+          seq: "2",
+          startTime: 30,
+          endTime: 40,
+          outputData: { startedWorkflows: [] },
+        }),
+      ]),
+    );
+
+    expect(toolEvents(run)).toEqual([]);
+    expect(run.turns.map(timelineItemKind)).toEqual([AgentTimelineKind.TURN]);
+  });
+
+  it("shows an end check that reminded the LLM to wait", () => {
+    const run = transformWorkflowExecutionToAgentRun(
+      execution([
+        llm,
+        loopTask({
+          referenceTaskName: "agent_workflow_end_check__1",
+          taskType: "AGENT_WORKFLOW_END_CHECK",
+          outputData: { passed: false, message: "wf-1 is still running" },
+        }),
+      ]),
+    );
+
+    expect(toolEvents(run).map((e) => e.toolName)).toEqual([
+      "AGENT_WORKFLOW_END_CHECK",
+    ]);
+  });
+
+  it("keeps the task type as the name of a tool without a tool name", () => {
+    const run = transformWorkflowExecutionToAgentRun(
+      execution([
+        llm,
+        loopTask({
+          referenceTaskName: "lookup__1",
+          taskType: "lookup",
+          outputData: { ok: true },
+        }),
+      ]),
+    );
+
+    const [call] = toolEvents(run);
+    expect(call.toolName).toBe("lookup");
+    expect(call.startedWorkflowId).toBeUndefined();
+  });
+});
+
+describe("token checks", () => {
+  const llm = task({
+    referenceTaskName: "agent_llm__1",
+    taskType: "LLM_CHAT_COMPLETE",
+    loopOverTask: true,
+    seq: "1",
+    startTime: 10,
+    endTime: 20,
+    inputData: { model: "gpt", messages: [] },
+    outputData: { finishReason: "STOP", result: "answer" },
+  });
+  const tokenCheck = (overrides: Record<string, unknown>) =>
+    task({
+      taskType: "AGENT_TOKEN_CHECK",
+      startTime: 20,
+      endTime: 21,
+      ...overrides,
+    });
+  const toolEvents = (run: AgentRunData) =>
+    run.turns
+      .flatMap((turn) => turn.events)
+      .filter((e) => e.type === EventType.TOOL_CALL);
+
+  it("hides the token checks that did not stop the agent", () => {
+    const run = transformWorkflowExecutionToAgentRun(
+      execution([
+        llm,
+        tokenCheck({
+          referenceTaskName: "agent_loop_token_stop_when__1",
+          loopOverTask: true,
+          seq: "1",
+          outputData: {
+            token_usage: { total_tokens: 300 },
+            elapsed_seconds: 2,
+            stop: false,
+          },
+        }),
+        tokenCheck({
+          referenceTaskName: "agent_token_stop_when",
+          seq: "2",
+          startTime: 30,
+          endTime: 31,
+          outputData: {
+            token_usage: { total_tokens: 300 },
+            elapsed_seconds: 3,
+            stop: false,
+          },
+        }),
+      ]),
+    );
+
+    expect(toolEvents(run)).toEqual([]);
+    expect(run.turns.map(timelineItemKind)).toEqual([AgentTimelineKind.TURN]);
+  });
+
+  it("shows the token check that stopped the agent", () => {
+    const run = transformWorkflowExecutionToAgentRun(
+      execution([
+        llm,
+        tokenCheck({
+          referenceTaskName: "agent_loop_token_stop_when__1",
+          loopOverTask: true,
+          seq: "1",
+          outputData: {
+            token_usage: { total_tokens: 5000 },
+            elapsed_seconds: 2,
+            stop: true,
+          },
+        }),
+      ]),
+    );
+
+    expect(toolEvents(run).map((e) => e.toolName)).toEqual([
+      "AGENT_TOKEN_CHECK",
+    ]);
+  });
+
+  it("shows a stop once, with its reason, when the check after the loop repeats it", () => {
+    const stopped = {
+      token_usage: { total_tokens: 304 },
+      elapsed_seconds: 2,
+      stop: true,
+      reason: "Total tokens (304) >= limit (100)",
+    };
+    const run = transformWorkflowExecutionToAgentRun(
+      execution([
+        llm,
+        tokenCheck({
+          referenceTaskName: "agent_loop_token_stop_when__1",
+          loopOverTask: true,
+          seq: "1",
+          outputData: stopped,
+        }),
+        tokenCheck({
+          referenceTaskName: "agent_token_stop_when",
+          seq: "2",
+          startTime: 30,
+          endTime: 31,
+          outputData: stopped,
+        }),
+      ]),
+    );
+
+    expect(toolEvents(run).map((e) => e.summary)).toEqual([
+      "AGENT_TOKEN_CHECK → Stopped: Total tokens (304) >= limit (100)",
+    ]);
+    expect(run.turns.map(timelineItemKind)).toEqual([AgentTimelineKind.TURN]);
+  });
+});
