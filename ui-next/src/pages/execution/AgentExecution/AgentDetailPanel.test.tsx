@@ -166,3 +166,37 @@ describe("AgentDetailPanel plugin panels", () => {
     expect(screen.queryByText("Evidence")).toBeNull();
   });
 });
+
+describe("AgentDetailPanel workflow tool calls", () => {
+  function toolNode(startedWorkflowId?: string): DetailNodeData {
+    return {
+      kind: "tool",
+      label: "start_server",
+      status: AgentStatus.COMPLETED,
+      event: {
+        id: "tool-1",
+        type: EventType.TOOL_CALL,
+        timestamp: 0,
+        toolName: "start_server",
+        summary: "start_server",
+        startedWorkflowId,
+        detail: { input: {}, output: { workflowId: startedWorkflowId } },
+      } as any,
+    };
+  }
+
+  it("links the workflow a workflow tool call started", () => {
+    renderPanel(toolNode("wf-1"));
+
+    expect(screen.getByText("Workflow")).toBeTruthy();
+    expect(screen.getByText("wf-1").closest("a")?.getAttribute("href")).toBe(
+      "/execution/wf-1",
+    );
+  });
+
+  it("shows no workflow row for a tool call without a started workflow", () => {
+    renderPanel(toolNode());
+
+    expect(screen.queryByText("Workflow")).toBeNull();
+  });
+});

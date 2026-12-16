@@ -90,6 +90,8 @@ export interface AgentEvent {
   baseUrl?: string;
   /** For TOOL_CALL: tool arguments */
   toolArgs?: Record<string, unknown>;
+  /** For a workflow tool call: the id of the workflow it started or acts on */
+  startedWorkflowId?: string;
   /** Explicit fork/join group for concurrently executed tool calls. */
   parallelGroup?: string;
   /** For HANDOFF: target agent name */
