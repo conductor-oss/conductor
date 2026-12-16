@@ -268,6 +268,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             throw new NotFoundException("Workflow: %s is non-restartable", workflow);
         }
 
+        clearMessageClaims(workflowId);
         // Reset the workflow in the primary datastore and remove from indexer; then
         // re-create it
         executionDAOFacade.resetWorkflow(workflowId);
@@ -816,6 +817,16 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         executionLockService.releaseLock(workflow.getWorkflowId());
         executionLockService.deleteLock(workflow.getWorkflowId());
         return workflow;
+    }
+
+    /**
+     * Deletes the queue and the claims of an ended execution that starts again. Its pulls count
+     * their iterations from 1 again, and a claim that another server made after the end, from a
+     * read of the execution before it ended, would otherwise fence them out. The queue of an ended
+     * execution is empty: a push is refused once it ends.
+     */
+    private void clearMessageClaims(String workflowId) {
+        workflowMessageQueueDAO.ifPresent(dao -> dao.delete(workflowId));
     }
 
     /**
@@ -3004,6 +3015,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             LOGGER.error(errorMsg);
             throw new ConflictException(errorMsg);
         }
+        clearMessageClaims(workflowId);
         // If the task Id is null it implies that the entire workflow has to be rerun
         if (taskId == null) {
             // reset first, so a refused reset leaves the workflow and its tasks unchanged

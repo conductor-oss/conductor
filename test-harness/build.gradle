@@ -10,6 +10,8 @@ dependencies {
     testImplementation project(':conductor-core')
     testImplementation project(':conductor-redis-persistence')
     testImplementation project(':conductor-cassandra-persistence')
+    testImplementation project(':conductor-sqlite-persistence')
+    testImplementation "org.xerial:sqlite-jdbc:${sqliteJdbc}"
     testImplementation project(':conductor-es7-persistence')
     testImplementation project(':conductor-grpc-server')
     testImplementation project(':conductor-grpc-client')
