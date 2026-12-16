@@ -18,6 +18,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 
 import com.netflix.conductor.common.model.WorkflowMessage;
 import com.netflix.conductor.core.config.ConductorProperties;
@@ -74,6 +75,11 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
 
     private static final String KEY_PREFIX = "wmq:";
     private static final String CLAIMS_SUFFIX = ".wmq-claims";
+    private static final String POPS_SUFFIX = ".wmq-pops";
+
+    /** How long the answer of a pop is kept for the same pop sent again: a client's retries. */
+    private static final String POP_ANSWER_SECONDS = "60";
+
     private static final String ORDINAL_FIELD = "o:";
     private static final String MESSAGES_FIELD = "m:";
     private static final String NO_MESSAGES = "[]";
@@ -86,7 +92,7 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
     /** Claims messages for one claimant and ordinal. See the script for its keys and arguments. */
     static final String CLAIM_SCRIPT = resource("/wmq_claim.lua");
 
-    /** Deletes the list and the claims hash in one step. */
+    /** Deletes the list, the claims hash and the answers of pops in one step. */
     static final String DELETE_SCRIPT = resource("/wmq_delete.lua");
 
     /** The locks of the in-memory store, which runs no scripts: one JVM holds all of it. */
@@ -145,14 +151,23 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
     /**
      * {@inheritDoc}
      *
-     * <p>A pop cannot be repeated: when Redis ran it and the answer was lost, the messages are
-     * lost. Use {@link #claim(String, int, String, long)} for messages that must not be lost.
+     * <p>A Redis Cluster client that sends the pop again after it lost the answer gets the same
+     * messages: each call names its pop. A caller that calls pop again gets the next messages, so
+     * when the answer is lost on the way to the caller, the messages are lost. Use {@link
+     * #claim(String, int, String, long)} for messages that must not be lost.
      */
     @Override
     public List<WorkflowMessage> pop(String workflowId, int maxCount) {
         String queue = queueKey(workflowId);
         String popped =
-                (String) run(popScript, List.of(queue), List.of(Integer.toString(maxCount)));
+                (String)
+                        run(
+                                popScript,
+                                List.of(queue, slotKey(queue, POPS_SUFFIX)),
+                                List.of(
+                                        Integer.toString(maxCount),
+                                        UUID.randomUUID().toString(),
+                                        POP_ANSWER_SECONDS));
         if (popped == null) {
             synchronized (inMemoryLock(workflowId)) {
                 popped = takeFromHead(queue, maxCount);
@@ -198,11 +213,13 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
     public void delete(String workflowId) {
         String queue = queueKey(workflowId);
         String claims = claimsKey(queue);
+        String pops = slotKey(queue, POPS_SUFFIX);
         // the claims go too, so a restarted execution's pulls start from iteration 1
-        if (run(deleteScript, List.of(queue, claims), List.of()) == null) {
+        if (run(deleteScript, List.of(queue, claims, pops), List.of()) == null) {
             synchronized (inMemoryLock(workflowId)) {
                 jedisProxy.del(queue);
                 jedisProxy.del(claims);
+                jedisProxy.del(pops);
             }
         }
     }
@@ -337,10 +354,15 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
      * tag cannot be put in braces: for it, a number with the same slot is found.
      */
     static String claimsKey(String queueKey) {
+        return slotKey(queueKey, CLAIMS_SUFFIX);
+    }
+
+    /** A key named by {@code suffix} in the slot of {@code queueKey}; see {@link #claimsKey}. */
+    private static String slotKey(String queueKey, String suffix) {
         String hashed = JedisClusterHashTag.getHashTag(queueKey);
         if (hashed.equals(queueKey)) {
             if (queueKey.indexOf('}') < 0) {
-                return "{" + queueKey + "}" + CLAIMS_SUFFIX;
+                return "{" + queueKey + "}" + suffix;
             }
             int slot = JedisClusterCRC16.getSlot(queueKey);
             for (int i = 0; ; i++) {
@@ -350,6 +372,6 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
                 }
             }
         }
-        return "{" + hashed + "}" + CLAIMS_SUFFIX + ":" + queueKey;
+        return "{" + hashed + "}" + suffix + ":" + queueKey;
     }
 }

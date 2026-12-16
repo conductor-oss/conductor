@@ -52,6 +52,7 @@ public class RedisWorkflowMessageQueueDAOLayoutTest {
     private static final String WF = "0b8f6a52-1f0e-4a43-9d0c-5a2f2c1e7d10";
     private static final String QUEUE = "test.wmq:" + WF;
     private static final String CLAIMS = "{test.wmq:" + WF + "}.wmq-claims";
+    private static final String POPS = "{test.wmq:" + WF + "}.wmq-pops";
     private static final long TTL = 3600;
 
     private static final GenericContainer<?> redis =
@@ -124,6 +125,33 @@ public class RedisWorkflowMessageQueueDAOLayoutTest {
         assertEquals(Set.of(), jedis.keys("*"));
     }
 
+    /**
+     * A pop sent again with the same name, as a Redis Cluster client does when it lost the answer,
+     * returns the messages of the first and takes no more.
+     */
+    @Test
+    public void aPopSentAgainReturnsTheSameMessages() {
+        push("a", "b", "c");
+        List<String> keys = List.of(QUEUE, POPS);
+        List<String> args = List.of("2", "pop-1", "60");
+        Object first = jedis.eval(RedisWorkflowMessageQueueDAO.POP_SCRIPT, keys, args);
+        Object again = jedis.eval(RedisWorkflowMessageQueueDAO.POP_SCRIPT, keys, args);
+        assertEquals(first, again);
+        assertEquals(1, (long) jedis.llen(QUEUE));
+        long ttl = jedis.ttl(POPS);
+        assertTrue("ttl " + ttl, ttl > 0 && ttl <= 60);
+    }
+
+    /** The answers kept for pops sent again go with the queue. */
+    @Test
+    public void aDeleteRemovesTheAnswersOfPops() {
+        push("a", "b");
+        assertEquals(List.of("a"), ids(dao.pop(WF, 1)));
+        assertEquals(Set.of(QUEUE, POPS), jedis.keys("*"));
+        dao.delete(WF);
+        assertEquals(Set.of(), jedis.keys("*"));
+    }
+
     /** Messages that a server of the version before claims pushed are claimed as any other. */
     @Test
     public void messagesPushedByAnOlderServerAreClaimed() {
@@ -138,7 +166,7 @@ public class RedisWorkflowMessageQueueDAOLayoutTest {
         assertEquals(3, dao.size(WF));
         assertEquals(List.of("old-1", "old-2"), ids(dao.claim(WF, 2, "pull", 1)));
         assertEquals(List.of("new-1"), ids(dao.pop(WF, 5)));
-        assertEquals(Set.of(CLAIMS), jedis.keys("*"));
+        assertEquals(Set.of(CLAIMS, POPS), jedis.keys("*"));
     }
 
     /**
