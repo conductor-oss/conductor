@@ -928,6 +928,148 @@ class AgentGuardrailCompositionEndToEndTest {
                 llmInputsOfRun(run).contains("123-45-6789"), "a model call got the removed value");
     }
 
+    // ── T9: every compile path ─────────────────────────────────────────────────
+
+    /**
+     * T9, M12: a tool guardrail of a swarm member blocks a call. The call never runs, and the
+     * member's next model call shows the blocked call, without its arguments, and a tool result
+     * that says why. The reason does not come as a message from the user. (On {@code main} the
+     * swarm compiler dropped the retry feedback of tool guardrails, and the tool ran.)
+     */
+    @Test
+    void swarmMemberGetsItsBlockedCallAsAToolResult() {
+        String tool = makeName("db");
+        String guard = makeName("no_drop");
+        String helper = makeName("helper");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("DROP TABLE", "no destructive SQL"))
+                        .add(tool, returnResult("ok"));
+        String team = makeName("team");
+        agentService.deploy(
+                AgentStartRequest.builder()
+                        .agentConfig(
+                                AgentConfig.builder()
+                                        .name(team)
+                                        .model(MODEL)
+                                        .strategy(AgentConfig.Strategy.SWARM)
+                                        .tools(
+                                                List.of(
+                                                        buildWorkerTool(
+                                                                tool,
+                                                                buildGuardrail(
+                                                                        guard, null, "retry"))))
+                                        .agents(
+                                                List.of(
+                                                        AgentConfig.builder()
+                                                                .name(helper)
+                                                                .model(MODEL)
+                                                                .maxTurns(1)
+                                                                .build()))
+                                        .maxTurns(3)
+                                        .synthesize(false)
+                                        .build())
+                        .build());
+        String run =
+                agentService
+                        .start(
+                                AgentStartRequest.builder()
+                                        .name(team)
+                                        .prompt("Clean up the database")
+                                        .build())
+                        .getExecutionId();
+
+        Task first = runToNextLlmCallInRun(run, workers);
+        assertNotNull(first, "the swarm must start a model call: " + statusOf(run));
+        completeScriptedLlm(
+                first,
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("q", "DROP TABLE users"))));
+        Task next = runToNextLlmCallInRun(run, workers);
+
+        assertEquals(1, workers.inputsOf(guard).size(), "the guardrail must check the call");
+        assertTrue(workers.inputsOf(tool).isEmpty(), "a blocked call may not reach the tool");
+        assertNotNull(next, "a blocked call must give the member another turn: " + statusOf(run));
+        assertEquals(
+                first.getWorkflowInstanceId(),
+                next.getWorkflowInstanceId(),
+                "the same member must get the next turn: " + next.getReferenceTaskName());
+        List<Map<String, Object>> messages = readMessageList(next);
+        List<Map<String, Object>> calls =
+                messages.stream()
+                        .filter(m -> "tool_call".equals(String.valueOf(m.get("role"))))
+                        .flatMap(m -> readToolCalls(m).stream())
+                        .toList();
+        assertEquals(1, calls.size(), "the next call must show the blocked call: " + messages);
+        Object arguments = calls.get(0).get("inputParameters");
+        assertTrue(
+                arguments == null || ((Map<?, ?>) arguments).isEmpty(),
+                "the blocked call must not show its arguments: " + arguments);
+        assertTrue(
+                messages.stream()
+                        .filter(m -> "tool".equals(String.valueOf(m.get("role"))))
+                        .anyMatch(
+                                m ->
+                                        String.valueOf(m.get("message"))
+                                                .contains("no destructive SQL")),
+                "the result of the blocked call must say why: " + messages);
+        assertTrue(
+                messages.stream()
+                        .filter(m -> "user".equals(String.valueOf(m.get("role"))))
+                        .noneMatch(
+                                m ->
+                                        String.valueOf(m.get("message"))
+                                                .contains("no destructive SQL")),
+                "the reason must not come as a message from the user: " + messages);
+        assertFalse(
+                String.valueOf(messages).contains("DROP TABLE"),
+                "the next call may not show the rejected arguments: " + messages);
+    }
+
+    /**
+     * T9: plan-and-compile checks a tool guardrail before the tool runs, whatever its position, so
+     * it cannot check a tool result. Deploying a plan-execute agent with a result guardrail ({@code
+     * output}) on a tool must fail, and name the tool and the guardrail. (On {@code main} the
+     * deploy succeeded, and the guardrail checked the call instead.)
+     */
+    @Test
+    void planExecuteDeployRejectsAToolResultGuardrail() {
+        String tool = makeName("lookup");
+        String guard = makeName("pii");
+        AgentConfig harness =
+                AgentConfig.builder()
+                        .name(makeName("planned"))
+                        .model(MODEL)
+                        .strategy(AgentConfig.Strategy.PLAN_EXECUTE)
+                        .planner(
+                                AgentConfig.builder()
+                                        .name(makeName("planner"))
+                                        .model(MODEL)
+                                        .instructions("Write a plan")
+                                        .build())
+                        .tools(
+                                List.of(
+                                        buildWorkerTool(
+                                                tool, buildGuardrail(guard, "output", "raise"))))
+                        .build();
+
+        Throwable error = null;
+        try {
+            agentService.deploy(AgentStartRequest.builder().agentConfig(harness).build());
+        } catch (RuntimeException e) {
+            error = e;
+        }
+
+        assertNotNull(error, "the deploy must fail: plan-and-compile cannot check tool results");
+        StringBuilder reasons = new StringBuilder();
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            reasons.append(t.getMessage()).append(" | ");
+        }
+        assertTrue(
+                reasons.toString().contains("position=output")
+                        && reasons.toString().contains(tool + ":" + guard),
+                "the error must name the result guardrail: " + reasons);
+    }
+
     // ── Scenarios ──────────────────────────────────────────────────────────────
 
     /**

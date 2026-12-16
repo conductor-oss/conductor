@@ -248,9 +248,11 @@ class GuardrailEscalationScriptTest {
 
     // ── an output without a verdict fails closed (decision D10) ──────────
     //
-    // A worker that does not use an SDK wrapper (an external guardrail, or a worker of its own)
-    // can return any shape. Without a verdict the server must not let the content through, and
-    // a retry would get the same answer, so the result is raise.
+    // A custom guardrail worker that does not use an SDK wrapper can return any shape. Without a
+    // verdict the server must not let the content through, and a retry would get the same answer,
+    // so the result is raise. These tests run the normalize script of custom guardrails only. An
+    // external guardrail does not go through it, so they do not cover external guardrails (see
+    // Known issues in specs/agent-guardrails/tool-guardrails.md).
 
     @Test
     void passedThatIsNotTrueOrFalseHasNoVerdictAndRaises() {

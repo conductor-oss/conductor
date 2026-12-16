@@ -58,6 +58,13 @@ An LLM guardrail receives the candidate content and a policy, then must produce 
 
 Custom and external guards become `SIMPLE` tasks. Register their task definitions and run an idempotent worker before deploying the agent; otherwise the guardrail task cannot be completed.
 
+The server checks the output of a custom guardrail worker: an output without a `true` or `false` verdict ends the run. It does not check the output of an external guardrail worker. It uses that output as it is, so the worker must return the full verdict itself:
+
+- `passed`: `true` or `false`, and `on_fail` when it fails. On a tool, an output without `passed: false` counts as a pass. On an agent's output, the server reads only `on_fail`: an output without it counts as a pass, also with `passed: false`.
+- `message` when it fails, and `fixed_output` for a fix.
+- `should_continue: true` with `on_fail: retry` on an agent's output. Without it, the agent ends with the rejected answer.
+- `on_fail: raise` instead of `retry` when its retry limit is reached. The worker gets the retry count as `iteration`; the server does not enforce `maxRetries` for an external guardrail.
+
 ## Outcomes on failure
 
 Every guardrail declares an `onFail` policy:
