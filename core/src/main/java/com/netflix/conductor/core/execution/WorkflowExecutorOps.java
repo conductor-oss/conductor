@@ -2793,9 +2793,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             Monitors.error(CLASS_NAME, "scheduleTask");
             if (isTransientStorageFailure(e)) {
                 // A lost database or Redis connection or a rolled-back transaction says nothing
-                // about the
-                // workflow. Creating tasks is idempotent, so abort this decide and let the
-                // sweeper run it again instead of terminating a healthy workflow.
+                // about the workflow. Creating tasks is idempotent, so abort this decide and let
+                // the sweeper run it again instead of terminating a healthy workflow.
                 throw new TransientException(
                         errorMsg + " (transient storage failure; will retry)", e);
             }
