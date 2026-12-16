@@ -62,7 +62,9 @@ describe("Schedules quick search", () => {
         expect.objectContaining({ freeText: "Environment:STAGE" }),
       ),
     );
-    expect(useGetSchedulerDefinitionsWithPagination).not.toHaveBeenLastCalledWith(
+    expect(
+      useGetSchedulerDefinitionsWithPagination,
+    ).not.toHaveBeenLastCalledWith(
       expect.objectContaining({ name: "Environment:STAGE" }),
     );
   });
