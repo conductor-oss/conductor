@@ -67,6 +67,9 @@ public class RedisExecutionDAO extends BaseDynoDAO
     /** True: load the tasks of a workflow in one batched read; false: one GET per task. */
     private final boolean batchedTaskReads;
 
+    /** True: gzip the workflow and task payloads on write. Reads take gzip or JSON either way. */
+    private final boolean compressPayloads;
+
     public RedisExecutionDAO(
             JedisProxy jedisProxy,
             ObjectMapper objectMapper,
@@ -80,7 +83,26 @@ public class RedisExecutionDAO extends BaseDynoDAO
         LOGGER.info(
                 "Task reads for a workflow: {}",
                 batchedTaskReads ? "one batched read" : "one GET per task");
+        this.compressPayloads = properties.isPayloadCompressionEnabled();
+        LOGGER.info(
+                "Workflow and task payloads are written to Redis as {}",
+                compressPayloads ? "gzip" : "JSON");
         this.queueDAO = queueDAO;
+    }
+
+    /** A payload as it is stored: gzip when compression is on, else its UTF-8 bytes. */
+    private byte[] encode(String payload) {
+        return compressPayloads ? GZipUtils.zip(payload) : payload.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** A stored payload as JSON, whichever way it was written; null for a missing one. */
+    private static String decode(byte[] stored) {
+        if (stored == null) {
+            return null;
+        }
+        return new String(
+                GZipUtils.isGzip(stored) ? GZipUtils.unzip(stored) : stored,
+                StandardCharsets.UTF_8);
     }
 
     private static String dateStr(Long timeInMs) {
@@ -207,7 +229,7 @@ public class RedisExecutionDAO extends BaseDynoDAO
         updateConcurrencyBookkeeping(task);
         String payload = toJson(task);
         recordTaskPayload(task, payload);
-        jedisProxy.set(nsKey(TASK, task.getTaskId()), payload);
+        jedisProxy.set(nsKey(TASK, task.getTaskId()), encode(payload));
         LOGGER.debug(
                 "Workflow task payload saved to TASK with taskKey: {}, workflowId: {}, taskId: {}, taskType: {} during updateTask",
                 nsKey(TASK, task.getTaskId()),
@@ -219,16 +241,27 @@ public class RedisExecutionDAO extends BaseDynoDAO
 
     /**
      * Writes a task's payload only if the stored task has not finished, in one step:
-     * KEYS=[taskKey], ARGV=[payload, the terminal statuses...]. Returns 1 when it wrote, 0 when the
-     * stored task is gone or has a terminal status.
+     * KEYS=[taskKey], ARGV=[payload, expected, the terminal statuses...]. Returns 1 when it wrote,
+     * 0 when the stored task is gone or has a terminal status.
+     *
+     * <p>The script cannot read a gzip payload. For one it returns -1; the caller then reads the
+     * stored task, checks its status and passes what it read as {@code expected}, and the script
+     * writes only if that is still what is stored (-1 again if not). An empty {@code expected}
+     * means the script checks the status itself.
      */
     private static final String SET_TASK_IF_NOT_TERMINAL =
             "local stored = redis.call('GET', KEYS[1])\n"
                     + "if not stored then return 0 end\n"
-                    + "local ok, task = pcall(cjson.decode, stored)\n"
-                    + "if ok and type(task) == 'table' then\n"
-                    + "  for i = 2, #ARGV do\n"
-                    + "    if task['status'] == ARGV[i] then return 0 end\n"
+                    + "if ARGV[2] ~= '' then\n"
+                    + "  if stored ~= ARGV[2] then return -1 end\n"
+                    + "elseif string.byte(stored, 1) == 31 then\n"
+                    + "  return -1\n"
+                    + "else\n"
+                    + "  local ok, task = pcall(cjson.decode, stored)\n"
+                    + "  if ok and type(task) == 'table' then\n"
+                    + "    for i = 3, #ARGV do\n"
+                    + "      if task['status'] == ARGV[i] then return 0 end\n"
+                    + "    end\n"
                     + "  end\n"
                     + "end\n"
                     + "redis.call('SET', KEYS[1], ARGV[1])\n"
@@ -251,7 +284,28 @@ public class RedisExecutionDAO extends BaseDynoDAO
     @Override
     public boolean updateTaskIfNotTerminal(TaskModel task) {
         String payload = toJson(task);
-        Object written = setTaskIfNotTerminal(task.getTaskId(), payload);
+        String key = nsKey(TASK, task.getTaskId());
+        boolean readFirst = compressPayloads;
+        byte[] expected = new byte[0];
+        Object written;
+        while (true) {
+            if (readFirst) {
+                expected = jedisProxy.getBytes(key);
+                if (expected == null) {
+                    return false;
+                }
+                TaskModel.Status stored = readValue(decode(expected), TaskModel.class).getStatus();
+                if (stored != null && stored.isTerminal()) {
+                    return false;
+                }
+            }
+            written = setTaskIfNotTerminal(key, encode(payload), expected);
+            if (written == null || ((Number) written).longValue() != -1L) {
+                break;
+            }
+            // the stored task is gzip, or it changed after it was read: read it and try again
+            readFirst = true;
+        }
         if (written == null) {
             return ExecutionDAO.super.updateTaskIfNotTerminal(task);
         }
@@ -264,26 +318,30 @@ public class RedisExecutionDAO extends BaseDynoDAO
         return true;
     }
 
-    /** Runs SET_TASK_IF_NOT_TERMINAL: 1 or 0, or null when the store runs no scripts. */
-    private Object setTaskIfNotTerminal(String taskId, String payload) {
-        String key = nsKey(TASK, taskId);
-        List<String> keys = List.of(key);
-        List<String> args = new ArrayList<>(TERMINAL_TASK_STATUSES.size() + 1);
+    /** Runs SET_TASK_IF_NOT_TERMINAL: 1, 0 or -1, or null when the store runs no scripts. */
+    private Object setTaskIfNotTerminal(String key, byte[] payload, byte[] expected) {
+        List<byte[]> keys = List.of(key.getBytes(StandardCharsets.UTF_8));
+        List<byte[]> args = new ArrayList<>(TERMINAL_TASK_STATUSES.size() + 2);
         args.add(payload);
-        args.addAll(TERMINAL_TASK_STATUSES);
+        args.add(expected);
+        for (String status : TERMINAL_TASK_STATUSES) {
+            args.add(status.getBytes(StandardCharsets.UTF_8));
+        }
         String sha = setTaskIfNotTerminalSha;
         if (sha == null && (sha = loadSetTaskIfNotTerminal(key)) == null) {
             return null;
         }
         try {
-            return jedisProxy.evalsha(sha, keys, args);
+            return jedisProxy.evalsha(sha.getBytes(StandardCharsets.UTF_8), keys, args);
         } catch (RuntimeException e) {
             if (e.getMessage() == null || !e.getMessage().contains("NOSCRIPT")) {
                 throw e;
             }
             // the node lost its scripts (a restart, a failover) or never had it (another shard)
             sha = loadSetTaskIfNotTerminal(key);
-            return sha == null ? null : jedisProxy.evalsha(sha, keys, args);
+            return sha == null
+                    ? null
+                    : jedisProxy.evalsha(sha.getBytes(StandardCharsets.UTF_8), keys, args);
         }
     }
 
@@ -477,7 +535,7 @@ public class RedisExecutionDAO extends BaseDynoDAO
     @Override
     public TaskModel getTask(String taskId) {
         Preconditions.checkNotNull(taskId, "taskId cannot be null");
-        return Optional.ofNullable(jedisProxy.get(nsKey(TASK, taskId)))
+        return Optional.ofNullable(decode(jedisProxy.getBytes(nsKey(TASK, taskId))))
                 .map(
                         json -> {
                             TaskModel task = readValue(json, TaskModel.class);
@@ -532,7 +590,7 @@ public class RedisExecutionDAO extends BaseDynoDAO
         List<String> stored = new ArrayList<>(keys.length);
         for (byte[] value : jedisProxy.mget(keys)) {
             if (value != null && value.length > 0) {
-                stored.add(new String(value, StandardCharsets.UTF_8));
+                stored.add(decode(value));
             }
         }
         return stored;
@@ -542,7 +600,7 @@ public class RedisExecutionDAO extends BaseDynoDAO
     private List<String> readOneByOne(List<String> taskIds) {
         List<String> stored = new ArrayList<>(taskIds.size());
         for (String taskId : taskIds) {
-            stored.add(jedisProxy.get(nsKey(TASK, taskId)));
+            stored.add(decode(jedisProxy.getBytes(nsKey(TASK, taskId))));
         }
         return stored;
     }
@@ -640,7 +698,7 @@ public class RedisExecutionDAO extends BaseDynoDAO
 
     @Override
     public WorkflowModel getWorkflow(String workflowId, boolean includeTasks) {
-        String json = jedisProxy.get(nsKey(WORKFLOW, workflowId));
+        String json = decode(jedisProxy.getBytes(nsKey(WORKFLOW, workflowId)));
         WorkflowModel workflow = null;
 
         if (json != null) {
@@ -750,7 +808,7 @@ public class RedisExecutionDAO extends BaseDynoDAO
 
         String payload = toJson(workflow);
         // Store the workflow object
-        jedisProxy.set(nsKey(WORKFLOW, workflow.getWorkflowId()), payload);
+        jedisProxy.set(nsKey(WORKFLOW, workflow.getWorkflowId()), encode(payload));
         recordRedisDaoRequests("storeWorkflow", "n/a", workflow.getWorkflowName());
         recordRedisDaoPayloadSize(
                 "storeWorkflow", payload.length(), "n/a", workflow.getWorkflowName());
