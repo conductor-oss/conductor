@@ -1,0 +1,123 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You help users fetch and process data. Use the appropriate tool for each request.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "Look up the latest Python release info from the API.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "assistant",
+      "text" : "",
+      "toolCalls" : [ {
+        "reference" : "call_0",
+        "name" : "call_external_api",
+        "arguments" : {
+          "query" : "latest Python release information, including version, release date, and status, from an authoritative API"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_0",
+        "name" : "call_external_api",
+        "value" : {
+          "result" : "Data for: latest Python release information, including version, release date, and status, from an authoritative API",
+          "source" : "external_api"
+        }
+      } ]
+    } ],
+    "tools" : [ {
+      "name" : "call_external_api",
+      "description" : "Call an unreliable external API that may need aggressive retries.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "query" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "query" ]
+      }
+    }, {
+      "name" : "query_database",
+      "description" : "Run a database query with fixed-interval retries for transient connection issues.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "sql" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "sql" ]
+      }
+    }, {
+      "name" : "process_data",
+      "description" : "Process data locally — light retries with linear backoff.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "data" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "data" ]
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "temperature" : 0.0,
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_050fc753b58bf24e006b22a149340c87d19241ff8f12277f01",
+      "model" : "gpt-5.6-luna",
+      "usage" : {
+        "promptTokens" : 210,
+        "completionTokens" : 66,
+        "totalTokens" : 276,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_050fc753b58bf24e006b22a149340c87d19241ff8f12277f01",
+        "reasoning_tokens" : 32
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "The API returned a response for the latest Python release query, but it did not include specific release details such as the version or release date.",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "STOP",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}

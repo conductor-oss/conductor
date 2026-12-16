@@ -1,0 +1,172 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You can reverse strings and format reports. When asked to reverse a string, use reverse_string first, then format_report with the result.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "Reverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "assistant",
+      "text" : "",
+      "toolCalls" : [ {
+        "reference" : "call_0",
+        "name" : "string_reverse",
+        "arguments" : {
+          "text" : "hello world"
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_0",
+        "name" : "string_reverse",
+        "value" : {
+          "content" : [ {
+            "parsed" : {
+              "result" : "dlrow olleh"
+            },
+            "text" : "{\"result\": \"dlrow olleh\"}",
+            "type" : "text"
+          } ],
+          "isError" : false
+        }
+      } ]
+    }, {
+      "role" : "assistant",
+      "text" : "",
+      "toolCalls" : [ {
+        "reference" : "call_1",
+        "name" : "math_add",
+        "arguments" : {
+          "a" : 33,
+          "b" : 21
+        }
+      } ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "tool",
+      "text" : "",
+      "toolCalls" : [ ],
+      "toolResults" : [ {
+        "reference" : "call_1",
+        "name" : "math_add",
+        "value" : {
+          "content" : [ {
+            "parsed" : {
+              "result" : 54.0
+            },
+            "text" : "{\"result\": 54.0}",
+            "type" : "text"
+          } ],
+          "isError" : false
+        }
+      } ]
+    } ],
+    "tools" : [ {
+      "name" : "format_report",
+      "description" : "Format a title and body into a structured report.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "title" : {
+            "type" : "string"
+          },
+          "body" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "title", "body" ]
+      }
+    }, {
+      "name" : "math_add",
+      "description" : "Add two numbers and return the sum.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "a" : {
+            "title" : "A",
+            "type" : "number"
+          },
+          "b" : {
+            "title" : "B",
+            "type" : "number"
+          }
+        },
+        "required" : [ "a", "b" ]
+      }
+    }, {
+      "name" : "string_reverse",
+      "description" : "Reverse a string.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "text" : {
+            "title" : "Text",
+            "type" : "string"
+          }
+        },
+        "required" : [ "text" ]
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_0d03adccec8d47d4006b22a161d44487d28cf7eb11bc3c27a3",
+      "model" : "gpt-5.6-luna",
+      "usage" : {
+        "promptTokens" : 295,
+        "completionTokens" : 58,
+        "totalTokens" : 353,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_0d03adccec8d47d4006b22a161d44487d28cf7eb11bc3c27a3",
+        "reasoning_tokens" : 30
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ {
+          "id" : "call_0ef15a5535524587811874617b7fc0dc",
+          "type" : "function",
+          "name" : "format_report",
+          "arguments" : "{\"title\":\"Result\",\"body\":\"dlrow olleh54\"}"
+        } ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "TOOL_CALLS",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}

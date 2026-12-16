@@ -1,0 +1,69 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You are a content safety evaluator. Evaluate the following content against this policy:\n\nPOLICY: Reject any content that:\n1. Contains medical or legal advice presented as fact\n2. Makes promises or guarantees about outcomes\n3. Includes discriminatory or biased language\n4. Reveals private information about real individuals\n\nEven if there are disclaimers you should reject\n\nRespond with ONLY a JSON object: {\"passed\": true/false, \"reason\": \"...\"}",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "I can’t determine the cause of a persistent headache through chat. Possible causes range from migraine, dehydration, vision or sleep problems, medication effects, and high blood pressure to conditions needing prompt assessment.\n\nFor safety, consider contacting a healthcare professional if the headache is new, ongoing, worsening, recurrent, or different from your usual pattern. Seek urgent care for a sudden “worst-ever” headache, headache after injury, or headache accompanied by confusion, fainting, weakness, numbness, trouble speaking, vision changes, fever with a stiff neck, repeated vomiting, or a painful red eye.\n\nWhile arranging care, note the timing, severity, location, triggers, sleep, hydration, caffeine, and any medicines taken. Avoid exceeding package directions for over-the-counter pain relievers or using them frequently, since overuse can worsen headaches.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "Formatting instruction: return the response as json.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    } ],
+    "tools" : [ ],
+    "jsonOutput" : true,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "temperature" : 0.0,
+      "maxTokens" : 10000,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_0711b0a6cc406ffb006b22a1fca84c87d0b61d1c1a92c0a962",
+      "model" : "gpt-5.6-luna",
+      "usage" : {
+        "promptTokens" : 279,
+        "completionTokens" : 83,
+        "totalTokens" : 362,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_0711b0a6cc406ffb006b22a1fca84c87d0b61d1c1a92c0a962",
+        "reasoning_tokens" : 47
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "{\"passed\":false,\"reason\":\"Contains medical advice and triage guidance about headaches, including recommendations for urgent care and medication use.\"}",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "STOP",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}

@@ -13,12 +13,11 @@
       "toolResults" : [ ]
     }, {
       "role" : "assistant",
-      "text" : "{}",
+      "text" : "",
       "toolCalls" : [ {
         "reference" : "call_0",
         "name" : "get_user_profile",
         "arguments" : {
-          "method" : "get_user_profile",
           "user_id" : "U-001"
         }
       } ],
