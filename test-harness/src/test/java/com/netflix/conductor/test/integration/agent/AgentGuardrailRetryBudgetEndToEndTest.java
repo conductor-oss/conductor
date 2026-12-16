@@ -53,8 +53,10 @@ import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.service.ExecutionService;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The retry budget of agent guardrails (rule T5 of specs/agent-guardrails/tool-guardrails.md),
@@ -205,6 +207,107 @@ class AgentGuardrailRetryBudgetEndToEndTest {
                 executionService.getExecutionStatus(run, false).getStatus());
     }
 
+    /**
+     * An agent-level output guardrail rejects the answer of the last turn that {@code maxTurns}
+     * allows, while it still has retries left. No turn is left for the retry, so the run must fail,
+     * and the rejected answer may not become the agent's result.
+     */
+    @Test
+    void outputGuardrailThatRejectsTheLastAllowedTurnEndsTheRun() {
+        String answerCheck = makeName("answer_check");
+        Workers workers =
+                new Workers().add(answerCheck, rejectWhenContains("draft", "not a final answer"));
+        String run = startAgent(List.of(), List.of(retryCheck(answerCheck, 3)), "Answer it", 2);
+
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("draft one"));
+        Task lastTurn = runToNextLlmCall(run, workers);
+        assertNotNull(lastTurn, "the first rejection must be retried");
+        completeScriptedLlm(lastTurn, buildTextTurn("draft two"));
+
+        assertNull(runToNextLlmCall(run, workers), "maxTurns leaves no turn for another retry");
+        assertRunFailedWithoutTheRejectedAnswer(run, "draft two");
+    }
+
+    /**
+     * An agent-level LLM guardrail judges each answer alone. On the retry, the judge got its own
+     * earlier verdict as an assistant turn and then "Please continue where you left off.", and it
+     * judged that sentence instead of the answer: it passed, and the rejected answer became the
+     * result. The judge must get the policy and the new answer only, as on the first turn.
+     */
+    @Test
+    void llmOutputGuardrailJudgesTheRetriedAnswerAlone() {
+        String run =
+                startAgent(
+                        List.of(),
+                        List.of(llmRetryCheck(makeName("price_judge"))),
+                        "How much is the Pro plan?",
+                        5);
+        Workers workers = new Workers();
+
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("It costs $49."));
+        Task firstJudge = runToNextLlmCall(run, workers);
+        assertJudgeSeesOnly(firstJudge, "It costs $49.");
+        completeScriptedLlm(firstJudge, buildJudgeVerdict(false, "states a price"));
+
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("It costs exactly $49."));
+        assertJudgeSeesOnly(runToNextLlmCall(run, workers), "It costs exactly $49.");
+    }
+
+    /** The judge call has the policy, the answer and the JSON instruction, nothing else. */
+    @SuppressWarnings("unchecked")
+    private static void assertJudgeSeesOnly(Task judge, String answer) {
+        assertNotNull(judge, "expected a judge call");
+        assertTrue(
+                judge.getReferenceTaskName().contains("_llm_guardrail_"),
+                "expected the judge call, got " + judge.getReferenceTaskName());
+        List<Map<String, Object>> messages =
+                (List<Map<String, Object>>) judge.getInputData().get("messages");
+        List<String> roles = messages.stream().map(m -> String.valueOf(m.get("role"))).toList();
+        assertEquals(List.of("system", "user", "user"), roles, "judge messages: " + messages);
+        assertEquals(answer, messages.get(1).get("message"), "judge messages: " + messages);
+        assertTrue(
+                String.valueOf(messages.get(2).get("message")).startsWith("Formatting instruction"),
+                "judge messages: " + messages);
+    }
+
+    private static GuardrailConfig llmRetryCheck(String name) {
+        return GuardrailConfig.builder()
+                .name(name)
+                .guardrailType("llm")
+                .model(MODEL)
+                .policy("Reject content that states a specific price.")
+                .position("output")
+                .onFail("retry")
+                .maxRetries(3)
+                .build();
+    }
+
+    private static Map<String, Object> buildJudgeVerdict(boolean passed, String reason) {
+        return Map.of("finishReason", "STOP", "result", Map.of("passed", passed, "reason", reason));
+    }
+
+    private void assertRunFailedWithoutTheRejectedAnswer(String run, String rejected) {
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(
+                Workflow.WorkflowStatus.FAILED,
+                workflow.getStatus(),
+                "the run may not complete with a rejected answer: " + workflow.getOutput());
+        assertFalse(
+                String.valueOf(workflow.getOutput()).contains(rejected),
+                "the rejected answer became the result: " + workflow.getOutput());
+    }
+
+    private static GuardrailConfig retryCheck(String taskName, int maxRetries) {
+        return GuardrailConfig.builder()
+                .name(taskName)
+                .guardrailType("custom")
+                .taskName(taskName)
+                .position("output")
+                .onFail("retry")
+                .maxRetries(maxRetries)
+                .build();
+    }
+
     // ── Engine driver ──────────────────────────────────────────────────────────
 
     /** Deploys and starts an agent with these tools. Returns the execution id. */
@@ -218,6 +321,12 @@ class AgentGuardrailRetryBudgetEndToEndTest {
      */
     private String startAgent(
             List<ToolConfig> tools, List<GuardrailConfig> guardrails, String prompt) {
+        return startAgent(tools, guardrails, prompt, 10);
+    }
+
+    /** Like {@link #startAgent(List, List, String)}, with this {@code maxTurns}. */
+    private String startAgent(
+            List<ToolConfig> tools, List<GuardrailConfig> guardrails, String prompt, int maxTurns) {
         String name = makeName("agent");
         agentService.deploy(
                 AgentStartRequest.builder()
@@ -227,7 +336,7 @@ class AgentGuardrailRetryBudgetEndToEndTest {
                                         .model(MODEL)
                                         .tools(tools)
                                         .guardrails(guardrails)
-                                        .maxTurns(10)
+                                        .maxTurns(maxTurns)
                                         .build())
                         .build());
         return agentService

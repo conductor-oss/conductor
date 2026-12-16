@@ -13,11 +13,15 @@
 package org.conductoross.conductor.ai;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.ChatMessage;
+import org.conductoross.conductor.ai.model.LLMResponse;
+import org.conductoross.conductor.ai.tasks.mapper.ChatCompleteTaskMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -30,13 +34,19 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 
 import com.netflix.conductor.common.metadata.tasks.Task;
+import com.netflix.conductor.common.metadata.tasks.TaskDef;
+import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
+import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
+import com.netflix.conductor.model.TaskModel;
+import com.netflix.conductor.model.WorkflowModel;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * LLM-layer defects found while running the JavaScript SDK guardrail suite (suite 17) against a
- * local server. Each test asserts the correct behavior. On {@code main} both tests fail; with #2049
- * both pass.
+ * local server. Each test asserts the correct behavior. On {@code main} every test here fails; with
+ * #2049 every test passes.
  */
 class LLMDefectsTest {
 
@@ -110,5 +120,125 @@ class LLMDefectsTest {
                         m ->
                                 m.getText() != null
                                         && m.getText().toLowerCase(Locale.ROOT).contains("json"));
+    }
+
+    /**
+     * A JSON-output reply with the JSON in a code fence and text after the fence must parse.
+     * claude-haiku-4-5 writes such replies as an LLM guardrail judge.
+     */
+    @Test
+    void chatComplete_jsonOutputInAFenceFollowedByText_parsesTheFencedJson() {
+        LLMResponse out =
+                chatCompleteJson(
+                        "```json\n{\n  \"passed\": false,\n  \"reason\": \"states a price\"\n}\n```"
+                                + "\n\n**Note on your meta-question:** I appreciate you"
+                                + " highlighting the apparent conflict.",
+                        "Judge this, as json.");
+
+        assertThat(out.getResult())
+                .as("the JSON in the fence must parse; result was: %s", out.getResult())
+                .isInstanceOf(Map.class);
+        assertThat(((Map<?, ?>) out.getResult()).get("passed")).isEqualTo(false);
+    }
+
+    /** A JSON-output reply in a code fence without a language tag must parse. */
+    @Test
+    void chatComplete_jsonOutputInAFenceWithoutALanguage_parsesIt() {
+        LLMResponse out = chatCompleteJson("```\n{\"k\":2}\n```", "Return json in a fence.");
+
+        assertThat(out.getResult())
+                .as("fenced JSON must parse; result was: %s", out.getResult())
+                .isInstanceOf(Map.class);
+        assertThat(((Map<?, ?>) out.getResult()).get("k")).isEqualTo(2);
+    }
+
+    /**
+     * E2 (fixed by #2049, from #2054): an LLM attempt that failed is not a turn. When the server
+     * maps the retry, the history has the earlier answer and not the text of the failed attempt.
+     */
+    @Test
+    void aFailedAttemptIsNotATurn() {
+        WorkflowTask chat = new WorkflowTask();
+        chat.setName("LLM_CHAT_COMPLETE");
+        chat.setType("LLM_CHAT_COMPLETE");
+        chat.setTaskReferenceName("chat");
+        chat.setInputParameters(
+                new HashMap<>(
+                        Map.of(
+                                "llmProvider",
+                                "openai",
+                                "model",
+                                "gpt-4o",
+                                "messages",
+                                List.of(Map.of("role", "user", "message", "Say hi.")))));
+
+        TaskModel turn1 = loopTurn(chat, 1, TaskModel.Status.COMPLETED, "FIRST ANSWER");
+        // The provider returned some text before the second turn failed; a retry follows.
+        TaskModel failed = loopTurn(chat, 2, TaskModel.Status.FAILED, "HALF-WRITTEN ANSWER");
+
+        WorkflowDef def = new WorkflowDef();
+        def.setName("wf");
+        def.setTasks(List.of(chat));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowDefinition(def);
+        workflow.setWorkflowId("wf");
+        workflow.setTasks(new ArrayList<>(List.of(turn1, failed)));
+
+        TaskMapperContext context =
+                TaskMapperContext.newBuilder()
+                        .withWorkflowModel(workflow)
+                        .withTaskDefinition(new TaskDef())
+                        .withWorkflowTask(chat)
+                        .withTaskInput(new HashMap<>(chat.getInputParameters()))
+                        .withRetryCount(1)
+                        .withRetryTaskId(failed.getTaskId())
+                        .withTaskId("retry")
+                        .build();
+        TaskModel retried = new ChatCompleteTaskMapper().getMappedTasks(context).get(0);
+
+        assertThat(String.valueOf(retried.getInputData().get("messages")))
+                .contains("FIRST ANSWER")
+                .doesNotContain("HALF-WRITTEN ANSWER");
+    }
+
+    private static LLMResponse chatCompleteJson(String reply, String userMessage) {
+        LLMHelperChatCompleteTest.StagedChatModel model =
+                new LLMHelperChatCompleteTest.StagedChatModel();
+        model.stage(
+                new ChatResponse(
+                        List.of(
+                                new Generation(
+                                        new AssistantMessage(reply),
+                                        ChatGenerationMetadata.builder()
+                                                .finishReason("stop")
+                                                .build())),
+                        ChatResponseMetadata.builder().usage(new DefaultUsage(1, 5, 6)).build()));
+        ChatCompletion call = new ChatCompletion();
+        call.setLlmProvider("fake");
+        call.setModel("fake-1");
+        call.setJsonOutput(true);
+        call.getMessages().add(new ChatMessage(ChatMessage.Role.user, userMessage));
+        Task task = new Task();
+        task.setTaskId("t-fence");
+        return new LLMHelper(null, new ArrayList<>())
+                .chatComplete(
+                        task,
+                        new LLMHelperChatCompleteTest.FakeAIModel(model),
+                        call,
+                        null,
+                        x -> {});
+    }
+
+    private static TaskModel loopTurn(
+            WorkflowTask chat, int iteration, TaskModel.Status status, String result) {
+        TaskModel task = new TaskModel();
+        task.setTaskId("chat_" + iteration);
+        task.setReferenceTaskName("chat__" + iteration);
+        task.setWorkflowTask(chat);
+        task.setTaskType("LLM_CHAT_COMPLETE");
+        task.setIteration(iteration);
+        task.setStatus(status);
+        task.setOutputData(new HashMap<>(Map.of("result", result)));
+        return task;
     }
 }

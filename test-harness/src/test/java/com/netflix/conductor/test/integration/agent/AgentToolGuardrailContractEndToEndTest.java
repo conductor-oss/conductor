@@ -121,8 +121,6 @@ class AgentToolGuardrailContractEndToEndTest {
     @Qualifier(SystemTaskRegistry.ASYNC_SYSTEM_TASKS_QUALIFIER)
     private Set<WorkflowSystemTask> asyncSystemTasks;
 
-    // ── D1: input and no position are call checks ──────────────────────────────
-
     // ── T4: verdicts on a call ─────────────────────────────────────────────────
 
     /** T4: a call that a guardrail rejects with retry never reaches the tool. */
@@ -554,18 +552,13 @@ class AgentToolGuardrailContractEndToEndTest {
                         .toList();
         assertTrue(
                 userTexts.stream()
-                        .anyMatch(t -> readToolResultsBlock(t).contains("no destructive SQL")),
-                "the [TOOL RESULTS] block must show the blocked call: " + userTexts);
-        assertTrue(
-                userTexts.stream()
                         .noneMatch(t -> withoutToolResultsBlock(t).contains("no destructive SQL")),
                 "the reason must not come as a message from the user: " + userTexts);
     }
 
     /**
-     * T6, D9: a provider without assistant prefill (Anthropic). With #2023 it gets its earlier tool
-     * calls in its history: the blocked call, without its arguments, and a tool result that says
-     * why. The [TOOL RESULTS] block of the next model call also says why.
+     * T6, D9: a provider without assistant prefill (Anthropic) gets its earlier tool calls in its
+     * history (#1930): the blocked call, without its arguments, and a tool result that says why.
      */
     @Test
     void agentWithoutAssistantPrefillReadsWhyACallWasBlocked() {
@@ -598,14 +591,6 @@ class AgentToolGuardrailContractEndToEndTest {
                                                 .contains("no destructive SQL")),
                 "the history must have a tool result that says why the call was blocked: "
                         + messages);
-        assertTrue(
-                messages.stream()
-                        .filter(m -> "user".equals(String.valueOf(m.get("role"))))
-                        .anyMatch(
-                                m ->
-                                        readToolResultsBlock(String.valueOf(m.get("message")))
-                                                .contains("no destructive SQL")),
-                "the [TOOL RESULTS] block must say why the call was blocked: " + messages);
         assertFalse(
                 String.valueOf(messages).contains("DROP TABLE"),
                 "the next call must not send the rejected arguments again: " + messages);
@@ -646,8 +631,6 @@ class AgentToolGuardrailContractEndToEndTest {
                 "the tool result that the provider gets must say that a guardrail changed the call: "
                         + results);
     }
-
-    // ── T4, T7: human review ───────────────────────────────────────────────────
 
     /**
      * T4: a reviewer edits a call that a guardrail flagged. The tool runs once, with the edited

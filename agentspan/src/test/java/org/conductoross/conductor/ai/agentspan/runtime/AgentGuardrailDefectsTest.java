@@ -25,21 +25,29 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.conductoross.conductor.ai.agentspan.runtime.ai.AgentChatCompleteTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.compiler.AgentCompiler;
+import org.conductoross.conductor.ai.agentspan.runtime.compiler.ToolCompiler;
+import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.common.metadata.agent.AgentConfig;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Value;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.netflix.conductor.common.config.ObjectMapperProvider;
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.events.ScriptEvaluator;
 import com.netflix.conductor.core.execution.DeciderService;
 import com.netflix.conductor.core.execution.mapper.TaskMapper;
 import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
@@ -54,14 +62,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
 /**
- * Agent guardrail defects found by the JavaScript SDK guardrail suite (suite 17).
+ * Agent guardrail defects found by the JavaScript SDK guardrail suites (suites 17 and 24) and by
+ * the work on #2049.
  *
  * <p>Each test asserts the correct behavior. They use only the public compile and task APIs, so the
  * same tests run against any implementation. On {@code main} every test here fails.
  *
- * <p>#2049 fixes all of them except the two retry tests at the end. Those are not fixed: they need
- * proposal E2 in specs/agent-guardrails/tool-guardrails.md (a retried LLM task keeps the input that
- * the history mapper built).
+ * <p>#2049 fixes all of them. The retry tests of section 7 need its fix E2 (from #2054): a retried
+ * LLM task keeps the input that its task mapper built.
  */
 class AgentGuardrailDefectsTest {
 
@@ -223,10 +231,9 @@ class AgentGuardrailDefectsTest {
     // ── 7. LLM task retry ────────────────────────────────────────────────────
 
     /**
-     * Not fixed by #2049 (proposal E2). For JSON output, the server adds a user message that asks
+     * E2 (fixed by #2049, from #2054). For JSON output, the server adds a user message that asks
      * for JSON (OpenAI's JSON mode requires the word "json" in a user message). A retried call must
-     * still have it in its stored input. #2049 adds the instruction when it sends the request
-     * (#2024), so the provider gets it, but the stored input of the retried task still lacks it.
+     * still have it in its stored input. #2024 also adds the instruction when the request is sent.
      */
     @Test
     void retriedJsonOutputLlmCallStillAsksForJson() throws Exception {
@@ -270,12 +277,328 @@ class AgentGuardrailDefectsTest {
     }
 
     /**
-     * Not fixed by #2049 (proposal E2). The server builds an agent LLM call's conversation (earlier
+     * E2 (fixed by #2049, from #2054). The server builds an agent LLM call's conversation (earlier
      * turns, tool calls and tool results) when it schedules the task. A retried call must keep that
      * conversation.
      */
     @Test
     void retriedAgentLlmCallKeepsTheConversation() throws Exception {
+        AgentTurn turn = agentAfterOneToolCall();
+
+        TaskModel turn2 = map(turn.llm(), turn.workflow(), 0, null);
+        turn2.setIteration(2);
+        assertThat(String.valueOf(turn2.getInputData().get("messages")))
+                .as("turn 2, first attempt (precondition)")
+                .contains("ORDER-42-SHIPPED");
+
+        TaskModel retried = retryAfterFailure(turn2, turn.llm(), turn.workflow());
+
+        assertThat(String.valueOf(retried.getInputData().get("messages")))
+                .as("messages of the retried turn-2 call")
+                .contains("ORDER-42-SHIPPED");
+    }
+
+    /**
+     * E2 (fixed by #2049, from #2054). The failed attempt is in the workflow when the server maps
+     * the retry. It is not a turn of the conversation: the retried call keeps the tool result and
+     * does not get the text that the failed attempt returned.
+     */
+    @Test
+    void theFailedAttemptIsNotATurnOfTheRetriedCall() throws Exception {
+        AgentTurn turn = agentAfterOneToolCall();
+
+        TaskModel turn2 = map(turn.llm(), turn.workflow(), 0, null);
+        turn2.setIteration(2);
+        // The provider returned some text before the call failed.
+        turn2.setOutputData(new HashMap<>(Map.of("result", "HALF-WRITTEN ANSWER")));
+
+        TaskModel retried = retryAfterFailure(turn2, turn.llm(), turn.workflow());
+
+        assertThat(String.valueOf(retried.getInputData().get("messages")))
+                .as("messages of the retried turn-2 call")
+                .contains("ORDER-42-SHIPPED")
+                .doesNotContain("HALF-WRITTEN ANSWER");
+    }
+
+    // ── 8. A tool guardrail checks only the calls of its own tool (#1990) ───────
+
+    /** The format step of a tool's guardrails gives them only the calls of that tool. */
+    @Test
+    void formatGivesOnlyTheCallsOfTheNamedTool() {
+        Map<String, Object> input = new HashMap<>();
+        input.put(
+                "tool_calls",
+                new ArrayList<>(
+                        List.of(toolCall("db", "q", "SELECT 1"), toolCall("mail", "to", "a@b.c"))));
+        input.put("tool", "db");
+
+        Map<String, Object> out = evalScript(JavaScriptBuilder.formatToolCallsScript(), input);
+
+        assertThat(out.get("formatted"))
+                .isEqualTo("Tool: db\nArguments: {\"q\":\"SELECT 1\"}\n---");
+        assertThat(((Number) out.get("count")).intValue()).isEqualTo(1);
+    }
+
+    // ── 9. A guardrail without a known type (#1992) ──────────────────────────
+
+    /**
+     * A guardrail without a known type compiles to no task. It may not move the routing of the next
+     * guardrail of the tool onto its own configuration.
+     */
+    @Test
+    void aGuardrailWithoutAKnownTypeDoesNotShiftTheRoutingOfTheNextOne() {
+        GuardrailConfig untyped =
+                GuardrailConfig.builder().name("untyped").position("input").onFail("raise").build();
+        ToolCompiler tc = new ToolCompiler();
+        ToolCompiler.ToolCallRoutingResult result =
+                tc.buildToolCallRoutingWithResult(
+                        "agent",
+                        "agent_llm",
+                        List.of(workerTool("db", untyped, guardrailAt("no_sql", "input", "retry"))),
+                        false,
+                        "openai/gpt-4o");
+        List<WorkflowTask> all =
+                flatten(result.getRouterTask().getDecisionCases().get("tool_call"));
+
+        // The routing of no_sql reads the verdict of no_sql and has its retry case.
+        WorkflowTask routing =
+                all.stream()
+                        .filter(t -> "SWITCH".equals(t.getType()))
+                        .filter(t -> String.valueOf(t.getInputParameters()).contains("no_sql"))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(routing.getDecisionCases()).containsKey("retry");
+        Map<?, ?> group =
+                (Map<?, ?>)
+                        ((List<?>)
+                                        findByRef(all, "agent_resolve_tool_calls")
+                                                .getInputParameters()
+                                                .get("groups"))
+                                .get(0);
+        assertThat((List<?>) group.get("guards")).hasSize(1);
+    }
+
+    // ── 10. A custom guardrail without a verdict (#2006, #2050) ──────────────
+    //
+    // A worker that does not use an SDK wrapper (an external guardrail, or a worker of its own)
+    // can return any shape. Without a verdict the server must not let the content through, and
+    // a retry would get the same answer, so the result is raise.
+
+    /** A {@code passed} that is not true or false is no verdict (#2050). */
+    @Test
+    void passedThatIsNotTrueOrFalseHasNoVerdictAndRaises() {
+        for (String passed : new String[] {"'yes'", "'true'", "1", "null"}) {
+            Value result =
+                    normalize(
+                            "{worker_output: {passed: "
+                                    + passed
+                                    + ", on_fail: 'retry'}, guardrail_name: 'g', "
+                                    + "default_on_fail: 'retry', iteration: 0, max_retries: 3}");
+            assertThat(result.getMember("passed").asBoolean()).as(passed).isFalse();
+            assertThat(result.getMember("on_fail").asString()).as(passed).isEqualTo("raise");
+            assertThat(result.getMember("message").asString())
+                    .as(passed)
+                    .isEqualTo("g returned no verdict: its passed field is not true or false");
+        }
+    }
+
+    @Test
+    void nullWorkerOutputHasNoVerdictAndRaises() {
+        assertNoVerdict("null");
+    }
+
+    @Test
+    void emptyObjectHasNoVerdictAndRaises() {
+        assertNoVerdict("{}");
+    }
+
+    @Test
+    void objectWithUnknownFieldsHasNoVerdictAndRaises() {
+        assertNoVerdict("{allowed: false, reason: 'card number'}");
+        assertNoVerdict("{valid: true}");
+    }
+
+    @Test
+    void outputThatIsNotAnObjectHasNoVerdictAndRaises() {
+        assertNoVerdict("false");
+        assertNoVerdict("'BLOCK'");
+        assertNoVerdict("0");
+    }
+
+    @Test
+    void resultWrapperWithoutAVerdictRaises() {
+        assertNoVerdict("{result: false}");
+        assertNoVerdict("{result: null}");
+        assertNoVerdict("{result: {}}");
+    }
+
+    @Test
+    void fixedOutputWithoutPassedOrOnFailHasNoVerdictAndRaises() {
+        assertNoVerdict("{fixed_output: 'redacted'}");
+        assertNoVerdict("{on_fail: null}");
+    }
+
+    @Test
+    void noVerdictRaisesWhateverTheConfiguredOnFail() {
+        for (String onFail : new String[] {"retry", "fix", "human", "raise"}) {
+            Value result =
+                    normalize(
+                            "{worker_output: {}, guardrail_name: 'no_pii', default_on_fail: '"
+                                    + onFail
+                                    + "', iteration: 0, max_retries: 3}");
+            assertThat(result.getMember("on_fail").asString()).as(onFail).isEqualTo("raise");
+        }
+    }
+
+    // ── 11. A regex guardrail on an answer that is valid JSON ────────────────
+
+    /**
+     * The server parses an answer that is valid JSON into an object. A regex guardrail must test
+     * the JSON text of that object, not "[object Object]".
+     */
+    @Test
+    void answerParsedAsJsonIsCheckedAsText() {
+        // The model echoed a tool result: {"result":"The marker value is MARKER42, query: test"}.
+        Map<String, Object> answer = Map.of("result", "The marker value is MARKER42, query: test");
+
+        Map<String, Object> verdict = regexVerdict(answer);
+
+        assertThat(verdict.get("passed")).isEqualTo(false);
+        assertThat(verdict.get("on_fail")).isEqualTo("raise");
+    }
+
+    @Test
+    void nestedListsAndMapsAreCheckedAsText() {
+        Map<String, Object> answer = Map.of("items", List.of(Map.of("code", "MARKER7")));
+
+        assertThat(regexVerdict(answer).get("passed")).isEqualTo(false);
+    }
+
+    // ── Script helpers ───────────────────────────────────────────────────────
+
+    private Context graalCtx;
+
+    @BeforeEach
+    void startScriptContext() {
+        graalCtx = Context.newBuilder("js").allowAllAccess(true).build();
+    }
+
+    @AfterEach
+    void closeScriptContext() {
+        graalCtx.close();
+    }
+
+    private Value normalize(String dollarJs) {
+        String script =
+                "var $ = " + dollarJs + "; " + JavaScriptBuilder.customGuardrailNormalizeScript();
+        return graalCtx.eval("js", script);
+    }
+
+    private void assertNoVerdict(String workerOutput) {
+        Value result =
+                normalize(
+                        "{worker_output: "
+                                + workerOutput
+                                + ", guardrail_name: 'no_pii', default_on_fail: 'retry', "
+                                + "iteration: 0, max_retries: 3}");
+
+        assertThat(result.getMember("passed").asBoolean()).as(workerOutput).isFalse();
+        assertThat(result.getMember("on_fail").asString()).as(workerOutput).isEqualTo("raise");
+        assertThat(result.getMember("should_continue").asBoolean()).as(workerOutput).isFalse();
+        assertThat(result.getMember("message").asString())
+                .as(workerOutput)
+                .isEqualTo("no_pii returned no verdict: its output has no passed or on_fail field");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> regexVerdict(Object content) {
+        String script =
+                JavaScriptBuilder.regexGuardrailScript(
+                        "[\"MARKER\\\\d+\"]",
+                        "block",
+                        "raise",
+                        "Contains a marker.",
+                        3,
+                        "no_marker");
+        Map<String, Object> input = new HashMap<>();
+        input.put("content", content);
+        input.put("iteration", 0);
+        input.put("toolCalls", List.of());
+        return (Map<String, Object>) ScriptEvaluator.eval(script, input);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> evalScript(String script, Map<String, Object> input) {
+        return (Map<String, Object>) ScriptEvaluator.eval(script, input);
+    }
+
+    /** A tool call as the LLM task returns it. {@code args} is key, value, key, value, ... */
+    private static Map<String, Object> toolCall(String name, String... args) {
+        Map<String, Object> arguments = new HashMap<>();
+        for (int i = 0; i < args.length; i += 2) {
+            arguments.put(args[i], args[i + 1]);
+        }
+        Map<String, Object> call = new HashMap<>();
+        call.put("name", name);
+        call.put("taskReferenceName", "call_" + name);
+        call.put("type", "SIMPLE");
+        call.put("inputParameters", arguments);
+        return call;
+    }
+
+    // ── Agent and workflow builders ──────────────────────────────────────────
+
+    private static GuardrailConfig regex(String name, String position, String onFail) {
+        return GuardrailConfig.builder()
+                .name(name)
+                .guardrailType("regex")
+                .position(position)
+                .onFail(onFail)
+                .patterns(List.of("DROP\\s+TABLE|SECRET"))
+                .mode("block")
+                .build();
+    }
+
+    private static AgentConfig agentWithToolGuardrail(GuardrailConfig guard) {
+        return AgentConfig.builder()
+                .name("agent")
+                .model("openai/gpt-4o")
+                .tools(
+                        List.of(
+                                ToolConfig.builder()
+                                        .name("db")
+                                        .description("Query the database")
+                                        .inputSchema(Map.of("type", "object"))
+                                        .toolType("worker")
+                                        .guardrails(guard == null ? null : List.of(guard))
+                                        .build()))
+                .build();
+    }
+
+    private static GuardrailConfig guardrailAt(String name, String position, String onFail) {
+        return GuardrailConfig.builder()
+                .name(name)
+                .guardrailType("custom")
+                .taskName(name + "_worker")
+                .position(position)
+                .onFail(onFail)
+                .build();
+    }
+
+    private static ToolConfig workerTool(String name, GuardrailConfig... guards) {
+        return ToolConfig.builder()
+                .name(name)
+                .description("Tool " + name)
+                .inputSchema(Map.of("type", "object"))
+                .toolType("worker")
+                .guardrails(List.of(guards))
+                .build();
+    }
+
+    private record AgentTurn(WorkflowTask llm, WorkflowModel workflow) {}
+
+    /** An agent whose first LLM turn called the db tool, and the tool returned a result. */
+    private AgentTurn agentAfterOneToolCall() {
         WorkflowDef wf = compile(agentWithToolGuardrail(null));
         WorkflowTask loop =
                 wf.collectTasks().stream()
@@ -316,46 +639,7 @@ class AgentGuardrailDefectsTest {
         tool.setTaskDefName("db");
         workflow.setTasks(new ArrayList<>(List.of(llm1, tool)));
 
-        TaskModel turn2 = map(llm, workflow, 0, null);
-        turn2.setIteration(2);
-        assertThat(String.valueOf(turn2.getInputData().get("messages")))
-                .as("turn 2, first attempt (precondition)")
-                .contains("ORDER-42-SHIPPED");
-
-        TaskModel retried = retryAfterFailure(turn2, llm, workflow);
-
-        assertThat(String.valueOf(retried.getInputData().get("messages")))
-                .as("messages of the retried turn-2 call")
-                .contains("ORDER-42-SHIPPED");
-    }
-
-    // ── Agent and workflow builders ──────────────────────────────────────────
-
-    private static GuardrailConfig regex(String name, String position, String onFail) {
-        return GuardrailConfig.builder()
-                .name(name)
-                .guardrailType("regex")
-                .position(position)
-                .onFail(onFail)
-                .patterns(List.of("DROP\\s+TABLE|SECRET"))
-                .mode("block")
-                .build();
-    }
-
-    private static AgentConfig agentWithToolGuardrail(GuardrailConfig guard) {
-        return AgentConfig.builder()
-                .name("agent")
-                .model("openai/gpt-4o")
-                .tools(
-                        List.of(
-                                ToolConfig.builder()
-                                        .name("db")
-                                        .description("Query the database")
-                                        .inputSchema(Map.of("type", "object"))
-                                        .toolType("worker")
-                                        .guardrails(guard == null ? null : List.of(guard))
-                                        .build()))
-                .build();
+        return new AgentTurn(llm, workflow);
     }
 
     private WorkflowDef compile(AgentConfig config) {
@@ -407,7 +691,8 @@ class AgentGuardrailDefectsTest {
                 AgentChatCompleteTaskMapper.class.getDeclaredMethod(
                         "getMappedTask", TaskMapperContext.class);
         getMappedTask.setAccessible(true);
-        return (TaskModel) getMappedTask.invoke(new AgentChatCompleteTaskMapper(), context);
+        return (TaskModel)
+                getMappedTask.invoke(new AgentChatCompleteTaskMapper(Optional.empty()), context);
     }
 
     /** Fail {@code task} and let the real {@link DeciderService#retry} schedule the retry. */
@@ -417,6 +702,9 @@ class AgentGuardrailDefectsTest {
         task.setReasonForIncompletion("provider error");
         workflow.getTasks().add(task);
 
+        // A retry with E2 rebuilds the task input with the mapper of the task type.
+        Map<String, TaskMapper> mappers = new HashMap<>();
+        mappers.put("LLM_CHAT_COMPLETE", new AgentChatCompleteTaskMapper(Optional.empty()));
         Constructor<DeciderService> constructor =
                 DeciderService.class.getDeclaredConstructor(
                         IDGenerator.class,
@@ -436,7 +724,7 @@ class AgentGuardrailDefectsTest {
                         null,
                         null,
                         null,
-                        new HashMap<String, TaskMapper>(),
+                        mappers,
                         new HashMap<String, TaskMapper>(),
                         Duration.ofMinutes(60));
         TaskDef taskDef = new TaskDef();
@@ -545,6 +833,13 @@ class AgentGuardrailDefectsTest {
 
     private static List<WorkflowTask> flatten(List<WorkflowTask> tasks) {
         return tasks.stream().flatMap(t -> t.collectTasks().stream()).toList();
+    }
+
+    private static WorkflowTask findByRef(List<WorkflowTask> tasks, String ref) {
+        return tasks.stream()
+                .filter(t -> ref.equals(t.getTaskReferenceName()))
+                .findFirst()
+                .orElseThrow();
     }
 
     private static Map<String, WorkflowTask> byRef(WorkflowDef wf) {
