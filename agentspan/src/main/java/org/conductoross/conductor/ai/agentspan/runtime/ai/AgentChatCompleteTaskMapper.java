@@ -13,6 +13,7 @@
 package org.conductoross.conductor.ai.agentspan.runtime.ai;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -646,27 +647,35 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                         .flatMap(entry -> entry.getValue().stream())
                                         .toList();
                     }
-                    for (TaskModel toolModel : toolModels) {
-                        if (!toolModel.getStatus().isTerminal()) continue;
-
-                        // Append retry count to ensure unique tool_use ids across retries
-                        String uniqueRefName = toolModel.getWorkflowTask().getTaskReferenceName();
-                        if (toolModel.getRetryCount() > 0) {
-                            uniqueRefName = uniqueRefName + "_retry" + toolModel.getRetryCount();
+                    // One call, with the provider's call id, and one result: the last attempt of
+                    // the tool task that finished. Earlier attempts were retried; the model made
+                    // one call.
+                    TaskModel toolModel = null;
+                    for (TaskModel attempt : toolModels) {
+                        if (attempt.getStatus().isTerminal()
+                                && (toolModel == null || attempt.getSeq() >= toolModel.getSeq())) {
+                            toolModel = attempt;
                         }
-
-                        // Build a tool call with the unique ref name for the assistant message
-                        ToolCall uniqueToolCall =
+                    }
+                    if (toolModel != null) {
+                        String callId = toolCall.getTaskReferenceName();
+                        // The model's own arguments (as the provider returned them), unless a
+                        // guardrail fixed the call.
+                        ToolCall modelCall =
                                 ToolCall.builder()
                                         .inputParameters(
                                                 fixedArguments instanceof Map<?, ?> fixed
                                                         ? toStringKeyMap(fixed)
                                                         : toolCall.getInputParameters())
+                                        .arguments(
+                                                fixedArguments == null
+                                                        ? toolCall.getArguments()
+                                                        : null)
                                         .name(toolCall.getName())
-                                        .taskReferenceName(uniqueRefName)
+                                        .taskReferenceName(callId)
                                         .type(toolCall.getType())
                                         .build();
-                        assistantToolCalls.add(uniqueToolCall);
+                        assistantToolCalls.add(modelCall);
 
                         if (toolModel.getStatus().isSuccessful()) {
                             // For SUB_WORKFLOW tasks, extract clean result
@@ -689,7 +698,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                     ToolCall.builder()
                                             .inputParameters(toolInput)
                                             .name(toolModel.getTaskDefName())
-                                            .taskReferenceName(uniqueRefName)
+                                            .taskReferenceName(callId)
                                             .type(toolModel.getTaskType())
                                             .output(
                                                     fixedArguments != null
@@ -724,7 +733,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                             .inputParameters(
                                                     stripInternalFields(toolModel.getInputData()))
                                             .name(toolModel.getTaskDefName())
-                                            .taskReferenceName(uniqueRefName)
+                                            .taskReferenceName(callId)
                                             .type(toolModel.getTaskType())
                                             .output(errorOutput)
                                             .build();
@@ -754,7 +763,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                             resultObj = ((Map<?, ?>) resultObj).get("response");
                         }
                     }
-                    String text = String.valueOf(resultObj);
+                    String text = turnText(resultObj, role);
 
                     // When a prior LLM turn hit MAX_TOKENS, its partial text would
                     // become an assistant message. Claude rejects conversations ending
@@ -780,6 +789,31 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
             }
         }
         chatCompletion.getMessages().addAll(history);
+    }
+
+    /**
+     * The text of an earlier turn as the model gets it back. The server parses a reply that is
+     * valid JSON, so an answer of the model can be a map or a list: it goes back as JSON, close to
+     * what the model wrote. A message that the server built, such as the retry feedback of a
+     * guardrail ({@code {result: "..."}}), goes back as its text. Before, both went back as Java
+     * map text ({@code {result=...}}).
+     */
+    private String turnText(Object result, ChatMessage.Role role) {
+        if (role != ChatMessage.Role.assistant) {
+            while (result instanceof Map<?, ?> map
+                    && map.size() == 1
+                    && map.get("result") != null) {
+                result = map.get("result");
+            }
+        }
+        if (result instanceof Map<?, ?> || result instanceof Collection<?>) {
+            try {
+                return objectMapper.writeValueAsString(result);
+            } catch (JacksonException e) {
+                return String.valueOf(result);
+            }
+        }
+        return String.valueOf(result);
     }
 
     private LLMResponse toLlmResponse(TaskModel task) {

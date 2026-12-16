@@ -1,0 +1,81 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You handle billing questions: balances, payments, invoices.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "What's the balance on account ACC-123?\n\n[coordinator -> billing]",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    } ],
+    "tools" : [ {
+      "name" : "check_balance",
+      "description" : "Check the balance of a bank account.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "account_id" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "account_id" ]
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "temperature" : 0.0,
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_081600ac64f7a4a2006b22a17785ec87d290edeb95d975f501",
+      "model" : "gpt-5.6-luna",
+      "usage" : {
+        "promptTokens" : 75,
+        "completionTokens" : 32,
+        "totalTokens" : 107,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_081600ac64f7a4a2006b22a17785ec87d290edeb95d975f501",
+        "reasoning_tokens" : 9
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ {
+          "id" : "call_6cdc637a894344d68a6a9a84a891cb6b",
+          "type" : "function",
+          "name" : "check_balance",
+          "arguments" : "{\"account_id\":\"ACC-123\"}"
+        } ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "TOOL_CALLS",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}

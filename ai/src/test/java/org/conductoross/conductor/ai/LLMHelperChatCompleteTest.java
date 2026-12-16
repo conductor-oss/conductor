@@ -400,6 +400,103 @@ public class LLMHelperChatCompleteTest {
     }
 
     @Test
+    void chatComplete_toolUseResponse_keepsTheProviderArguments() {
+        // The parsed arguments are changed for the tool task (a nested JSON string is parsed, a
+        // "method" key is added). The provider's own string is kept, so the model gets its call
+        // back as it made it.
+        String providerArguments = "{\"city\": \"Tokyo\", \"filter\": \"{\\\"day\\\": 1}\"}";
+        AssistantMessage.ToolCall call =
+                new AssistantMessage.ToolCall(
+                        "call_1", "function", "get_weather", providerArguments);
+        AssistantMessage assistant =
+                AssistantMessage.builder().content("").toolCalls(List.of(call)).build();
+        StagedChatModel model = new StagedChatModel();
+        model.stage(responseOf(assistant, "tool_use", metaWithUsage(5, 5, 10)));
+
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, "weather?"));
+
+        LLMResponse out =
+                helper.chatComplete(task("t7a"), new FakeAIModel(model), in, null, x -> {});
+
+        ToolCall tc = out.getToolCalls().getFirst();
+        assertEquals(providerArguments, tc.getArguments());
+        assertEquals(Map.of("day", 1), tc.getInputParameters().get("filter"));
+        assertEquals("get_weather", tc.getInputParameters().get("method"));
+    }
+
+    @Test
+    void chatComplete_earlierToolCall_goesBackAsTheModelMadeIt() {
+        ToolCall earlier =
+                ToolCall.builder()
+                        .taskReferenceName("call_1")
+                        .name("get_weather")
+                        .inputParameters(Map.of("city", "Tokyo", "method", "get_weather"))
+                        .arguments("{\"city\": \"Tokyo\"}")
+                        .build();
+
+        AssistantMessage.ToolCall sent = earlierCallAsSent(earlier);
+
+        assertEquals("call_1", sent.id());
+        assertEquals("get_weather", sent.name());
+        assertEquals("{\"city\": \"Tokyo\"}", sent.arguments());
+    }
+
+    @Test
+    void chatComplete_earlierToolCallWithoutProviderArguments_leavesOutTheMethodKey() {
+        ToolCall earlier =
+                ToolCall.builder()
+                        .taskReferenceName("call_1")
+                        .name("get_weather")
+                        .inputParameters(Map.of("city", "Tokyo", "method", "get_weather"))
+                        .build();
+
+        AssistantMessage.ToolCall sent = earlierCallAsSent(earlier);
+
+        assertEquals("{\"city\":\"Tokyo\"}", sent.arguments());
+    }
+
+    /**
+     * Sends a conversation with one earlier tool call and its result, and returns that call as the
+     * provider got it. The turn of the call must have no text.
+     */
+    private AssistantMessage.ToolCall earlierCallAsSent(ToolCall earlier) {
+        StagedChatModel model = new StagedChatModel();
+        model.stage(responseOf(new AssistantMessage("Sunny."), "stop", metaWithUsage(5, 5, 10)));
+
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, "weather?"));
+        ChatMessage callTurn = new ChatMessage();
+        callTurn.setRole(ChatMessage.Role.tool_call);
+        callTurn.setToolCalls(List.of(earlier));
+        in.getMessages().add(callTurn);
+        in.getMessages()
+                .add(
+                        new ChatMessage(
+                                ChatMessage.Role.tool,
+                                ToolCall.builder()
+                                        .taskReferenceName("call_1")
+                                        .name("get_weather")
+                                        .output(Map.of("result", "Sunny"))
+                                        .build()));
+
+        helper.chatComplete(task("t7b"), new FakeAIModel(model), in, null, x -> {});
+
+        AssistantMessage callMessage =
+                model.lastPrompt.getInstructions().stream()
+                        .filter(m -> m instanceof AssistantMessage a && a.hasToolCalls())
+                        .map(m -> (AssistantMessage) m)
+                        .findFirst()
+                        .orElseThrow();
+        assertEquals("", callMessage.getText(), "the call turn has no text");
+        return callMessage.getToolCalls().getFirst();
+    }
+
+    @Test
     void chatComplete_toolUseWithBlankId_generatesUuidTaskReferenceName() {
         AssistantMessage.ToolCall call =
                 new AssistantMessage.ToolCall("", "function", "noop", "{}");

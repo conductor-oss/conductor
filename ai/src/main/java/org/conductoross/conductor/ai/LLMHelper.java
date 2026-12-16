@@ -420,6 +420,7 @@ public class LLMHelper {
                                     .taskReferenceName(id)
                                     .name(name)
                                     .inputParameters(args)
+                                    .arguments(argsAsString)
                                     .integrationNames(getIntegrationNames(name, input.getTools()))
                                     .type(type)
                                     .build());
@@ -600,8 +601,9 @@ public class LLMHelper {
             case assistant -> new AssistantMessage(chatMessage.getMessage());
             case system -> new SystemMessage(chatMessage.getMessage());
             case tool_call ->
+                    // The model wrote no text in this turn, only the calls.
                     AssistantMessage.builder()
-                            .content("{}")
+                            .content("")
                             .toolCalls(
                                     chatMessage.getToolCalls().stream()
                                             .map(
@@ -613,7 +615,7 @@ public class LLMHelper {
                                                                 tc.getTaskReferenceName(),
                                                                 "function",
                                                                 name == null ? tc.getName() : name,
-                                                                toJSON(tc.getInputParameters()));
+                                                                argumentsForModel(tc));
                                                     })
                                             .toList())
                             .build();
@@ -650,6 +652,23 @@ public class LLMHelper {
                 }
             }
         };
+    }
+
+    /**
+     * The arguments of an earlier tool call as the model gets them back: the provider's own
+     * argument string when the call has one. Otherwise the parsed arguments, without the {@code
+     * method} key that this class adds for tool dispatch.
+     */
+    private String argumentsForModel(ToolCall toolCall) {
+        if (toolCall.getArguments() != null) {
+            return toolCall.getArguments();
+        }
+        Map<String, Object> args = toolCall.getInputParameters();
+        if (args != null && Objects.equals(args.get("method"), toolCall.getName())) {
+            args = new HashMap<>(args);
+            args.remove("method");
+        }
+        return toJSON(args);
     }
 
     private String toJSON(Object input) {

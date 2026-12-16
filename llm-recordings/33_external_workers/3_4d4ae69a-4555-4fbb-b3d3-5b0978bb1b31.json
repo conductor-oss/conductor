@@ -13,12 +13,11 @@
       "toolResults" : [ ]
     }, {
       "role" : "assistant",
-      "text" : "{}",
+      "text" : "",
       "toolCalls" : [ {
         "reference" : "call_0",
         "name" : "get_customer",
         "arguments" : {
-          "method" : "get_customer",
           "customer_id" : "C-1234"
         }
       } ],
@@ -44,12 +43,11 @@
       } ]
     }, {
       "role" : "assistant",
-      "text" : "{}",
+      "text" : "",
       "toolCalls" : [ {
         "reference" : "call_1",
         "name" : "check_inventory",
         "arguments" : {
-          "method" : "check_inventory",
           "product_id" : "PROD-001",
           "warehouse" : "default"
         }
@@ -57,7 +55,6 @@
         "reference" : "call_2",
         "name" : "process_order",
         "arguments" : {
-          "method" : "process_order",
           "action" : "cancel",
           "order_id" : "ORD-5678"
         }

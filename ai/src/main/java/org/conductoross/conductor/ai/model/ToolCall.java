@@ -32,4 +32,12 @@ public class ToolCall {
     private String type = TaskType.TASK_TYPE_SIMPLE;
     private Map<String, Object> inputParameters;
     private Map<String, Object> output;
+
+    /**
+     * The arguments as the provider returned them, a JSON string. Set on the tool calls of an LLM
+     * task's output. A later LLM call sends them back unchanged, so the model sees its own call.
+     * {@link #inputParameters} hold the parsed arguments for the tool task, which can have keys
+     * that the server adds, such as {@code method}.
+     */
+    private String arguments;
 }
