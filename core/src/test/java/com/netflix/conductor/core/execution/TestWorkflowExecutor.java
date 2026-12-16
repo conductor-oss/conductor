@@ -99,6 +99,7 @@ public class TestWorkflowExecutor {
 
     private WorkflowExecutorOps workflowExecutor;
     private NativeContinuationService nativeService;
+    private final ConductorProperties nativeProperties = new ConductorProperties();
     private ExecutionDAOFacade executionDAOFacade;
     private MetadataDAO metadataDAO;
     private QueueDAO queueDAO;
@@ -220,7 +221,7 @@ public class TestWorkflowExecutor {
 
         nativeService =
                 WorkflowDriversFixture.nativeContinuationService(
-                        objectMapper, new ConductorProperties(), metadataDAO, taskMappers);
+                        objectMapper, nativeProperties, metadataDAO, taskMappers);
         WorkflowDrivers drivers =
                 WorkflowDriversFixture.drivers(
                         parametersUtils,
@@ -2655,6 +2656,34 @@ public class TestWorkflowExecutor {
         RerunWorkflowRequest rerunWorkflowRequest = new RerunWorkflowRequest();
         rerunWorkflowRequest.setReRunFromWorkflowId(workflow.getWorkflowId());
         workflowExecutor.rerun(rerunWorkflowRequest);
+    }
+
+    @Test
+    public void aNativeRerunThatIsRefusedLeavesTheTasksInPlace() {
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("native-rerun-refused");
+        WorkflowDef def = new WorkflowDef();
+        def.setName("native-rerun-refused");
+        def.setVersion(1);
+        def.getMetadata().put("native", new HashMap<>(Map.of("sdk", "test")));
+        workflow.setWorkflowDefinition(def);
+        workflow.setStatus(WorkflowModel.Status.COMPLETED);
+        TaskModel task = new TaskModel();
+        task.setTaskId("native-task");
+        task.setTaskType(TaskType.SIMPLE.toString());
+        task.setStatus(TaskModel.Status.COMPLETED);
+        task.setWorkflowTask(new WorkflowTask());
+        workflow.getTasks().add(task);
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        nativeProperties.getNativeWorkflow().setEnabled(false);
+        RerunWorkflowRequest request = new RerunWorkflowRequest();
+        request.setReRunFromWorkflowId(workflow.getWorkflowId());
+
+        assertThrows(IllegalArgumentException.class, () -> workflowExecutor.rerun(request));
+
+        verify(executionDAOFacade, never()).removeTask(anyString());
+        assertEquals(List.of(task), workflow.getTasks());
+        assertEquals(WorkflowModel.Status.COMPLETED, workflow.getStatus());
     }
 
     @Test

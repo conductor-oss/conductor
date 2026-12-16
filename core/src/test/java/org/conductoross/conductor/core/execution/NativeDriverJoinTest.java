@@ -73,7 +73,6 @@ public class NativeDriverJoinTest {
                                 queueDAO),
                         service,
                         new NativeRerunPlanner(),
-                        metadataDAO,
                         new MetadataMapperService(metadataDAO),
                         executionDAOFacade,
                         queueDAO,

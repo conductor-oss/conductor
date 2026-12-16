@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"output\":{\"name\":\"Example Customer\",\"orders\":[{\"product_id\":\"PROD-001\",\"customer_id\":\"C-1234\",\"warehouse\":\"default\",\"order_id\":\"ORD-5678\",\"status\":\"pending\"}],\"customer_id\":\"C-1234\"},\"name\":\"get_customer\"},{\"output\":{\"product_id\":\"PROD-001\",\"customer_id\":\"C-1234\",\"warehouse\":\"default\",\"order_id\":\"ORD-5678\",\"status\":\"cancelled\"},\"name\":\"process_order\"},{\"output\":{\"quantity\":12,\"product_id\":\"PROD-001\",\"warehouse\":\"default\",\"in_stock\":true},\"name\":\"check_inventory\"},{\"output\":{\"result\":\"  product_id: PROD-001\\n  cancellation_status: Cancelled successfully\\n  order_id: ORD-5678\\n  inventory_status: In stock\\n  customer: Example Customer (C-1234)\\n  quantity_available: 12\"},\"name\":\"format_response\"}]\n[/TOOL RESULTS]\n\nCustomer C-1234 wants to cancel order ORD-5678. Look up the customer, check if we have the product in stock, and process the cancellation.",
+      "text" : "Customer C-1234 wants to cancel order ORD-5678. Look up the customer, check if we have the product in stock, and process the cancellation.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {
