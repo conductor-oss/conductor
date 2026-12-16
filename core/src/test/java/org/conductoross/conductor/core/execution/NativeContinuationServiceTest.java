@@ -56,6 +56,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -95,6 +96,20 @@ public class NativeContinuationServiceTest {
                                 properties,
                                 new MetadataMapperService(metadataDAO),
                                 mappers));
+    }
+
+    @Test
+    public void aNativeDefinitionIsRefusedWhenNativeWorkflowsAreDisabled() {
+        service.checkEnabled(nativeDef(false));
+
+        properties.getNativeWorkflow().setEnabled(false);
+
+        IllegalArgumentException refused =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> service.checkEnabled(nativeDef(false)));
+        assertTrue(refused.getMessage().contains("kitchensink"));
+        assertTrue(refused.getMessage().contains("native workflows are disabled"));
     }
 
     // ------------------------------------------------------------------ fixtures
