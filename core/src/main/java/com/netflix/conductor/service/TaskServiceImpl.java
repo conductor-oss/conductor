@@ -35,6 +35,7 @@ import com.netflix.conductor.common.run.ExternalStorageLocation;
 import com.netflix.conductor.common.run.SearchResult;
 import com.netflix.conductor.common.run.TaskSummary;
 import com.netflix.conductor.common.run.Workflow;
+import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.core.utils.QueueUtils;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.metrics.Monitors;
@@ -155,12 +156,15 @@ public class TaskServiceImpl implements TaskService {
             Map<String, Object> output) {
         Task pending = getPendingTaskForWorkflow(workflowId, taskRefName);
         if (pending == null) {
-            return null;
+            throw new NotFoundException(
+                    "Found no running task %s of workflow %s to update", taskRefName, workflowId);
         }
 
         TaskResult taskResult = new TaskResult(pending);
         taskResult.setStatus(status);
-        taskResult.getOutputData().putAll(output);
+        if (output != null) {
+            taskResult.getOutputData().putAll(output);
+        }
         if (StringUtils.isNotBlank(workerId)) {
             taskResult.setWorkerId(workerId);
         }

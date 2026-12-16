@@ -29,6 +29,7 @@ import com.netflix.conductor.common.metadata.tasks.TaskResult;
 import com.netflix.conductor.common.run.ExternalStorageLocation;
 import com.netflix.conductor.common.run.SearchResult;
 import com.netflix.conductor.common.run.TaskSummary;
+import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.service.TaskService;
 import com.netflix.conductor.service.WorkflowService;
@@ -94,6 +95,38 @@ public class TaskResourceTest {
         taskModel.setTaskId("123");
         when(mockTaskService.updateTask(any(TaskResult.class))).thenReturn(taskModel);
         assertEquals("123", taskResource.updateTask(taskResult));
+    }
+
+    @Test
+    public void testUpdateTaskByRefName() {
+        Map<String, Object> output = Map.of("approved", true);
+        when(mockTaskService.updateTask(
+                        "wf-123", "human_ref", TaskResult.Status.COMPLETED, "worker-1", output))
+                .thenReturn("task-456");
+
+        assertEquals(
+                "task-456",
+                taskResource.updateTask(
+                        "wf-123", "human_ref", TaskResult.Status.COMPLETED, "worker-1", output));
+    }
+
+    @Test(expected = NotFoundException.class)
+    public void testUpdateTaskByRefNameNotFound() {
+        Map<String, Object> output = Map.of("approved", true);
+        when(mockTaskService.updateTask(
+                        "bad-wf-id", "human_ref", TaskResult.Status.COMPLETED, null, output))
+                .thenReturn(null);
+
+        taskResource.updateTask(
+                "bad-wf-id", "human_ref", TaskResult.Status.COMPLETED, null, output);
+    }
+
+    @Test(expected = NotFoundException.class)
+    public void testUpdateTaskSyncNotFound() {
+        when(mockTaskService.getPendingTaskForWorkflow("wf-123", "bad_ref")).thenReturn(null);
+
+        taskResource.updateTaskSync(
+                "wf-123", "bad_ref", TaskResult.Status.COMPLETED, null, Map.of());
     }
 
     @Test
