@@ -64,7 +64,7 @@ Every guardrail declares an `onFail` policy:
 
 | Outcome | Behavior |
 |---|---|
-| `retry` | Add the failure feedback to the conversation and let the model produce another attempt, up to `maxRetries`. When the budget is spent, or no turn is left within `maxTurns`, the next failure raises. |
+| `retry` | Add the failure feedback to the conversation and let the model produce another attempt, up to `maxRetries`. When the budget is spent, the next failure raises. On a single agent, an output guardrail's `retry` on the last turn that `maxTurns` allows also raises. |
 | `raise` | Terminate the agent execution as failed. Use for non-negotiable policy violations. |
 | `fix` | Accept a corrected `fixed_output` from a custom guardrail. |
 | `human` | Pause at a durable review step; the reviewer can approve, edit, or reject the output. |
