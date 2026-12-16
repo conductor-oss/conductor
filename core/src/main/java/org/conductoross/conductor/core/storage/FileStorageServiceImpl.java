@@ -33,6 +33,8 @@ import com.netflix.conductor.core.exception.ConflictException;
 import com.netflix.conductor.core.exception.NonTransientException;
 import com.netflix.conductor.core.exception.NotFoundException;
 
+import com.google.common.base.Preconditions;
+
 /**
  * Default {@link FileStorageService} implementation. Activated when {@code
  * conductor.file-storage.enabled=true}.
@@ -62,9 +64,9 @@ public class FileStorageServiceImpl implements FileStorageService {
 
     @Override
     public FileUploadResponse createFile(FileUploadRequest request) {
-        if (request.getWorkflowId() == null || request.getWorkflowId().isBlank()) {
-            throw new IllegalArgumentException("workflowId is required");
-        }
+        Preconditions.checkArgument(
+                request.getWorkflowId() != null && !request.getWorkflowId().isBlank(),
+                "workflowId is required");
 
         String fileId = UUID.randomUUID().toString();
         String storagePath = STORAGE_PATH.formatted(request.getWorkflowId(), fileId);
@@ -83,9 +85,8 @@ public class FileStorageServiceImpl implements FileStorageService {
 
     @Override
     public SearchResult<FileHandle> searchFiles(String workflowId, int start, int size) {
-        if (workflowId == null || workflowId.isBlank()) {
-            throw new IllegalArgumentException("workflowId is required");
-        }
+        Preconditions.checkArgument(
+                workflowId != null && !workflowId.isBlank(), "workflowId is required");
         SearchResult<FileModel> page = fileMetadataDAO.searchUploadedFiles(workflowId, start, size);
         return new SearchResult<>(
                 page.getTotalHits(),

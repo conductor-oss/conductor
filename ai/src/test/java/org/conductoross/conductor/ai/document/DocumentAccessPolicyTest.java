@@ -38,6 +38,40 @@ class DocumentAccessPolicyTest {
     }
 
     // ========================================================================
+    // Web hosts
+    // ========================================================================
+
+    @Test
+    void aBlockedAddressIsDeniedWhenTheQueryHasCharactersJavaUriRejects() {
+        // java.net.URI rejects '|' in the query; the host must still be checked.
+        assertThrows(
+                DocumentAccessDeniedException.class,
+                () -> policy.validateAccess("http://169.254.169.254/latest/meta-data/?x=|"));
+    }
+
+    @Test
+    void aUrlWithAnUnderscoreHostIsCheckedNotDenied() {
+        // java.net.URI gives no host for "file_server" and rejects '|' in a query; OkHttp, which
+        // fetches both, reads their hosts. Neither host is blocked, so neither URL is denied.
+        assertDoesNotThrow(() -> policy.validateAccess("http://file_server.invalid/a.pdf"));
+        assertDoesNotThrow(() -> policy.validateAccess("http://93.184.216.34/docs/a.pdf?x=|"));
+    }
+
+    @Test
+    void aWebHostCheckRefusesBlockedAndMissingHosts() {
+        for (String host : List.of("169.254.169.254", "127.0.0.1", "localhost", "[::1]", "")) {
+            assertThrows(
+                    DocumentAccessDeniedException.class, () -> policy.validateWebHost(host), host);
+        }
+        assertThrows(DocumentAccessDeniedException.class, () -> policy.validateWebHost(null));
+    }
+
+    @Test
+    void aWebHostCheckAllowsAPublicAddress() {
+        assertDoesNotThrow(() -> policy.validateWebHost("93.184.216.34"));
+    }
+
+    // ========================================================================
     // Blocklist — local filesystem sensitive paths
     // ========================================================================
 
@@ -191,6 +225,19 @@ class DocumentAccessPolicyTest {
         assertThrows(
                 DocumentAccessDeniedException.class,
                 () -> policy.validateAccess("http://localhost/admin"));
+    }
+
+    @Test
+    void shouldBlockMetadataAddressInsideAnIpv6Address() {
+        // NAT64 form of 169.254.169.254
+        assertThrows(
+                DocumentAccessDeniedException.class,
+                () -> policy.validateAccess("http://[64:ff9b::a9fe:a9fe]/latest/meta-data/"));
+    }
+
+    @Test
+    void shouldAllowPrivateNetworkAddress() {
+        assertDoesNotThrow(() -> policy.validateAccess("http://10.0.0.1/wiki/page"));
     }
 
     // ========================================================================

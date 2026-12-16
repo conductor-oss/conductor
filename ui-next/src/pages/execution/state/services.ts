@@ -148,9 +148,11 @@ export const withWhatIsAhead = (own: any[], registered: any[]): any[] => {
 };
 
 /**
- * A running native execution is shown with what its code has yet to do, read from the registered
- * definition the SDK drew from the code: all of it while the code has not run yet, and the rest
- * after where it is once it has.
+ * A running native execution is shown with what its code has yet to do: all of it while the code
+ * has not run yet, and the rest after where it is once it has. It is read from the graph the SDK
+ * drew from the code, which the execution keeps from its start in `metadata.native.graph`. The
+ * registered definition may since have been drawn from other code, so it is used only for an
+ * execution that has no graph of its own.
  */
 export const withCodePreview = async (
   execution: any,
@@ -161,11 +163,15 @@ export const withCodePreview = async (
     return execution;
   }
   try {
-    const registered = await fetchDefinition(
-      execution.workflowName ?? own.name,
-      execution.workflowVersion ?? own.version,
-    );
-    const drawn = registered?.tasks ?? [];
+    const started = own.metadata.native.graph;
+    const drawn = Array.isArray(started)
+      ? started
+      : ((
+          await fetchDefinition(
+            execution.workflowName ?? own.name,
+            execution.workflowVersion ?? own.version,
+          )
+        )?.tasks ?? []);
     if (!drawn.length) {
       return execution;
     }
