@@ -12,7 +12,9 @@
  */
 package com.netflix.conductor.sqlite.dao;
 
+import java.math.BigDecimal;
 import java.sql.Connection;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -105,8 +107,25 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
 
     @Override
     public void push(String queueName, String id, int priority, long offsetTimeInSecond) {
-        withTransaction(tx -> pushMessage(tx, queueName, id, null, priority, offsetTimeInSecond));
+        withTransaction(
+                tx ->
+                        pushMessage(
+                                tx,
+                                queueName,
+                                id,
+                                null,
+                                priority,
+                                TimeUnit.SECONDS.toMillis(offsetTimeInSecond)));
         if (offsetTimeInSecond <= 0) {
+            ring(queueName);
+        }
+    }
+
+    @Override
+    public void push(String queueName, String id, int priority, Duration offsetTime) {
+        long offsetTimeMs = offsetTime.toMillis();
+        withTransaction(tx -> pushMessage(tx, queueName, id, null, priority, offsetTimeMs));
+        if (offsetTimeMs <= 0) {
             ring(queueName);
         }
     }
@@ -154,7 +173,13 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
                 getWithRetriedWriteTransactions(
                         tx -> {
                             if (!existsMessage(tx, queueName, id)) {
-                                pushMessage(tx, queueName, id, null, priority, offsetTimeInSecond);
+                                pushMessage(
+                                        tx,
+                                        queueName,
+                                        id,
+                                        null,
+                                        priority,
+                                        TimeUnit.SECONDS.toMillis(offsetTimeInSecond));
                                 return true;
                             }
                             return false;
@@ -490,9 +515,12 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
             String messageId,
             String payload,
             Integer priority,
-            long offsetTimeInSecond) {
+            long offsetTimeMs) {
 
         createQueueIfNotExists(connection, queueName);
+
+        // The delay is bound as decimal seconds so a millisecond offset is kept, not truncated.
+        String offsetSeconds = BigDecimal.valueOf(offsetTimeMs, 3).toPlainString();
 
         String UPDATE_MESSAGE =
                 "UPDATE queue_message SET payload=?, deliver_on=strftime('%Y-%m-%d %H:%M:%f', 'now', '+' || ? || ' seconds'), popped=false WHERE queue_name = ? AND message_id = ?";
@@ -502,7 +530,7 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
                         UPDATE_MESSAGE,
                         q ->
                                 q.addParameter(payload)
-                                        .addParameter(offsetTimeInSecond)
+                                        .addParameter(offsetSeconds)
                                         .addParameter(queueName)
                                         .addParameter(messageId)
                                         .executeUpdate());
@@ -514,11 +542,11 @@ public class SqliteQueueDAO extends SqliteBaseDAO implements QueueDAO {
                     connection,
                     PUSH_MESSAGE,
                     q ->
-                            q.addParameter(offsetTimeInSecond)
+                            q.addParameter(offsetSeconds)
                                     .addParameter(queueName)
                                     .addParameter(messageId)
                                     .addParameter(priority)
-                                    .addParameter(offsetTimeInSecond)
+                                    .addParameter(offsetTimeMs / 1000)
                                     .addParameter(payload)
                                     .executeUpdate());
         }

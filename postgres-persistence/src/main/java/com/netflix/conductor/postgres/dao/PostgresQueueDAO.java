@@ -12,7 +12,9 @@
  */
 package com.netflix.conductor.postgres.dao;
 
+import java.math.BigDecimal;
 import java.sql.Connection;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -94,7 +96,20 @@ public class PostgresQueueDAO extends PostgresBaseDAO implements QueueDAO {
     @Override
     public void push(String queueName, String messageId, int priority, long offsetTimeInSecond) {
         withTransaction(
-                tx -> pushMessage(tx, queueName, messageId, null, priority, offsetTimeInSecond));
+                tx ->
+                        pushMessage(
+                                tx,
+                                queueName,
+                                messageId,
+                                null,
+                                priority,
+                                TimeUnit.SECONDS.toMillis(offsetTimeInSecond)));
+    }
+
+    @Override
+    public void push(String queueName, String messageId, int priority, Duration offsetTime) {
+        withTransaction(
+                tx -> pushMessage(tx, queueName, messageId, null, priority, offsetTime.toMillis()));
     }
 
     @Override
@@ -123,7 +138,13 @@ public class PostgresQueueDAO extends PostgresBaseDAO implements QueueDAO {
         return getWithRetriedTransactions(
                 tx -> {
                     if (!existsMessage(tx, queueName, messageId)) {
-                        pushMessage(tx, queueName, messageId, null, priority, offsetTimeInSecond);
+                        pushMessage(
+                                tx,
+                                queueName,
+                                messageId,
+                                null,
+                                priority,
+                                TimeUnit.SECONDS.toMillis(offsetTimeInSecond));
                         return true;
                     }
                     return false;
@@ -471,9 +492,12 @@ public class PostgresQueueDAO extends PostgresBaseDAO implements QueueDAO {
             String messageId,
             String payload,
             Integer priority,
-            long offsetTimeInSecond) {
+            long offsetTimeMs) {
 
         createQueueIfNotExists(connection, queueName);
+
+        // The delay is bound as decimal seconds so a millisecond offset is kept, not truncated.
+        String offsetSeconds = BigDecimal.valueOf(offsetTimeMs, 3).toPlainString();
 
         // Bug #1667: Reset popped = false on re-push so messages become immediately poppable
         String UPDATE_MESSAGE =
@@ -484,7 +508,7 @@ public class PostgresQueueDAO extends PostgresBaseDAO implements QueueDAO {
                         UPDATE_MESSAGE,
                         q ->
                                 q.addParameter(payload)
-                                        .addParameter(offsetTimeInSecond)
+                                        .addParameter(offsetSeconds)
                                         .addParameter(queueName)
                                         .addParameter(messageId)
                                         .executeUpdate());
@@ -496,11 +520,11 @@ public class PostgresQueueDAO extends PostgresBaseDAO implements QueueDAO {
                     connection,
                     PUSH_MESSAGE,
                     q ->
-                            q.addParameter(offsetTimeInSecond)
+                            q.addParameter(offsetSeconds)
                                     .addParameter(queueName)
                                     .addParameter(messageId)
                                     .addParameter(priority)
-                                    .addParameter(offsetTimeInSecond)
+                                    .addParameter(offsetTimeMs / 1000)
                                     .addParameter(payload)
                                     .executeUpdate());
         }
