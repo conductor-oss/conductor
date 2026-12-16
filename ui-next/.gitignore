@@ -34,3 +34,8 @@ storybook-static
 # IDE / OS
 .DS_Store
 
+
+# Impeccable design tooling (local working files)
+.impeccable/
+/PRODUCT.md
+/DESIGN.md
