@@ -174,12 +174,83 @@ class AgentChatCompleteTaskMapperTest {
                 .satisfies(
                         call -> {
                             assertThat(call.getName()).isEqualTo("ask_question");
-                            assertThat(call.getTaskReferenceName())
-                                    .isEqualTo(logicalToolRef + "_0");
+                            // the provider's call id, not the reference of the tool task
+                            assertThat(call.getTaskReferenceName()).isEqualTo(logicalToolRef);
                         });
         ChatMessage result = completion.getMessages().get(1);
         assertThat(result.getRole()).isEqualTo(ChatMessage.Role.tool);
         assertThat(result.getMessage()).isEqualTo("Alice");
+    }
+
+    // ── Earlier tool calls go back as the provider returned them ────
+
+    @Test
+    void anEarlierCallKeepsTheProviderIdAndArguments() throws Exception {
+        Map<String, Object> call = new HashMap<>();
+        call.put("name", "lookup");
+        call.put("taskReferenceName", "call_abc");
+        call.put("type", "SIMPLE");
+        call.put("inputParameters", Map.of("q", "order 42", "method", "lookup"));
+        call.put("arguments", "{\"q\": \"order 42\"}");
+        TaskModel tool = lookupAttempt(1, TaskModel.Status.COMPLETED, "ORDER-42-SHIPPED");
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(llmTurn(1, call), tool));
+        ChatCompletion completion = new ChatCompletion();
+        invokeGetHistory(workflow, currentLlmTurn(), completion);
+
+        assertThat(completion.getMessages()).hasSize(2);
+        assertThat(completion.getMessages().get(0).getToolCalls())
+                .singleElement()
+                .satisfies(
+                        c -> {
+                            assertThat(c.getTaskReferenceName()).isEqualTo("call_abc");
+                            assertThat(c.getArguments()).isEqualTo("{\"q\": \"order 42\"}");
+                        });
+        assertThat(completion.getMessages().get(1).getToolCalls())
+                .singleElement()
+                .satisfies(r -> assertThat(r.getTaskReferenceName()).isEqualTo("call_abc"));
+    }
+
+    @Test
+    void aRetriedToolIsOneCallWithTheResultOfItsLastAttempt() throws Exception {
+        TaskModel firstAttempt = lookupAttempt(5, TaskModel.Status.FAILED, null);
+        firstAttempt.setReasonForIncompletion("lookup timed out");
+        TaskModel secondAttempt = lookupAttempt(9, TaskModel.Status.COMPLETED, "ORDER-42-SHIPPED");
+        secondAttempt.setRetryCount(1);
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(
+                List.of(
+                        llmTurn(1, toolCallOf("lookup", "call_abc", Map.of("q", "order 42"))),
+                        firstAttempt,
+                        secondAttempt));
+        ChatCompletion completion = new ChatCompletion();
+        invokeGetHistory(workflow, currentLlmTurn(), completion);
+
+        assertThat(completion.getMessages()).hasSize(2);
+        assertThat(completion.getMessages().get(0).getToolCalls())
+                .singleElement()
+                .satisfies(c -> assertThat(c.getTaskReferenceName()).isEqualTo("call_abc"));
+        ChatMessage result = completion.getMessages().get(1);
+        assertThat(result.getMessage()).isEqualTo("ORDER-42-SHIPPED");
+        assertThat(result.getToolCalls().get(0).getTaskReferenceName()).isEqualTo("call_abc");
+    }
+
+    /** An attempt of the lookup tool task that the call {@code call_abc} of turn 1 ran. */
+    private TaskModel lookupAttempt(int seq, TaskModel.Status status, String result) {
+        WorkflowTask toolTask = workflowTask("call_abc_0");
+        toolTask.setType("SIMPLE");
+        TaskModel tool = new TaskModel();
+        tool.setWorkflowTask(toolTask);
+        tool.setReferenceTaskName("call_abc_0__1");
+        tool.setTaskType("SIMPLE");
+        tool.setTaskDefName("lookup");
+        tool.setSeq(seq);
+        tool.setStatus(status);
+        tool.setInputData(Map.of("q", "order 42"));
+        tool.setOutputData(result == null ? Map.of() : Map.of("result", result));
+        return tool;
     }
 
     // ── Providers without assistant prefill (Anthropic) ─────────────

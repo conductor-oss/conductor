@@ -646,27 +646,35 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                         .flatMap(entry -> entry.getValue().stream())
                                         .toList();
                     }
-                    for (TaskModel toolModel : toolModels) {
-                        if (!toolModel.getStatus().isTerminal()) continue;
-
-                        // Append retry count to ensure unique tool_use ids across retries
-                        String uniqueRefName = toolModel.getWorkflowTask().getTaskReferenceName();
-                        if (toolModel.getRetryCount() > 0) {
-                            uniqueRefName = uniqueRefName + "_retry" + toolModel.getRetryCount();
+                    // One call, with the provider's call id, and one result: the last attempt of
+                    // the tool task that finished. Earlier attempts were retried; the model made
+                    // one call.
+                    TaskModel toolModel = null;
+                    for (TaskModel attempt : toolModels) {
+                        if (attempt.getStatus().isTerminal()
+                                && (toolModel == null || attempt.getSeq() >= toolModel.getSeq())) {
+                            toolModel = attempt;
                         }
-
-                        // Build a tool call with the unique ref name for the assistant message
-                        ToolCall uniqueToolCall =
+                    }
+                    if (toolModel != null) {
+                        String callId = toolCall.getTaskReferenceName();
+                        // The model's own arguments (as the provider returned them), unless a
+                        // guardrail fixed the call.
+                        ToolCall modelCall =
                                 ToolCall.builder()
                                         .inputParameters(
                                                 fixedArguments instanceof Map<?, ?> fixed
                                                         ? toStringKeyMap(fixed)
                                                         : toolCall.getInputParameters())
+                                        .arguments(
+                                                fixedArguments == null
+                                                        ? toolCall.getArguments()
+                                                        : null)
                                         .name(toolCall.getName())
-                                        .taskReferenceName(uniqueRefName)
+                                        .taskReferenceName(callId)
                                         .type(toolCall.getType())
                                         .build();
-                        assistantToolCalls.add(uniqueToolCall);
+                        assistantToolCalls.add(modelCall);
 
                         if (toolModel.getStatus().isSuccessful()) {
                             // For SUB_WORKFLOW tasks, extract clean result
@@ -689,7 +697,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                     ToolCall.builder()
                                             .inputParameters(toolInput)
                                             .name(toolModel.getTaskDefName())
-                                            .taskReferenceName(uniqueRefName)
+                                            .taskReferenceName(callId)
                                             .type(toolModel.getTaskType())
                                             .output(
                                                     fixedArguments != null
@@ -724,7 +732,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                             .inputParameters(
                                                     stripInternalFields(toolModel.getInputData()))
                                             .name(toolModel.getTaskDefName())
-                                            .taskReferenceName(uniqueRefName)
+                                            .taskReferenceName(callId)
                                             .type(toolModel.getTaskType())
                                             .output(errorOutput)
                                             .build();
