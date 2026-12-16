@@ -627,8 +627,9 @@ public class JavaScriptBuilder {
     /** Build the guardrail retry feedback JavaScript. */
     public static String guardrailRetryScript() {
         return iife(
+                // The message usually ends with a period already: no "..".
                 "  return {result: '[Output validation failed: '"
-                        + "    + $.guardrail_message"
+                        + "    + String($.guardrail_message).replace(/[\\s.]+$/, '')"
                         + "    + '. Please revise your response.]'};");
     }
 

@@ -429,7 +429,56 @@ class AgentChatCompleteTaskMapperTest {
         assertThat(completion.getMessages()).hasSize(1);
         ChatMessage message = completion.getMessages().get(0);
         assertThat(message.getRole()).isEqualTo(ChatMessage.Role.assistant);
-        assertThat(message.getMessage()).isEqualTo(String.valueOf(brokenTurn.getOutputData()));
+        // As JSON text, not Java map text.
+        assertThat(message.getMessage()).isEqualTo("{\"toolCalls\":\"not a list of tool calls\"}");
+    }
+
+    /**
+     * The model answered with JSON (the server parsed it), and a guardrail asked for a retry. The
+     * model gets its answer back as JSON and the feedback as text, not as Java map text.
+     */
+    @Test
+    void earlierJsonAnswerAndRetryFeedbackGoBackAsTheirText() throws Exception {
+        String llmRef = "agent_llm";
+        TaskModel answer = loopIteration(llmRef, 1);
+        answer.setStatus(TaskModel.Status.COMPLETED);
+        answer.setOutputData(
+                Map.of(
+                        "result",
+                        Map.of("result", "The marker value is MARKER42, query: test"),
+                        "finishReason",
+                        "STOP"));
+        TaskModel feedback = new TaskModel();
+        WorkflowTask feedbackTask = workflowTask("agent_guardrail_retry");
+        feedbackTask.setType("INLINE");
+        feedback.setWorkflowTask(feedbackTask);
+        feedback.setTaskType("INLINE");
+        feedback.setStatus(TaskModel.Status.COMPLETED);
+        feedback.setOutputData(
+                Map.of(
+                        "result",
+                        Map.of(
+                                "result",
+                                "[Output validation failed: Contains MARKER42. Remove it."
+                                        + " Please revise your response.]")));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(answer, feedback));
+
+        ChatCompletion completion = new ChatCompletion();
+        completion.setLlmProvider("openai");
+        completion.setParticipants(Map.of("agent_guardrail_retry", ChatMessage.Role.user));
+        invokeGetHistory(providerMapper, workflow, loopIteration(llmRef, 2), completion);
+
+        assertThat(completion.getMessages())
+                .extracting(ChatMessage::getRole, ChatMessage::getMessage)
+                .containsExactly(
+                        tuple(
+                                ChatMessage.Role.assistant,
+                                "{\"result\":\"The marker value is MARKER42, query: test\"}"),
+                        tuple(
+                                ChatMessage.Role.user,
+                                "[Output validation failed: Contains MARKER42. Remove it."
+                                        + " Please revise your response.]"));
     }
 
     @Test

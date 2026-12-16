@@ -13,6 +13,7 @@
 package org.conductoross.conductor.ai.agentspan.runtime.ai;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -762,7 +763,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                             resultObj = ((Map<?, ?>) resultObj).get("response");
                         }
                     }
-                    String text = String.valueOf(resultObj);
+                    String text = turnText(resultObj, role);
 
                     // When a prior LLM turn hit MAX_TOKENS, its partial text would
                     // become an assistant message. Claude rejects conversations ending
@@ -788,6 +789,31 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
             }
         }
         chatCompletion.getMessages().addAll(history);
+    }
+
+    /**
+     * The text of an earlier turn as the model gets it back. The server parses a reply that is
+     * valid JSON, so an answer of the model can be a map or a list: it goes back as JSON, close to
+     * what the model wrote. A message that the server built, such as the retry feedback of a
+     * guardrail ({@code {result: "..."}}), goes back as its text. Before, both went back as Java
+     * map text ({@code {result=...}}).
+     */
+    private String turnText(Object result, ChatMessage.Role role) {
+        if (role != ChatMessage.Role.assistant) {
+            while (result instanceof Map<?, ?> map
+                    && map.size() == 1
+                    && map.get("result") != null) {
+                result = map.get("result");
+            }
+        }
+        if (result instanceof Map<?, ?> || result instanceof Collection<?>) {
+            try {
+                return objectMapper.writeValueAsString(result);
+            } catch (JacksonException e) {
+                return String.valueOf(result);
+            }
+        }
+        return String.valueOf(result);
     }
 
     private LLMResponse toLlmResponse(TaskModel task) {
