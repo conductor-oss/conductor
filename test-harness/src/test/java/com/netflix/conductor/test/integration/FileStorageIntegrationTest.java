@@ -15,17 +15,23 @@ package com.netflix.conductor.test.integration;
 import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.conductoross.conductor.model.file.FileDownloadUrlResponse;
 import org.conductoross.conductor.model.file.FileHandle;
 import org.conductoross.conductor.model.file.FileIdToFileHandleIdConverter;
 import org.conductoross.conductor.model.file.FileUploadCompleteResponse;
+import org.conductoross.conductor.model.file.FileUploadRequest;
 import org.conductoross.conductor.model.file.FileUploadResponse;
 import org.conductoross.conductor.model.file.FileUploadStatus;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.TestPropertySource;
 
 import com.netflix.conductor.core.exception.NotFoundException;
+
+import jakarta.validation.ConstraintViolationException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -115,5 +121,62 @@ class FileStorageIntegrationTest extends AbstractFileStorageIntegrationTest {
         assertThrows(
                 UnsupportedOperationException.class,
                 () -> fileStorageService.initiateMultipartUpload(WORKFLOW_ID, fileId));
+    }
+
+    @Test
+    void searchFilesReturnsOnlyTheWorkflowsOwnUploadedFiles() {
+        String parent = "wf-parent-" + UUID.randomUUID();
+        String child = "wf-child-" + UUID.randomUUID();
+        String parentFile = uploadFile(parent, "plan.md");
+        String childFile = uploadFile(child, "notes.md");
+        fileStorageService.createFile(request(child, "pending.md"));
+
+        // A search returns only the workflow's own uploaded files, nothing from other workflows.
+        assertEquals(Set.of(childFile), handleIds(child));
+        assertEquals(Set.of(parentFile), handleIds(parent));
+    }
+
+    @Test
+    void searchFilesRejectsAPageLargerThanTheLimit() {
+        assertThrows(
+                ConstraintViolationException.class,
+                () -> fileStorageService.searchFiles(WORKFLOW_ID, 0, 5_001));
+    }
+
+    @Test
+    void searchFilesRejectsANegativeStart() {
+        assertThrows(
+                ConstraintViolationException.class,
+                () -> fileStorageService.searchFiles(WORKFLOW_ID, -1, 10));
+    }
+
+    @Test
+    void searchFilesRejectsABlankWorkflowId() {
+        assertThrows(
+                ConstraintViolationException.class,
+                () -> fileStorageService.searchFiles(" ", 0, 10));
+    }
+
+    private Set<String> handleIds(String workflowId) {
+        return fileStorageService.searchFiles(workflowId, 0, 100).getResults().stream()
+                .map(FileHandle::getFileHandleId)
+                .collect(Collectors.toSet());
+    }
+
+    private String uploadFile(String workflowId, String name) {
+        FileUploadResponse created = fileStorageService.createFile(request(workflowId, name));
+        String fileId = FileIdToFileHandleIdConverter.toFileId(created.getFileHandleId());
+        fileStorageService.uploadContent(
+                workflowId,
+                fileId,
+                new ByteArrayInputStream(name.getBytes(StandardCharsets.UTF_8)));
+        fileStorageService.confirmUpload(workflowId, fileId);
+        return created.getFileHandleId();
+    }
+
+    private static FileUploadRequest request(String workflowId, String name) {
+        FileUploadRequest request = newRequest(name, "text/markdown");
+        request.setWorkflowId(workflowId);
+        return request;
     }
 }

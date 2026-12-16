@@ -23,7 +23,9 @@ import org.conductoross.conductor.common.metadata.agent.SkillDeployRequest;
 import org.conductoross.conductor.common.metadata.agent.SkillDetail;
 import org.conductoross.conductor.common.metadata.agent.SkillFileContent;
 import org.conductoross.conductor.common.metadata.agent.SkillSummary;
+import org.conductoross.conductor.config.AIIntegrationEnabledCondition;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -39,9 +41,8 @@ import lombok.RequiredArgsConstructor;
 @RestController
 @RequestMapping("/api/skills")
 @RequiredArgsConstructor
-@ConditionalOnProperty(
-        name = {"conductor.integrations.ai.enabled", "agentspan.skills.enabled"},
-        havingValue = "true")
+@Conditional(AIIntegrationEnabledCondition.class)
+@ConditionalOnProperty(name = "conductor.ai.skills.enabled", havingValue = "true")
 public class SkillController {
 
     private final SkillRegistryService skillRegistryService;

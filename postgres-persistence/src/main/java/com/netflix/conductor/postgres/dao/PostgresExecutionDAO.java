@@ -181,19 +181,72 @@ public class PostgresExecutionDAO extends PostgresBaseDAO
     @Override
     public void updateTask(TaskModel task) {
         withTransaction(connection -> updateTask(connection, task));
+        releaseConcurrencySlot(task);
+    }
+
+    /** The stored task's status must not be one of these for a conditional update to write. */
+    private static final String TERMINAL_TASK_STATUSES =
+            Arrays.stream(TaskModel.Status.values())
+                    .filter(TaskModel.Status::isTerminal)
+                    .map(status -> "'" + status.name() + "'")
+                    .collect(Collectors.joining(", "));
+
+    /**
+     * The task is written in one statement that requires the stored task not to have finished, so
+     * two updates of the same task need no lock: the first terminal write wins.
+     */
+    @Override
+    public boolean updateTaskIfNotTerminal(TaskModel task) {
+        String UPDATE_TASK_IF_NOT_TERMINAL =
+                "UPDATE task SET json_data=?, modified_on=CURRENT_TIMESTAMP WHERE task_id=? AND "
+                        + "COALESCE(json_data::jsonb->>'status', '') NOT IN ("
+                        + TERMINAL_TASK_STATUSES
+                        + ")";
+        boolean written =
+                getWithRetriedTransactions(
+                        connection -> {
+                            int rows =
+                                    query(
+                                            connection,
+                                            UPDATE_TASK_IF_NOT_TERMINAL,
+                                            q ->
+                                                    q.addJsonParameter(task)
+                                                            .addParameter(task.getTaskId())
+                                                            .executeUpdate());
+                            if (rows == 0) {
+                                return false; // already finished, or gone: nothing written
+                            }
+                            updateTaskBookkeeping(connection, task);
+                            return true;
+                        });
+        if (written) {
+            releaseConcurrencySlot(task);
+        }
+        return written;
+    }
+
+    /**
+     * A finished task frees its concurrency slot: the tasks the limit now lets in become due. They
+     * are the ones {@link #exceedsLimit} admits, not the head of the queue, which the limit may
+     * refuse and put back for another postpone; each is woken in its own queue (its domain).
+     */
+    private void releaseConcurrencySlot(TaskModel task) {
         Optional<TaskDef> taskDefinition = task.getTaskDefinition();
         if (taskDefinition.isPresent()
                 && taskDefinition.get().concurrencyLimit() > 0
                 && task.getStatus() != null
                 && task.getStatus().isTerminal()) {
-            String queueName = QueueUtils.getQueueName(task);
-            List<String> nextIds = queueDAO.peekFirstIds(queueName, 1);
-            if (nextIds != null && !nextIds.isEmpty()) {
-                logger.debug(
-                        "Concurrency slot freed for {}, releasing postponed task {}",
-                        task.getTaskDefName(),
-                        nextIds.get(0));
-                queueDAO.resetOffsetTime(queueName, nextIds.get(0));
+            for (String nextId :
+                    findAllTasksInProgressInOrderOfArrival(
+                            task, taskDefinition.get().concurrencyLimit())) {
+                TaskModel next = getTask(nextId);
+                if (next != null && next.getStatus() == TaskModel.Status.SCHEDULED) {
+                    logger.debug(
+                            "Concurrency slot freed for {}, releasing postponed task {}",
+                            task.getTaskDefName(),
+                            nextId);
+                    queueDAO.resetOffsetTime(QueueUtils.getQueueName(next), nextId);
+                }
             }
         }
     }
@@ -645,6 +698,21 @@ public class PostgresExecutionDAO extends PostgresBaseDAO
         addWorkflowToTaskMapping(connection, task);
     }
 
+    /** What a task's update records besides the task itself, once the task is written. */
+    private void updateTaskBookkeeping(Connection connection, TaskModel task) {
+        Optional<TaskDef> taskDefinition = task.getTaskDefinition();
+        if (taskDefinition.isPresent() && taskDefinition.get().concurrencyLimit() > 0) {
+            boolean inProgress =
+                    task.getStatus() != null
+                            && task.getStatus().equals(TaskModel.Status.IN_PROGRESS);
+            updateInProgressStatus(connection, task, inProgress);
+        }
+        if (task.getStatus() != null && task.getStatus().isTerminal()) {
+            removeTaskInProgress(connection, task);
+        }
+        addWorkflowToTaskMapping(connection, task);
+    }
+
     private WorkflowModel readWorkflow(Connection connection, String workflowId) {
         String GET_WORKFLOW = "SELECT json_data FROM workflow WHERE workflow_id = ?";
 
@@ -1011,7 +1079,7 @@ public class PostgresExecutionDAO extends PostgresBaseDAO
 
     private List<String> findAllTasksInProgressInOrderOfArrival(TaskModel task, int limit) {
         String GET_IN_PROGRESS_TASKS_WITH_LIMIT =
-                "SELECT task_id FROM task_in_progress WHERE task_def_name = ? ORDER BY created_on LIMIT ?";
+                "SELECT task_id FROM task_in_progress WHERE task_def_name = ? ORDER BY created_on, task_id LIMIT ?";
 
         return queryWithTransaction(
                 GET_IN_PROGRESS_TASKS_WITH_LIMIT,

@@ -12,9 +12,15 @@
  */
 package com.netflix.conductor.core.execution;
 
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.sql.SQLRecoverableException;
+import java.sql.SQLTransientException;
 import java.time.Duration;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -26,9 +32,14 @@ import org.conductoross.conductor.common.metadata.agent.AgentStartResponse;
 import org.conductoross.conductor.common.metadata.agent.ModelParser;
 import org.conductoross.conductor.common.metadata.agent.ModelParser.ParsedModel;
 import org.conductoross.conductor.core.exception.SchemaValidationException;
+import org.conductoross.conductor.core.execution.NativeContinuationService;
+import org.conductoross.conductor.core.execution.NativeWorkflows;
+import org.conductoross.conductor.core.execution.WorkflowDriver;
+import org.conductoross.conductor.core.execution.WorkflowDrivers;
 import org.conductoross.conductor.service.SchemaService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.annotations.Trace;
@@ -38,11 +49,13 @@ import com.netflix.conductor.common.metadata.SchemaDef;
 import com.netflix.conductor.common.metadata.tasks.*;
 import com.netflix.conductor.common.metadata.workflow.*;
 import com.netflix.conductor.common.run.Workflow;
+import com.netflix.conductor.common.utils.ExternalPayloadStorage;
 import com.netflix.conductor.common.utils.TaskUtils;
 import com.netflix.conductor.core.WorkflowContext;
 import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
 import com.netflix.conductor.core.exception.*;
+import com.netflix.conductor.core.execution.tasks.Join;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
 import com.netflix.conductor.core.execution.tasks.Terminate;
 import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
@@ -70,6 +83,7 @@ import static com.netflix.conductor.core.utils.Utils.DECIDER_QUEUE;
 import static com.netflix.conductor.model.TaskModel.Status.*;
 
 import static org.conductoross.conductor.core.execution.ExecutorUtils.computePostpone;
+import static org.conductoross.conductor.core.execution.ExecutorUtils.expedite;
 import static org.conductoross.conductor.core.execution.ExecutorUtils.hasInProgressHumanTask;
 
 /** Workflow services provider interface */
@@ -90,6 +104,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
     private final MetadataDAO metadataDAO;
     private final QueueDAO queueDAO;
     private final DeciderService deciderService;
+    private final NativeContinuationService nativeContinuationService;
+    private final WorkflowDrivers drivers;
     private final ConductorProperties properties;
     private final MetadataMapperService metadataMapperService;
     private final ExecutionDAOFacade executionDAOFacade;
@@ -102,6 +118,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
     private final ExecutionLockService executionLockService;
     private final Optional<WorkflowMessageQueueDAO> workflowMessageQueueDAO;
     private final SchemaService schemaService;
+    private final ExternalPayloadStorage externalPayloadStorage;
 
     private final Predicate<PollData> validateLastPolledTime =
             pollData ->
@@ -122,8 +139,13 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             ParametersUtils parametersUtils,
             IDGenerator idGenerator,
             Optional<WorkflowMessageQueueDAO> workflowMessageQueueDAO,
-            SchemaService schemaService) {
+            SchemaService schemaService,
+            NativeContinuationService nativeContinuationService,
+            WorkflowDrivers drivers,
+            ExternalPayloadStorage externalPayloadStorage) {
         this.deciderService = deciderService;
+        this.nativeContinuationService = nativeContinuationService;
+        this.drivers = drivers;
         this.metadataDAO = metadataDAO;
         this.queueDAO = queueDAO;
         this.properties = properties;
@@ -138,6 +160,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         this.systemTaskRegistry = systemTaskRegistry;
         this.workflowMessageQueueDAO = workflowMessageQueueDAO;
         this.schemaService = schemaService;
+        this.externalPayloadStorage = externalPayloadStorage;
     }
 
     /**
@@ -234,6 +257,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                                                                             workflowId)));
         }
 
+        workflowDef =
+                drivers.of(workflow).resetForRestart(workflow, workflowDef, useLatestDefinitions);
         if (!workflowDef.isRestartable()
                 && workflow.getStatus()
                         .equals(
@@ -289,6 +314,15 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         if (!workflow.getStatus().isTerminal()) {
             throw new NotFoundException(
                     "Workflow is still running.  status=%s", workflow.getStatus());
+        }
+        if (workflow.getStatus() == WorkflowModel.Status.COMPLETED) {
+            // A retry gives a failed workflow another chance. A completed one may still hold
+            // tasks that did not succeed, such as those a TERMINATE with status COMPLETED
+            // cancelled; retrying them would reopen a workflow that succeeded. Rerun or restart
+            // runs it again.
+            throw new ConflictException(
+                    "Workflow %s is COMPLETED and cannot be retried; rerun or restart it instead",
+                    workflowId);
         }
         if (workflow.getTasks().isEmpty()) {
             throw new ConflictException("Workflow has not started yet");
@@ -441,18 +475,29 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         if (workflow.getWorkflowDefinition().containsType(TaskType.TASK_TYPE_JOIN)
                 || workflow.getWorkflowDefinition()
                         .containsType(TaskType.TASK_TYPE_FORK_JOIN_DYNAMIC)) {
-            workflow.getTasks().stream()
-                    .filter(UNSUCCESSFUL_JOIN_TASK)
-                    .peek(
-                            task -> {
-                                task.setStatus(TaskModel.Status.IN_PROGRESS);
-                                addTaskToQueue(task);
-                            })
-                    .forEach(executionDAOFacade::updateTask);
+            // saved before queued: a JOIN the async executor picks up must see itself reopened
+            List<TaskModel> joins =
+                    workflow.getTasks().stream().filter(UNSUCCESSFUL_JOIN_TASK).toList();
+            joins.forEach(
+                    task -> {
+                        task.setStatus(TaskModel.Status.IN_PROGRESS);
+                        executionDAOFacade.updateTask(task);
+                    });
+            joins.forEach(this::addTaskToQueue);
         }
     }
 
     private void retry(WorkflowModel workflow) {
+        WorkflowDriver.RetryOutcome outcome = drivers.of(workflow).retry(workflow);
+        switch (outcome.next()) {
+            case RETRY_FAILED_TASKS -> retryFailedTasks(workflow);
+            case RERUN_FROM_TASK ->
+                    rerunWF(workflow.getWorkflowId(), outcome.taskId(), null, null, null);
+            case DONE -> {}
+        }
+    }
+
+    private void retryFailedTasks(WorkflowModel workflow) {
         // Get all FAILED or CANCELED tasks that are not COMPLETED (or reach other
         // terminal states)
         // on further executions.
@@ -461,6 +506,10 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         // Throw an exception if there are no FAILED tasks.
         // Handle JOIN task CANCELED status as special case.
         Map<String, TaskModel> retriableMap = new HashMap<>();
+        // JOINs and loops reopened in place: queued only once the retry is saved, or the async
+        // executor runs one on the stored workflow, where the attempts the retry replaces have
+        // not yet been marked retried, and it ends the workflow again on them
+        List<TaskModel> reopened = new ArrayList<>();
         for (TaskModel task : workflow.getTasks()) {
             switch (task.getStatus()) {
                 case FAILED:
@@ -472,7 +521,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                         boolean joinOnFailedPermissive = isJoinOnFailedPermissive(joinOn, workflow);
                         if (joinOnFailedPermissive) {
                             task.setStatus(IN_PROGRESS);
-                            addTaskToQueue(task);
+                            reopened.add(task);
                             break;
                         }
                     }
@@ -484,7 +533,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     if (task.getTaskType().equalsIgnoreCase(TaskType.JOIN.toString())
                             || task.getTaskType().equalsIgnoreCase(TaskType.DO_WHILE.toString())) {
                         task.setStatus(IN_PROGRESS);
-                        addTaskToQueue(task);
+                        reopened.add(task);
                         // Task doesn't have to be updated yet. Will be updated along with other
                         // Workflow tasks downstream.
                     } else {
@@ -535,6 +584,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         // exist in primary store.
         executionDAOFacade.updateTasks(workflow.getTasks());
         scheduleTask(workflow, retriableTasks);
+        reopened.forEach(this::addTaskToQueue);
         // Push AFTER tasks are reset so async decider sees SCHEDULED/IN_PROGRESS, not stale state
         queueDAO.push(
                 DECIDER_QUEUE,
@@ -607,6 +657,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         taskToBeRetried.setWorkerId(null);
         taskToBeRetried.setReasonForIncompletion(null);
         taskToBeRetried.setSeq(0);
+        // an operator's retry gives the task a fresh total time budget; scheduling stamps it
+        taskToBeRetried.setFirstScheduledTime(0);
         clearRetriedTaskRuntimeState(taskToBeRetried);
 
         // perform parameter replacement for retried task
@@ -637,7 +689,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         task.setOutputMessage(null);
     }
 
-    private void clearLegacySubWorkflowId(TaskModel task) {
+    public static void clearLegacySubWorkflowId(TaskModel task) {
         task.setSubWorkflowId(null);
         task.getInputData().remove("subWorkflowId");
         task.getOutputData().remove("subWorkflowId");
@@ -760,10 +812,30 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             expediteLazyWorkflowEvaluation(workflow.getParentWorkflowId());
         }
 
-        workflowMessageQueueDAO.ifPresent(dao -> dao.delete(workflow.getWorkflowId()));
+        discardWorkflowMessages(workflow);
         executionLockService.releaseLock(workflow.getWorkflowId());
         executionLockService.deleteLock(workflow.getWorkflowId());
         return workflow;
+    }
+
+    /**
+     * Deletes the messages of an execution that has ended. Messages still queued were accepted but
+     * will never be handled, so the loss is logged and counted rather than silent.
+     */
+    private void discardWorkflowMessages(WorkflowModel workflow) {
+        workflowMessageQueueDAO.ifPresent(
+                dao -> {
+                    long left = dao.size(workflow.getWorkflowId());
+                    if (left > 0) {
+                        LOGGER.warn(
+                                "Workflow {} ended with status {} and {} undelivered message(s); discarding them",
+                                workflow.getWorkflowId(),
+                                workflow.getStatus(),
+                                left);
+                        Monitors.recordWorkflowMessagesDiscarded(workflow.getWorkflowName());
+                    }
+                    dao.delete(workflow.getWorkflowId());
+                });
     }
 
     @Override
@@ -776,6 +848,12 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             // Workflow is already in TERMINATED state; no additional termination action is
             // required.
             return;
+        }
+        if (workflow.getStatus().isTerminal()) {
+            // it already ended, FAILED or TIMED_OUT: terminating would relabel it and replace
+            // the reason it ended
+            throw new ConflictException(
+                    "Cannot terminate a %s workflow.", workflow.getStatus().name());
         }
         workflow.setStatus(WorkflowModel.Status.TERMINATED);
         terminateWorkflow(workflow, reason, null);
@@ -923,7 +1001,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             executionDAOFacade.removeFromPendingWorkflow(
                     workflow.getWorkflowName(), workflow.getWorkflowId());
 
-            workflowMessageQueueDAO.ifPresent(dao -> dao.delete(workflow.getWorkflowId()));
+            discardWorkflowMessages(workflow);
             return workflow;
         } finally {
             executionLockService.releaseLock(workflow.getWorkflowId());
@@ -944,6 +1022,18 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             extendLease(taskResult);
             return null;
         }
+        if (NativeWorkflows.isSyntheticId(taskResult.getTaskId())) {
+            // the bootstrap or handler continuation of a native workflow: no task row. The id
+            // names the execution; a completion that names another one would apply there
+            String owner = NativeWorkflows.workflowIdOf(taskResult.getTaskId());
+            if (!owner.equals(taskResult.getWorkflowInstanceId())) {
+                throw new IllegalArgumentException(
+                        String.format(
+                                "Continuation %s belongs to workflow %s, not %s",
+                                taskResult.getTaskId(), owner, taskResult.getWorkflowInstanceId()));
+            }
+            return completeContinuationLocked(taskResult, null);
+        }
 
         String workflowId = taskResult.getWorkflowInstanceId();
         WorkflowModel workflowInstance = executionDAOFacade.getWorkflowModel(workflowId, false);
@@ -955,6 +1045,13 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                                         new NotFoundException(
                                                 "No such task found by id: %s",
                                                 taskResult.getTaskId()));
+        if (NativeWorkflows.isAwaited(task)
+                && NativeWorkflows.isContinuationCompletion(taskResult.getOutputData())) {
+            // the code paused on this task and its continuation finished: the result is the
+            // code's, not the task's, whose own status stays what its worker set (a stale one is
+            // refused, never applied to the task)
+            return completeContinuationLocked(taskResult, task);
+        }
 
         LOGGER.debug("Task: {} belonging to Workflow {} being updated", task, workflowInstance);
 
@@ -1084,8 +1181,12 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
 
         // Throw a TransientException if below operations fail to avoid workflow
         // inconsistencies.
+        boolean written;
         try {
-            executionDAOFacade.updateTask(task);
+            // The check above read the task; another update of the same task may have finished it
+            // since. The write is conditional on the stored task not having finished, in the store
+            // itself, so that update is never undone.
+            written = executionDAOFacade.updateTaskIfNotTerminal(task);
         } catch (Exception e) {
             String errorMsg =
                     String.format(
@@ -1094,6 +1195,19 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             LOGGER.error(errorMsg, e);
             Monitors.recordTaskUpdateError(task.getTaskType(), workflowInstance.getWorkflowName());
             throw new TransientException(errorMsg, e);
+        }
+        if (!written) {
+            // finished by another update between the read and the write: as above, the update is
+            // ignored; that update decides the workflow
+            TaskModel stored = executionDAOFacade.getTaskModel(task.getTaskId());
+            LOGGER.info(
+                    "Task: {} was finished by another update while this one was applied; update ignored",
+                    task.getTaskId());
+            Monitors.recordUpdateConflict(
+                    task.getTaskType(),
+                    workflowInstance.getWorkflowName(),
+                    stored != null ? stored.getStatus() : task.getStatus());
+            return stored != null ? stored : task;
         }
 
         try {
@@ -1141,6 +1255,119 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         return task;
     }
 
+    /**
+     * Applies a native continuation's completion, under the workflow lock the caller holds: the
+     * fragment is appended, the marker recorded, the touched tasks saved before the workflow row,
+     * the queue message acknowledged, and the execution completed or failed when its code returned.
+     * Returns the task the code paused on (or a stand-in for the bootstrap and handler lanes).
+     */
+    private TaskModel completeContinuation(
+            TaskResult taskResult, TaskModel awaited, WorkflowModel workflow) {
+        String workflowId = taskResult.getWorkflowInstanceId();
+        // What the update returns: a finished task of the code type, so that update-v2 polls the
+        // continuation queue for this worker's next continuation rather than the queue of the
+        // task the code paused on (which another kind of worker serves).
+        TaskModel standIn = new TaskModel();
+        standIn.setTaskId(taskResult.getTaskId());
+        standIn.setWorkflowInstanceId(workflowId);
+        standIn.setStatus(COMPLETED);
+        if (workflow.getNativeState() != null) {
+            standIn.setTaskType(NativeWorkflows.codeType(workflow));
+        }
+        if (workflow.getStatus().isTerminal()) {
+            LOGGER.info(
+                    "Workflow {} has already finished; continuation {} ignored",
+                    workflow.toShortString(),
+                    taskResult.getTaskId());
+            return standIn;
+        }
+        // the task as this execution has it now: one a rerun removed is no longer waited on
+        TaskModel target =
+                awaited == null
+                        ? null
+                        : workflow.getTasks().stream()
+                                .filter(t -> awaited.getTaskId().equals(t.getTaskId()))
+                                .findFirst()
+                                .orElseThrow(
+                                        () ->
+                                                new ConflictException(
+                                                        "Task %s is no longer part of workflow %s",
+                                                        awaited.getTaskId(), workflowId));
+        NativeContinuationService.Completion completion =
+                nativeContinuationService.complete(workflow, target, taskResult);
+        // a deferred continuation is offered again after its backoff, saved with the rest
+        NativeContinuationService.Offer offer =
+                completion.deferred && !completion.waitsForHandlers && !completion.waitsForResume
+                        ? nativeContinuationService.offer(
+                                workflow,
+                                target != null
+                                        ? NativeWorkflows.markerOf(workflow, target)
+                                        : NativeWorkflows.syntheticMarkerOf(
+                                                workflow, completion.ackId),
+                                completion.ackId,
+                                completion.retryDelaySeconds)
+                        : null;
+        // The tasks first, then the workflow row: the definition that holds the fragment and the
+        // marker that says it applied, together. A server that dies between the two writes has
+        // saved only that the awaited task is to be evaluated again (and the WAITs a handler run
+        // released as completed): the marker is still leased, so the completion applies when the
+        // worker sends it again, or when the continuation is redelivered and run again. The
+        // other way round, the row said the continuation applied while the task said it was
+        // evaluated, and no decide ever scheduled what the fragment appended.
+        executionDAOFacade.updateTasks(completion.touchedTasks);
+        executionDAOFacade.updateWorkflow(workflow);
+        if (completion.ackQueue != null) {
+            queueDAO.remove(completion.ackQueue, completion.ackId);
+        }
+        if (completion.ackPinnedQueue != null) {
+            // offered to the worker that held the execution as well: neither message is left
+            queueDAO.remove(completion.ackPinnedQueue, completion.ackId);
+        }
+        // a worker that now holds the execution in memory is handed its next continuation from
+        // its own queue, where the decide that follows offers it
+        standIn.setDomain(completion.pinnedTo);
+        if (offer != null) {
+            nativeContinuationService.push(workflow, List.of(offer));
+        } else if (completion.finished) {
+            // the code raised, or its fragment was rejected
+            terminate(
+                    workflow,
+                    new TerminateWorkflowException(
+                            completion.reason, WorkflowModel.Status.FAILED, completion.causeTask));
+        }
+        return standIn;
+    }
+
+    /**
+     * A native continuation's completion changes the workflow row (the fragment, variables,
+     * markers), which only a decide writes: it is applied under the workflow's lock, then the
+     * decide it triggers runs in that same acquisition. The markers are on the workflow row, not on
+     * the tasks' rows, which a worker's result or a system task's run saves without the lock.
+     */
+    private TaskModel completeContinuationLocked(TaskResult taskResult, TaskModel awaited) {
+        String workflowId = taskResult.getWorkflowInstanceId();
+        if (!executionLockService.acquireLock(workflowId)) {
+            throw new TransientException(
+                    "Workflow " + workflowId + " is busy; retry the task update");
+        }
+        try {
+            WorkflowModel workflow = executionDAOFacade.getWorkflowModel(workflowId, true);
+            TaskModel updated;
+            try {
+                updated = completeContinuation(taskResult, awaited, workflow);
+            } catch (ConflictException e) {
+                // a non-owner's completion was failed so that it is retried: offer it now
+                decide(workflow);
+                throw e;
+            }
+            // the workflow as the completion saved it, still under this lock
+            decide(workflow);
+            return updated;
+        } finally {
+            executionLockService.releaseLock(workflowId);
+        }
+    }
+
     private void notifyTaskStatusListener(TaskModel task) {
         switch (task.getStatus()) {
             case COMPLETED:
@@ -1162,10 +1389,300 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 taskStatusListener.onTaskInProgressIfEnabled(task);
                 break;
             case SCHEDULED:
-                // no-op, already done in addTaskToQueue
+            // no-op, already done in addTaskToQueue
             default:
                 break;
         }
+    }
+
+    /**
+     * Reopens the loop that holds the rerun task, at the task's iteration. The rerun removed what
+     * came after the task: the rest of its iteration, later iterations and what follows the loop. A
+     * completed loop never schedules another iteration, so it goes back to {@code IN_PROGRESS}: it
+     * waits for this iteration, decides by its condition whether to go on, and once it completes
+     * the decider schedules what follows it.
+     */
+    private void reopenLoopHolding(WorkflowModel workflow, TaskModel rerunFromTask) {
+        int iteration = rerunFromTask.getIteration();
+        if (iteration <= 0 || !rerunFromTask.isLoopOverTask()) {
+            return;
+        }
+        String ref = TaskUtils.removeIterationFromTaskRefName(rerunFromTask.getReferenceTaskName());
+        TaskModel holder = null;
+        for (TaskModel task : workflow.getTasks()) {
+            if (TaskType.TASK_TYPE_DO_WHILE.equals(task.getTaskType())
+                    && task.getSeq() < rerunFromTask.getSeq()
+                    && task.getWorkflowTask() != null
+                    && task.getWorkflowTask().has(ref)
+                    // the latest loop scheduled before the task that holds it is the innermost
+                    && (holder == null || holder.getSeq() < task.getSeq())) {
+                holder = task;
+            }
+        }
+        if (holder == null) {
+            return;
+        }
+        holder.setStatus(IN_PROGRESS);
+        holder.setIteration(iteration);
+        holder.setEndTime(0);
+        holder.setExecuted(false);
+        holder.setReasonForIncompletion(null);
+        // the outputs of this iteration and later ones are produced again
+        holder.getOutputData()
+                .keySet()
+                .removeIf(key -> key.matches("\\d+") && Integer.parseInt(key) >= iteration);
+        holder.addOutput("iteration", iteration);
+        executionDAOFacade.updateTask(holder);
+    }
+
+    /** The latest attempt of the task the given attempt belongs to. */
+    private static TaskModel latestAttempt(WorkflowModel workflow, TaskModel attempt) {
+        TaskModel latest = attempt;
+        for (TaskModel task : workflow.getTasks()) {
+            if (task.getReferenceTaskName().equals(attempt.getReferenceTaskName())
+                    && task.getSeq() > latest.getSeq()) {
+                latest = task;
+            }
+        }
+        return latest;
+    }
+
+    /**
+     * Schedules again what a rerun removed although the flow had already passed it. A rerun removes
+     * every task scheduled after the one it starts from, including what other fork branches
+     * scheduled meanwhile; nothing would schedule those again, so a JOIN waiting for them waited
+     * forever. Each finished task the rerun kept gets back what it had started: the next task in
+     * its list, a fork's branches, a switch's chosen case. A finished JOIN that waits for a task
+     * now gone or running again goes back to waiting.
+     */
+    private List<TaskModel> scheduleForgotten(WorkflowModel workflow, TaskModel rerunFromTask) {
+        // the JOINs reopened here: the caller saves and queues them once the rerun task is saved
+        List<TaskModel> reopened = new ArrayList<>();
+        Map<String, TaskModel> byRef = new HashMap<>();
+        workflow.getTasks().forEach(t -> byRef.put(t.getReferenceTaskName(), t));
+        // A JOIN can wait for another JOIN, so one that goes back to waiting can send the JOIN
+        // that waits for it back too: repeat until none changes. Each pass opens a finished JOIN
+        // or stops.
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (TaskModel join : workflow.getTasks()) {
+                if (join != rerunFromTask
+                        && TaskType.TASK_TYPE_JOIN.equals(join.getTaskType())
+                        && join.getStatus().isTerminal()
+                        && joinTargets(join).stream()
+                                // what the JOIN waits for: past a switch, the last task of its case
+                                .map(ref -> Join.awaited(workflow, ref))
+                                .anyMatch(
+                                        t ->
+                                                t == null
+                                                        || t == rerunFromTask
+                                                        || !t.getStatus().isTerminal())) {
+                    join.setStatus(IN_PROGRESS);
+                    join.setExecuted(false);
+                    join.setEndTime(0);
+                    join.setReasonForIncompletion(null);
+                    join.clearOutput();
+                    reopened.add(join);
+                    changed = true;
+                }
+            }
+        }
+        List<WorkflowTask> choosers =
+                workflow.getWorkflowDefinition().collectTasks().stream()
+                        .filter(
+                                t ->
+                                        TaskType.SWITCH.name().equals(t.getType())
+                                                || TaskType.DECISION.name().equals(t.getType()))
+                        .toList();
+        Map<String, TaskModel> missing = new LinkedHashMap<>();
+        for (TaskModel task : List.copyOf(workflow.getTasks())) {
+            if (task == rerunFromTask
+                    || !task.isExecuted()
+                    || task.isRetried()
+                    || !task.getStatus().isTerminal()
+                    || !task.getStatus().isSuccessful()) {
+                continue;
+            }
+            // a dynamic fork's own mapping decides its copies and the JOIN waiting for them; the
+            // task before the fork maps it as already there, with a JOIN that waits for nothing
+            boolean dynamicFork =
+                    TaskType.TASK_TYPE_FORK.equals(task.getTaskType())
+                            && task.getWorkflowTask() != null
+                            && TaskType.FORK_JOIN_DYNAMIC
+                                    .name()
+                                    .equals(task.getWorkflowTask().getType());
+            List<TaskModel> started;
+            try {
+                started = startedBy(workflow, task);
+            } catch (TerminateWorkflowException e) {
+                // The tasks after the rerun task are removed already, so the rerun must go on.
+                // What this task started cannot be worked out again, e.g. a dynamic fork whose
+                // input no longer resolves: it is left as the rerun found it.
+                LOGGER.warn(
+                        "Rerun of workflow {}: cannot work out what task {} started: {}",
+                        workflow.getWorkflowId(),
+                        task.getReferenceTaskName(),
+                        e.getMessage());
+                continue;
+            }
+            // only the fork itself restores its JOIN: when the rerun starts from the fork, the
+            // fork is not walked here, and finalizeRerun maps it again with its copies and its JOIN
+            Set<String> emptyJoins =
+                    dynamicFork ? Set.of() : joinsOfDynamicForksAlreadyThere(workflow, started);
+            for (TaskModel next : started) {
+                if (next.getWorkflowTask() != null
+                        && emptyJoins.contains(next.getWorkflowTask().getTaskReferenceName())) {
+                    continue;
+                }
+                // only the switch itself restores its case, from the one on record
+                if (entersASwitchAlreadyThere(choosers, byRef, task, next)) {
+                    continue;
+                }
+                if (!byRef.containsKey(next.getReferenceTaskName())) {
+                    if (dynamicFork) {
+                        missing.put(next.getReferenceTaskName(), next);
+                    } else {
+                        missing.putIfAbsent(next.getReferenceTaskName(), next);
+                    }
+                }
+            }
+        }
+        if (missing.isEmpty()) {
+            return reopened;
+        }
+        List<TaskModel> tasks = new ArrayList<>(missing.values());
+        setTaskDomains(tasks, workflow);
+        workflow.getTasks().addAll(tasks);
+        scheduleTask(workflow, tasks);
+        return reopened;
+    }
+
+    /**
+     * The JOINs, by their reference in the definition, of the dynamic forks that the given mapping
+     * found already in the workflow. The mapper makes such a fork's copies only once, so here it
+     * returns the fork again with a JOIN that waits for nothing.
+     */
+    private static Set<String> joinsOfDynamicForksAlreadyThere(
+            WorkflowModel workflow, List<TaskModel> mapped) {
+        Set<String> joins = new HashSet<>();
+        for (TaskModel fork : mapped) {
+            WorkflowTask wft = fork.getWorkflowTask();
+            if (wft == null
+                    || !TaskType.TASK_TYPE_FORK.equals(fork.getTaskType())
+                    || !TaskType.FORK_JOIN_DYNAMIC.name().equals(wft.getType())
+                    || workflow.getTaskByRefName(fork.getReferenceTaskName()) == null) {
+                continue;
+            }
+            WorkflowTask join =
+                    workflow.getWorkflowDefinition().getNextTask(wft.getTaskReferenceName());
+            if (join != null) {
+                joins.add(join.getTaskReferenceName());
+            }
+        }
+        return joins;
+    }
+
+    /**
+     * True when the mapped task is in a case of a switch that is in the workflow already, and the
+     * task it was mapped from is outside that switch. Mapping a switch that is already there
+     * chooses its case again from what the switch reads now, and that can be another case than the
+     * one it took: in a loop, a later iteration changed what it reads. The walk of the kept switch
+     * gives back the case on record.
+     */
+    private static boolean entersASwitchAlreadyThere(
+            List<WorkflowTask> choosers,
+            Map<String, TaskModel> byRef,
+            TaskModel from,
+            TaskModel mapped) {
+        if (mapped.getWorkflowTask() == null) {
+            return false;
+        }
+        String mappedRef = mapped.getWorkflowTask().getTaskReferenceName();
+        String fromRef =
+                from.isLoopOverTask()
+                        ? TaskUtils.removeIterationFromTaskRefName(from.getReferenceTaskName())
+                        : from.getReferenceTaskName();
+        for (WorkflowTask chooser : choosers) {
+            String chooserRef = chooser.getTaskReferenceName();
+            if (chooserRef.equals(mappedRef) || !chooser.has(mappedRef) || chooser.has(fromRef)) {
+                continue;
+            }
+            String there =
+                    mapped.isLoopOverTask()
+                            ? TaskUtils.appendIteration(chooserRef, mapped.getIteration())
+                            : chooserRef;
+            if (byRef.containsKey(there)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The references a JOIN waits for, with the iteration when it runs in a loop. */
+    @SuppressWarnings("unchecked")
+    private static List<String> joinTargets(TaskModel join) {
+        Object joinOn = join.getInputData().get("joinOn");
+        if (!(joinOn instanceof List<?> refs)) {
+            return List.of();
+        }
+        return ((List<String>) refs)
+                .stream()
+                        .map(
+                                ref ->
+                                        join.isLoopOverTask()
+                                                ? TaskUtils.appendIteration(
+                                                        ref, join.getIteration())
+                                                : ref)
+                        .toList();
+    }
+
+    /** What the decider scheduled when the given finished task was evaluated. */
+    private List<TaskModel> startedBy(WorkflowModel workflow, TaskModel task) {
+        WorkflowTask wft = task.getWorkflowTask();
+        boolean fork = wft != null && TaskType.TASK_TYPE_FORK.equals(task.getTaskType());
+        List<TaskModel> started = new ArrayList<>();
+        if (fork && TaskType.FORK_JOIN_DYNAMIC.name().equals(wft.getType())) {
+            // The mapper makes the copies, and the JOIN that waits for them, only when neither
+            // the fork nor a copy is in the workflow yet: map it as it was when it ran, seeing
+            // only the tasks scheduled before it.
+            List<TaskModel> tasks = workflow.getTasks();
+            workflow.setTasks(
+                    tasks.stream()
+                            .filter(t -> t.getSeq() < task.getSeq())
+                            .collect(Collectors.toCollection(ArrayList::new)));
+            try {
+                started.addAll(deciderService.getTasksToBeScheduled(workflow, wft, 0));
+            } finally {
+                workflow.setTasks(tasks);
+            }
+        } else {
+            started.addAll(deciderService.getNextTask(workflow, task));
+        }
+        if (fork && !TaskType.FORK_JOIN_DYNAMIC.name().equals(wft.getType())) {
+            for (List<WorkflowTask> branch : wft.getForkTasks()) {
+                if (!branch.isEmpty()) {
+                    started.addAll(
+                            deciderService.getTasksToBeScheduled(workflow, branch.get(0), 0));
+                }
+            }
+        } else if (wft != null
+                && (TaskType.TASK_TYPE_SWITCH.equals(task.getTaskType())
+                        || TaskType.TASK_TYPE_DECISION.equals(task.getTaskType()))
+                && task.getInputData().get("case") != null) {
+            String chosen = String.valueOf(task.getInputData().get("case"));
+            List<WorkflowTask> caseTasks = wft.getDecisionCases().get(chosen);
+            if (caseTasks == null) {
+                caseTasks = wft.getDefaultCase();
+            }
+            if (caseTasks != null && !caseTasks.isEmpty()) {
+                started.addAll(deciderService.getTasksToBeScheduled(workflow, caseTasks.get(0), 0));
+            }
+        }
+        if (task.isLoopOverTask() && !TaskType.TASK_TYPE_DO_WHILE.equals(task.getTaskType())) {
+            started = deciderService.filterNextLoopOverTasks(started, task, workflow);
+        }
+        return started;
     }
 
     private void extendLease(TaskResult taskResult) {
@@ -1307,6 +1824,30 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
     }
 
     @Override
+    public WorkflowModel decide(String workflowId, Consumer<WorkflowModel> change) {
+        if (!executionLockService.acquireLock(workflowId)) {
+            throw new TransientException("Workflow " + workflowId + " is busy; retry");
+        }
+        try {
+            WorkflowModel workflow = executionDAOFacade.getWorkflowModel(workflowId, true);
+            if (workflow == null) {
+                throw new NotFoundException("No such workflow found by id: %s", workflowId);
+            }
+            change.accept(workflow);
+            try {
+                return decide(workflow);
+            } catch (RuntimeException e) {
+                // the change is made; the sweeper decides again
+                LOGGER.warn("Decide after a change to workflow {} failed", workflowId, e);
+                queueDAO.push(DECIDER_QUEUE, workflowId, workflow.getPriority(), 0);
+                return workflow;
+            }
+        } finally {
+            executionLockService.releaseLock(workflowId);
+        }
+    }
+
+    @Override
     public WorkflowModel decideWithLock(WorkflowModel workflow) {
         if (!executionLockService.acquireLock(workflow.getWorkflowId())) {
             LOGGER.debug(
@@ -1328,6 +1869,14 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
      *     No locking is required or lock is acquired externally
      */
     private WorkflowModel decide(WorkflowModel workflow) {
+        WorkflowModel decided = decideOnce(workflow);
+        if (DecideTrace.enabled()) {
+            DecideTrace.record(decided != null ? decided : workflow);
+        }
+        return decided;
+    }
+
+    private WorkflowModel decideOnce(WorkflowModel workflow) {
         if (workflow.getStatus().isTerminal()) {
             if (!workflow.getStatus().isSuccessful()) {
                 cancelNonTerminalTasks(workflow);
@@ -1349,11 +1898,21 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
 
         try {
             boolean continueLoop = true;
+            // Set when an iteration changed the workflow but continued the loop without persisting
+            // it. A later iteration with nothing to schedule or update must still write the
+            // workflow row, or in-memory changes such as variables applied from a task completion
+            // are lost.
+            boolean workflowDirty = false;
             while (continueLoop) {
                 continueLoop = false;
 
                 DeciderService.DeciderOutcome outcome = deciderService.decide(workflow);
                 if (outcome.isComplete) {
+                    // Save what this decide changed on the tasks first, e.g. an optional task
+                    // that failed last, now COMPLETED_WITH_ERRORS: ending does not save them.
+                    if (!outcome.tasksToBeUpdated.isEmpty()) {
+                        executionDAOFacade.updateTasks(outcome.tasksToBeUpdated);
+                    }
                     endExecution(workflow, outcome.terminateTask);
                     return workflow;
                 }
@@ -1387,8 +1946,11 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     executionDAOFacade.updateTasks(tasksToBeUpdated);
                 }
 
+                drivers.of(workflow).continueCode(workflow);
+
                 if (stateChanged) {
                     if (decideWatch.getTime() < maxRuntime) {
+                        workflowDirty = true;
                         continueLoop = true;
                         continue;
                     }
@@ -1404,8 +1966,11 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     return workflow;
                 }
 
-                if (!outcome.tasksToBeUpdated.isEmpty() || !tasksToBeScheduled.isEmpty()) {
+                if (workflowDirty
+                        || !outcome.tasksToBeUpdated.isEmpty()
+                        || !tasksToBeScheduled.isEmpty()) {
                     executionDAOFacade.updateWorkflow(workflow);
+                    workflowDirty = false;
                 }
 
                 Duration timeout = properties.getWorkflowOffsetTimeout();
@@ -1426,17 +1991,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                                         workflow,
                                         timeout,
                                         properties.getMaxPostponeDurationSeconds());
-                        if (updatedOffset.getSeconds() != timeout.getSeconds()) {
-                            // we have a new value, setUnack uses time in millis
-                            LOGGER.debug(
-                                    "Pushing the workflow {} into decider queue by {} millis",
-                                    workflow.getWorkflowId(),
-                                    updatedOffset.getSeconds() * 1000);
-                            queueDAO.setUnackTimeout(
-                                    DECIDER_QUEUE,
-                                    workflow.getWorkflowId(),
-                                    updatedOffset.getSeconds() * 1000);
-                        }
+                        drivers.of(workflow).postponeDecide(workflow, updatedOffset, timeout);
                     }
                 }
             }
@@ -1493,13 +2048,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     || joinTask.getStatus() != TaskModel.Status.IN_PROGRESS) {
                 continue;
             }
-            String queueName = QueueUtils.getQueueName(joinTask);
-            if (queueDAO.containsMessage(queueName, joinTask.getTaskId())) {
-                queueDAO.postpone(
-                        queueName, joinTask.getTaskId(), joinTask.getWorkflowPriority(), 0);
-            } else {
-                queueDAO.push(queueName, joinTask.getTaskId(), joinTask.getWorkflowPriority(), 0);
-            }
+            expedite(queueDAO, joinTask);
         }
     }
 
@@ -1646,7 +2195,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
 
     /**
      * @param workflowId the workflow to be resumed
-     * @throws IllegalStateException if the workflow is not in PAUSED state (unless it is already
+     * @throws ConflictException if the workflow is not in PAUSED state (unless it is already
      *     RUNNING, in which case resume is a no-op)
      */
     @Override
@@ -1658,7 +2207,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 return; // Already resumed!
             }
             if (!workflow.getStatus().equals(WorkflowModel.Status.PAUSED)) {
-                throw new IllegalStateException(
+                throw new ConflictException(
                         "The workflow "
                                 + workflowId
                                 + " is not PAUSED so cannot resume. "
@@ -1686,7 +2235,10 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
      * @param workflowId the id of the workflow
      * @param taskReferenceName the referenceName of the task to be skipped
      * @param skipTaskRequest the {@link SkipTaskRequest} object
-     * @throws IllegalStateException
+     * @throws ConflictException if the workflow is not RUNNING, or the task has already been
+     *     processed
+     * @throws IllegalArgumentException if the task reference name is not part of the workflow
+     *     definition
      */
     @Override
     public void skipTaskFromWorkflow(
@@ -1700,7 +2252,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     String.format(
                             "The workflow %s is not running so the task referenced by %s cannot be skipped",
                             workflowId, taskReferenceName);
-            throw new IllegalStateException(errorMsg);
+            throw new ConflictException(errorMsg);
         }
 
         // Check if the reference name is as per the workflowdef
@@ -1711,7 +2263,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     String.format(
                             "The task referenced by %s does not exist in the WorkflowDefinition %s",
                             taskReferenceName, workflow.getWorkflowName());
-            throw new IllegalStateException(errorMsg);
+            throw new IllegalArgumentException(errorMsg);
         }
 
         // If the task is already started the again it cannot be skipped
@@ -1723,19 +2275,28 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                                         String.format(
                                                 "The task referenced %s has already been processed, cannot be skipped",
                                                 taskReferenceName);
-                                throw new IllegalStateException(errorMsg);
+                                throw new ConflictException(errorMsg);
                             }
                         });
 
-        // Now create a "SKIPPED" task for this workflow
+        // Now create a "SKIPPED" task for this workflow.
+        // The task must carry the same identity fields (workflowType, taskDefName,
+        // workflowTask, scheduledTime) that TaskMapperContext#createTaskModel sets on a
+        // decider-scheduled task. Rerunning the workflow later updates this task and the
+        // index DAOs write task.getWorkflowType() into task_index.workflow_type, which is
+        // NOT NULL - a null there fails the rerun with a constraint violation.
         TaskModel taskToBeSkipped = new TaskModel();
         taskToBeSkipped.setTaskId(idGenerator.generate());
         taskToBeSkipped.setReferenceTaskName(taskReferenceName);
         taskToBeSkipped.setWorkflowInstanceId(workflowId);
+        taskToBeSkipped.setWorkflowType(workflow.getWorkflowName());
         taskToBeSkipped.setWorkflowPriority(workflow.getPriority());
         taskToBeSkipped.setStatus(SKIPPED);
-        taskToBeSkipped.setEndTime(System.currentTimeMillis());
         taskToBeSkipped.setTaskType(workflowTask.getName());
+        taskToBeSkipped.setTaskDefName(workflowTask.getName());
+        taskToBeSkipped.setWorkflowTask(workflowTask);
+        taskToBeSkipped.setScheduledTime(System.currentTimeMillis());
+        taskToBeSkipped.setEndTime(System.currentTimeMillis());
         taskToBeSkipped.setCorrelationId(workflow.getCorrelationId());
         if (skipTaskRequest != null) {
             taskToBeSkipped.setInputData(skipTaskRequest.getTaskInput());
@@ -1743,7 +2304,25 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             taskToBeSkipped.setInputMessage(skipTaskRequest.getTaskInputMessage());
             taskToBeSkipped.setOutputMessage(skipTaskRequest.getTaskOutputMessage());
         }
-        executionDAOFacade.createTasks(Collections.singletonList(taskToBeSkipped));
+        List<TaskModel> skipped = new ArrayList<>(List.of(taskToBeSkipped));
+        if (TaskType.FORK_JOIN.name().equals(workflowTask.getType())
+                || TaskType.FORK_JOIN_DYNAMIC.name().equals(workflowTask.getType())) {
+            // A skipped fork is skipped with its JOIN: the flow goes on after the JOIN, which
+            // would otherwise wait for branches that never run.
+            WorkflowTask join = workflow.getWorkflowDefinition().getNextTask(taskReferenceName);
+            if (join != null
+                    && TaskType.JOIN.name().equals(join.getType())
+                    && workflow.getTaskByRefName(join.getTaskReferenceName()) == null) {
+                TaskModel joinSkipped = taskToBeSkipped.copy();
+                joinSkipped.setTaskId(idGenerator.generate());
+                joinSkipped.setReferenceTaskName(join.getTaskReferenceName());
+                joinSkipped.setTaskType(join.getName());
+                joinSkipped.setInputData(new HashMap<>());
+                joinSkipped.setOutputData(new HashMap<>());
+                skipped.add(joinSkipped);
+            }
+        }
+        executionDAOFacade.createTasks(skipped);
         decide(workflow.getWorkflowId());
     }
 
@@ -2017,6 +2596,40 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         return s + getTaskDuration(s, executionDAOFacade.getTaskModel(task.getRetriedTaskId()));
     }
 
+    /**
+     * Whether a failure came from storage being briefly unavailable rather than from the workflow:
+     * a transient exception, or an SQL state for a lost connection (08), a rolled-back transaction
+     * (40, including deadlocks and serialization failures), exhausted resources (53) or a database
+     * shutting down (57P), anywhere in the cause chain.
+     */
+    @VisibleForTesting
+    static boolean isTransientStorageFailure(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof TransientException
+                    || t instanceof SQLTransientException
+                    || t instanceof SQLRecoverableException
+                    || t instanceof SocketException
+                    || t instanceof SocketTimeoutException) {
+                return true;
+            }
+            if (t instanceof SQLException sql) {
+                String state = sql.getSQLState();
+                if (state != null
+                        && (state.startsWith("08")
+                                || state.startsWith("40")
+                                || state.startsWith("53")
+                                || state.startsWith("57P"))) {
+                    return true;
+                }
+                // HikariCP reports a connection closed under it with no SQL state
+                if (state == null && "Connection is closed".equals(sql.getMessage())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     @VisibleForTesting
     boolean scheduleTask(WorkflowModel workflow, List<TaskModel> tasks) {
         List<TaskModel> tasksToBeQueued;
@@ -2083,6 +2696,10 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     task.setStartTime(System.currentTimeMillis());
                 }
                 if (!workflowSystemTask.isAsync()) {
+                    // createTasks made the task visible, and a client can complete a task that
+                    // has not finished (a HUMAN task, through the task update API)
+                    boolean canBeCompletedMeanwhile =
+                            task.getStatus() != null && !task.getStatus().isTerminal();
                     try {
                         // start execution of synchronous system tasks
                         startSyncSystemTaskWithSecrets(workflowSystemTask, workflow, task);
@@ -2096,7 +2713,49 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                         throw new NonTransientException(errorMsg, e);
                     }
                     startedSystemTasks = true;
-                    executionDAOFacade.updateTask(task);
+                    // Synchronous system tasks (e.g. HUMAN) transition their own status inside
+                    // start(...) here in the decide loop, and never reach the
+                    // updateTask(TaskResult) hand-off path that notifies the listener. Notify
+                    // explicitly below so status changes such as IN_PROGRESS are not silently
+                    // dropped. See issue #1176.
+                    boolean notifyListener = true;
+                    if (!canBeCompletedMeanwhile) {
+                        executionDAOFacade.updateTask(task);
+                    } else if (!executionDAOFacade.updateTaskIfNotTerminal(task)) {
+                        TaskModel stored = executionDAOFacade.getTaskModel(task.getTaskId());
+                        if (stored == null) {
+                            // no stored task to keep: save the task, as before
+                            executionDAOFacade.updateTask(task);
+                        } else {
+                            // An update finished the task between createTasks and this save.
+                            // That result stays, and this decide goes on with the task as it
+                            // is stored.
+                            LOGGER.info(
+                                    "Task {}/{} was finished by an update while the decide started it; the update is kept",
+                                    task.getTaskType(),
+                                    task.getTaskId());
+                            BeanUtils.copyProperties(stored, task);
+                            // the copy does not carry an output kept in external storage
+                            executionDAOFacade.populateTaskData(task);
+                            // The update that finished this task already notified the listener
+                            // via its own updateTask(TaskResult) path; don't double-notify.
+                            notifyListener = false;
+                        }
+                    }
+                    // notifyTaskStatusListener dispatches by the task's current status, so this
+                    // fires IN_PROGRESS for a HUMAN task, the terminal event for a sync task that
+                    // completes inside start(), and stays a no-op while still SCHEDULED.
+                    if (notifyListener) {
+                        try {
+                            notifyTaskStatusListener(task);
+                        } catch (Exception e) {
+                            String errorMsg =
+                                    String.format(
+                                            "Error while notifying TaskStatusListener: %s for workflow: %s",
+                                            task.getTaskId(), workflow.getWorkflowId());
+                            LOGGER.error(errorMsg, e);
+                        }
+                    }
                 } else {
                     tasksToBeQueued.add(task);
                 }
@@ -2111,6 +2770,13 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                             taskIds, workflow.getWorkflowId());
             LOGGER.error(errorMsg, e);
             Monitors.error(CLASS_NAME, "scheduleTask");
+            if (isTransientStorageFailure(e)) {
+                // A lost database connection or a rolled-back transaction says nothing about the
+                // workflow. Creating tasks is idempotent, so abort this decide and let the
+                // sweeper run it again instead of terminating a healthy workflow.
+                throw new TransientException(
+                        errorMsg + " (transient storage failure; will retry)", e);
+            }
             throw new TerminateWorkflowException(errorMsg);
         }
 
@@ -2284,8 +2950,32 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         if (failureWorkflow != null) {
             if (failureWorkflow.startsWith("$")) {
                 String[] paramPathComponents = failureWorkflow.split("\\.");
-                String name = paramPathComponents[2]; // name of the input parameter
-                failureWorkflow = (String) workflow.getInput().get(name);
+                // The parameter path must carry at least the "$", the source and the parameter
+                // name (e.g. "$.workflow.paramName"). A malformed path cannot be resolved to a
+                // failure workflow, so it is dropped instead of failing the termination (#789).
+                if (paramPathComponents.length < 3) {
+                    LOGGER.warn(
+                            "Invalid failureWorkflow format: {}. Expected format: $.workflow.paramName",
+                            failureWorkflow);
+                    failureWorkflow = null;
+                } else {
+                    String name = paramPathComponents[2]; // name of the input parameter
+                    // The workflow input may be absent and the parameter may carry any type, so
+                    // the value is only usable as a failure workflow name when it is a String.
+                    // Anything else is dropped instead of failing the termination (#789).
+                    Map<String, Object> workflowInput = workflow.getInput();
+                    Object resolved = workflowInput != null ? workflowInput.get(name) : null;
+                    if (resolved instanceof String) {
+                        failureWorkflow = (String) resolved;
+                    } else {
+                        LOGGER.warn(
+                                "failureWorkflow parameter '{}' of workflow {} did not resolve to a"
+                                        + " workflow name, no failure workflow is started",
+                                name,
+                                workflow.getWorkflowId());
+                        failureWorkflow = null;
+                    }
+                }
             }
         }
         if (terminateWorkflowException.getTask() != null) {
@@ -2333,6 +3023,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             if (workflowInput != null) {
                 workflow.setInput(workflowInput);
             }
+            drivers.of(workflow).resetForRerun(workflow);
 
             queueDAO.push(
                     DECIDER_QUEUE,
@@ -2369,7 +3060,20 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             }
         }
 
+        if (rerunFromTask != null
+                && rerunFromTask.getTaskId().equals(taskId)
+                && rerunFromTask.isRetried()) {
+            // An attempt a retry replaced stands for its task: rerun from the task's latest
+            // attempt. Rerunning the old attempt left the new one in place, and a JOIN waiting on
+            // the task never settled.
+            rerunFromTask = latestAttempt(workflow, rerunFromTask);
+            taskId = rerunFromTask.getTaskId();
+        }
+
         if (rerunFromTask != null) {
+            if (rerunFromTask.getTaskId().equals(taskId)) {
+                drivers.of(workflow).checkCanRerunFrom(rerunFromTask);
+            }
             // set workflow as RUNNING
             workflow.setStatus(WorkflowModel.Status.RUNNING);
             // Reset failure reason from previous run to default
@@ -2442,7 +3146,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             // fork branches — instead reset the task in-place, start a fresh child
             // synchronously so the task is IN_PROGRESS immediately, then let finalizeRerun
             // reset all terminal-unsuccessful siblings before the decider runs.
-            if (rerunFromTask.getTaskId().equals(taskId)
+            if (drivers.of(workflow).rerunsSubWorkflowInPlace()
+                    && rerunFromTask.getTaskId().equals(taskId)
                     && rerunFromTask
                             .getTaskType()
                             .equalsIgnoreCase(TaskType.TASK_TYPE_SUB_WORKFLOW)) {
@@ -2470,18 +3175,18 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 finalizeRerun(workflow, rerunFromTask);
                 return true;
             }
-            // Remove all tasks after the "rerunFromTask"
-            List<TaskModel> filteredTasks = new ArrayList<>();
-            for (TaskModel task : workflow.getTasks()) {
-                if (task.getSeq() > rerunFromTask.getSeq()) {
-                    executionDAOFacade.removeTask(task.getTaskId());
-                } else {
-                    filteredTasks.add(task);
-                }
+            // Remove what the execution did after the "rerunFromTask"
+            List<TaskModel> reopenedTasks =
+                    new ArrayList<>(drivers.of(workflow).undoAfter(workflow, rerunFromTask));
+            // a native workflow's code decides where its flow goes; its driver undid that above
+            boolean standard = !NativeWorkflows.isNative(workflow);
+            if (standard) {
+                reopenLoopHolding(workflow, rerunFromTask);
             }
-            workflow.setTasks(filteredTasks);
-            // reset fields before restarting the task
+            // reset fields before restarting the task; a rerun gives the task a fresh total
+            // time budget
             rerunFromTask.setScheduledTime(System.currentTimeMillis());
+            rerunFromTask.setFirstScheduledTime(rerunFromTask.getScheduledTime());
             rerunFromTask.setStartTime(0);
             rerunFromTask.setUpdateTime(0);
             rerunFromTask.setEndTime(0);
@@ -2490,9 +3195,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             rerunFromTask.setExecuted(false);
             rerunFromTask.setPollCount(0);
             if (rerunFromTask.getTaskType().equalsIgnoreCase(TaskType.TASK_TYPE_SUB_WORKFLOW)) {
-                // if task is sub workflow set task as IN_PROGRESS and reset start time
-                rerunFromTask.setStatus(IN_PROGRESS);
-                rerunFromTask.setStartTime(System.currentTimeMillis());
+                drivers.of(workflow).rerunSubWorkflowTask(workflow, rerunFromTask, taskInput, this);
             } else {
                 if (taskInput != null) {
                     rerunFromTask.setInputData(taskInput);
@@ -2516,9 +3219,19 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     rerunFromTask.setStatus(SCHEDULED);
                 }
             }
+            if (standard) {
+                // reopened JOINs are saved, then queued once the rerun task is saved
+                reopenedTasks.addAll(scheduleForgotten(workflow, rerunFromTask));
+            }
             // Write the new state to DB before queueing so any async worker sees SCHEDULED,
             // not the stale CANCELED/FAILED state that was in the DB before this rerun.
             executionDAOFacade.updateTask(rerunFromTask);
+            // the tasks the rerun opened again are saved, then queued once the rerun task is saved
+            reopenedTasks.forEach(
+                    join -> {
+                        executionDAOFacade.updateTask(join);
+                        addTaskToQueue(join);
+                    });
             if (rerunFromTask.getStatus() == SCHEDULED) {
                 addTaskToQueue(rerunFromTask);
             }
@@ -2568,11 +3281,13 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             return;
         }
         List<TaskModel> tasksToQueue = new ArrayList<>();
+        // the tasks this reset; the rerun task and what the rerun reopened are saved and queued
+        // already, and saving them again could put back a state a worker has moved on from
+        List<TaskModel> reset = new ArrayList<>();
         workflow.getTasks()
                 .forEach(
                         task -> {
-                            if (!task.getStatus().isSuccessful()
-                                    && task.getStatus().isTerminal()
+                            if (drivers.of(workflow).runsAgainOnRerun(task)
                                     && !rerunFromTask
                                             .getReferenceTaskName()
                                             .equals(task.getReferenceTaskName())) {
@@ -2596,13 +3311,15 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                                 }
                                 task.setExecuted(false);
                                 task.setStartTime(System.currentTimeMillis());
+                                task.setFirstScheduledTime(task.getStartTime());
                                 task.setEndTime(0);
                                 task.setReasonForIncompletion(null);
+                                reset.add(task);
                             }
                         });
         // Write SCHEDULED to DB before queueing so async workers (e.g. SystemTaskWorker)
         // never read a stale CANCELED/FAILED state and silently drop the queue entry.
-        executionDAOFacade.updateTasks(workflow.getTasks());
+        executionDAOFacade.updateTasks(reset);
         tasksToQueue.forEach(this::addTaskToQueue);
         // Push AFTER all sibling tasks are reset so async decider never sees stale CANCELED/FAILED
         queueDAO.push(
@@ -2744,15 +3461,11 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             Monitors.recordWorkflowStartError(
                     workflowDefinition.getName(), WorkflowContext.get().getClientApp());
             LOGGER.error("Unable to start workflow: {}", workflowDefinition.getName(), e);
-
-            // It's possible the remove workflow call hits an exception as well, in that
-            // case we
-            // want to log both errors to help diagnosis.
-            try {
-                executionDAOFacade.removeWorkflow(workflowId, false);
-            } catch (Exception rwe) {
-                LOGGER.error("Could not remove the workflowId: " + workflowId, rwe);
-            }
+            // The workflow is not removed. Only taking the lock or writing the workflow can fail
+            // here, so the write may or may not have happened: the outcome is indefinite, and
+            // deleting could remove a workflow that was committed, queued and seen by others
+            // (Jepsen's "lost workflows" in Orkes Conductor 5.3.2). If it exists, its decider
+            // queue entry gets it evaluated; if not, the sweeper drops the entry.
             throw e;
         }
     }
@@ -2770,7 +3483,6 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             throw new TransientException("Error acquiring lock when creating workflow: {}");
         }
 
-        boolean createAttempted = false;
         try {
             try {
                 WorkflowModel existingWorkflow =
@@ -2785,7 +3497,6 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
 
             WorkflowModel workflow = createWorkflowModel(input, workflowDefinition, workflowId);
             validateSchema(inputSchemaOf(workflow.getWorkflowDefinition()), workflow.getInput());
-            createAttempted = true;
             createAndQueueEvaluationWithLock(workflow);
 
             Monitors.recordWorkflowStartSuccess(
@@ -2799,13 +3510,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             LOGGER.error(
                     "Unable to start workflow idempotently: {}", workflowDefinition.getName(), e);
 
-            try {
-                if (createAttempted) {
-                    executionDAOFacade.removeWorkflow(workflowId, false);
-                }
-            } catch (Exception rwe) {
-                LOGGER.error("Could not remove the workflowId: " + workflowId, rwe);
-            }
+            // Not removed, for the reason given in startWorkflow: a repeat of this start with the
+            // same key finds the workflow if it was written.
             throw e;
         } finally {
             executionLockService.releaseLock(workflowId);
@@ -2852,9 +3558,18 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 "A new instance of workflow: {} created with id: {}",
                 workflow.getWorkflowName(),
                 workflow.getWorkflowId());
-        executionDAOFacade.populateWorkflowAndTaskPayloadData(workflow);
-        notifyWorkflowStatusListener(workflow, WorkflowEventType.STARTED);
-        decide(workflow);
+        // From here the workflow exists and is in the decider queue, so the start has happened:
+        // a failure in the first evaluation is left to the sweeper instead of failing the start.
+        try {
+            executionDAOFacade.populateWorkflowAndTaskPayloadData(workflow);
+            notifyWorkflowStatusListener(workflow, WorkflowEventType.STARTED);
+            decide(workflow);
+        } catch (Exception e) {
+            LOGGER.error(
+                    "Workflow {} was created but its first evaluation failed; the sweeper will retry it",
+                    workflow.getWorkflowId(),
+                    e);
+        }
     }
 
     private void createAndQueueEvaluationWithLock(WorkflowModel workflow) {
@@ -2863,9 +3578,9 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 "A new instance of workflow: {} created with id: {}",
                 workflow.getWorkflowName(),
                 workflow.getWorkflowId());
-        executionDAOFacade.populateWorkflowAndTaskPayloadData(workflow);
-        notifyWorkflowStatusListener(workflow, WorkflowEventType.STARTED);
         try {
+            executionDAOFacade.populateWorkflowAndTaskPayloadData(workflow);
+            notifyWorkflowStatusListener(workflow, WorkflowEventType.STARTED);
             expediteLazyWorkflowEvaluation(workflow.getWorkflowId());
         } catch (Exception e) {
             LOGGER.warn(
@@ -2910,7 +3625,9 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         workflow.setUpdatedTime(null);
         workflow.setEvent(input.getEvent());
         workflow.setTaskToDomain(input.getTaskToDomain());
-        workflow.setVariables(workflowDefinition.getVariables());
+        Map<String, Object> defaults = workflowDefinition.getVariables();
+        workflow.setVariables(defaults == null ? new HashMap<>() : new HashMap<>(defaults));
+        drivers.of(workflowDefinition).initialize(workflow);
 
         Map<String, Object> workflowInput = input.getWorkflowInput();
         if (workflowInput != null && !workflowInput.isEmpty()) {
@@ -2939,6 +3656,16 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     workflowDef.getName(), WorkflowContext.get().getClientApp());
 
             throw new IllegalArgumentException("NULL input passed when starting workflow");
+        }
+
+        // External input is used only when no inline input was supplied. Reject it before the
+        // workflow is persisted so an unavailable backend is reported as a client error instead of
+        // failing later as a payload download error.
+        if ((workflowInput == null || workflowInput.isEmpty())
+                && StringUtils.isNotBlank(externalStoragePath)
+                && !externalPayloadStorage.isConfigured()) {
+            throw new IllegalArgumentException(
+                    "External payload storage is not configured on this server");
         }
     }
 

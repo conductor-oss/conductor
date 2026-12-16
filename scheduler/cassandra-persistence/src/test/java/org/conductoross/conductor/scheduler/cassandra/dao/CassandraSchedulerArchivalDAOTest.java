@@ -34,7 +34,9 @@ public class CassandraSchedulerArchivalDAOTest {
 
     @ClassRule
     public static final CassandraContainer<?> cassandra =
-            new CassandraContainer<>("cassandra:3.11.2");
+            new CassandraContainer<>("cassandra:3.11.2")
+                    // Deadline, not a sleep: survives CPU-starved boots under parallel CI.
+                    .withStartupTimeout(java.time.Duration.ofMinutes(5));
 
     private static Session session;
     private static ObjectMapper objectMapper;

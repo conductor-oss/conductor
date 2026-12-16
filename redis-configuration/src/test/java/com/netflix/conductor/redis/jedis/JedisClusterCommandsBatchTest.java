@@ -12,8 +12,11 @@
  */
 package com.netflix.conductor.redis.jedis;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -22,6 +25,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.commons.pool2.impl.GenericObjectPoolConfig;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.utility.DockerImageName;
@@ -32,6 +36,8 @@ import com.google.common.util.concurrent.Uninterruptibles;
 import redis.clients.jedis.DefaultJedisClientConfig;
 import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.JedisCluster;
+import redis.clients.jedis.providers.ClusterConnectionProvider;
+import redis.clients.jedis.util.JedisClusterCRC16;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -57,6 +63,10 @@ public class JedisClusterCommandsBatchTest {
 
     private static JedisClusterCommands commands;
     private static JedisCluster jedisCluster;
+    private static ProviderAwareJedisCluster providerAwareCluster;
+    private static JedisCluster plainCluster;
+    private static DefaultJedisClientConfig clientConfigForTests;
+    private static Set<HostAndPort> nodes;
 
     @BeforeAll
     public static void setUp() {
@@ -79,8 +89,157 @@ public class JedisClusterCommandsBatchTest {
                                                 : hp)
                         .build();
 
-        jedisCluster = new JedisCluster(hostAndPorts, clientConfig);
-        commands = new JedisClusterCommands(jedisCluster);
+        // Same client type as production: it exposes the slot cache that groups batched reads.
+        providerAwareCluster =
+                new ProviderAwareJedisCluster(
+                        hostAndPorts,
+                        clientConfig,
+                        5,
+                        Duration.ofSeconds(10),
+                        new GenericObjectPoolConfig<>());
+        jedisCluster = providerAwareCluster;
+        commands = new JedisClusterCommands(providerAwareCluster);
+        // A plain client has no slot cache, so its commands read key by key.
+        plainCluster = new JedisCluster(hostAndPorts, clientConfig);
+        clientConfigForTests = clientConfig;
+        nodes = hostAndPorts;
+    }
+
+    private static List<byte[]> writeKeys(String prefix, int count) {
+        List<byte[]> keys = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            byte[] key = (prefix + UUID.randomUUID()).getBytes(StandardCharsets.UTF_8);
+            jedisCluster.set(key, ("v" + i).getBytes(StandardCharsets.UTF_8));
+            keys.add(key);
+        }
+        return keys;
+    }
+
+    private static List<String> asStrings(List<byte[]> values) {
+        List<String> out = new ArrayList<>(values.size());
+        for (byte[] v : values) {
+            out.add(new String(v, StandardCharsets.UTF_8));
+        }
+        return out;
+    }
+
+    @Test
+    void mgetBytes_returnsValuesInKeyOrder() {
+        List<byte[]> keys = writeKeys("order:", 300);
+        Set<HostAndPort> owners = new HashSet<>();
+        for (byte[] key : keys) {
+            owners.add(
+                    providerAwareCluster
+                            .clusterConnectionProvider()
+                            .getNode(JedisClusterCRC16.getSlot(key)));
+        }
+        assertTrue(owners.size() > 1, "test keys must span several nodes");
+
+        List<String> values = asStrings(commands.mgetBytes(keys.toArray(new byte[0][])));
+
+        List<String> expected = new ArrayList<>();
+        for (int i = 0; i < keys.size(); i++) {
+            expected.add("v" + i);
+        }
+        assertEquals(expected, values);
+    }
+
+    @Test
+    void mgetBytes_dropsMissingKeysAndKeepsTheOrderOfTheRest() {
+        List<byte[]> present = writeKeys("gap:", 40);
+        List<byte[]> keys = new ArrayList<>();
+        for (int i = 0; i < present.size(); i++) {
+            keys.add(present.get(i));
+            // A missing key after every present one, so every node sees gaps.
+            keys.add(("gap-missing:" + UUID.randomUUID()).getBytes(StandardCharsets.UTF_8));
+        }
+
+        List<String> values = asStrings(commands.mgetBytes(keys.toArray(new byte[0][])));
+
+        List<String> expected = new ArrayList<>();
+        for (int i = 0; i < present.size(); i++) {
+            expected.add("v" + i);
+        }
+        assertEquals(expected, values);
+    }
+
+    @Test
+    void mgetBytes_handlesNoKeysAndOneKey() {
+        assertTrue(commands.mgetBytes().isEmpty());
+        List<byte[]> keys = writeKeys("single:", 1);
+        assertEquals(List.of("v0"), asStrings(commands.mgetBytes(keys.get(0))));
+    }
+
+    @Test
+    void mgetBytes_doesNotCreateThreadsPerCall() {
+        List<byte[]> keys = writeKeys("threads:", 60);
+        byte[][] keyArray = keys.toArray(new byte[0][]);
+        commands.mgetBytes(keyArray); // warm up pools and connections
+
+        ThreadMXBean threads = ManagementFactory.getThreadMXBean();
+        int before = threads.getThreadCount();
+        long started = threads.getTotalStartedThreadCount();
+        for (int i = 0; i < 200; i++) {
+            assertEquals(60, commands.mgetBytes(keyArray).size());
+        }
+
+        // ClusterPipeline.sync() (Jedis 6.0.0 and 7.4.1) starts a new pool of threads on every
+        // call; the
+        // per-node pipelines run on the calling thread and start none.
+        assertTrue(
+                threads.getTotalStartedThreadCount() - started < 20,
+                "threads started by 200 batched reads: "
+                        + (threads.getTotalStartedThreadCount() - started));
+        assertTrue(threads.getThreadCount() - before < 20);
+    }
+
+    @Test
+    void mgetBytes_followsRedirectsWhenTheSlotCacheIsWrong() {
+        List<byte[]> keys = writeKeys("moved:", 120);
+
+        // A provider that always names a node that does not own the slot, so every pipelined GET
+        // is answered with MOVED and must be re-read by the cluster client.
+        ClusterConnectionProvider wrongOwner =
+                new ClusterConnectionProvider(nodes, clientConfigForTests) {
+                    @Override
+                    public HostAndPort getNode(int slot) {
+                        HostAndPort owner = super.getNode(slot);
+                        for (String address : getNodes().keySet()) {
+                            HostAndPort candidate = HostAndPort.from(address);
+                            if (!candidate.equals(owner)) {
+                                return candidate;
+                            }
+                        }
+                        return owner;
+                    }
+                };
+        try {
+            JedisClusterCommands wrongCommands = new JedisClusterCommands(jedisCluster, wrongOwner);
+
+            List<String> values = asStrings(wrongCommands.mgetBytes(keys.toArray(new byte[0][])));
+
+            List<String> expected = new ArrayList<>();
+            for (int i = 0; i < keys.size(); i++) {
+                expected.add("v" + i);
+            }
+            assertEquals(expected, values);
+        } finally {
+            wrongOwner.close();
+        }
+    }
+
+    @Test
+    void mgetBytes_withoutASlotCacheReadsKeyByKey() {
+        List<byte[]> keys = writeKeys("plain:", 50);
+        JedisClusterCommands plainCommands = new JedisClusterCommands(plainCluster);
+
+        List<String> values = asStrings(plainCommands.mgetBytes(keys.toArray(new byte[0][])));
+
+        List<String> expected = new ArrayList<>();
+        for (int i = 0; i < keys.size(); i++) {
+            expected.add("v" + i);
+        }
+        assertEquals(expected, values);
     }
 
     @Test

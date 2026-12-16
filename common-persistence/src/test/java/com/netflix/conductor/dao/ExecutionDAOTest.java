@@ -44,6 +44,73 @@ public abstract class ExecutionDAOTest {
         return (ConcurrentExecutionLimitDAO) getExecutionDAO();
     }
 
+    /** The queue the execution DAO releases concurrency slots in; null where it does not. */
+    protected QueueDAO getQueueDAO() {
+        return null;
+    }
+
+    /**
+     * Tasks created together, as a fork's are, arrive at the same time. When one ends, the task the
+     * limit lets in next must be the one its slot wakes; a woken task the limit refuses is put back
+     * for the postpone, and so is the one it lets in, which waits as long.
+     */
+    @Test
+    public void aFreedSlotWakesTheTaskTheLimitLetsInNext() {
+        QueueDAO queueDAO = getQueueDAO();
+        org.junit.Assume.assumeNotNull(queueDAO);
+        TaskDef taskDefinition = new TaskDef();
+        taskDefinition.setName("slot_task");
+        taskDefinition.setConcurrentExecLimit(1);
+        WorkflowTask workflowTask = new WorkflowTask();
+        workflowTask.setName("slot_task");
+        workflowTask.setTaskDefinition(taskDefinition);
+
+        List<TaskModel> tasks = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            TaskModel task = new TaskModel();
+            task.setScheduledTime(1L);
+            task.setSeq(i + 1);
+            task.setTaskId(UUID.randomUUID().toString());
+            task.setWorkflowInstanceId("slot_workflow");
+            task.setReferenceTaskName("slot_task_" + i);
+            task.setTaskDefName("slot_task");
+            task.setTaskType("slot_task");
+            task.setStatus(TaskModel.Status.SCHEDULED);
+            task.setWorkflowTask(workflowTask);
+            tasks.add(task);
+        }
+        getExecutionDAO().createTasks(tasks);
+        String queue = com.netflix.conductor.core.utils.QueueUtils.getQueueName(tasks.get(0));
+        // every task waits out a postpone, the last task id at the head of the queue
+        List<TaskModel> byId = new ArrayList<>(tasks);
+        byId.sort((a, b) -> b.getTaskId().compareTo(a.getTaskId()));
+        for (TaskModel task : byId) {
+            queueDAO.push(queue, task.getTaskId(), 0, 60);
+        }
+
+        TaskModel running = admitted(tasks);
+        running.setStatus(TaskModel.Status.IN_PROGRESS);
+        getExecutionDAO().updateTask(running);
+        running.setStatus(TaskModel.Status.COMPLETED);
+        getExecutionDAO().updateTask(running);
+
+        List<TaskModel> waiting = new ArrayList<>(tasks);
+        waiting.remove(running);
+        TaskModel next = admitted(waiting);
+        assertEquals(List.of(next.getTaskId()), queueDAO.pop(queue, 10, 200));
+        queueDAO.flush(queue);
+    }
+
+    /** The one task the concurrency limit lets in now. */
+    private TaskModel admitted(List<TaskModel> tasks) {
+        List<TaskModel> in =
+                tasks.stream()
+                        .filter(t -> !getConcurrentExecutionLimitDAO().exceedsLimit(t))
+                        .toList();
+        assertEquals(1, in.size());
+        return in.get(0);
+    }
+
     @Rule public ExpectedException expectedException = ExpectedException.none();
 
     @Test
@@ -79,6 +146,30 @@ public abstract class ExecutionDAOTest {
         for (TaskModel task : tasks) {
             assertTrue(getConcurrentExecutionLimitDAO().exceedsLimit(task));
         }
+    }
+
+    @Test
+    public void testAPollNeverOverwritesACancellation() {
+        TaskModel task = new TaskModel();
+        task.setScheduledTime(1L);
+        task.setSeq(1);
+        task.setTaskId(UUID.randomUUID().toString());
+        task.setTaskDefName("task1");
+        task.setReferenceTaskName("ref1");
+        task.setWorkflowInstanceId(UUID.randomUUID().toString());
+        task.setStatus(TaskModel.Status.SCHEDULED);
+        getExecutionDAO().createTasks(Collections.singletonList(task));
+
+        // a poll read it SCHEDULED; meanwhile its workflow ended and cancelled it
+        TaskModel cancelled = getExecutionDAO().getTask(task.getTaskId());
+        cancelled.setStatus(TaskModel.Status.CANCELED);
+        getExecutionDAO().updateTask(cancelled);
+
+        TaskModel polled = getExecutionDAO().getTask(task.getTaskId());
+        polled.setStatus(TaskModel.Status.IN_PROGRESS);
+        assertFalse(getExecutionDAO().updateTaskIfNotTerminal(polled));
+        assertEquals(
+                TaskModel.Status.CANCELED, getExecutionDAO().getTask(task.getTaskId()).getStatus());
     }
 
     @Test
@@ -249,6 +340,66 @@ public abstract class ExecutionDAOTest {
 
         found = getExecutionDAO().getTasks(taskIds);
         assertTrue(found.isEmpty());
+    }
+
+    /**
+     * A conditional update writes a task until it has finished, and never after: the first terminal
+     * write wins. An unconditional update still writes, as the engine's retries do.
+     */
+    @Test
+    public void testUpdateTaskIfNotTerminal() {
+        String workflowId = UUID.randomUUID().toString();
+        TaskModel task = new TaskModel();
+        task.setScheduledTime(1L);
+        task.setSeq(1);
+        task.setTaskId(workflowId + "_t0");
+        task.setReferenceTaskName("testUpdateTaskIfNotTerminal");
+        task.setRetryCount(0);
+        task.setWorkflowInstanceId(workflowId);
+        task.setTaskDefName("testUpdateTaskIfNotTerminal");
+        task.setStatus(TaskModel.Status.IN_PROGRESS);
+        getExecutionDAO().createTasks(Collections.singletonList(task));
+
+        TaskModel scheduled = getExecutionDAO().getTask(task.getTaskId());
+        scheduled.setStatus(TaskModel.Status.SCHEDULED);
+        assertTrue(getExecutionDAO().updateTaskIfNotTerminal(scheduled));
+        assertEquals(
+                TaskModel.Status.SCHEDULED,
+                getExecutionDAO().getTask(task.getTaskId()).getStatus());
+
+        TaskModel completed = getExecutionDAO().getTask(task.getTaskId());
+        completed.setStatus(TaskModel.Status.COMPLETED);
+        completed.getOutputData().put("result", "done");
+        assertTrue(getExecutionDAO().updateTaskIfNotTerminal(completed));
+
+        // a stale update, read before the completion, must not put the task back
+        TaskModel stale = scheduled.copy();
+        stale.setStatus(TaskModel.Status.IN_PROGRESS);
+        assertFalse(getExecutionDAO().updateTaskIfNotTerminal(stale));
+        TaskModel stored = getExecutionDAO().getTask(task.getTaskId());
+        assertEquals(TaskModel.Status.COMPLETED, stored.getStatus());
+        assertEquals("done", stored.getOutputData().get("result"));
+        // nor a second terminal write
+        TaskModel failed = stored.copy();
+        failed.setStatus(TaskModel.Status.FAILED);
+        assertFalse(getExecutionDAO().updateTaskIfNotTerminal(failed));
+        assertEquals(
+                TaskModel.Status.COMPLETED,
+                getExecutionDAO().getTask(task.getTaskId()).getStatus());
+
+        // the engine rewrites finished tasks on purpose (a retry, a rerun)
+        TaskModel rerun = getExecutionDAO().getTask(task.getTaskId());
+        rerun.setStatus(TaskModel.Status.SCHEDULED);
+        getExecutionDAO().updateTask(rerun);
+        assertEquals(
+                TaskModel.Status.SCHEDULED,
+                getExecutionDAO().getTask(task.getTaskId()).getStatus());
+
+        // a task that is gone is not written
+        TaskModel missing = stale.copy();
+        missing.setTaskId(workflowId + "_missing");
+        assertFalse(getExecutionDAO().updateTaskIfNotTerminal(missing));
+        assertNull(getExecutionDAO().getTask(missing.getTaskId()));
     }
 
     @Test

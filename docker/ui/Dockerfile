@@ -18,7 +18,7 @@
 # ===========================================================================================================
 # 0. Build stage
 # ===========================================================================================================
-FROM node:lts AS builder
+FROM node:22 AS builder
 LABEL maintainer="Orkes OSS <oss@orkes.io>"
 
 COPY ui-next /conductor/ui-next
@@ -33,6 +33,10 @@ RUN corepack enable && \
 # ===========================================================================================================
 FROM nginx:stable-alpine
 LABEL maintainer="Orkes OSS <oss@orkes.io>"
+
+# Pick up Alpine security patches published since the base image was pushed
+# (busybox, openssl, libexpat, zlib, libxml2). The floating tag alone lags.
+RUN apk -U upgrade --no-cache
 
 # Upstream conductor server for /api and /actuator; override at runtime.
 ENV WF_SERVER=http://conductor-server:8080

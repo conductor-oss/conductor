@@ -68,6 +68,7 @@ export enum TaskType {
   HTTP_POLL = "HTTP_POLL",
   JDBC = "JDBC",
   SWITCH_JOIN = "SWITCH_JOIN", // Pseudo task. doesn't really exist on the workflow
+  HELD_STEP = "HELD_STEP", // Pseudo task. where held native workflow code would continue
   IA_TASK = "_ai_tc",
   LLM_TEXT_COMPLETE = "LLM_TEXT_COMPLETE",
   LLM_GENERATE_EMBEDDINGS = "LLM_GENERATE_EMBEDDINGS",
@@ -159,7 +160,9 @@ export interface TaskDto extends TaskDef {
   timeoutPolicy?: string;
   timeoutSeconds?: number;
   retryCount?: number;
-  retryLogic?: boolean;
+  // FIXED | LINEAR_BACKOFF | EXPONENTIAL_BACKOFF, not a flag: the form, the
+  // validator and the definitions table have all read it as a string.
+  retryLogic?: string;
   retryDelaySeconds?: number;
   responseTimeoutSeconds?: number;
   inputTemplate?: string;

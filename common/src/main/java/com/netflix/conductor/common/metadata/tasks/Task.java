@@ -18,6 +18,7 @@ import java.util.Objects;
 import java.util.Optional;
 
 import org.apache.commons.lang3.StringUtils;
+import org.conductoross.conductor.common.metadata.tasks.TaskContinuation;
 
 import com.netflix.conductor.annotations.protogen.ProtoEnum;
 import com.netflix.conductor.annotations.protogen.ProtoField;
@@ -235,6 +236,12 @@ public class Task {
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @ProtoField(id = 46)
     private Map<String, String> runtimeMetadata = new HashMap<>();
+
+    /**
+     * Set on a task native workflow code paused on: the continuation that runs when it finishes.
+     */
+    @ProtoField(id = 48)
+    private TaskContinuation continuation;
 
     public Task() {}
 
@@ -923,6 +930,7 @@ public class Task {
         copy.setParentTaskReferenceName(parentTaskReferenceName);
         copy.setFirstStartTime(firstStartTime);
         copy.setExecutionMetadata(executionMetadata);
+        copy.setContinuation(continuation);
         return copy;
     }
 
@@ -1149,5 +1157,13 @@ public class Task {
                 getExecutionNameSpace(),
                 getParentTaskId(),
                 getFirstStartTime());
+    }
+
+    public TaskContinuation getContinuation() {
+        return continuation;
+    }
+
+    public void setContinuation(TaskContinuation continuation) {
+        this.continuation = continuation;
     }
 }

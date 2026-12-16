@@ -4,6 +4,7 @@ import { Box, ToggleButton, Tooltip, Stack, SxProps } from "@mui/material";
 import { ConductorAutocompleteVariables } from "components/FlatMapForm/ConductorAutocompleteVariables";
 import _isString from "lodash/isString";
 import { FormTaskType } from "types/TaskType";
+import { TaskType } from "types/common";
 import _path from "lodash/fp/path";
 import { taskGeneratorMap } from "components/features/flow/nodes";
 import _isNil from "lodash/isNil";
@@ -13,7 +14,8 @@ interface MaybeVariableProps {
   value: string | any;
   onChange: (v: any) => void;
   path: string;
-  taskType: FormTaskType;
+  /** Plugin task types have no generator; their form fields start empty. */
+  taskType: FormTaskType | TaskType;
   children?: ReactNode;
   helperTextStyle?: SxProps;
   fieldStyle?: SxProps;
@@ -36,8 +38,8 @@ export const MaybeVariable: FunctionComponent<MaybeVariableProps> = ({
   );
 
   const handleChangeType = () => {
-    const generateTask = taskGeneratorMap[taskType];
-    const newTask = generateTask({});
+    const generateTask = taskGeneratorMap[taskType as FormTaskType];
+    const newTask = generateTask?.({});
     const valueForObject = _path(path, newTask);
     onChange(_isNil(valueForObject) ? {} : valueForObject);
   };

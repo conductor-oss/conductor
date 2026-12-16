@@ -15,7 +15,11 @@ package org.conductoross.conductor.ai.agentspan.runtime.util;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.OptionalInt;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
@@ -26,9 +30,9 @@ import org.springframework.stereotype.Component;
  * <p>Lookup order:
  *
  * <ol>
- *   <li>Application property: {@code agentspan.model-context-windows.<model-name>}
+ *   <li>Application property: {@code conductor.ai.model-context-windows.<model-name>}
  *   <li>Static defaults (prefix matching)
- *   <li>Default override property: {@code agentspan.default-context-window}
+ *   <li>Default override property: {@code conductor.ai.default-context-window}
  *   <li>Empty — caller falls back to reactive-only condensation
  * </ol>
  *
@@ -43,7 +47,15 @@ import org.springframework.stereotype.Component;
 @Component
 public class ModelContextWindows {
 
+    private static final Logger LOG = LoggerFactory.getLogger(ModelContextWindows.class);
+
     private final Environment environment;
+
+    /**
+     * Keys already reported as unparsable. A lookup runs for every chat task, so a bad value is
+     * logged once, not on every call.
+     */
+    private final Set<String> reportedBadKeys = ConcurrentHashMap.newKeySet();
 
     // Ordered most-specific first so prefix matching works correctly.
     // E.g. "gpt-4.1-mini" must be checked before "gpt-4.1".
@@ -118,39 +130,41 @@ public class ModelContextWindows {
         if (model == null || model.isBlank()) {
             return OptionalInt.empty();
         }
-
-        // 1. Check property override (exact match)
-        if (environment != null) {
-            String prop = environment.getProperty("agentspan.model-context-windows." + model);
-            if (prop != null) {
-                try {
-                    return OptionalInt.of(Integer.parseInt(prop.trim()));
-                } catch (NumberFormatException ignored) {
-                    // Fall through to defaults
-                }
-            }
+        OptionalInt modelOverride = override("conductor.ai.model-context-windows." + model);
+        if (modelOverride.isPresent()) {
+            return modelOverride;
         }
-
-        // 2. Check static defaults (prefix match)
         OptionalInt fromDefaults = getContextWindowFromDefaults(model);
         if (fromDefaults.isPresent()) {
             return fromDefaults;
         }
+        // Empty for an unknown model: the caller falls back to reactive-only condensation.
+        return override("conductor.ai.default-context-window");
+    }
 
-        // 3. Check default override property
-        if (environment != null) {
-            String defaultProp = environment.getProperty("agentspan.default-context-window");
-            if (defaultProp != null) {
-                try {
-                    return OptionalInt.of(Integer.parseInt(defaultProp.trim()));
-                } catch (NumberFormatException ignored) {
-                    // Fall through
-                }
-            }
+    /** The integer value of {@code key}, or empty when it is unset or not an integer. */
+    private OptionalInt override(String key) {
+        String value = environment == null ? null : environment.getProperty(key);
+        if (value == null) {
+            return OptionalInt.empty();
         }
+        try {
+            return OptionalInt.of(Integer.parseInt(value.trim()));
+        } catch (NumberFormatException e) {
+            warnOnce(key, value);
+            return OptionalInt.empty();
+        }
+    }
 
-        // 4. Unknown model — no proactive condensation
-        return OptionalInt.empty();
+    /** Keys reported as unparsable so far. Visible for tests. */
+    Set<String> reportedBadKeys() {
+        return Set.copyOf(reportedBadKeys);
+    }
+
+    private void warnOnce(String key, String value) {
+        if (reportedBadKeys.add(key)) {
+            LOG.warn("Ignoring {}={}: not an integer. Falling back to the defaults.", key, value);
+        }
     }
 
     /**

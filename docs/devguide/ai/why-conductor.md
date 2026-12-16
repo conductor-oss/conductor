@@ -253,18 +253,22 @@ The guarantees:
   "tasks": [
     {
       "name": "risky_action",
+      "taskReferenceName": "risky_action_ref",
       "type": "CALL_MCP_TOOL",
       "retryCount": 5,
-      "retryLogic": "EXPONENTIAL_BACKOFF",
-      "retryDelaySeconds": 10,
-      "responseTimeoutSeconds": 30,
-      "timeoutPolicy": "RETRY"
+      "taskDefinition": {
+        "name": "risky_action",
+        "retryLogic": "EXPONENTIAL_BACKOFF",
+        "retryDelaySeconds": 10,
+        "responseTimeoutSeconds": 30,
+        "timeoutPolicy": "RETRY"
+      }
     }
   ]
 }
 ```
 
-Configure retry and compensation with the idempotency behavior of each external system in mind. The workflow records the outcome and failure path for operators to inspect.
+A workflow task accepts only `retryCount` directly; the other retry and timeout settings must be in a task definition (registered, or embedded with `taskDefinition` as here). See [Embedded task definition](../concepts/tasks.md#embedded-task-definition). Configure retry and compensation with the idempotency behavior of each external system in mind. The workflow records the outcome and failure path for operators to inspect.
 
 
 ## Explicit orchestration, ordinary workers

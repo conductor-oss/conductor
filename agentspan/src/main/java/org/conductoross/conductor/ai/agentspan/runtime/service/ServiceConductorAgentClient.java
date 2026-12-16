@@ -39,7 +39,10 @@ import tools.jackson.databind.ObjectMapper;
  * HTTP calls through {@code AgentController}.
  */
 @Component
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class ServiceConductorAgentClient implements ConductorAgentClient {
 
     private final AgentService agentService;

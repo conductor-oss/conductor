@@ -11,7 +11,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { DotsThree, MagnifyingGlass, Plugs, X } from "@phosphor-icons/react";
+import { DotsThree, MagnifyingGlass, X } from "@phosphor-icons/react";
 import { useSelector } from "@xstate/react";
 import { WorkflowEditContext } from "pages/definition/state";
 import { buildDataForOperation } from "pages/definition/state/taskModifier/taskModifier";
@@ -23,15 +23,22 @@ import {
   useCallback,
   useContext,
   useMemo,
+  useId,
 } from "react";
 import { NodeData } from "reaflow";
-import { CommonTaskDef, SubWorkflowTaskDef, TaskType } from "types";
+import {
+  CommonTaskDef,
+  FormTaskType,
+  SubWorkflowTaskDef,
+  TaskType,
+} from "types";
 import useArrowNavigation from "useArrowNavigation";
 import { getSequentiallySuffix } from "utils/strings";
 import { getInitials } from "utils/utils";
 import { ActorRef } from "xstate";
 import { itemFilterMatcher } from "./helpers";
 import { iconForTaskTypeMap } from "./iconsForTaskTypes";
+import { usePluginTabSections } from "./pluginTabs";
 import { useRichAddTaskMenu } from "./state/hook";
 import {
   BaseTaskMenuItem,
@@ -68,9 +75,6 @@ const OSS_QUICK_ADD_TYPES: TaskType[] = [
   TaskType.INLINE,
 ];
 
-/** Placeholder in core quick-add type list → opens Add Task side panel (Integrations tab). */
-const QUICK_ADD_INTEGRATIONS_PANEL = "QUICK_ADD_INTEGRATIONS_PANEL" as const;
-
 // AI/LLM task types for the Agentic Orchestration section (two rows of six).
 const AI_QUICK_ADD_TYPES: TaskType[] = [
   TaskType.LLM_CHAT_COMPLETE,
@@ -96,13 +100,20 @@ interface QuickAddMenuProps {
   richAddTaskMenuActor: ActorRef<any>;
 }
 
-type TaskMenuItem = BaseTaskMenuItem & {
-  status?: string;
+type TaskMenuItem = Omit<BaseTaskMenuItem, "type"> & {
+  /** Unset for plugin tab entries, which open their tab instead of adding a task. */
+  type?: FormTaskType;
   onClick?: () => void;
   icon?: ReactElement<any>;
-  /** Stable React key when `type` duplicates another quick-add row (e.g. Integrations opener). */
-  quickAddRowId?: string;
+  pluginKey?: string;
+  searchTerms?: string[];
 };
+
+const optionKey = (item: TaskMenuItem) =>
+  encodeURIComponent(item.pluginKey ?? uniqueTaskIdGenerator(item));
+
+const TASK_PREVIEW_LIMIT = 3;
+const PLUGIN_TAB_PREVIEW_LIMIT = 8;
 
 function QuickAddGridItem({ item }: { item: TaskMenuItem }) {
   return (
@@ -201,6 +212,12 @@ const QuickAddMenu = ({
     (state) => state.context.searchQuery,
   );
 
+  const navigationKey = useSelector(
+    richAddTaskMenuActor,
+    (state) => state.context.hoveredItem,
+  );
+  const resultsId = useId();
+
   const handleSearchChange = useCallback(
     (value: string) => {
       richAddTaskMenuActor.send({
@@ -229,18 +246,6 @@ const QuickAddMenu = ({
     () => nodes.map((node) => node?.data?.task?.taskReferenceName),
     [nodes],
   );
-
-  const hoveredItem = useSelector(
-    richAddTaskMenuActor,
-    (state) => state.context.hoveredItem,
-  );
-
-  const setHoveredItem = (data: string) => {
-    richAddTaskMenuActor.send({
-      type: RichAddTaskMenuEventTypes.SET_HOVERED_ITEM,
-      data,
-    });
-  };
 
   const getSequentialTask = useCallback(
     ({
@@ -302,12 +307,6 @@ const QuickAddMenu = ({
     },
     [onPerformOperation, operationContext],
   );
-
-  const openIntegrationsAddTaskPanel = useCallback(() => {
-    richAddTaskMenuActor.send({
-      type: RichAddTaskMenuEventTypes.SWITCH_TO_INTEGRATIONS,
-    });
-  }, [richAddTaskMenuActor]);
 
   const taskOptions: TaskMenuItem[] = useMemo(
     () =>
@@ -402,78 +401,21 @@ const QuickAddMenu = ({
     [subWorkflowMenuItems, handleAddTaskBelow, getSequentialTask],
   );
 
-  const options = useMemo(() => {
-    const showIntegrationsPanelShortcut =
-      pluginRegistry.getNewIntegrationModal() != null;
-    const integrationsPanelItem = showIntegrationsPanelShortcut
-      ? [
-          {
-            name: "Connected Apps",
-            description:
-              "Browse integration-backed tasks in the Add Task panel.",
-            category: RichAddMenuTabs.INTEGRATIONS_TAB,
-            type: QUICK_ADD_INTEGRATIONS_PANEL as unknown as TaskType,
-            quickAddRowId: "quick-add-integrations-panel",
-            onClick: openIntegrationsAddTaskPanel,
-            icon: <Plugs size={24} />,
-          },
-        ]
-      : [];
-    return [
-      ...integrationsPanelItem,
-      ...taskOptions,
-      ...workerOptions,
-      ...workflowDefinitionsOptions,
-    ] as TaskMenuItem[];
-  }, [
-    taskOptions,
-    workerOptions,
-    workflowDefinitionsOptions,
-    openIntegrationsAddTaskPanel,
-  ]);
+  const pluginSections = usePluginTabSections(richAddTaskMenuActor);
+  const pluginOptions: TaskMenuItem[] = useMemo(
+    () => pluginSections.flatMap((section) => section.items),
+    [pluginSections],
+  );
 
   const { coreQuickAddTasks, agenticQuickAddTasks } = useMemo(() => {
-    const showIntegrationsPanelShortcut =
-      pluginRegistry.getNewIntegrationModal() != null;
-
     const pluginQuickAddTypes = pluginRegistry
       .getTaskMenuItems()
       .filter((item) => item.quickAdd)
-      .map((item) => item.type as TaskType)
-      .filter(
-        (type) =>
-          !(showIntegrationsPanelShortcut && type === TaskType.INTEGRATION),
-      );
-
-    const aiTaskTypesSet = new Set(AI_QUICK_ADD_TYPES as string[]);
-    const coreTaskTypes = [
-      ...OSS_QUICK_ADD_TYPES,
-      ...(showIntegrationsPanelShortcut ? [QUICK_ADD_INTEGRATIONS_PANEL] : []),
-      ...pluginQuickAddTypes,
-    ].filter((type) =>
-      type === QUICK_ADD_INTEGRATIONS_PANEL
-        ? true
-        : !aiTaskTypesSet.has(type as TaskType),
-    );
-
-    const coreTasks = coreTaskTypes
-      .map((taskType) => {
-        if (taskType === QUICK_ADD_INTEGRATIONS_PANEL) {
-          const item: TaskMenuItem = {
-            name: "Connected Apps",
-            description:
-              "Browse integration-backed tasks in the Add Task panel.",
-            category: RichAddMenuTabs.INTEGRATIONS_TAB,
-            type: TaskType.SIMPLE,
-            quickAddRowId: "quick-add-integrations-panel",
-            onClick: openIntegrationsAddTaskPanel,
-            icon: <Plugs size={24} />,
-          };
-          return item;
-        }
-        return taskOptions.find((task) => task.type === taskType);
-      })
-      .filter((task): task is NonNullable<typeof task> => task !== undefined);
+      .map((item) => item.type as TaskType);
+    const coreTasks = [...OSS_QUICK_ADD_TYPES, ...pluginQuickAddTypes]
+      .filter((type) => !AI_QUICK_ADD_TYPES.includes(type))
+      .map((type) => taskOptions.find((task) => task.type === type))
+      .filter((task): task is TaskMenuItem => task !== undefined);
 
     const aiTasks = AI_QUICK_ADD_TYPES.map((taskType) =>
       taskOptions.find((task) => task.type === taskType),
@@ -483,14 +425,48 @@ const QuickAddMenu = ({
       coreQuickAddTasks: coreTasks.slice(0, 18),
       agenticQuickAddTasks: aiTasks,
     };
-  }, [taskOptions, openIntegrationsAddTaskPanel]);
+  }, [taskOptions]);
 
-  const filteredOptions = useMemo(() => {
-    if (options) {
-      const filterer = itemFilterMatcher(searchQuery, RichAddMenuTabs.ALL_TAB);
-      return options.filter(filterer);
-    } else return [];
-  }, [searchQuery, options]);
+  const { searchResults, remainingResults } = useMemo(() => {
+    const matchesQuery = itemFilterMatcher(
+      searchQuery,
+      RichAddMenuTabs.ALL_TAB,
+    );
+    const taskMatches = [
+      ...taskOptions,
+      ...workerOptions,
+      ...workflowDefinitionsOptions,
+    ].filter(matchesQuery);
+    const pluginMatches = searchQuery ? pluginOptions.filter(matchesQuery) : [];
+    const searchResults = [
+      ...taskMatches.slice(0, TASK_PREVIEW_LIMIT),
+      ...pluginMatches,
+    ].slice(0, PLUGIN_TAB_PREVIEW_LIMIT);
+    return {
+      searchResults,
+      remainingResults:
+        taskMatches.length + pluginMatches.length - searchResults.length,
+    };
+  }, [
+    searchQuery,
+    taskOptions,
+    workerOptions,
+    workflowDefinitionsOptions,
+    pluginOptions,
+  ]);
+  const hasPluginMatch = searchResults.some((item) => item.pluginKey);
+  const highlightedKey =
+    hasPluginMatch && navigationKey
+      ? encodeURIComponent(navigationKey)
+      : navigationKey;
+  const resultId = hasPluginMatch ? optionKey : uniqueTaskIdGenerator;
+  const hoveredItem =
+    hasPluginMatch &&
+    !searchResults.some((item) => resultId(item) === highlightedKey)
+      ? resultId(searchResults[0])
+      : highlightedKey;
+  const pluginSearch =
+    hasPluginMatch || (!searchQuery && pluginOptions.length > 0);
 
   const isFetching = useSelector(
     richAddTaskMenuActor,
@@ -502,27 +478,21 @@ const QuickAddMenu = ({
   const [{ menuType }, { handleChangeMenuType }] =
     useRichAddTaskMenu(richAddTaskMenuActor);
 
-  const handleTaskClick = (task: TaskMenuItem) => {
-    if (task.category === RichAddMenuTabs.INTEGRATIONS_TAB) {
-      richAddTaskMenuActor.send({
-        type: RichAddTaskMenuEventTypes.SWITCH_TO_INTEGRATIONS,
-      });
-    } else if (task.onClick) {
-      task.onClick();
-    }
-  };
-
-  const { inputProps, optionPropsForItem } = useArrowNavigation({
+  const { inputProps, optionPropsForItem } = useArrowNavigation<TaskMenuItem>({
     onSelect: (elem) => {
       if (elem?.onClick) {
         elem?.onClick();
       }
     },
-    options: filteredOptions.slice(0, 3) || [],
-    optionsIdGen: uniqueTaskIdGenerator,
+    options: searchResults,
+    optionsIdGen: resultId,
     scrollToCenter: true,
     hoveredItem,
-    setHoveredItem,
+    setHoveredItem: (data) =>
+      richAddTaskMenuActor.send({
+        type: RichAddTaskMenuEventTypes.SET_HOVERED_ITEM,
+        data: hasPluginMatch ? decodeURIComponent(data) : data,
+      }),
   });
 
   return (
@@ -531,7 +501,6 @@ const QuickAddMenu = ({
       placement="bottom-start"
       anchorEl={anchorEl}
       sx={popperStyle}
-      {...inputProps}
       modifiers={[
         {
           name: "preventOverflow",
@@ -590,6 +559,19 @@ const QuickAddMenu = ({
               />
               <InputBase
                 placeholder="Search tasks..."
+                inputProps={
+                  pluginSearch
+                    ? {
+                        ...inputProps,
+                        role: "combobox",
+                        "aria-label": "Search tasks",
+                        "aria-expanded": Boolean(searchQuery),
+                        "aria-controls": searchQuery ? resultsId : undefined,
+                        "aria-activedescendant":
+                          searchQuery && hoveredItem ? hoveredItem : undefined,
+                      }
+                    : inputProps
+                }
                 value={searchQuery}
                 onChange={(e) => handleSearchChange(e.target.value)}
                 autoFocus
@@ -609,6 +591,7 @@ const QuickAddMenu = ({
                   searchQuery ? (
                     <IconButton
                       size="small"
+                      aria-label={pluginSearch ? "Clear search" : undefined}
                       onClick={() => handleSearchChange("")}
                       sx={{
                         color: "#94A3B8",
@@ -629,7 +612,16 @@ const QuickAddMenu = ({
 
           {/* Quick Add Section */}
           {!searchQuery ? (
-            <Box sx={{ p: 2.5, background: "#FFFFFF" }}>
+            <Box
+              sx={{
+                p: 2.5,
+                background: "#FFFFFF",
+                ...(pluginOptions.length > 0 && {
+                  maxHeight: "65vh",
+                  overflowY: "auto",
+                }),
+              }}
+            >
               <Box
                 sx={{
                   display: "flex",
@@ -671,57 +663,73 @@ const QuickAddMenu = ({
               <Grid container spacing={1.5} sx={{ width: "100%" }}>
                 {coreQuickAddTasks.map((item) => (
                   <QuickAddGridItem
-                    key={item.quickAddRowId ?? String(item.type)}
+                    key={item.pluginKey ?? String(item.type)}
                     item={item}
                   />
                 ))}
               </Grid>
 
-              {agenticQuickAddTasks.length > 0 ? (
-                <Box sx={{ mt: 2.5 }}>
-                  <Box
-                    sx={{
-                      position: "relative",
-                      width: "100%",
-                      textAlign: "center",
-                      borderBottom: "2px dotted",
-                      borderColor: "rgba(226, 232, 240, 0.8)",
-                      height: 10,
-                      mb: 2,
-                    }}
-                  >
-                    <Typography
-                      sx={{
-                        position: "absolute",
-                        top: "50%",
-                        left: "50%",
-                        transform: "translate(-50%, -50%)",
-                        background: "#FFFFFF",
-                        fontSize: "0.6875rem",
-                        fontWeight: 600,
-                        letterSpacing: "0.05em",
-                        color: "#64748B",
-                        textTransform: "uppercase",
-                        whiteSpace: "nowrap",
-                        px: 1,
-                      }}
-                    >
-                      Agentic Orchestration
-                    </Typography>
-                  </Box>
-                  <Grid container spacing={1.5} sx={{ width: "100%" }}>
-                    {agenticQuickAddTasks.map((item) => (
-                      <QuickAddGridItem key={item.type} item={item} />
-                    ))}
-                  </Grid>
-                </Box>
-              ) : null}
+              {[
+                { title: "Agentic Orchestration", items: agenticQuickAddTasks },
+                ...pluginSections.map(({ tab, items }) => ({
+                  title: tab.quickAddTitle,
+                  items: items as TaskMenuItem[],
+                })),
+              ].map(
+                ({ title, items }) =>
+                  items.length > 0 && (
+                    <Box key={title} sx={{ mt: 2.5 }}>
+                      <Box
+                        sx={{
+                          position: "relative",
+                          width: "100%",
+                          textAlign: "center",
+                          borderBottom: "2px dotted",
+                          borderColor: "rgba(226, 232, 240, 0.8)",
+                          height: 10,
+                          mb: 2,
+                        }}
+                      >
+                        <Typography
+                          sx={{
+                            position: "absolute",
+                            top: "50%",
+                            left: "50%",
+                            transform: "translate(-50%, -50%)",
+                            background: "#FFFFFF",
+                            fontSize: "0.6875rem",
+                            fontWeight: 600,
+                            letterSpacing: "0.05em",
+                            color: "#64748B",
+                            textTransform: "uppercase",
+                            whiteSpace: "nowrap",
+                            px: 1,
+                          }}
+                        >
+                          {title}
+                        </Typography>
+                      </Box>
+                      <Grid container spacing={1.5} sx={{ width: "100%" }}>
+                        {items.map((item) => (
+                          <QuickAddGridItem
+                            key={item.pluginKey ?? item.type}
+                            item={item}
+                          />
+                        ))}
+                      </Grid>
+                    </Box>
+                  ),
+              )}
             </Box>
           ) : (
             // Search Results Section
             <Box
               sx={{
                 p: 2.5,
+                ...(hasPluginMatch && {
+                  maxHeight: "65vh",
+                  overflowY: "auto",
+                }),
                 borderTop: "1px solid rgba(0, 0, 0, 0.06)",
                 background: "#FFFFFF",
               }}
@@ -745,8 +753,7 @@ const QuickAddMenu = ({
                 >
                   SEARCH RESULTS
                 </Typography>
-
-                {filteredOptions.length > 3 && (
+                {!hasPluginMatch && remainingResults > 0 && (
                   <Box
                     onClick={() => handleChangeMenuType("advanced")}
                     sx={{
@@ -774,14 +781,19 @@ const QuickAddMenu = ({
                       {isFetching ? (
                         <CircularProgress size={13} sx={{ color: "#3B82F6" }} />
                       ) : (
-                        `+${filteredOptions.length - 3} more`
+                        `+${remainingResults} more`
                       )}
                     </Typography>
                   </Box>
                 )}
               </Box>
-              <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-                {isFetching && filteredOptions.length === 0 ? (
+              <Box
+                id={resultsId}
+                role={hasPluginMatch ? "listbox" : undefined}
+                aria-label={hasPluginMatch ? "Search results" : undefined}
+                sx={{ display: "flex", flexDirection: "column", gap: 1 }}
+              >
+                {isFetching && searchResults.length === 0 ? (
                   <Box
                     sx={{
                       display: "flex",
@@ -792,7 +804,7 @@ const QuickAddMenu = ({
                   >
                     <CircularProgress size={24} sx={{ color: "#3B82F6" }} />
                   </Box>
-                ) : filteredOptions.length === 0 ? (
+                ) : searchResults.length === 0 ? (
                   <Box
                     sx={{
                       display: "flex",
@@ -810,113 +822,110 @@ const QuickAddMenu = ({
                   </Box>
                 ) : (
                   <>
-                    {filteredOptions.slice(0, 3).map((item, index) => (
-                      <Box
-                        key={`option-${index}-${item.name}-${item.category}${
-                          item.version ? item.version : ""
-                        }`}
-                        {...optionPropsForItem(item)}
-                        onClick={() => handleTaskClick(item)}
-                        sx={{
-                          p: 2,
-                          borderRadius: 2,
-                          cursor: "pointer",
-                          backgroundColor:
-                            uniqueTaskIdGenerator(item) === hoveredItem
+                    {searchResults.map((item) => {
+                      const key = resultId(item);
+                      const isHighlighted = key === hoveredItem;
+                      return (
+                        <Box
+                          key={key}
+                          role={hasPluginMatch ? "option" : undefined}
+                          aria-label={hasPluginMatch ? item.name : undefined}
+                          aria-selected={
+                            hasPluginMatch ? isHighlighted : undefined
+                          }
+                          {...optionPropsForItem(item)}
+                          onClick={item.onClick}
+                          sx={{
+                            p: 2,
+                            borderRadius: 2,
+                            cursor: "pointer",
+                            backgroundColor: isHighlighted
                               ? alpha("#F1F5F9", 0.6)
                               : "#FFFFFF",
-                          border: "2px solid",
-                          borderColor:
-                            uniqueTaskIdGenerator(item) === hoveredItem
+                            border: "2px solid",
+                            borderColor: isHighlighted
                               ? alpha("#3B82F6", 0.2)
                               : "transparent",
-                          transition: "all 0.2s ease",
-                          "&:hover": {
-                            backgroundColor: alpha("#F1F5F9", 0.6),
-                            borderColor: alpha("#3B82F6", 0.2),
-                            transform: "translateY(-1px)",
-                            "& .task-icon-box": {
-                              backgroundColor: alpha("#3B82F6", 0.08),
+                            transition: "all 0.2s ease",
+                            "&:hover": {
+                              backgroundColor: alpha("#F1F5F9", 0.6),
+                              borderColor: alpha("#3B82F6", 0.2),
+                              transform: "translateY(-1px)",
+                              "& .task-icon-box": {
+                                backgroundColor: alpha("#3B82F6", 0.08),
+                              },
                             },
-                          },
-                        }}
-                      >
-                        <Box
-                          sx={{
-                            display: "flex",
-                            alignItems: "flex-start",
-                            gap: 2,
                           }}
                         >
                           <Box
-                            className="task-icon-box"
                             sx={{
-                              width: 40,
-                              height: 40,
                               display: "flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              borderRadius: 1.5,
-                              backgroundColor:
-                                uniqueTaskIdGenerator(item) === hoveredItem
-                                  ? alpha("#3B82F6", 0.08)
-                                  : alpha("#F1F5F9", 0.6),
-                              color: "#64748B",
-                              flexShrink: 0,
-                              transition: "all 0.2s ease",
+                              alignItems: "flex-start",
+                              gap: 2,
                             }}
                           >
-                            {item?.icon ? (
-                              cloneElement(item.icon, {
-                                color:
-                                  uniqueTaskIdGenerator(item) === hoveredItem
-                                    ? "#3B82F6"
-                                    : "#64748B",
-                              })
-                            ) : (
-                              <Typography
-                                sx={{
-                                  fontSize: "0.875rem",
-                                  fontWeight: 500,
-                                  color:
-                                    uniqueTaskIdGenerator(item) === hoveredItem
+                            <Box
+                              className="task-icon-box"
+                              sx={{
+                                width: 40,
+                                height: 40,
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                borderRadius: 1.5,
+                                backgroundColor: isHighlighted
+                                  ? alpha("#3B82F6", 0.08)
+                                  : alpha("#F1F5F9", 0.6),
+                                color: "#64748B",
+                                flexShrink: 0,
+                                transition: "all 0.2s ease",
+                              }}
+                            >
+                              {item?.icon ? (
+                                cloneElement(item.icon, {
+                                  color: isHighlighted ? "#3B82F6" : "#64748B",
+                                })
+                              ) : (
+                                <Typography
+                                  sx={{
+                                    fontSize: "0.875rem",
+                                    fontWeight: 500,
+                                    color: isHighlighted
                                       ? "#3B82F6"
                                       : "#64748B",
+                                  }}
+                                >
+                                  {getInitials(item.name)}
+                                </Typography>
+                              )}
+                            </Box>
+                            <Box sx={{ flex: 1, minWidth: 0 }}>
+                              <Typography
+                                sx={{
+                                  fontSize: "0.8125rem",
+                                  fontWeight: 500,
+                                  color: "#1E293B",
+                                  overflowWrap: "break-word",
                                 }}
                               >
-                                {getInitials(item.name)}
+                                {item.name}
                               </Typography>
-                            )}
-                          </Box>
-                          <Box sx={{ flex: 1, minWidth: 0 }}>
-                            <Typography
-                              sx={{
-                                fontSize: "0.8125rem",
-                                fontWeight: 500,
-                                color: "#1E293B",
-                                overflowWrap: "break-word",
-                              }}
-                            >
-                              {item.name}
-                            </Typography>
-                            <Typography
-                              sx={{
-                                fontSize: "0.75rem",
-                                color:
-                                  uniqueTaskIdGenerator(item) === hoveredItem
-                                    ? "#1E293B"
-                                    : "#64748B",
-                                lineHeight: 1.4,
-                                overflowWrap: "break-word",
-                              }}
-                            >
-                              {item.description}
-                            </Typography>
+                              <Typography
+                                sx={{
+                                  fontSize: "0.75rem",
+                                  color: isHighlighted ? "#1E293B" : "#64748B",
+                                  lineHeight: 1.4,
+                                  overflowWrap: "break-word",
+                                }}
+                              >
+                                {item.description}
+                              </Typography>
+                            </Box>
                           </Box>
                         </Box>
-                      </Box>
-                    ))}
-                    {isFetching && filteredOptions.length < 3 && (
+                      );
+                    })}
+                    {isFetching && (
                       <Box
                         sx={{
                           display: "flex",
@@ -931,6 +940,14 @@ const QuickAddMenu = ({
                   </>
                 )}
               </Box>
+              {hasPluginMatch && remainingResults > 0 && (
+                <Button
+                  size="small"
+                  onClick={() => handleChangeMenuType("advanced", true)}
+                >
+                  See all results
+                </Button>
+              )}
             </Box>
           )}
         </Box>

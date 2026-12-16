@@ -18,12 +18,14 @@ import java.util.List;
 import java.util.Set;
 
 import org.conductoross.conductor.dao.FileMetadataDAO;
+import org.conductoross.conductor.dao.UploadedFilesPage;
 import org.conductoross.conductor.model.FileModel;
 import org.conductoross.conductor.model.file.FileUploadStatus;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
 
+import com.netflix.conductor.common.run.SearchResult;
 import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.redis.config.AnyRedisCondition;
 import com.netflix.conductor.redis.config.RedisProperties;
@@ -101,6 +103,15 @@ public class RedisFileMetadataDAO extends BaseDynoDAO implements FileMetadataDAO
     public List<FileModel> getFilesByTaskId(String taskId) {
         Set<String> fileIds = jedisProxy.smembers(nsKey(TASK_FILES, taskId));
         return getFileModels(fileIds);
+    }
+
+    /**
+     * Redis keeps a workflow's file ids in an unordered set, so this reads the workflow's files and
+     * cuts the page in memory, as the Redis scheduler DAO does.
+     */
+    @Override
+    public SearchResult<FileModel> searchUploadedFiles(String workflowId, int start, int size) {
+        return UploadedFilesPage.of(getFilesByWorkflowId(workflowId), start, size);
     }
 
     private List<FileModel> getFileModels(Set<String> fileIds) {

@@ -1292,7 +1292,7 @@ public class LLMChatCompleteTests {
         String workflowId = workflowClient.startWorkflow(req);
         log.info("Started workflow name={} id={}", wfName, workflowId);
 
-        await().pollInterval(2, TimeUnit.SECONDS)
+        await().pollInterval(500, TimeUnit.MILLISECONDS)
                 .atMost(maxSeconds, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {

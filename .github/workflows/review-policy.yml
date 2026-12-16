@@ -31,7 +31,7 @@ permissions:
 
 jobs:
   approvals:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - uses: actions/github-script@v7
         with:
@@ -49,8 +49,6 @@ jobs:
             // review tier.
             const EXCLUDE_EXACT = new Set([
               'ui-next/pnpm-lock.yaml',
-              'ui/package-lock.json',
-              'ui/yarn.lock',
             ]);
             const EXCLUDE_PREFIX = ['server/src/main/resources/swagger-ui/'];
             const EXCLUDE_SUBSTR = ['/vendor/', '/generated/', '/__snapshots__/'];

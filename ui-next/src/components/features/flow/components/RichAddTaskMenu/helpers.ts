@@ -1,24 +1,36 @@
-import { BaseTaskMenuItem, RichAddMenuTabs } from "./state/types";
+import {
+  AddTaskMenuTab,
+  BaseTaskMenuItem,
+  RichAddMenuTabs,
+} from "./state/types";
+
+/** The fields search and tab filtering read; plugin tab entries have no task type. */
+export type SearchableMenuItem = Pick<BaseTaskMenuItem, "name" | "category"> & {
+  type?: string;
+  /** Extra text the search box matches, besides the name and type. */
+  searchTerms?: string[];
+};
 
 export const itemMatchesSelectedTask = (
-  item: BaseTaskMenuItem,
-  selectedTab: RichAddMenuTabs,
+  item: SearchableMenuItem,
+  selectedTab: AddTaskMenuTab,
 ) => selectedTab === RichAddMenuTabs.ALL_TAB || selectedTab === item.category;
 
 export const itemNameIncludesText = (
-  item: BaseTaskMenuItem,
+  item: SearchableMenuItem,
   searchQuery: string,
 ) => {
   const query = searchQuery?.toLowerCase();
   return (
     item?.name?.toLowerCase()?.includes(query) ||
-    item?.type?.toLowerCase()?.includes(query)
+    item?.type?.toLowerCase()?.includes(query) ||
+    item?.searchTerms?.some((term) => term.toLowerCase().includes(query))
   );
 };
 
 export const itemFilterMatcher =
-  (searchQuery: string, selectedTab: RichAddMenuTabs) =>
-  (item: BaseTaskMenuItem) =>
+  (searchQuery: string, selectedTab: AddTaskMenuTab) =>
+  (item: SearchableMenuItem) =>
     itemMatchesSelectedTask(item, selectedTab) &&
     itemNameIncludesText(item, searchQuery);
 

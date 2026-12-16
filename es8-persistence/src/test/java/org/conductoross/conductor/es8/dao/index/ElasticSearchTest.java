@@ -12,6 +12,8 @@
  */
 package org.conductoross.conductor.es8.dao.index;
 
+import java.time.Duration;
+
 import org.conductoross.conductor.es8.config.ElasticSearchProperties;
 import org.junit.AfterClass;
 import org.junit.Assume;
@@ -47,11 +49,18 @@ public abstract class ElasticSearchTest {
         }
     }
 
+    // The startup timeout is a deadline, not a sleep: on an idle host ES still comes up in
+    // ~15-30s and tests proceed immediately. The generous window only matters when CI runs
+    // several Testcontainers-backed modules in parallel and ES boot is CPU-starved - without
+    // it, the fixed default deadline turns transient contention into a hard
+    // ContainerLaunchException and a wasted build.
     protected static final ElasticsearchContainer container =
             new ElasticsearchContainer(DockerImageName.parse("elasticsearch").withTag("8.19.11"))
                     .withEnv("xpack.security.enabled", "false")
                     .withEnv("discovery.type", "single-node")
-                    .withEnv("ES_JAVA_OPTS", "-Xms512m -Xmx512m");
+                    .withEnv("ES_JAVA_OPTS", "-Xms1024m -Xmx1024m")
+                    .withReuse(true)
+                    .withStartupTimeout(Duration.ofMinutes(5));
 
     @Autowired protected ObjectMapper objectMapper;
 
@@ -69,6 +78,11 @@ public abstract class ElasticSearchTest {
 
     @AfterClass
     public static void stopServer() {
-        container.stop();
+        // Reused containers must not be stopped - the next build attaches instead of
+        // paying the engine boot again. Only stop when reuse is not enabled.
+        if (!org.testcontainers.utility.TestcontainersConfiguration.getInstance()
+                .environmentSupportsReuse()) {
+            container.stop();
+        }
     }
 }

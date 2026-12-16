@@ -11,7 +11,7 @@ It has only been tested with **v12.2.0**.
 
 ### Usage
 
-Documentation [External Payload Storage]([https://netflix.github.io/conductor/externalpayloadstorage/#azure-blob-storage](https://docs.conductor-oss.org/documentation/advanced/externalpayloadstorage.html))
+Documentation [External Payload Storage](https://docs.conductor-oss.org/documentation/advanced/externalpayloadstorage.html#azure-blob-storage)
 
 See [https://docs.conductor-oss.org/documentation/advanced/externalpayloadstorage.html]() for more details
 ### Example

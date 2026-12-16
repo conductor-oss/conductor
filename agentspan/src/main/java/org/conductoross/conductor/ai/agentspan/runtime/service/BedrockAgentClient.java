@@ -56,7 +56,10 @@ import software.amazon.awssdk.services.bedrockagentruntime.model.SessionState;
  * runtime fails only if a workflow routes to it.
  */
 @Component
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class BedrockAgentClient implements ConductorAgentClient {
 
     private static final Logger log = LoggerFactory.getLogger(BedrockAgentClient.class);

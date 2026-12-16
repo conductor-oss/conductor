@@ -17,8 +17,11 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.apache.commons.lang3.StringUtils;
+import org.conductoross.conductor.core.execution.NativeContinuationService;
+import org.conductoross.conductor.core.execution.NativeWorkflows;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import com.netflix.conductor.annotations.Trace;
@@ -66,6 +69,13 @@ public class ExecutionService {
     private static final int MAX_POLL_TIMEOUT_MS = 5000;
     private static final int POLL_COUNT_ONE = 1;
     private static final int POLLING_TIMEOUT_IN_MS = 100;
+
+    private NativeContinuationService nativeContinuationService;
+
+    @Autowired(required = false)
+    public void setNativeContinuationService(NativeContinuationService nativeContinuationService) {
+        this.nativeContinuationService = nativeContinuationService;
+    }
 
     public ExecutionService(
             WorkflowExecutor workflowExecutor,
@@ -118,6 +128,8 @@ public class ExecutionService {
 
         List<String> taskIds = new LinkedList<>();
         List<Task> tasks = new LinkedList<>();
+        // native workflow continuations handed out by this poll: their messages are not acked
+        Set<Task> continuations = Collections.newSetFromMap(new IdentityHashMap<>());
         try {
             taskIds = queueDAO.pop(queueName, count, timeoutInMilliSecond);
         } catch (Exception e) {
@@ -134,7 +146,26 @@ public class ExecutionService {
 
         for (String taskId : taskIds) {
             try {
-                TaskModel taskModel = executionDAOFacade.getTaskModel(taskId);
+                TaskModel taskModel =
+                        NativeWorkflows.isSyntheticId(taskId)
+                                ? null
+                                : executionDAOFacade.getTaskModel(taskId);
+                // Native workflows: a continuation message is either for the bootstrap or handler
+                // lane, or names the task the code paused on, which is of another type than the
+                // code type being polled. The continuation is leased and the task handed to the
+                // worker without touching the task's own status.
+                if (nativeContinuationService != null
+                        && (NativeWorkflows.isSyntheticId(taskId)
+                                || (NativeWorkflows.isAwaited(taskModel)
+                                        && !taskType.equals(taskModel.getTaskType())))) {
+                    Task leased =
+                            nativeContinuationService.lease(queueName, taskId, taskModel, workerId);
+                    if (leased != null) {
+                        tasks.add(leased);
+                        continuations.add(leased);
+                    }
+                    continue;
+                }
                 if (taskModel == null || taskModel.getStatus().isTerminal()) {
                     // Remove taskId(s) without a valid Task/terminal state task from the queue
                     queueDAO.remove(queueName, taskId);
@@ -186,7 +217,12 @@ public class ExecutionService {
                         0); // reset callbackAfterSeconds when giving the task to the worker
                 taskModel.setWorkerId(workerId);
                 taskModel.incrementPollCount();
-                executionDAOFacade.updateTask(taskModel);
+                if (!executionDAOFacade.updateTaskIfNotTerminal(taskModel)) {
+                    // finished since it was read, e.g. cancelled when its workflow ended: a write
+                    // now would overwrite that, so the task is not handed out
+                    queueDAO.remove(queueName, taskId);
+                    continue;
+                }
                 adjustDeciderQueuePostpone(taskModel, taskDef);
                 Task task = taskModel.toTask();
                 // Secrets substitution only sees taskModel.getInputData(); when input has been
@@ -239,7 +275,13 @@ public class ExecutionService {
                         });
         executionDAOFacade.updateTaskLastPoll(taskType, domain, workerId);
         Monitors.recordTaskPoll(queueName);
-        tasks.forEach(this::ackTaskReceived);
+        // A task's message is acked, which removes it: a task whose worker dies is found by its
+        // response timeout. A continuation has no such timeout: its message is what gives it to
+        // another worker when the continuation timeout passes (NativeContinuationService.lease),
+        // and it is removed when the continuation applies. Acked here, the message of a bootstrap
+        // or handler continuation (a task of the code type, with the message's id) was deleted as
+        // it was handed out, and one whose worker died waited for the sweeper instead.
+        tasks.stream().filter(task -> !continuations.contains(task)).forEach(this::ackTaskReceived);
         return tasks;
     }
 

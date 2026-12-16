@@ -12,6 +12,8 @@
  */
 package com.netflix.conductor.redislock.config;
 
+import org.redisson.config.ReadMode;
+import org.redisson.config.SubscriptionMode;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties("conductor.redis-lock")
@@ -51,13 +53,32 @@ public class RedisLockProperties {
     private int clusterPrimaryConnectionPoolSize = 64;
 
     /**
-     * Enable to otionally continue without a lock to not block executions until the locking service
-     * becomes available
+     * Enable to optionally continue without a lock to not block executions until the locking
+     * service becomes available
      */
     private boolean ignoreLockingExceptions = false;
 
     /** Interval in milliseconds to check the endpoint's DNS (Set -1 to disable). */
     private long dnsMonitoringInterval = 5000L;
+
+    /**
+     * Node used for reads (cluster and sentinel modes). Defaults to SLAVE, which is the Redisson
+     * default, so behavior is unchanged unless this is set. The lock code issues only writes, so
+     * reads are unaffected. With SLAVE, Redisson sends INFO REPLICATION before, and WAIT after,
+     * every lock script, so acquire and release wait for replica acknowledgement. Set to MASTER
+     * (together with subscriptionMode MASTER) to skip both commands and save two round trips per
+     * lock acquire or release. Trade-off: acquire and release then no longer wait for replica
+     * acknowledgement, so a master failover can lose a just-granted or just-released lock until its
+     * lease expires.
+     */
+    private ReadMode readMode = ReadMode.SLAVE;
+
+    /**
+     * Node used for pub/sub subscriptions (cluster and sentinel modes). Defaults to MASTER, which
+     * is the Redisson default. It must be MASTER, together with readMode MASTER, for Redisson to
+     * skip the INFO REPLICATION and WAIT commands.
+     */
+    private SubscriptionMode subscriptionMode = SubscriptionMode.MASTER;
 
     public REDIS_SERVER_TYPE getServerType() {
         return serverType;
@@ -163,6 +184,22 @@ public class RedisLockProperties {
 
     public void setDnsMonitoringInterval(long dnsMonitoringInterval) {
         this.dnsMonitoringInterval = dnsMonitoringInterval;
+    }
+
+    public ReadMode getReadMode() {
+        return readMode;
+    }
+
+    public void setReadMode(ReadMode readMode) {
+        this.readMode = readMode;
+    }
+
+    public SubscriptionMode getSubscriptionMode() {
+        return subscriptionMode;
+    }
+
+    public void setSubscriptionMode(SubscriptionMode subscriptionMode) {
+        this.subscriptionMode = subscriptionMode;
     }
 
     public enum REDIS_SERVER_TYPE {

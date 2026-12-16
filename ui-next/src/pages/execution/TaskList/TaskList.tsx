@@ -1,6 +1,8 @@
-import { Box, Stack } from "@mui/material";
+import { Box, Link, Stack } from "@mui/material";
 import { DataTable } from "components";
+import ClipboardCopy from "components/ui/ClipboardCopy";
 import { ColumnCustomType, LegacyColumn } from "components/ui/DataTable/types";
+import { useFitColumnWidth } from "components/ui/DataTable/fitColumnWidth";
 import StatusBadge from "components/StatusBadge";
 import { FunctionComponent, useContext } from "react";
 import { ColorModeContext } from "theme/material/ColorModeContext";
@@ -56,6 +58,12 @@ export const TaskList: FunctionComponent<TaskListProps> = ({
   ] = useTaskListActor(taskListActor);
 
   const { mode } = useContext(ColorModeContext);
+  // Capped at the widest TaskType there is: LLM_GENERATE_EMBEDDINGS measures
+  // 204px in Lexend 13px, plus the cell's 2x16px padding.
+  const taskTypeWidth = useFitColumnWidth(
+    (taskListPage ?? []).map((task: ExecutionTask) => task?.workflowTask?.type),
+    { label: "Type", max: 250 },
+  );
   // const [{ expandDynamic }, { execution }] = useExecutionMachine();
   const taskDetailFields = [
     {
@@ -94,9 +102,38 @@ export const TaskList: FunctionComponent<TaskListProps> = ({
       id: "taskType",
       name: "workflowTask.type",
       label: "Type",
-      minWidth: "100px",
-      maxWidth: "200px",
+      // Task types are single identifiers, so the table's default wrap breaks
+      // them mid-token (LLM_CHA/T_COMPL/ETE). Cells are flex-basis: 0, so a
+      // column is never sized by its content; pinning min and max to the
+      // measured width is what makes it fit the rows actually on the page.
+      wrap: false,
+      sortable: true,
+      minWidth: taskTypeWidth,
+      maxWidth: taskTypeWidth,
+      // Only reachable if a value exceeds the cap, but then it stays readable
+      // on hover rather than lost behind the ellipsis.
+      renderer: (taskType?: string) =>
+        taskType ? <span title={taskType}>{taskType}</span> : null,
       tooltip: "The Task type",
+    },
+    {
+      id: "subWorkflowId",
+      name: "outputData.subWorkflowId",
+      label: "Sub Workflow Id",
+      minWidth: "300px",
+      renderer: (subWorkflowId?: string) =>
+        subWorkflowId ? (
+          <ClipboardCopy value={subWorkflowId}>
+            <Link
+              href={`/execution/${subWorkflowId}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {subWorkflowId}
+            </Link>
+          </ClipboardCopy>
+        ) : null,
+      tooltip: "The execution started by a SUB_WORKFLOW task",
     },
     {
       id: "scheduledTime",
@@ -210,6 +247,7 @@ export const TaskList: FunctionComponent<TaskListProps> = ({
             "taskId",
             "referenceTaskName",
             "taskType",
+            "subWorkflowId",
             "startTime",
             "endTime",
             "executionTime",
@@ -220,6 +258,7 @@ export const TaskList: FunctionComponent<TaskListProps> = ({
           hideSearch
           paginationServer
           paginationPerPage={rowsPerPage}
+          useGlobalRowsPerPage={false}
           paginationRowsPerPageOptions={[20, 50, 100]}
           paginationTotalRows={totalHits}
           localStorageKey="taskListTable"

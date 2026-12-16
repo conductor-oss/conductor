@@ -72,8 +72,7 @@ class GoogleADKNormalizerTest {
 
         assertThatThrownBy(() -> new AgentCompiler().compile(config))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining(
-                        "Provider-native web search requires an OpenAI or Anthropic model");
+                .hasMessageContaining("Provider-native web search needs a model from");
     }
 
     @Test
@@ -125,6 +124,18 @@ class GoogleADKNormalizerTest {
         assertThat(config.isSynthesize()).isTrue();
         assertThat(flatten(workflow.getTasks()))
                 .anyMatch(task -> task.getTaskReferenceName().equals("support_triage_final"));
+    }
+
+    @Test
+    void agentWithoutModelDefaultsToACurrentGeminiModel() {
+        AgentConfig config =
+                normalizer.normalize(
+                        Map.of(
+                                "_type", "LlmAgent",
+                                "name", "no_model_agent",
+                                "instruction", "Answer briefly."));
+
+        assertThat(config.getModel()).isEqualTo("google_gemini/gemini-3.8-flash");
     }
 
     private static List<WorkflowTask> flatten(List<WorkflowTask> tasks) {

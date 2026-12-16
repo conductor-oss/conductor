@@ -232,23 +232,29 @@ class Es8IndexManagementSupport {
     }
 
     private IndexTemplateItem getIndexTemplate(String templateName) throws IOException {
-        try {
-            var response =
-                    executeWithRetry(
-                            () ->
-                                    elasticSearchClient
-                                            .indices()
-                                            .getIndexTemplate(r -> r.name(templateName)));
-            if (response.indexTemplates() == null || response.indexTemplates().isEmpty()) {
-                return null;
-            }
-            return response.indexTemplates().getFirst();
-        } catch (ElasticsearchException e) {
-            if (e.status() == HttpStatus.SC_NOT_FOUND) {
-                return null;
-            }
-            throw e;
+        // A missing template (404) is an expected, normal outcome here, not a transient failure.
+        // Handle it *inside* the retried action so RetryTemplate does not retry (with backoff) on
+        // every "not found" — doing so added ~3s per template lookup.
+        var response =
+                executeWithRetry(
+                        () -> {
+                            try {
+                                return elasticSearchClient
+                                        .indices()
+                                        .getIndexTemplate(r -> r.name(templateName));
+                            } catch (ElasticsearchException e) {
+                                if (e.status() == HttpStatus.SC_NOT_FOUND) {
+                                    return null;
+                                }
+                                throw e;
+                            }
+                        });
+        if (response == null
+                || response.indexTemplates() == null
+                || response.indexTemplates().isEmpty()) {
+            return null;
         }
+        return response.indexTemplates().getFirst();
     }
 
     private void createWorkflowIndex() throws IOException {

@@ -125,6 +125,20 @@ sequenceDiagram
 }
 ```
 
+While an A2A task is running, the polling worker reads the text parts of its status message. Open **Task Output** to see the latest status in `progress` and the conversation the agent shares in `task.history`. Each snapshot is limited to 2,048 characters. An agent can use the message to report its current step or tool. Only include text intended for people who can read the calling workflow.
+
+#### Record individual turns during polling
+
+Enable **Include agent turns in Task Output** in the AGENT task editor or set `inputParameters.traceMode` to `turns`. The default is `summary`. Turns mode requires a remote agent advertising the optional `urn:conductor:a2a:turn-history:v1` extension and the polling transport. The worker checks support before sending work.
+
+Conductor activates the extension in `X-A2A-Extensions` and sends `{"after":0}` under that URI in the initial message metadata. Subsequent `tasks/get` requests pass the same object in query metadata with the last persisted `traceCursor`. The agent returns a page in task metadata under the URI:
+
+```json
+{"events":[{"sequence":1,"turnId":"session-1/turn-1","kind":"tool","timestamp":"2026-01-01T00:00:00Z","text":"Turn 1 · Read greeting.go"}],"hasMore":false}
+```
+
+Sequences start at 1, are contiguous per task, and address immutable events. Return at most 100 events strictly after the requested sequence, in order. Return an empty page when caught up. A terminal task retains its pages for callers catching up. Task Output groups events by the agent's optional `turnId` in `turns[].events`. Each event retains its sequence, timestamp, kind (such as prompt, reply or tool), and text. Entries without a turn ID accumulate in `turnEvents`. Each poll saves the events and cursor together, including the last page before completion. Standard A2A `historyLength` independently requests recent conversation messages. Conductor merges messages it receives by message ID in `task.history`, including when the final response omits history. Turn history contributes to the task output payload size.
+
 Downstream tasks read these with `${agent.output.text}`, `${agent.output.taskId}`, etc.
 
 #### Three execution modes
@@ -371,7 +385,11 @@ conductor.a2a.server.exposed-workflows=order_pizza,book_appointment
 | `POST /api/a2a/agent/{name}` | JSON-RPC: same methods, backed by the Conductor Agents runtime. |
 | `GET /api/a2a/agent` | Convenience listing of exposed native agents (non-spec). |
 
+The `/api/a2a/agent` routes need `conductor.integrations.ai.enabled=true` as well as `conductor.a2a.server.enabled=true`. With both on, every deployed agent is exposed. The MCP server uses the same rule for agent tools.
+
 Exposed agents advertise `capabilities.streaming=true`.
+
+A native agent's card `description` (and its skill's) is the agent's own `introduction`, as the MCP server shows it. Without one, it is the agent's workflow definition description, which the agent compiler writes (for example `Agent workflow for <name>`), or `Conductor agent '<name>' exposed as an A2A agent` when that is empty.
 
 ### Discover and call
 
@@ -562,7 +580,7 @@ A2A code paths emit metrics through the shared Conductor metrics registry and se
 
 | Property | Default | Purpose |
 |---|---|---|
-| `conductor.integrations.ai.enabled` | `false` | Enables the client tasks (`AGENT`, …). |
+| `conductor.integrations.ai.enabled` | `true` | Enables the client tasks (`AGENT`, …). |
 | `conductor.a2a.callback.url` | — | Externally-reachable base URL for push callbacks. |
 | `conductor.a2a.client.allow-private-network` | `false` | Allow agent URLs on private/loopback networks (metadata still blocked). |
 | `conductor.a2a.server.enabled` | `false` | Enables the A2A server endpoints. |

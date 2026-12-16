@@ -64,6 +64,7 @@ export enum ExecutionTabs {
   WORKFLOW_INPUT_OUTPUT_TAB = "workflowInputOutput",
   JSON_TAB = "json",
   VARIABLES_TAB = "variables",
+  RECORDED_VALUES_TAB = "recordedValues",
   TASKS_TO_DOMAIN_TAB = "tasksToDomain",
 }
 export interface CountdownContext {

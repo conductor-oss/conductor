@@ -19,8 +19,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import org.conductoross.conductor.dao.FileMetadataDAO;
+import org.conductoross.conductor.dao.UploadedFilesPage;
 import org.conductoross.conductor.model.FileModel;
 import org.conductoross.conductor.model.file.FileUploadStatus;
+
+import com.netflix.conductor.common.run.SearchResult;
 
 public class StubFileMetadataDAO implements FileMetadataDAO {
 
@@ -69,5 +72,10 @@ public class StubFileMetadataDAO implements FileMetadataDAO {
         return store.values().stream()
                 .filter(m -> taskId.equals(m.getTaskId()))
                 .collect(Collectors.toList());
+    }
+
+    @Override
+    public SearchResult<FileModel> searchUploadedFiles(String workflowId, int start, int size) {
+        return UploadedFilesPage.of(getFilesByWorkflowId(workflowId), start, size);
     }
 }

@@ -109,7 +109,7 @@ public class BackoffTests {
             String id = workflowClient.startWorkflow(request);
             log.info("Started Retry logic workflow {} ", id);
 
-            await().pollInterval(3, TimeUnit.SECONDS)
+            await().pollInterval(500, TimeUnit.MILLISECONDS)
                     .atMost(1, TimeUnit.MINUTES)
                     .untilAsserted(
                             () -> {

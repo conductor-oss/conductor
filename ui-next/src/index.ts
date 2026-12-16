@@ -38,8 +38,10 @@ export type {
   SearchResultMapper,
   // Task docs
   TaskDocUrlRegistration,
-  // Integration modal
-  NewIntegrationModalProps,
+  // Add Task menu tabs
+  AddTaskMenuTabContentProps,
+  AddTaskMenuTabItem,
+  AddTaskMenuTabRegistration,
   // Playground
   // PlaygroundHomeRegistration - not a type, handled differently
   // App layout

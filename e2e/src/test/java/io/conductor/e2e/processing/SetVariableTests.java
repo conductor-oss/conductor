@@ -179,7 +179,7 @@ public class SetVariableTests {
         // regularly needs more than a few seconds and a hard sleep turns load into failures.
         org.awaitility.Awaitility.await()
                 .atMost(180, java.util.concurrent.TimeUnit.SECONDS)
-                .pollInterval(java.time.Duration.ofSeconds(2))
+                .pollInterval(java.time.Duration.ofMillis(500))
                 .until(
                         () ->
                                 expectedValues.keySet().stream()

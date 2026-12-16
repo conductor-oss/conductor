@@ -18,6 +18,7 @@ import java.util.Objects;
 
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.EmbeddingGenRequest;
+import org.conductoross.conductor.ai.providers.TestModels;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -90,7 +91,7 @@ class CohereAITest {
         @Test
         void testChatCompletion() {
             ChatCompletion input = new ChatCompletion();
-            input.setModel("command-a-03-2025");
+            input.setModel(TestModels.envOrDefault("COHERE_MODEL", "command-a-03-2025"));
             input.setMaxTokens(100);
             input.setTemperature(0.7);
 
@@ -120,7 +121,8 @@ class CohereAITest {
                             .readAllBytes();
 
             ChatCompletion input = new ChatCompletion();
-            input.setModel("command-a-vision-07-2025");
+            input.setModel(
+                    TestModels.envOrDefault("COHERE_VISION_MODEL", "command-a-vision-07-2025"));
             input.setMaxTokens(50);
 
             UserMessage userMsg =

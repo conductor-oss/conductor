@@ -19,6 +19,7 @@ import java.util.Objects;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.EmbeddingGenRequest;
 import org.conductoross.conductor.ai.model.ImageGenRequest;
+import org.conductoross.conductor.ai.providers.TestModels;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -202,7 +203,7 @@ class OpenAITest {
         @Test
         void testChatCompletion() {
             ChatCompletion input = new ChatCompletion();
-            input.setModel("gpt-4o-mini");
+            input.setModel(TestModels.envOrDefault("OPENAI_MODEL", "gpt-4o-mini"));
             input.setMaxTokens(100);
             input.setTemperature(0.7);
 
@@ -230,7 +231,7 @@ class OpenAITest {
                             .readAllBytes();
 
             ChatCompletion input = new ChatCompletion();
-            input.setModel("gpt-4o-mini");
+            input.setModel(TestModels.envOrDefault("OPENAI_MODEL", "gpt-4o-mini"));
             input.setMaxTokens(100);
 
             UserMessage userMsg =
@@ -285,7 +286,7 @@ class OpenAITest {
         @Test
         void testChatCompletion_withWebSearch() {
             ChatCompletion input = new ChatCompletion();
-            input.setModel("gpt-4o-mini");
+            input.setModel(TestModels.envOrDefault("OPENAI_MODEL", "gpt-4o-mini"));
             input.setMaxTokens(200);
             input.setTemperature(0.0);
             input.setWebSearch(true);

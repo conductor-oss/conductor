@@ -298,7 +298,71 @@ class PlanAndCompileTaskTest {
     @Test
     void testEmptyStepsArrayIsRejected() {
         String error = compilePlanExpectError("{\"steps\": []}");
-        assertThat(error).contains("non-empty steps array");
+        assertThat(error).contains("at least one of: steps, validation, on_success");
+    }
+
+    // -----------------------------------------------------------------------
+    //  Validation / on_success semantics
+    // -----------------------------------------------------------------------
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testValidationEvalFallsBackToFullToolOutput() {
+        // A map-returning worker has no ``result`` key in its output; the
+        // evaluator must still see its fields (previously toolOut was null
+        // and every condition failed).
+        String planJson =
+                """
+                {
+                  "steps": [{"id": "s1", "operations": [{"tool": "noop", "args": {}}]}],
+                  "validation": [{"tool": "request_approval", "args": {},
+                                  "success_condition": "$.approved === true"}]
+                }""";
+        Map<String, Object> wf = compilePlan(planJson);
+        Map<String, Object> eval =
+                allTasks(wf).stream()
+                        .filter(
+                                t ->
+                                        String.valueOf(t.get("taskReferenceName"))
+                                                .startsWith("val_eval"))
+                        .findFirst()
+                        .orElseThrow();
+        Map<String, Object> in = (Map<String, Object>) eval.get("inputParameters");
+        assertThat(String.valueOf(in.get("toolFull"))).endsWith(".output}");
+        assertThat(String.valueOf(in.get("expression"))).contains("$.toolFull");
+    }
+
+    @Test
+    void testOnSuccessWithoutValidationRunsUnconditionally() {
+        String planJson =
+                """
+                {
+                  "steps": [{"id": "refund", "operations": [{"tool": "issue_refund", "args": {}}]}],
+                  "on_success": [{"tool": "send_email", "args": {"to": "a@example.com"}}],
+                  "on_failure": [{"tool": "create_ticket", "args": {}}]
+                }""";
+        Map<String, Object> out = run(planJson, null);
+        assertThat(out.get("error")).isNull();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> wf = (Map<String, Object>) out.get("workflowDef");
+        List<String> names = allTasks(wf).stream().map(t -> String.valueOf(t.get("name"))).toList();
+        assertThat(names).contains("issue_refund", "send_email").doesNotContain("create_ticket");
+        assertThat(String.valueOf(out.get("warnings"))).contains("on_failure ignored");
+    }
+
+    @Test
+    void testPureGatePlanWithEmptyStepsCompiles() {
+        String planJson =
+                """
+                {
+                  "steps": [],
+                  "validation": [{"tool": "request_approval", "args": {},
+                                  "success_condition": "$.approved === true"}],
+                  "on_success": [{"tool": "issue_refund", "args": {}}]
+                }""";
+        Map<String, Object> wf = compilePlan(planJson);
+        List<String> names = allTasks(wf).stream().map(t -> String.valueOf(t.get("name"))).toList();
+        assertThat(names).contains("request_approval", "issue_refund");
     }
 
     // -----------------------------------------------------------------------
@@ -1364,6 +1428,52 @@ class PlanAndCompileTaskTest {
                         .findFirst()
                         .orElseThrow();
         assertThat(task.get("type")).isEqualTo("SIMPLE");
+    }
+
+    @Test
+    void webToolOpsCompileToWebSystemTasksWithConfigAndArgs() {
+        // Without these cases a web tool op falls through to a SIMPLE task
+        // that no worker polls, so the plan never finishes.
+        String planJson =
+                """
+                {
+                  "steps": [{"id": "s1", "operations": [
+                    {"tool": "web_search", "args": {"query": "conductor"}},
+                    {"tool": "web_fetch", "args": {"url": "https://example.com"}}
+                  ]}]
+                }""";
+        Map<String, Object> cfg = Map.of("llmProvider", "openai", "model", "gpt-4o-mini");
+        Map<String, Object> search =
+                Map.of("name", "web_search", "toolType", "web_search", "config", cfg);
+        Map<String, Object> fetch = Map.of("name", "web_fetch", "toolType", "web_fetch");
+        Map<String, Object> output =
+                runWithParentTools(
+                        planJson, null, List.of("web_search", "web_fetch"), List.of(search, fetch));
+        assertThat(output.get("error")).isNull();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> wf = (Map<String, Object>) output.get("workflowDef");
+        List<Map<String, Object>> all = allTasks(wf);
+        assertThat(all).noneMatch(t -> "SIMPLE".equals(t.get("type")));
+
+        Map<String, Object> searchTask = taskOfType(all, "WEB_SEARCH");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> searchInputs = (Map<String, Object>) searchTask.get("inputParameters");
+        assertThat(searchInputs)
+                .containsEntry("llmProvider", "openai")
+                .containsEntry("model", "gpt-4o-mini")
+                .containsEntry("query", "conductor");
+
+        Map<String, Object> fetchTask = taskOfType(all, "WEB_FETCH");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> fetchInputs = (Map<String, Object>) fetchTask.get("inputParameters");
+        assertThat(fetchInputs).containsEntry("url", "https://example.com");
+    }
+
+    private static Map<String, Object> taskOfType(List<Map<String, Object>> all, String type) {
+        return all.stream()
+                .filter(t -> type.equals(t.get("type")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("expected a " + type + " task"));
     }
 
     @Test

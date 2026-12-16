@@ -1,7 +1,8 @@
 import { removeCopyFromStorage } from "pages/definition/ConfirmLocalCopyDialog/state";
 import { fetchWithContext } from "plugins/fetch";
-import { WorkflowDef } from "types/WorkflowDef";
+import { WorkflowDef, WorkflowDefSummary } from "types/WorkflowDef";
 import { resolveAgentSnapshotsInWorkflow } from "utils/agentMetadata";
+import { workflowVersionsUrl } from "utils/constants/api";
 import { SaveWorkflowMachineContext } from "./types";
 
 export { removeCopyFromStorage };
@@ -44,7 +45,6 @@ export const createWorkflow = async (
           "Content-Type": "application/json",
           ...authHeaders,
         },
-
         body: editorChanges,
       },
     );
@@ -92,9 +92,14 @@ export const refetchAllDefinitionsOfCurrentWorkflow = async ({
   authHeaders: headers,
   workflowName,
 }: SaveWorkflowMachineContext) => {
-  const url = `/metadata/workflow?name=${encodeURIComponent(workflowName)}`;
+  if (!workflowName) {
+    return [];
+  }
+  // Only the version numbers are used (to find the latest), so fetch this
+  // workflow's version summaries rather than every definition in the cluster (#1590).
+  const url = workflowVersionsUrl(workflowName);
   try {
-    const result: WorkflowDef[] = await fetchWithContext(
+    const result: WorkflowDefSummary[] = await fetchWithContext(
       url,
       {},
       {
@@ -105,8 +110,8 @@ export const refetchAllDefinitionsOfCurrentWorkflow = async ({
         },
       },
     );
-    return result;
+    return Array.isArray(result) ? result : [];
   } catch {
-    return {};
+    return [];
   }
 };

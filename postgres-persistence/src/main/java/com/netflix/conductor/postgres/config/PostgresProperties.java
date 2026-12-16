@@ -25,6 +25,14 @@ public class PostgresProperties {
     @DurationUnit(ChronoUnit.SECONDS)
     private Duration taskDefCacheRefreshInterval = Duration.ofSeconds(60);
 
+    /**
+     * The interval at which {@code PostgresQueueDAO} scans for and recovers messages that were
+     * popped but never acknowledged (e.g. due to a worker crash or a task that ran longer than this
+     * interval allows for).
+     */
+    @DurationUnit(ChronoUnit.SECONDS)
+    private Duration unackScheduleInterval = Duration.ofSeconds(60);
+
     private Integer deadlockRetryMax = 3;
 
     @DurationUnit(ChronoUnit.MILLIS)
@@ -47,6 +55,18 @@ public class PostgresProperties {
     public boolean allowFullTextQueries = true;
 
     public boolean allowJsonQueries = true;
+
+    /**
+     * Auto-repair Flyway schema history on checksum mismatch during migrate. Note: repair runs on
+     * every startup while enabled, not just once. Disable after the upgrade is complete.
+     */
+    private boolean flywayRepairOnMigrate = false;
+
+    /**
+     * Validate migration checksums before running migrate. WARNING: setting to false bypasses
+     * Flyway's checksum safety entirely. Use as a last resort only.
+     */
+    private boolean flywayValidateOnMigrate = true;
 
     /** The maximum number of threads allowed in the async pool */
     private int asyncMaxPoolSize = 12;
@@ -76,6 +96,14 @@ public class PostgresProperties {
 
     public void setTaskDefCacheRefreshInterval(Duration taskDefCacheRefreshInterval) {
         this.taskDefCacheRefreshInterval = taskDefCacheRefreshInterval;
+    }
+
+    public Duration getUnackScheduleInterval() {
+        return unackScheduleInterval;
+    }
+
+    public void setUnackScheduleInterval(Duration unackScheduleInterval) {
+        this.unackScheduleInterval = unackScheduleInterval;
     }
 
     public boolean getOnlyIndexOnStatusChange() {
@@ -140,6 +168,22 @@ public class PostgresProperties {
 
     public void setAsyncMaxPoolSize(int asyncMaxPoolSize) {
         this.asyncMaxPoolSize = asyncMaxPoolSize;
+    }
+
+    public boolean isFlywayRepairOnMigrate() {
+        return flywayRepairOnMigrate;
+    }
+
+    public void setFlywayRepairOnMigrate(boolean flywayRepairOnMigrate) {
+        this.flywayRepairOnMigrate = flywayRepairOnMigrate;
+    }
+
+    public boolean isFlywayValidateOnMigrate() {
+        return flywayValidateOnMigrate;
+    }
+
+    public void setFlywayValidateOnMigrate(boolean flywayValidateOnMigrate) {
+        this.flywayValidateOnMigrate = flywayValidateOnMigrate;
     }
 
     public Duration getPollDataFlushInterval() {

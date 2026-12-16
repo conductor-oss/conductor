@@ -36,11 +36,11 @@ import org.conductoross.conductor.ai.model.LLMResponse;
 import org.conductoross.conductor.ai.model.ToolCall;
 import org.conductoross.conductor.ai.model.ToolSpec;
 import org.conductoross.conductor.ai.model.VideoGenRequest;
+import org.conductoross.conductor.ai.model.WebSource;
 import org.conductoross.conductor.ai.recording.LLMCallRecorder;
 import org.conductoross.conductor.common.utils.StringTemplate;
 import org.conductoross.conductor.core.exception.SchemaValidationException;
 import org.conductoross.conductor.service.SchemaService;
-import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
@@ -84,6 +84,7 @@ import static org.conductoross.conductor.ai.MimeExtensionResolver.getMimeTypeFro
 public class LLMHelper {
     private static final TypeReference<Map<String, Object>> MAP_OF_STRING_TO_OBJ =
             new TypeReference<>() {};
+    private static final TypeReference<List<WebSource>> WEB_SOURCES = new TypeReference<>() {};
     private static final Map<String, String> finishReasonMap =
             Map.of("end_turn", "STOP", "tool_use", "TOOL_CALLS", "refusal", "CONTENT_FILTER");
     private final ObjectMapper objectMapper = new ObjectMapperProvider().getObjectMapper();
@@ -333,7 +334,6 @@ public class LLMHelper {
     @SneakyThrows
     private LLMResponse chatComplete(
             ChatModel chatModel, ChatOptions chatOptions, ChatCompletion input) {
-        ChatClient chatClient = ChatClient.create(chatModel);
         if (StringUtils.isNotBlank(input.getInstructions())) {
             input.getMessages()
                     .addFirst(new ChatMessage(ChatMessage.Role.system, input.getInstructions()));
@@ -345,7 +345,9 @@ public class LLMHelper {
         ensureLastMessageIsFromUser(messages);
 
         Prompt prompt = new Prompt(messages, chatOptions);
-        ChatResponse chatResponse = chatClient.prompt(prompt).call().chatResponse();
+        // Options are already resolved by the provider. ChatClient's Spring AI 2 option merge
+        // discards custom option builders, including the model and provider-specific settings.
+        ChatResponse chatResponse = chatModel.call(prompt);
         if (chatResponse == null) {
             throw new RuntimeException("No response generated");
         }
@@ -452,6 +454,13 @@ public class LLMHelper {
             reasoningTokens = rt.intValue();
         }
 
+        // A list of WebSource, or of maps after a JSON round-trip.
+        List<WebSource> webSources = null;
+        Object sourcesObj = chatResponse.getMetadata().get(WebSource.METADATA_KEY);
+        if (sourcesObj instanceof List<?> list) {
+            webSources = objectMapper.convertValue(list, WEB_SOURCES);
+        }
+
         return LLMResponse.builder()
                 .result(result)
                 .media(media)
@@ -460,6 +469,7 @@ public class LLMHelper {
                 .responseId(responseId)
                 .reasoning(reasoning)
                 .reasoningTokens(reasoningTokens)
+                .webSources(webSources)
                 .completionTokens(chatResponse.getMetadata().getUsage().getCompletionTokens())
                 .promptTokens(chatResponse.getMetadata().getUsage().getPromptTokens())
                 .tokenUsed(chatResponse.getMetadata().getUsage().getTotalTokens())

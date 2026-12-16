@@ -71,8 +71,47 @@ public class TaskDefTest {
         assertTrue(
                 validationErrors.contains(
                         "TaskDef: task1 responseTimeoutSeconds: 1001 must be less than timeoutSeconds: 1000"));
-        assertTrue(validationErrors.contains("TaskDef retryCount: 0 must be >= 0"));
+        assertTrue(validationErrors.contains("TaskDef retryCount: -1 must be >= 0"));
         assertTrue(validationErrors.contains("ownerEmail cannot be empty"));
+    }
+
+    @Test
+    public void testTaskDefMinConstraintMessagesInterpolateValidatedValue() {
+        TaskDef taskDef = new TaskDef();
+        taskDef.setName("test-task");
+        taskDef.setOwnerEmail("owner@test.com");
+        taskDef.setTimeoutSeconds(100);
+        taskDef.setResponseTimeoutSeconds(0);
+        taskDef.setPollTimeoutSeconds(-2);
+        taskDef.setBackoffScaleFactor(0);
+        taskDef.setMaxRetryDelaySeconds(-3);
+        taskDef.setBackoffJitterMs(-4);
+        taskDef.setTotalTimeoutSeconds(-5);
+
+        Set<ConstraintViolation<Object>> result = validator.validate(taskDef);
+        List<String> validationErrors = new ArrayList<>();
+        result.forEach(e -> validationErrors.add(e.getMessage()));
+
+        assertTrue(
+                validationErrors.toString(),
+                validationErrors.contains(
+                        "TaskDef responseTimeoutSeconds: 0 should be minimum 1 second"));
+        assertTrue(
+                validationErrors.toString(),
+                validationErrors.contains("TaskDef pollTimeoutSeconds: -2 must be >= 0"));
+        assertTrue(
+                validationErrors.toString(),
+                validationErrors.contains(
+                        "TaskDef backoffScaleFactor: 0 must be >= 1. Applicable for LINEAR_BACKOFF"));
+        assertTrue(
+                validationErrors.toString(),
+                validationErrors.contains("TaskDef maxRetryDelaySeconds: -3 must be >= 0"));
+        assertTrue(
+                validationErrors.toString(),
+                validationErrors.contains("TaskDef backoffJitterMs: -4 must be >= 0"));
+        assertTrue(
+                validationErrors.toString(),
+                validationErrors.contains("TaskDef totalTimeoutSeconds: -5 must be >= 0"));
     }
 
     @Test
