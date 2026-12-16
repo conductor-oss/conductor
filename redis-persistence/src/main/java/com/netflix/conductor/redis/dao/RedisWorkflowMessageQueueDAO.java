@@ -76,6 +76,7 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
     private static final String KEY_PREFIX = "wmq:";
     private static final String CLAIMS_SUFFIX = ".wmq-claims";
     private static final String POPS_SUFFIX = ".wmq-pops";
+    private static final String IDS_SUFFIX = ".wmq-ids";
 
     /** How long the answer of a pop is kept for the same pop sent again: a client's retries. */
     private static final String POP_ANSWER_SECONDS = "60";
@@ -86,13 +87,16 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
 
     private static final TypeReference<List<WorkflowMessage>> MESSAGES = new TypeReference<>() {};
 
+    /** Pushes a message once. See the script for its keys and arguments. */
+    static final String PUSH_SCRIPT = resource("/wmq_push.lua");
+
     /** Takes messages from the head of the list. See the script for its keys and arguments. */
     static final String POP_SCRIPT = resource("/wmq_pop.lua");
 
     /** Claims messages for one claimant and ordinal. See the script for its keys and arguments. */
     static final String CLAIM_SCRIPT = resource("/wmq_claim.lua");
 
-    /** Deletes the list, the claims hash and the answers of pops in one step. */
+    /** Deletes the list, the claims hash, the answers of pops and the pushed ids in one step. */
     static final String DELETE_SCRIPT = resource("/wmq_delete.lua");
 
     /** The locks of the in-memory store, which runs no scripts: one JVM holds all of it. */
@@ -114,6 +118,7 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
         }
     }
 
+    private final Script pushScript = new Script(PUSH_SCRIPT);
     private final Script popScript = new Script(POP_SCRIPT);
     private final Script claimScript = new Script(CLAIM_SCRIPT);
     private final Script deleteScript = new Script(DELETE_SCRIPT);
@@ -135,17 +140,44 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
 
     @Override
     public void push(String workflowId, WorkflowMessage message) {
-        String key = queueKey(workflowId);
-        long currentSize = jedisProxy.llen(key);
-        if (currentSize >= wmqProperties.getMaxQueueSize()) {
+        String queue = queueKey(workflowId);
+        Object pushed =
+                run(
+                        pushScript,
+                        List.of(queue, slotKey(queue, IDS_SUFFIX)),
+                        List.of(
+                                message.getId(),
+                                toJson(message),
+                                Integer.toString(wmqProperties.getMaxQueueSize()),
+                                Long.toString(wmqProperties.getTtlSeconds())));
+        if (pushed == null) {
+            synchronized (inMemoryLock(workflowId)) {
+                pushed = pushInMemory(queue, message);
+            }
+        }
+        if (((Number) pushed).longValue() < 0) {
             throw new IllegalStateException(
                     "Workflow message queue for workflowId="
                             + workflowId
                             + " has reached the maximum size of "
                             + wmqProperties.getMaxQueueSize());
         }
-        jedisProxy.rpush(key, toJson(message));
-        jedisProxy.expire(key, (int) wmqProperties.getTtlSeconds());
+    }
+
+    /**
+     * {@link #PUSH_SCRIPT} in Java, for the in-memory store, which no client sends twice. The
+     * caller holds the lock.
+     */
+    private long pushInMemory(String queue, WorkflowMessage message) {
+        if (jedisProxy.llen(queue) >= wmqProperties.getMaxQueueSize()) {
+            return -1;
+        }
+        jedisProxy.rpush(queue, toJson(message));
+        // a TTL of 0 or less keeps the list: EXPIRE 0 would delete it
+        if (wmqProperties.getTtlSeconds() > 0) {
+            jedisProxy.expire(queue, wmqProperties.getTtlSeconds());
+        }
+        return 1;
     }
 
     /**
@@ -214,12 +246,14 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
         String queue = queueKey(workflowId);
         String claims = claimsKey(queue);
         String pops = slotKey(queue, POPS_SUFFIX);
+        String ids = slotKey(queue, IDS_SUFFIX);
         // the claims go too, so a restarted execution's pulls start from iteration 1
-        if (run(deleteScript, List.of(queue, claims, pops), List.of()) == null) {
+        if (run(deleteScript, List.of(queue, claims, pops, ids), List.of()) == null) {
             synchronized (inMemoryLock(workflowId)) {
                 jedisProxy.del(queue);
                 jedisProxy.del(claims);
                 jedisProxy.del(pops);
+                jedisProxy.del(ids);
             }
         }
     }

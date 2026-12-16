@@ -120,7 +120,7 @@ public class RedisWorkflowMessageQueueDAOTest {
     @Test
     public void testDeleteOnAStoreWithoutScriptsDelegatesToDel() {
         dao.delete("wf1");
-        // the queue, its claims and the answers of its pops
-        verify(jedisProxy, times(3)).del(anyString());
+        // the queue, its claims, the answers of its pops and the ids of pushed messages
+        verify(jedisProxy, times(4)).del(anyString());
     }
 }

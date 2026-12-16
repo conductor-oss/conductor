@@ -53,6 +53,7 @@ public class RedisWorkflowMessageQueueDAOLayoutTest {
     private static final String QUEUE = "test.wmq:" + WF;
     private static final String CLAIMS = "{test.wmq:" + WF + "}.wmq-claims";
     private static final String POPS = "{test.wmq:" + WF + "}.wmq-pops";
+    private static final String IDS = "{test.wmq:" + WF + "}.wmq-ids";
     private static final long TTL = 3600;
 
     private static final GenericContainer<?> redis =
@@ -112,11 +113,11 @@ public class RedisWorkflowMessageQueueDAOLayoutTest {
     @Test
     public void aWorkflowHasTheListOfOlderServersAndOneClaimsHash() {
         push("a", "b", "c");
-        assertEquals(Set.of(QUEUE), jedis.keys("*"));
+        assertEquals(Set.of(QUEUE, IDS), jedis.keys("*"));
 
         assertEquals(List.of("a", "b"), ids(dao.claim(WF, 2, "pull", 4)));
 
-        assertEquals(Set.of(QUEUE, CLAIMS), jedis.keys("*"));
+        assertEquals(Set.of(QUEUE, CLAIMS, IDS), jedis.keys("*"));
         assertEquals(1, jedis.llen(QUEUE));
         assertEquals("4", jedis.hget(CLAIMS, "o:pull"));
         assertEquals(Set.of("o:pull", "m:pull"), jedis.hkeys(CLAIMS));
@@ -142,12 +143,33 @@ public class RedisWorkflowMessageQueueDAOLayoutTest {
         assertTrue("ttl " + ttl, ttl > 0 && ttl <= 60);
     }
 
+    /**
+     * A push sent again, as a Redis Cluster client does when it lost the answer, stores the message
+     * once: the ids of pushed messages are kept beside the queue, with its expiry.
+     */
+    @Test
+    public void aMessagePushedAgainIsStoredOnce() {
+        push("a");
+        push("a");
+        assertEquals(1, (long) jedis.llen(QUEUE));
+        assertEquals(Set.of("a"), jedis.smembers(IDS));
+        assertTtl(TTL, IDS);
+
+        // also once it was claimed
+        assertEquals(List.of("a"), ids(dao.claim(WF, 5, "pull", 1)));
+        push("a");
+        assertEquals(0, (long) jedis.llen(QUEUE));
+
+        dao.delete(WF);
+        assertEquals(Set.of(), jedis.keys("*"));
+    }
+
     /** The answers kept for pops sent again go with the queue. */
     @Test
     public void aDeleteRemovesTheAnswersOfPops() {
         push("a", "b");
         assertEquals(List.of("a"), ids(dao.pop(WF, 1)));
-        assertEquals(Set.of(QUEUE, POPS), jedis.keys("*"));
+        assertEquals(Set.of(QUEUE, POPS, IDS), jedis.keys("*"));
         dao.delete(WF);
         assertEquals(Set.of(), jedis.keys("*"));
     }
@@ -166,7 +188,7 @@ public class RedisWorkflowMessageQueueDAOLayoutTest {
         assertEquals(3, dao.size(WF));
         assertEquals(List.of("old-1", "old-2"), ids(dao.claim(WF, 2, "pull", 1)));
         assertEquals(List.of("new-1"), ids(dao.pop(WF, 5)));
-        assertEquals(Set.of(CLAIMS, POPS), jedis.keys("*"));
+        assertEquals(Set.of(CLAIMS, POPS, IDS), jedis.keys("*"));
     }
 
     /**

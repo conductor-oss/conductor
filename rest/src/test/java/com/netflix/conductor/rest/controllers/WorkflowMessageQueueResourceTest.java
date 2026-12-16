@@ -12,16 +12,19 @@
  */
 package com.netflix.conductor.rest.controllers;
 
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
 import org.conductoross.conductor.common.metadata.tasks.TaskContinuation;
 import org.conductoross.conductor.common.run.NativeState;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
+import com.netflix.conductor.common.model.WorkflowMessage;
 import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.core.exception.TransientException;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
@@ -30,9 +33,11 @@ import com.netflix.conductor.model.WorkflowModel;
 import com.netflix.conductor.service.WorkflowService;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -127,6 +132,50 @@ public class WorkflowMessageQueueResourceTest {
         ResponseEntity<String> response = resource.pushMessage("wf", Map.of("name", "close"));
         assertEquals(200, response.getStatusCode().value());
         verify(dao).push(eq("wf"), any());
+    }
+
+    /** The decide pushes the message, then fails in a later step, as on a lost connection. */
+    @SuppressWarnings("unchecked")
+    private void storedThenFailed(RuntimeException failure) {
+        WorkflowModel w = new WorkflowModel();
+        w.setWorkflowId("wf");
+        w.setStatus(WorkflowModel.Status.RUNNING);
+        when(executor.decide(eq("wf"), any(Consumer.class)))
+                .thenAnswer(
+                        call -> {
+                            ((Consumer<WorkflowModel>) call.getArgument(1)).accept(w);
+                            throw failure;
+                        });
+    }
+
+    /**
+     * A message is stored once the push returned: the rest of the decide is run again by the
+     * sweeper. Answering an error would make the client push it a second time.
+     */
+    @Test
+    public void aMessageStoredBeforeTheDecideFailedIsAcknowledged() {
+        for (RuntimeException failure :
+                List.of(
+                        new TransientException("lost connection"),
+                        new IllegalStateException("lost connection"),
+                        new RuntimeException("lost connection"))) {
+            storedThenFailed(failure);
+            ResponseEntity<String> response = resource.pushMessage("wf", Map.of("name", "close"));
+            assertEquals(failure.toString(), 200, response.getStatusCode().value());
+            ArgumentCaptor<WorkflowMessage> pushed = ArgumentCaptor.forClass(WorkflowMessage.class);
+            verify(dao, atLeastOnce()).push(eq("wf"), pushed.capture());
+            assertEquals(pushed.getValue().getId(), response.getBody());
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void aDecideThatFailedBeforeThePushIsNotAcknowledged() {
+        when(executor.decide(eq("wf"), any(Consumer.class)))
+                .thenThrow(new RuntimeException("lost connection"));
+        assertThrows(
+                RuntimeException.class, () -> resource.pushMessage("wf", Map.of("name", "close")));
+        verify(dao, never()).push(anyString(), any());
     }
 
     @Test

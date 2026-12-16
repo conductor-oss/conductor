@@ -17,6 +17,8 @@ import java.util.Map;
 import java.util.UUID;
 
 import org.conductoross.conductor.core.execution.NativeWorkflows;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -53,6 +55,9 @@ import static org.springframework.http.MediaType.TEXT_PLAIN_VALUE;
 @RequestMapping(WORKFLOW)
 @ConditionalOnProperty(name = "conductor.workflow-message-queue.enabled", havingValue = "true")
 public class WorkflowMessageQueueResource {
+
+    private static final Logger LOGGER =
+            LoggerFactory.getLogger(WorkflowMessageQueueResource.class);
 
     /** Sent with a 503 when the workflow's execution lock is busy. */
     private static final String RETRY_AFTER_SECONDS = "1";
@@ -92,6 +97,7 @@ public class WorkflowMessageQueueResource {
         // completion committing in between (found by the durability bench). The same decide
         // wakes a waiting PULL_WORKFLOW_MESSAGES task.
         String messageId = UUID.randomUUID().toString();
+        boolean[] pushed = new boolean[1];
         try {
             workflowExecutor.decide(
                     workflowId,
@@ -111,19 +117,40 @@ public class WorkflowMessageQueueResource {
                                 workflowId,
                                 new WorkflowMessage(
                                         messageId, workflowId, payload, Instant.now().toString()));
+                        pushed[0] = true;
                     });
-        } catch (NotFoundException e) {
+        } catch (RuntimeException e) {
+            if (!pushed[0]) {
+                return refused(workflowId, e);
+            }
+            // The message is stored and the rest of the decide is run again by the sweeper.
+            // Answering an error would make the client push the message a second time.
+            LOGGER.warn(
+                    "Message {} was queued for workflow {}, but its decide failed: {}",
+                    messageId,
+                    workflowId,
+                    e.toString());
+        }
+        return ResponseEntity.ok(messageId);
+    }
+
+    /** The answer to a push that did not store the message. */
+    private static ResponseEntity<String> refused(String workflowId, RuntimeException e) {
+        if (e instanceof NotFoundException) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
                     .body("Workflow not found: " + workflowId);
-        } catch (ConflictException e) {
+        }
+        if (e instanceof ConflictException) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(e.getMessage());
-        } catch (IllegalStateException e) {
+        }
+        if (e instanceof IllegalStateException) {
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(e.getMessage());
-        } catch (TransientException e) {
+        }
+        if (e instanceof TransientException) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .header(HttpHeaders.RETRY_AFTER, RETRY_AFTER_SECONDS)
                     .body("Workflow " + workflowId + " is busy; retry the message");
         }
-        return ResponseEntity.ok(messageId);
+        throw e;
     }
 }
