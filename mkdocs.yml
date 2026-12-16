@@ -68,6 +68,7 @@ nav:
       - LLM Orchestration: devguide/ai/llm-orchestration.md
       - Durable Adaptive Graphs: devguide/ai/dynamic-workflows.md
       - Multi-Agent Architecture: devguide/ai/multi-agent-architecture.md
+      - Workflow Tools: devguide/ai/workflow-tools.md
     - Operate:
       - Agent Configuration: devguide/ai/agent-configuration.md
       - Deploying Agents: devguide/ai/deploying-agents.md

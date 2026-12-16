@@ -283,6 +283,41 @@ class ToolCompilerTest {
     }
 
     @Test
+    void workflowToolAndCompanionToolsAreInBothDispatchConfigs() {
+        ToolConfig workflowTool =
+                ToolConfig.builder()
+                        .name("start_server")
+                        .toolType("workflow")
+                        .config(
+                                Map.of(
+                                        "workflowName", "start_server",
+                                        "version", 2,
+                                        "syncWaitSeconds", 15,
+                                        "retryCount", 3,
+                                        "retryDelaySeconds", 5))
+                        .build();
+        ToolConfig wait =
+                ToolConfig.builder().name("wait_for_workflow").toolType("workflow_wait").build();
+        ToolCompiler tc = new ToolCompiler();
+
+        for (Object[] result :
+                List.of(
+                        tc.buildEnrichTask("agent", "agent_llm", List.of(workflowTool, wait), ""),
+                        tc.buildEnrichTaskDynamic(
+                                "agent", "agent_llm", List.of(workflowTool, wait), "", "mcp"))) {
+            String script =
+                    (String) ((WorkflowTask) result[0]).getInputParameters().get("expression");
+            assertThat(script)
+                    .contains(
+                            "\"start_server\":{\"taskType\":\"AGENT_WORKFLOW_TOOL\","
+                                    + "\"workflowName\":\"start_server\",\"version\":2,"
+                                    + "\"syncWaitSeconds\":15,\"autoRetryCount\":3,"
+                                    + "\"autoRetryDelaySeconds\":5}")
+                    .contains("\"wait_for_workflow\":{\"taskType\":\"AGENT_WORKFLOW_WAIT\"}");
+        }
+    }
+
+    @Test
     void testBuildEnrichTask_AgentTool() {
         ToolConfig agentTool =
                 ToolConfig.builder()

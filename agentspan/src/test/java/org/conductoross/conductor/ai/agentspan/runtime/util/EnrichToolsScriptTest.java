@@ -323,6 +323,105 @@ class EnrichToolsScriptTest {
                 .matches("\\d{4}-\\d{2}-\\d{2}");
     }
 
+    private static final String WORKFLOW_TOOLS =
+            "{\"start_server\": {\"taskType\": \"AGENT_WORKFLOW_TOOL\","
+                    + " \"workflowName\": \"start_server\", \"version\": 2,"
+                    + " \"syncWaitSeconds\": 15, \"autoRetryCount\": 3,"
+                    + " \"autoRetryDelaySeconds\": 5},"
+                    + " \"wait_for_workflow\": {\"taskType\": \"AGENT_WORKFLOW_WAIT\"},"
+                    + " \"cancel_workflow\": {\"taskType\": \"AGENT_WORKFLOW_CANCEL\"}}";
+
+    private static final String WORKFLOW_TOOL_CALLS =
+            "[{\"name\": \"start_server\", \"taskReferenceName\": \"c1\","
+                    + " \"inputParameters\": {\"method\": \"start_server\", \"region\": \"us-east-1\"}},"
+                    + " {\"name\": \"wait_for_workflow\", \"taskReferenceName\": \"c2\","
+                    + " \"inputParameters\": {\"workflowId\": \"wf-1\", \"timeoutSeconds\": 600}},"
+                    + " {\"name\": \"cancel_workflow\", \"taskReferenceName\": \"c3\","
+                    + " \"inputParameters\": {\"workflowId\": \"wf-1\"}}]";
+
+    @SuppressWarnings("unchecked")
+    private static void assertWorkflowToolTasks(List<Map<String, Object>> tasks) {
+        assertThat(tasks).hasSize(3);
+        Map<String, Object> call = tasks.get(0);
+        assertThat(call.get("type")).isEqualTo("AGENT_WORKFLOW_TOOL");
+        assertThat(((Number) call.get("retryCount")).intValue()).isZero();
+        assertThat((Map<String, Object>) call.get("taskDefinition"))
+                .containsEntry("name", "agent_workflow_tool");
+        assertThat((Map<String, Object>) call.get("inputParameters"))
+                .isEqualTo(
+                        map(
+                                "workflowName",
+                                "start_server",
+                                "version",
+                                2,
+                                "workflowInput",
+                                map("region", "us-east-1"),
+                                "syncWaitSeconds",
+                                15,
+                                "autoRetryCount",
+                                3,
+                                "autoRetryDelaySeconds",
+                                5,
+                                "_agent_tool_name",
+                                "start_server"));
+
+        Map<String, Object> wait = tasks.get(1);
+        assertThat(wait.get("type")).isEqualTo("AGENT_WORKFLOW_WAIT");
+        assertThat(((Number) wait.get("retryCount")).intValue()).isZero();
+        assertThat((Map<String, Object>) wait.get("inputParameters"))
+                .isEqualTo(
+                        map(
+                                "workflowId", "wf-1",
+                                "timeoutSeconds", 600,
+                                "_agent_tool_name", "wait_for_workflow"));
+
+        Map<String, Object> cancel = tasks.get(2);
+        assertThat(cancel.get("type")).isEqualTo("AGENT_WORKFLOW_CANCEL");
+        assertThat((Map<String, Object>) cancel.get("inputParameters"))
+                .isEqualTo(map("workflowId", "wf-1", "_agent_tool_name", "cancel_workflow"));
+    }
+
+    @Test
+    void workflowToolAndCompanionToolsDispatchToTheirSystemTasks() throws Exception {
+        assertWorkflowToolTasks(enrichWithAgentTools(WORKFLOW_TOOLS, "{}", WORKFLOW_TOOL_CALLS));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void workflowToolDispatchIsTheSameInTheDynamicScript() throws Exception {
+        String script =
+                JavaScriptBuilder.enrichToolsScriptDynamic(
+                        "{}", "{}", WORKFLOW_TOOLS, "{}", "{}", "{}", "{}", "{}");
+        String wrapped =
+                "var $ = {toolCalls: "
+                        + WORKFLOW_TOOL_CALLS
+                        + ", agentState: {}, userPrompt: 'test', mcpConfig: {}, apiConfig: {}};"
+                        + " JSON.stringify("
+                        + script
+                        + ");";
+        Map<String, Object> outer =
+                MAPPER.readValue(graalCtx.eval("js", wrapped).asString(), Map.class);
+        assertWorkflowToolTasks((List<Map<String, Object>>) outer.get("dynamicTasks"));
+    }
+
+    @Test
+    void agentToolDispatchIsUnchangedNextToWorkflowTools() throws Exception {
+        String agentTools =
+                "{\"helper_agent\": {\"workflowName\": \"_helper_agent\"},"
+                        + " \"start_server\": {\"taskType\": \"AGENT_WORKFLOW_TOOL\","
+                        + " \"workflowName\": \"start_server\", \"version\": 2}}";
+        String toolCalls =
+                "[{\"name\": \"helper_agent\", \"taskReferenceName\": \"c1\","
+                        + " \"inputParameters\": {\"request\": \"check the logs\"}}]";
+
+        List<Map<String, Object>> tasks = enrichWithAgentTools(agentTools, "{}", toolCalls);
+
+        Map<String, Object> t = tasks.get(0);
+        assertThat(t.get("type")).isEqualTo("SUB_WORKFLOW");
+        assertThat(t.get("name")).isEqualTo("_helper_agent");
+        assertThat(((Number) t.get("retryCount")).intValue()).isEqualTo(2);
+    }
+
     @Test
     void mixedKnownAndUnknownInOneTurn() throws Exception {
         String known = "{\"shell\": true}";
