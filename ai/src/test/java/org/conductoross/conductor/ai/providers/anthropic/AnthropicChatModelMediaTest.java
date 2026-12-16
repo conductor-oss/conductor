@@ -52,7 +52,7 @@ class AnthropicChatModelMediaTest {
     private static final byte[] PNG_BYTES = {(byte) 0x89, 'P', 'N', 'G', 1, 2, 3, 4};
 
     private static ResponseContentBlock textBlock(String text) {
-        return new ResponseContentBlock("text", text, null, null, null, null, null, null);
+        return new ResponseContentBlock("text", text, null, null, null, null, null, null, null);
     }
 
     @Test

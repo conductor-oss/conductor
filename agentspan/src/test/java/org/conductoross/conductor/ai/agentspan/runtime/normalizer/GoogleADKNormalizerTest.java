@@ -72,8 +72,7 @@ class GoogleADKNormalizerTest {
 
         assertThatThrownBy(() -> new AgentCompiler().compile(config))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining(
-                        "Provider-native web search requires an OpenAI or Anthropic model");
+                .hasMessageContaining("Provider-native web search needs a model from");
     }
 
     @Test

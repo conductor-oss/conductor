@@ -13,33 +13,50 @@
 package org.conductoross.conductor.ai.agentspan.runtime.ai;
 
 import java.lang.reflect.Method;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
+import org.conductoross.conductor.ai.AIModelProvider;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.ChatMessage;
 import org.conductoross.conductor.ai.model.ToolCall;
+import org.conductoross.conductor.ai.providers.anthropic.AnthropicConfiguration;
+import org.conductoross.conductor.ai.providers.openai.OpenAIConfiguration;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.StandardEnvironment;
 
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
+
+import okhttp3.OkHttpClient;
 
 import static org.assertj.core.api.Assertions.*;
 
 /** Tests for AgentChatCompleteTaskMapper. */
 class AgentChatCompleteTaskMapperTest {
 
-    private final AgentChatCompleteTaskMapper mapper = new AgentChatCompleteTaskMapper();
+    private final AgentChatCompleteTaskMapper mapper =
+            new AgentChatCompleteTaskMapper(Optional.empty());
+
+    @TempDir static Path payloadDir;
+
+    /** Uses the real Anthropic (no assistant prefill) and OpenAI models, with test keys. */
+    private AgentChatCompleteTaskMapper providerMapper;
 
     @BeforeEach
     void setUp() {
         // @Value("${...}") is not injected outside of Spring; the constructor already sets 5,
         // but be explicit so tests are self-documenting.
         mapper.setRecentExchangesToKeep(5);
+        providerMapper = new AgentChatCompleteTaskMapper(Optional.of(realProviders()));
     }
 
     @Test
@@ -158,6 +175,108 @@ class AgentChatCompleteTaskMapperTest {
         ChatMessage result = completion.getMessages().get(1);
         assertThat(result.getRole()).isEqualTo(ChatMessage.Role.tool);
         assertThat(result.getMessage()).isEqualTo("Alice");
+    }
+
+    @Test
+    void noPrefillProviderStillSeesPriorToolTurns() throws Exception {
+        String llmRef = "agent_llm";
+        WorkflowModel workflow = loopWithOneToolTurn(llmRef, "alpha", "code-17");
+        TaskModel currentLlm = loopIteration(llmRef, 2);
+
+        ChatCompletion completion = new ChatCompletion();
+        completion.setLlmProvider("anthropic");
+        invokeGetHistory(providerMapper, workflow, currentLlm, completion);
+
+        assertThat(completion.getMessages())
+                .extracting(ChatMessage::getRole)
+                .containsExactly(ChatMessage.Role.tool_call, ChatMessage.Role.tool);
+        assertThat(completion.getMessages().get(1).getMessage()).isEqualTo("code-17");
+    }
+
+    @Test
+    void noPrefillProviderDropsTextOnlyPriorTurns() throws Exception {
+        String llmRef = "agent_llm";
+        TaskModel priorLlm = loopIteration(llmRef, 1);
+        priorLlm.setStatus(TaskModel.Status.COMPLETED);
+        priorLlm.setOutputData(Map.of("result", "I am done"));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(priorLlm));
+
+        ChatCompletion completion = new ChatCompletion();
+        completion.setLlmProvider("anthropic");
+        invokeGetHistory(providerMapper, workflow, loopIteration(llmRef, 2), completion);
+
+        assertThat(completion.getMessages()).isEmpty();
+    }
+
+    @Test
+    void noPrefillProviderKeepsEveryToolTurnInOrder() throws Exception {
+        String llmRef = "agent_llm";
+        TaskModel textReply = loopIteration(llmRef, 2);
+        textReply.setStatus(TaskModel.Status.COMPLETED);
+        textReply.setOutputData(Map.of("result", "Reading the next chunk"));
+        List<TaskModel> tasks = new ArrayList<>(toolTurn(llmRef, 1, "chunk-1", "revenue 10"));
+        tasks.add(textReply);
+        tasks.addAll(toolTurn(llmRef, 3, "chunk-2", "revenue 12"));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(tasks);
+
+        ChatCompletion completion = new ChatCompletion();
+        completion.setLlmProvider("anthropic");
+        invokeGetHistory(providerMapper, workflow, loopIteration(llmRef, 4), completion);
+
+        assertThat(completion.getMessages())
+                .extracting(ChatMessage::getRole)
+                .containsExactly(
+                        ChatMessage.Role.tool_call,
+                        ChatMessage.Role.tool,
+                        ChatMessage.Role.tool_call,
+                        ChatMessage.Role.tool);
+        assertThat(completion.getMessages().get(1).getMessage()).isEqualTo("revenue 10");
+        assertThat(completion.getMessages().get(3).getMessage()).isEqualTo("revenue 12");
+    }
+
+    @Test
+    void priorTurnWhoseOutputIsNotAnLlmResponseBecomesPlainText() throws Exception {
+        String llmRef = "agent_llm";
+        TaskModel brokenTurn = brokenLoopTurn(llmRef);
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(brokenTurn));
+
+        ChatCompletion completion = new ChatCompletion();
+        completion.setLlmProvider("openai");
+        invokeGetHistory(providerMapper, workflow, loopIteration(llmRef, 2), completion);
+
+        assertThat(completion.getMessages()).hasSize(1);
+        ChatMessage message = completion.getMessages().get(0);
+        assertThat(message.getRole()).isEqualTo(ChatMessage.Role.assistant);
+        assertThat(message.getMessage()).isEqualTo(String.valueOf(brokenTurn.getOutputData()));
+    }
+
+    @Test
+    void noPrefillProviderDropsPriorTurnWhoseOutputIsNotAnLlmResponse() throws Exception {
+        String llmRef = "agent_llm";
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(brokenLoopTurn(llmRef)));
+
+        ChatCompletion completion = new ChatCompletion();
+        completion.setLlmProvider("anthropic");
+        invokeGetHistory(providerMapper, workflow, loopIteration(llmRef, 2), completion);
+
+        assertThat(completion.getMessages()).isEmpty();
+    }
+
+    @Test
+    void previousResponseIdDropsPriorToolTurns() throws Exception {
+        String llmRef = "agent_llm";
+        WorkflowModel workflow = loopWithOneToolTurn(llmRef, "alpha", "code-17");
+
+        ChatCompletion completion = new ChatCompletion();
+        completion.setLlmProvider("openai");
+        completion.setPreviousResponseId("resp_123");
+        invokeGetHistory(providerMapper, workflow, loopIteration(llmRef, 2), completion);
+
+        assertThat(completion.getMessages()).isEmpty();
     }
 
     // ── Context condensation tests ─────────────────────────────────
@@ -725,8 +844,88 @@ class AgentChatCompleteTaskMapperTest {
         return (Map<String, Object>) method.invoke(mapper, inputData);
     }
 
+    /** One DO_WHILE iteration of the agent's LLM task. */
+    private TaskModel loopIteration(String llmRef, int iteration) {
+        TaskModel llm = new TaskModel();
+        WorkflowTask task = workflowTask(llmRef);
+        task.setType("LLM_CHAT_COMPLETE");
+        llm.setWorkflowTask(task);
+        llm.setTaskType("LLM_CHAT_COMPLETE");
+        llm.setIteration(iteration);
+        return llm;
+    }
+
+    /** Iteration 1 of the LLM task, with an output that does not convert to an LLM response. */
+    private TaskModel brokenLoopTurn(String llmRef) {
+        TaskModel turn = loopIteration(llmRef, 1);
+        turn.setStatus(TaskModel.Status.COMPLETED);
+        turn.setOutputData(Map.of("toolCalls", "not a list of tool calls"));
+        return turn;
+    }
+
+    /** Iteration 1 called {@code lookup(key)} through a dynamic fork and got {@code result}. */
+    private WorkflowModel loopWithOneToolTurn(String llmRef, String key, String result) {
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(toolTurn(llmRef, 1, key, result));
+        return workflow;
+    }
+
+    /** The LLM task of {@code iteration} and the dynamic-fork tool task it dispatched. */
+    private List<TaskModel> toolTurn(String llmRef, int iteration, String key, String result) {
+        String callRef = "toolu_" + iteration;
+        TaskModel priorLlm = loopIteration(llmRef, iteration);
+        priorLlm.setStatus(TaskModel.Status.COMPLETED);
+        priorLlm.setOutputData(
+                Map.of(
+                        "toolCalls",
+                        List.of(
+                                Map.of(
+                                        "name",
+                                        "lookup",
+                                        "taskReferenceName",
+                                        callRef,
+                                        "type",
+                                        "SIMPLE",
+                                        "inputParameters",
+                                        Map.of("key", key)))));
+
+        TaskModel tool = new TaskModel();
+        tool.setWorkflowTask(workflowTask(callRef + "_0"));
+        tool.setTaskType("SIMPLE");
+        tool.setTaskDefName("lookup");
+        tool.setIteration(iteration);
+        tool.setStatus(TaskModel.Status.COMPLETED);
+        tool.setInputData(Map.of("key", key));
+        tool.setOutputData(Map.of("result", result));
+        return List.of(priorLlm, tool);
+    }
+
+    private static AIModelProvider realProviders() {
+        StandardEnvironment env = new StandardEnvironment();
+        env.getPropertySources()
+                .addFirst(
+                        new MapPropertySource(
+                                "test",
+                                Map.of("conductor.file-storage.parentDir", payloadDir.toString())));
+        OkHttpClient httpClient = new OkHttpClient();
+        return new AIModelProvider(
+                List.of(
+                        new AnthropicConfiguration("test-key", null, null, null, null, httpClient),
+                        new OpenAIConfiguration("test-key", null, null, httpClient)),
+                env);
+    }
+
     private void invokeGetHistory(
             WorkflowModel workflow, TaskModel currentLlm, ChatCompletion completion)
+            throws Exception {
+        invokeGetHistory(mapper, workflow, currentLlm, completion);
+    }
+
+    private static void invokeGetHistory(
+            AgentChatCompleteTaskMapper mapper,
+            WorkflowModel workflow,
+            TaskModel currentLlm,
+            ChatCompletion completion)
             throws Exception {
         Method method =
                 AgentChatCompleteTaskMapper.class.getDeclaredMethod(
