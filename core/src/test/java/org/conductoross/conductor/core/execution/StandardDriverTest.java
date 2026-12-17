@@ -158,10 +158,11 @@ public class StandardDriverTest {
     }
 
     @Test
-    public void theDecideIsNotPostponedWhenTheOffsetIsTheTimeout() {
+    public void theDecideIsPostponedEvenWhenTheOffsetIsTheTimeout() {
+        // the entry may hold a longer time from an earlier decide
         driver.postponeDecide(workflowWith(), Duration.ofSeconds(30), Duration.ofSeconds(30));
 
-        verifyNoInteractions(queueDAO);
+        verify(queueDAO).setUnackTimeout(DECIDER_QUEUE, "wf", 30_000);
     }
 
     @Test

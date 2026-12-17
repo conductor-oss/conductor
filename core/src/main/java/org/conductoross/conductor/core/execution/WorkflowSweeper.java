@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
@@ -32,7 +33,6 @@ import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
-import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
 import com.netflix.conductor.core.utils.QueueUtils;
 import com.netflix.conductor.core.utils.Utils;
 import com.netflix.conductor.dao.ExecutionDAO;
@@ -98,39 +98,16 @@ public class WorkflowSweeper extends LifecycleAwareComponent {
         }
     }
 
-    /*
-    For system task -> Verify the task isAsync() and not isAsyncComplete() or isAsyncComplete() in SCHEDULED state,
-    and in SCHEDULED or IN_PROGRESS state. (Example: SUB_WORKFLOW tasks in SCHEDULED state)
-    For simple task -> Verify the task is in SCHEDULED state.
-    */
     private final Predicate<TaskModel> isTaskRepairable =
-            task -> {
-                if (systemTaskRegistry.isSystemTask(task.getTaskType())) { // If system task
-                    WorkflowSystemTask workflowSystemTask =
-                            systemTaskRegistry.get(task.getTaskType());
-                    return workflowSystemTask.isAsync()
-                            && (!workflowSystemTask.isAsyncComplete(task)
-                                    || (workflowSystemTask.isAsyncComplete(task)
-                                            && task.getStatus() == TaskModel.Status.SCHEDULED))
-                            && (task.getStatus() == TaskModel.Status.IN_PROGRESS
-                                    || task.getStatus() == TaskModel.Status.SCHEDULED);
-                } else { // Else if simple task or wait task
-                    return (task.getStatus() == TaskModel.Status.SCHEDULED
-                            || (!task.getStatus().isTerminal()
-                                    && task.getWaitTimeout() > 0
-                                    && (clock.millis() - task.getWaitTimeout() > 1000)));
-                }
-            };
+            task -> ExecutorUtils.isTaskRepairable(systemTaskRegistry, task, clock.millis());
 
     private void pollAndSweep() {
         try {
-            while (true) {
-                if (stop.get()) {
-                    return;
-                }
+            while (!stop.get()) {
                 try {
                     if (!isRunning()) {
-                        log.trace("Component stopped, skip workflow sweep");
+                        // not started yet
+                        sleepWhenIdle();
                     } else {
                         List<String> workflowIds =
                                 queueDAO.pop(
@@ -141,10 +118,7 @@ public class WorkflowSweeper extends LifecycleAwareComponent {
                         if (workflowIds.isEmpty()) {
                             sleepWhenIdle();
                         } else {
-                            workflowIds.forEach(
-                                    workflowId ->
-                                            Monitors.getTimer("workflowSweeper")
-                                                    .record(() -> sweep(workflowId)));
+                            workflowIds.forEach(this::sweepOrHandBack);
                         }
                     }
                 } catch (Throwable e) {
@@ -154,6 +128,28 @@ public class WorkflowSweeper extends LifecycleAwareComponent {
         } catch (Throwable e) {
             log.error("Error polling for sweep entries {}", e.getMessage(), e);
         }
+    }
+
+    private void sweepOrHandBack(String entry) {
+        if (stop.get()) {
+            // Taking the entry hid it for its unack time. Make it due now, so another server
+            // sweeps it.
+            queueDAO.setUnackTimeout(DECIDER_QUEUE, entry, 0);
+            return;
+        }
+        Monitors.getTimer("workflowSweeper").record(() -> sweepEntry(entry));
+    }
+
+    /**
+     * Sweeps the workflow a decider queue entry is for. A retry entry is removed first: nothing
+     * else removes it, and a decide that finds the lock held during this sweep adds it again.
+     */
+    void sweepEntry(String entry) {
+        String workflowId = Utils.workflowIdFromQueueEntry(entry);
+        if (!workflowId.equals(entry)) {
+            queueDAO.remove(DECIDER_QUEUE, entry);
+        }
+        sweep(workflowId);
     }
 
     public CompletableFuture<Void> sweepAsync(String workflowId) {
@@ -172,7 +168,7 @@ public class WorkflowSweeper extends LifecycleAwareComponent {
                     "Couldn't acquire lock to sweep workflow {}, will try after {} seconds",
                     workflowId,
                     backoffSeconds);
-            queueDAO.push(DECIDER_QUEUE, workflowId, 0, backoffSeconds);
+            retryLater(workflowId, backoffSeconds);
             return;
         }
         log.info("Running sweeper for workflow {}", workflowId);
@@ -198,7 +194,7 @@ public class WorkflowSweeper extends LifecycleAwareComponent {
                         "can't get a lock on {}, will try after {} seconds",
                         workflowId,
                         backoffSeconds);
-                queueDAO.push(DECIDER_QUEUE, workflowId, 0, backoffSeconds);
+                retryLater(workflowId, backoffSeconds);
                 return;
             }
             if (workflow.getStatus().isTerminal()) {
@@ -248,10 +244,19 @@ public class WorkflowSweeper extends LifecycleAwareComponent {
                                                     && isTaskRepairable.test(latest)
                                                     && !queueDAO.containsMessage(
                                                             queueName, task.getTaskId())) {
+                                                // A task with a wait timeout is put back for the
+                                                // time it has left, not for a full new delay.
+                                                long offsetSeconds =
+                                                        task.getWaitTimeout() > 0
+                                                                ? Math.max(
+                                                                        0,
+                                                                        (task.getWaitTimeout()
+                                                                                        - now)
+                                                                                / 1000)
+                                                                : task.getCallbackAfterSeconds();
                                                 queueDAO.push(
-                                                        queueName,
-                                                        task.getTaskId(),
-                                                        task.getCallbackAfterSeconds());
+                                                        queueName, task.getTaskId(), offsetSeconds);
+                                                removeIfFinished(queueName, task.getTaskId());
                                             }
                                         }
                                     } else if (TaskType.TASK_TYPE_SUB_WORKFLOW.equals(
@@ -312,6 +317,31 @@ public class WorkflowSweeper extends LifecycleAwareComponent {
             log.error("Error running sweep for {}, error = {}", workflowId, e.getMessage(), e);
         } finally {
             executionLockService.releaseLock(workflowId);
+        }
+    }
+
+    /**
+     * Asks for another sweep on the workflow's retry entry. The workflow's own entry is left to the
+     * decide holding the lock, which moves it to the workflow's next deadline when it finishes. A
+     * retry already asked for is kept: it may be due sooner.
+     */
+    private void retryLater(String workflowId, long backoffSeconds) {
+        queueDAO.pushIfNotExists(
+                DECIDER_QUEUE, Utils.deciderRetryEntry(workflowId), backoffSeconds);
+    }
+
+    /**
+     * Takes a task's message off its queue again when the task finished while it was being put
+     * back: the update that finished it removed the message before this one was added.
+     */
+    private void removeIfFinished(String queueName, String taskId) {
+        try {
+            TaskModel task = executionDAO.getTask(taskId);
+            if (task == null || task.getStatus().isTerminal()) {
+                queueDAO.remove(queueName, taskId);
+            }
+        } catch (Exception e) {
+            log.warn("Could not check task {} after putting it back on {}", taskId, queueName, e);
         }
     }
 
@@ -396,6 +426,38 @@ public class WorkflowSweeper extends LifecycleAwareComponent {
     @Override
     public void doStop() {
         stop.set(true);
-        ((ExecutorService) this.sweeperExecutor).shutdownNow();
+        if (sweeperExecutor instanceof ExecutorService executorService) {
+            // sweeps that are running finish; the workflows they hold are not left half decided
+            executorService.shutdown();
+        }
+    }
+
+    /**
+     * Stops taking workflows and waits, at most one lock lease, for the sweeps that are running.
+     * The wait is on its own thread, so other components stop meanwhile.
+     */
+    @Override
+    public void stop(Runnable callback) {
+        stop();
+        if (!(sweeperExecutor instanceof ExecutorService executorService)) {
+            callback.run();
+            return;
+        }
+        Thread.ofVirtual()
+                .name("sweeper-drain")
+                .start(
+                        () -> {
+                            try {
+                                if (!executorService.awaitTermination(
+                                        properties.getLockLeaseTime().toMillis(),
+                                        TimeUnit.MILLISECONDS)) {
+                                    log.warn("Workflow sweeper is still busy, stopping anyway");
+                                }
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            } finally {
+                                callback.run();
+                            }
+                        });
     }
 }

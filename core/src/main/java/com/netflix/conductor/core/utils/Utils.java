@@ -24,6 +24,24 @@ public class Utils {
 
     public static final String DECIDER_QUEUE = "_deciderQueue";
 
+    private static final String DECIDER_RETRY_SUFFIX = "::retry";
+
+    /**
+     * The decider queue entry that asks for one more decide of a workflow whose lock was held. It
+     * is separate from the workflow's own entry, which the decide holding the lock moves to the
+     * workflow's next deadline when it finishes.
+     */
+    public static String deciderRetryEntry(String workflowId) {
+        return workflowId + DECIDER_RETRY_SUFFIX;
+    }
+
+    /** The workflow a decider queue entry is for. */
+    public static String workflowIdFromQueueEntry(String queueEntry) {
+        return queueEntry.endsWith(DECIDER_RETRY_SUFFIX)
+                ? queueEntry.substring(0, queueEntry.length() - DECIDER_RETRY_SUFFIX.length())
+                : queueEntry;
+    }
+
     /**
      * ID of the server. Can be host name, IP address or any other meaningful identifier
      *

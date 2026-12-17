@@ -85,6 +85,7 @@ import static com.netflix.conductor.model.TaskModel.Status.*;
 import static org.conductoross.conductor.core.execution.ExecutorUtils.computePostpone;
 import static org.conductoross.conductor.core.execution.ExecutorUtils.expedite;
 import static org.conductoross.conductor.core.execution.ExecutorUtils.hasInProgressHumanTask;
+import static org.conductoross.conductor.core.execution.ExecutorUtils.isTaskRepairable;
 
 /** Workflow services provider interface */
 @Trace
@@ -1802,7 +1803,13 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             // responseTimeoutSeconds (the multi-minute pause). Backoff is lockTimeToTry-scale, not
             // lockLeaseTime-scale (the latter is only appropriate for an orphaned lock).
             long backoffMillis = Math.max(properties.getLockTimeToTry().toMillis() / 2, 100);
-            queueDAO.push(DECIDER_QUEUE, workflowId, 0, Duration.ofMillis(backoffMillis));
+            // On its own entry: the decide holding the lock moves the workflow's entry to its next
+            // deadline when it finishes, and it may not have seen what this decide was for.
+            queueDAO.push(
+                    DECIDER_QUEUE,
+                    Utils.deciderRetryEntry(workflowId),
+                    0,
+                    Duration.ofMillis(backoffMillis));
             return null;
         }
         try {
@@ -1895,6 +1902,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         final long maxRuntime = properties.getLockLeaseTime().toMillis() - 100;
         StopWatch decideWatch = new StopWatch();
         decideWatch.start();
+        // a deadline that had passed by now is one this decide has seen
+        final long decidedAt = System.currentTimeMillis();
 
         try {
             boolean continueLoop = true;
@@ -1990,7 +1999,13 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                                 computePostpone(
                                         workflow,
                                         timeout,
-                                        properties.getMaxPostponeDurationSeconds());
+                                        properties.getMaxPostponeDurationSeconds(),
+                                        decidedAt,
+                                        task ->
+                                                isTaskRepairable(
+                                                        systemTaskRegistry,
+                                                        task,
+                                                        System.currentTimeMillis()));
                         drivers.of(workflow).postponeDecide(workflow, updatedOffset, timeout);
                     }
                 }
