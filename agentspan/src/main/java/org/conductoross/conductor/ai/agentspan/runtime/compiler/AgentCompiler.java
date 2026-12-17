@@ -1627,6 +1627,13 @@ public class AgentCompiler {
             inputs.put("tools", toolSpecs);
         }
 
+        // The history mapper must not show the model the error text of a failed attempt of a
+        // tool whose results a guardrail checks (decision D15).
+        List<String> resultCheckedTools = ToolCompiler.toolsWithResultChecks(config.getTools());
+        if (!resultCheckedTools.isEmpty()) {
+            inputs.put(JavaScriptBuilder.RESULT_CHECKED_TOOLS, resultCheckedTools);
+        }
+
         // Default maxTokens to 16384 when not explicitly configured.
         // Without this, Spring AI defaults to 500 which is too low for agents
         // that need to generate tool calls with complex arguments.

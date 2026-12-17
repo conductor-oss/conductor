@@ -2116,6 +2116,15 @@ public class ToolCompiler {
         return tool.getGuardrails().stream().filter(ToolCompiler::isResultCheck).toList();
     }
 
+    /** The names of the tools that have a result guardrail. */
+    static List<String> toolsWithResultChecks(List<ToolConfig> tools) {
+        if (tools == null) return List.of();
+        return tools.stream()
+                .filter(t -> t.getName() != null && !resultChecksOf(t).isEmpty())
+                .map(ToolConfig::getName)
+                .toList();
+    }
+
     /**
      * Build the tasks after a tool JOIN: the result guardrails, if the tools have any, then the
      * state merge.

@@ -73,6 +73,19 @@ public class JavaScriptBuilder {
     public static final String NO_HISTORY = "_no_history";
 
     /**
+     * Input key of an agent's LLM call: the names of the tools that have a result guardrail. For a
+     * failed attempt of such a tool, the history mapper gives the model {@link
+     * #TOOL_FAILED_MESSAGE}, not the error text of the attempt: the result guardrail does not check
+     * that text (decision D15 of specs/agent-guardrails/tool-guardrails.md).
+     */
+    public static final String RESULT_CHECKED_TOOLS = "_result_checked_tools";
+
+    /** What the model gets for a failed attempt of a tool that has a result guardrail. */
+    public static final String TOOL_FAILED_MESSAGE =
+            "The tool call failed. A guardrail checks the results of this tool, so the error"
+                    + " message is not shown.";
+
+    /**
      * JavaScript {@code readVerdicts(group)}: reads the guardrail results of one tool and returns
      * {@code {blocked, fixers}}. {@code blocked} lists a reason for each guardrail that blocks:
      * {@code retry}, or any failed verdict that is not a {@code fix}, a human approval or a human
