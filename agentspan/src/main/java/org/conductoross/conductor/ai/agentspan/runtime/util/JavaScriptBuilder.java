@@ -999,14 +999,23 @@ public class JavaScriptBuilder {
     /**
      * Build the output resolution JavaScript. Checks if a guardrail fix or human edit stored a
      * replacement output in workflow variables, and uses it instead of the raw LLM output.
+     *
+     * <p>A fix or an edit replaces the output only when it corrected the answer of the last turn:
+     * {@code $.fixed_turn} and {@code $.edited_turn} (the task id of the LLM call whose answer was
+     * corrected) must equal {@code $.turn} (the task id of the last LLM call). A correction of an
+     * earlier turn does not replace a later answer that passed the guardrails.
      */
     public static String resolveOutputScript() {
         return iife(
                 "  var fixed = $.fixed_output;"
                         + "  var edited = $.edited_output;"
-                        + "  if (edited != null && edited !== '' && edited !== 'null') {"
+                        + "  var turn = $.turn;"
+                        + "  function ofLastTurn(t) { return t != null && t !== '' && t === turn; }"
+                        + "  if (edited != null && edited !== '' && edited !== 'null'"
+                        + "      && ofLastTurn($.edited_turn)) {"
                         + "    return {result: edited, finishReason: 'STOP'};"
-                        + "  } else if (fixed != null && fixed !== '' && fixed !== 'null') {"
+                        + "  } else if (fixed != null && fixed !== '' && fixed !== 'null'"
+                        + "      && ofLastTurn($.fixed_turn)) {"
                         + "    return {result: fixed, finishReason: 'STOP'};"
                         + "  } else {"
                         + "    return {result: $.llm_result, finishReason: $.finish_reason};"

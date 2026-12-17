@@ -440,7 +440,8 @@ public class AgentCompiler {
                             gr.isInline(),
                             config.getModel(),
                             loopTurnRef(config),
-                            maxTurnsOf(config));
+                            maxTurnsOf(config),
+                            answerRef(llmRef));
             loopTasks.addAll(gr.getTasks());
             loopTasks.add(routing.getSwitchTask());
             guardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
@@ -720,7 +721,8 @@ public class AgentCompiler {
                                 gr.isInline(),
                                 config.getModel(),
                                 loopTurnRef(config),
-                                maxTurnsOf(config));
+                                maxTurnsOf(config),
+                                answerRef(llmRef));
                 loopTasks.addAll(gr.getTasks());
                 loopTasks.add(routing.getSwitchTask());
                 guardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
@@ -1118,7 +1120,8 @@ public class AgentCompiler {
                                 gr.isInline(),
                                 config.getModel(),
                                 loopTurnRef(config),
-                                maxTurnsOf(config));
+                                maxTurnsOf(config),
+                                answerRef(llmRef));
                 loopTasks.addAll(gr.getTasks());
                 loopTasks.add(routing.getSwitchTask());
                 guardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
@@ -2121,7 +2124,9 @@ public class AgentCompiler {
 
     /**
      * Build a post-loop InlineTask that resolves the final output. Checks workflow variables for
-     * guardrail fix or human edit overrides.
+     * guardrail fix or human edit overrides. A fix or an edit applies only when it corrected the
+     * answer of the last turn: each one stores the task id of the LLM call whose answer it
+     * corrected, and the task compares it with the last LLM call.
      */
     WorkflowTask buildResolveOutputTask(String resolveRef, String llmRef) {
         WorkflowTask task = new WorkflowTask();
@@ -2135,9 +2140,17 @@ public class AgentCompiler {
         inputs.put("finish_reason", ref(llmRef + ".output.finishReason"));
         inputs.put("fixed_output", "${workflow.variables._fixed_output}");
         inputs.put("edited_output", "${workflow.variables._human_edited_output}");
+        inputs.put("fixed_turn", "${workflow.variables._fixed_output_turn}");
+        inputs.put("edited_turn", "${workflow.variables._human_edited_output_turn}");
+        inputs.put("turn", answerRef(llmRef));
         task.setInputParameters(inputs);
 
         return task;
+    }
+
+    /** The identity of the answer of an LLM call: its task id (one per turn of the loop). */
+    private static String answerRef(String llmRef) {
+        return "${" + llmRef + ".taskId}";
     }
 
     /** The current turn of the agent's loop, for tasks in the loop body. */
