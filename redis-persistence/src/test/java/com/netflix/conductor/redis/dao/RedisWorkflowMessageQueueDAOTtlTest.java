@@ -89,6 +89,18 @@ public class RedisWorkflowMessageQueueDAOTtlTest {
         assertEquals(2, dao.size(WF));
     }
 
+    /** A queue that a TTL was set on keeps no TTL once the TTL is set to 0. */
+    @Test
+    public void aTtlOfZeroRemovesTheTtlOfAnExistingQueue() {
+        push(dao(60), "a");
+        push(dao(0), "b");
+        try (Jedis jedis = pool.getResource()) {
+            String key = jedis.keys("*").iterator().next();
+            assertEquals(-1, (long) jedis.ttl(key));
+        }
+        assertEquals(2, dao(0).size(WF));
+    }
+
     @Test
     public void aTtlExpiresTheQueue() {
         RedisWorkflowMessageQueueDAO dao = dao(1);

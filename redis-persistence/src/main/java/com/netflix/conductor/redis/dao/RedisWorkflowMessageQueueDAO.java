@@ -64,9 +64,12 @@ public class RedisWorkflowMessageQueueDAO extends BaseDynoDAO implements Workflo
                             + wmqProperties.getMaxQueueSize());
         }
         jedisProxy.rpush(key, toJson(message));
-        // a TTL of 0 or less keeps the list: EXPIRE 0 would delete it
+        // a TTL of 0 or less keeps the list: EXPIRE 0 would delete it, and RPUSH keeps the TTL
+        // that an earlier configuration set
         if (wmqProperties.getTtlSeconds() > 0) {
             jedisProxy.expire(key, wmqProperties.getTtlSeconds());
+        } else {
+            jedisProxy.persist(key);
         }
     }
 
