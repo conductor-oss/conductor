@@ -7083,4 +7083,748 @@ public class WorkflowRerunTests {
             terminateAll(workflowName);
         }
     }
+
+    @Test
+    @DisplayName("Rerun from a task before a FORK should remove stale forked branch tasks")
+    public void testRerunFromTaskBeforeFork() {
+
+        String workflowName = "re-run-before-fork-task-workflow";
+        registerForkJoinWorkflowDefWithPredecessorTask(workflowName, metadataClient);
+
+        terminateExistingRunningWorkflows(workflowName);
+
+        StartWorkflowRequest startWorkflowRequest = new StartWorkflowRequest();
+        startWorkflowRequest.setName(workflowName);
+        startWorkflowRequest.setVersion(1);
+
+        String workflowId = workflowClient.startWorkflow(startWorkflowRequest);
+        Workflow workflow = workflowClient.getWorkflow(workflowId, true);
+        assertEquals(1, workflow.getTasks().size());
+
+        workflow = completeTask(workflow.getTasks().get(0), TaskResult.Status.COMPLETED);
+        assertEquals(5, workflow.getTasks().size());
+        completeTask(workflow.getTasks().get(2), TaskResult.Status.COMPLETED);
+        completeTask(workflow.getTasks().get(3), TaskResult.Status.COMPLETED);
+        // the JOIN is completed by the system task worker, a moment after the last branch
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                assertEquals(
+                                        Workflow.WorkflowStatus.COMPLETED,
+                                        workflowClient.getWorkflow(workflowId, false).getStatus()));
+        workflow = workflowClient.getWorkflow(workflowId, true);
+
+        Set<String> previousRunTaskIds =
+                workflow.getTasks().stream().map(Task::getTaskId).collect(Collectors.toSet());
+
+        RerunWorkflowRequest rerunWorkflowRequest = new RerunWorkflowRequest();
+        rerunWorkflowRequest.setReRunFromWorkflowId(workflowId);
+        rerunWorkflowRequest.setReRunFromTaskId(workflow.getTasks().get(0).getTaskId());
+        workflowClient.rerunWorkflow(workflowId, rerunWorkflowRequest);
+
+        Workflow rerunWorkflow = workflowClient.getWorkflow(workflowId, true);
+        assertEquals(Workflow.WorkflowStatus.RUNNING, rerunWorkflow.getStatus());
+
+        Set<String> seenRefs = new HashSet<>();
+        rerunWorkflow
+                .getTasks()
+                .forEach(
+                        t ->
+                                assertTrue(
+                                        seenRefs.add(t.getReferenceTaskName()),
+                                        "Stale duplicate task record after rerun from task before FORK: "
+                                                + t.getReferenceTaskName()));
+        assertTrue(
+                rerunWorkflow.getTasks().stream()
+                        .filter(t -> !t.getReferenceTaskName().equals("simple_task_before_fork"))
+                        .map(Task::getTaskId)
+                        .noneMatch(previousRunTaskIds::contains),
+                "Forked branch task records from the previous execution were not removed on rerun");
+
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Workflow current = workflowClient.getWorkflow(workflowId, true);
+                            current.getTasks().stream()
+                                    .filter(
+                                            task ->
+                                                    task.getWorkflowTask()
+                                                            .getType()
+                                                            .equals(TaskType.SIMPLE.toString()))
+                                    .filter(simpleTask -> !simpleTask.getStatus().isTerminal())
+                                    .forEach(
+                                            running ->
+                                                    taskClient.updateTaskSync(
+                                                            workflowId,
+                                                            running.getReferenceTaskName(),
+                                                            TaskResult.Status.COMPLETED,
+                                                            new HashMap<>()));
+                            assertEquals(
+                                    Workflow.WorkflowStatus.COMPLETED,
+                                    workflowClient.getWorkflow(workflowId, false).getStatus());
+                        });
+    }
+
+    @Test
+    @DisplayName("Rerun from a task before a DYNAMIC fork must re-create the fork branches cleanly")
+    public void testRerunFromTaskBeforeDynamicFork() {
+
+        String workflowName = "re-run-before-dynamic-fork-workflow";
+        registerDynamicForkJoinWorkflowDefWithPredecessorTask(workflowName);
+        terminateExistingRunningWorkflows(workflowName);
+
+        StartWorkflowRequest startWorkflowRequest = new StartWorkflowRequest();
+        startWorkflowRequest.setName(workflowName);
+        startWorkflowRequest.setVersion(1);
+        WorkflowTask branch1 = new WorkflowTask();
+        branch1.setName("dyn_branch_task_1");
+        branch1.setTaskReferenceName("dyn_branch_task_1_ref");
+        branch1.setWorkflowTaskType(TaskType.SIMPLE);
+        WorkflowTask branch2 = new WorkflowTask();
+        branch2.setName("dyn_branch_task_2");
+        branch2.setTaskReferenceName("dyn_branch_task_2_ref");
+        branch2.setWorkflowTaskType(TaskType.SIMPLE);
+        startWorkflowRequest.setInput(Map.of("dynamicTasks", List.of(branch1, branch2)));
+        String workflowId = workflowClient.startWorkflow(startWorkflowRequest);
+
+        driveToCompletion(workflowId);
+
+        Workflow workflow = workflowClient.getWorkflow(workflowId, true);
+        Task beforeFork = workflow.getTasks().get(0);
+        assertEquals("simple_before_dyn_fork", beforeFork.getReferenceTaskName());
+
+        // Rerun from BEFORE the dynamic fork. Stale runtime branch tasks must be removed so the
+        // fork can re-map them — leaving them caused "attempted to create a duplicate task
+        // reference name" and the whole workflow failed outright on re-execution.
+        RerunWorkflowRequest rerunWorkflowRequest = new RerunWorkflowRequest();
+        rerunWorkflowRequest.setReRunFromWorkflowId(workflowId);
+        rerunWorkflowRequest.setReRunFromTaskId(beforeFork.getTaskId());
+        workflowClient.rerunWorkflow(workflowId, rerunWorkflowRequest);
+
+        assertEquals(
+                Workflow.WorkflowStatus.RUNNING,
+                workflowClient.getWorkflow(workflowId, false).getStatus());
+        driveToCompletion(workflowId);
+    }
+
+    @Test
+    // TODO fix the dynamic fork in main.
+    @DisplayName(
+            "Test dynamic_fork_join task rerun - verify cancellation of all forked tasks and new scheduling")
+    public void testDynamicForkJoinRerun() {
+        String workflowName = "rerun-dynamic-fork-join-workflow";
+        registerDynamicForkJoinWorkflowDef(workflowName);
+
+        terminateExistingRunningWorkflows(workflowName);
+
+        StartWorkflowRequest startWorkflowRequest = new StartWorkflowRequest();
+        startWorkflowRequest.setName(workflowName);
+        startWorkflowRequest.setVersion(1);
+        WorkflowTask task1 = new WorkflowTask();
+        task1.setName("dynamic_fork_join_task");
+        task1.setTaskReferenceName("dynamic_fork_join_task_ref");
+        task1.setWorkflowTaskType(TaskType.SIMPLE);
+        WorkflowTask task2 = new WorkflowTask();
+        task2.setName("dynamic_fork_join_task_2");
+        task2.setTaskReferenceName("dynamic_fork_join_task_2_ref");
+        task2.setWorkflowTaskType(TaskType.SIMPLE);
+        startWorkflowRequest.setInput(Map.of("dynamicTasks", List.of(task1, task2)));
+
+        String workflowId = workflowClient.startWorkflow(startWorkflowRequest);
+
+        // Wait for forked tasks to be created
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Workflow workflow = workflowClient.getWorkflow(workflowId, true);
+                            assertEquals(4, workflow.getTasks().size());
+                        });
+
+        // Complete one forked task and fail another
+        Workflow workflow = workflowClient.getWorkflow(workflowId, true);
+
+        completeTask(workflow.getTasks().get(1), TaskResult.Status.COMPLETED);
+        workflow =
+                completeTask(
+                        workflow.getTasks().get(2), TaskResult.Status.FAILED_WITH_TERMINAL_ERROR);
+
+        assertEquals(Workflow.WorkflowStatus.FAILED, workflow.getStatus());
+
+        // Rerun from dynamic fork task
+        RerunWorkflowRequest rerunWorkflowRequest = new RerunWorkflowRequest();
+        rerunWorkflowRequest.setReRunFromWorkflowId(workflowId);
+        rerunWorkflowRequest.setReRunFromTaskId(workflow.getTasks().get(0).getTaskId());
+        workflowClient.rerunWorkflow(workflowId, rerunWorkflowRequest);
+
+        // Verify rerun behavior
+        workflow = workflowClient.getWorkflow(workflowId, true);
+        assertEquals(Workflow.WorkflowStatus.RUNNING, workflow.getStatus());
+
+        assertEquals(Task.Status.COMPLETED, workflow.getTasks().get(0).getStatus());
+        assertEquals(Task.Status.SCHEDULED, workflow.getTasks().get(1).getStatus());
+        assertEquals(Task.Status.SCHEDULED, workflow.getTasks().get(2).getStatus());
+        assertEquals(Task.Status.IN_PROGRESS, workflow.getTasks().get(3).getStatus());
+
+        completeTask(workflow.getTasks().get(1), TaskResult.Status.COMPLETED);
+        completeTask(workflow.getTasks().get(2), TaskResult.Status.COMPLETED);
+        sleepSeconds(2);
+        workflow = workflowClient.getWorkflow(workflowId, true);
+        assertEquals(Workflow.WorkflowStatus.COMPLETED, workflow.getStatus());
+    }
+
+    @Test
+    @DisplayName(
+            "Test dynamic_fork_join task rerun - verify cancellation of all forked tasks and new scheduling")
+    @Disabled(
+            "Rerun from a dynamic fork ignores the new task input and forks the original tasks again")
+    public void testDynamicForkJoinRerunWithNewInputToFork() {
+        String workflowName = "rerun-dynamic-fork-join-workflow";
+        registerDynamicForkJoinWorkflowDef(workflowName);
+
+        terminateExistingRunningWorkflows(workflowName);
+
+        StartWorkflowRequest startWorkflowRequest = new StartWorkflowRequest();
+        startWorkflowRequest.setName(workflowName);
+        startWorkflowRequest.setVersion(1);
+        WorkflowTask task1 = new WorkflowTask();
+        task1.setName("dynamic_fork_join_task");
+        task1.setTaskReferenceName("dynamic_fork_join_task_ref");
+        task1.setWorkflowTaskType(TaskType.SIMPLE);
+        WorkflowTask task2 = new WorkflowTask();
+        task2.setName("dynamic_fork_join_task_2");
+        task2.setTaskReferenceName("dynamic_fork_join_task_2_ref");
+        task2.setWorkflowTaskType(TaskType.SIMPLE);
+        startWorkflowRequest.setInput(Map.of("dynamicTasks", List.of(task1, task2)));
+
+        String workflowId = workflowClient.startWorkflow(startWorkflowRequest);
+
+        // Wait for forked tasks to be created
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Workflow workflow = workflowClient.getWorkflow(workflowId, true);
+                            assertEquals(4, workflow.getTasks().size());
+                        });
+
+        // Complete one forked task and fail another
+        Workflow workflow = workflowClient.getWorkflow(workflowId, true);
+
+        completeTask(workflow.getTasks().get(1), TaskResult.Status.COMPLETED);
+        workflow =
+                completeTask(
+                        workflow.getTasks().get(2), TaskResult.Status.FAILED_WITH_TERMINAL_ERROR);
+
+        assertEquals(Workflow.WorkflowStatus.FAILED, workflow.getStatus());
+
+        // Rerun from dynamic fork task
+        RerunWorkflowRequest rerunWorkflowRequest = new RerunWorkflowRequest();
+        rerunWorkflowRequest.setReRunFromWorkflowId(workflowId);
+        rerunWorkflowRequest.setReRunFromTaskId(workflow.getTasks().get(0).getTaskId());
+        rerunWorkflowRequest.setTaskInput(Map.of("dynamicTasks", List.of(task2)));
+        workflowClient.rerunWorkflow(workflowId, rerunWorkflowRequest);
+
+        // Verify rerun behavior
+        workflow = workflowClient.getWorkflow(workflowId, true);
+        assertEquals(Workflow.WorkflowStatus.RUNNING, workflow.getStatus());
+        // There should be only three tasks since dynamic fork input has only one task
+        // now
+        assertEquals(Task.Status.COMPLETED, workflow.getTasks().get(0).getStatus());
+        assertEquals(Task.Status.SCHEDULED, workflow.getTasks().get(1).getStatus());
+        assertEquals(Task.Status.IN_PROGRESS, workflow.getTasks().get(2).getStatus());
+
+        completeTask(workflow.getTasks().get(1), TaskResult.Status.COMPLETED);
+        sleepSeconds(1);
+        workflow = workflowClient.getWorkflow(workflowId, true);
+        assertEquals(Workflow.WorkflowStatus.COMPLETED, workflow.getStatus());
+    }
+
+    @Test
+    @DisplayName(
+            "Test human task rerun - verify cancellation, re-assignment and state change policies")
+    public void testHumanTaskRerun() {
+        String workflowName = "rerun-human-task-workflow";
+        registerHumanTaskWorkflowDef(workflowName);
+
+        terminateExistingRunningWorkflows(workflowName);
+
+        StartWorkflowRequest startWorkflowRequest = new StartWorkflowRequest();
+        startWorkflowRequest.setName(workflowName);
+        startWorkflowRequest.setVersion(1);
+
+        String workflowId = workflowClient.startWorkflow(startWorkflowRequest);
+
+        // Wait for human task to be assigned
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Workflow workflow = workflowClient.getWorkflow(workflowId, true);
+                            boolean hasHumanTask =
+                                    workflow.getTasks().stream()
+                                            .anyMatch(
+                                                    t ->
+                                                            TaskType.HUMAN
+                                                                    .name()
+                                                                    .equals(t.getTaskType()));
+                            assertTrue(hasHumanTask);
+                        });
+
+        // Get the human task and verify initial assignment
+        Workflow workflow = workflowClient.getWorkflow(workflowId, true);
+        Task humanTask =
+                workflow.getTasks().stream()
+                        .filter(t -> TaskType.HUMAN.name().equals(t.getTaskType()))
+                        .findFirst()
+                        .orElseThrow();
+
+        assertEquals(Task.Status.IN_PROGRESS, humanTask.getStatus());
+
+        terminateExistingRunningWorkflows(workflowName);
+
+        // Rerun from human task
+        RerunWorkflowRequest rerunWorkflowRequest = new RerunWorkflowRequest();
+        rerunWorkflowRequest.setReRunFromWorkflowId(workflowId);
+        rerunWorkflowRequest.setReRunFromTaskId(humanTask.getTaskId());
+        workflowClient.rerunWorkflow(workflowId, rerunWorkflowRequest);
+
+        // Verify rerun behavior
+        workflow = workflowClient.getWorkflow(workflowId, true);
+        assertEquals(Workflow.WorkflowStatus.RUNNING, workflow.getStatus());
+
+        workflow = completeTask(workflow.getTasks().get(0), TaskResult.Status.COMPLETED);
+        assertEquals(Workflow.WorkflowStatus.COMPLETED, workflow.getStatus());
+    }
+
+    @Test
+    @DisplayName("Test rerun switch task inside do_while loop")
+    @Disabled(
+            "Rerun from a SWITCH inside DO_WHILE with a new case does not schedule the tasks of that case")
+    public void testRerunSwitchTaskInsideDoWhile() {
+        String workflowName = "rerun-switch-in-do-while-workflow";
+        registerSwitchInsideDoWhileWorkflowDef(workflowName);
+
+        terminateExistingRunningWorkflows(workflowName);
+
+        StartWorkflowRequest startWorkflowRequest = new StartWorkflowRequest();
+        startWorkflowRequest.setName(workflowName);
+        startWorkflowRequest.setVersion(1);
+        startWorkflowRequest.setInput(Map.of("maxIterations", 3, "switchValue", "case1"));
+
+        String workflowId = workflowClient.startWorkflow(startWorkflowRequest);
+
+        // Wait for workflow to have tasks
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Workflow workflow = workflowClient.getWorkflow(workflowId, true);
+                            assertFalse(workflow.getTasks().isEmpty());
+                        });
+
+        // Get the workflow and complete the first iteration's switch task
+        Workflow workflow = workflowClient.getWorkflow(workflowId, true);
+        Task firstIterationSwitchTask =
+                awaitTask(
+                        workflowId,
+                        t ->
+                                TaskType.SWITCH.name().equals(t.getTaskType())
+                                        && t.getIteration() == 1);
+
+        // Complete the case1 task in first iteration
+        Task firstIterationCase1Task =
+                workflow.getTasks().stream()
+                        .filter(
+                                t ->
+                                        "case1_task".equals(t.getTaskDefName())
+                                                && t.getIteration() == 1)
+                        .findFirst()
+                        .orElseThrow();
+
+        completeTask(firstIterationCase1Task, TaskResult.Status.COMPLETED);
+
+        // Wait for second iteration to start
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Workflow wf = workflowClient.getWorkflow(workflowId, true);
+                            assertTrue(wf.getTasks().stream().anyMatch(t -> t.getIteration() == 2));
+                        });
+
+        // Get the second iteration switch task and fail the case1 task
+        workflow = workflowClient.getWorkflow(workflowId, true);
+        Task secondIterationSwitchTask =
+                awaitTask(
+                        workflowId,
+                        t ->
+                                TaskType.SWITCH.name().equals(t.getTaskType())
+                                        && t.getIteration() == 2);
+
+        Task secondIterationCase1Task =
+                workflow.getTasks().stream()
+                        .filter(
+                                t ->
+                                        "case1_task".equals(t.getTaskDefName())
+                                                && t.getIteration() == 2)
+                        .findFirst()
+                        .orElseThrow();
+
+        workflow =
+                completeTask(
+                        secondIterationCase1Task, TaskResult.Status.FAILED_WITH_TERMINAL_ERROR);
+        assertEquals(Workflow.WorkflowStatus.FAILED, workflow.getStatus());
+
+        // Rerun from the second iteration's switch task with different input
+        RerunWorkflowRequest rerunWorkflowRequest = new RerunWorkflowRequest();
+        rerunWorkflowRequest.setReRunFromWorkflowId(workflowId);
+        rerunWorkflowRequest.setReRunFromTaskId(secondIterationSwitchTask.getTaskId());
+        rerunWorkflowRequest.setTaskInput(Map.of("switchValue", "case2"));
+        workflowClient.rerunWorkflow(workflowId, rerunWorkflowRequest);
+
+        // Verify rerun behavior
+        workflow = workflowClient.getWorkflow(workflowId, true);
+        assertEquals(Workflow.WorkflowStatus.RUNNING, workflow.getStatus());
+
+        // Verify switch task was rerun and case2 task is scheduled
+        Task rerunSwitchTask =
+                awaitTask(
+                        workflowId,
+                        t ->
+                                TaskType.SWITCH.name().equals(t.getTaskType())
+                                        && t.getIteration() == 2);
+        assertEquals(Task.Status.COMPLETED, rerunSwitchTask.getStatus());
+
+        Task case2Task =
+                awaitTask(
+                        workflowId,
+                        t -> "case2_task".equals(t.getTaskDefName()) && t.getIteration() == 2);
+        assertEquals(Task.Status.SCHEDULED, case2Task.getStatus());
+
+        // Complete the case2 task
+        workflow = completeTask(case2Task, TaskResult.Status.COMPLETED);
+
+        // Wait for third iteration or completion
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Workflow wf = workflowClient.getWorkflow(workflowId, true);
+                            assertTrue(
+                                    wf.getTasks().stream().anyMatch(t -> t.getIteration() == 3)
+                                            || wf.getStatus() == Workflow.WorkflowStatus.RUNNING);
+                        });
+
+        // Complete remaining iterations if needed
+        workflow = workflowClient.getWorkflow(workflowId, true);
+        if (workflow.getStatus() == Workflow.WorkflowStatus.RUNNING) {
+            workflow.getTasks().stream()
+                    .filter(
+                            t ->
+                                    !t.getStatus().isTerminal()
+                                            && "case2_task".equals(t.getTaskDefName()))
+                    .forEach(task -> completeTask(task, TaskResult.Status.COMPLETED));
+
+            sleepSeconds(2);
+            workflow = workflowClient.getWorkflow(workflowId, true);
+            assertEquals(Workflow.WorkflowStatus.COMPLETED, workflow.getStatus());
+        }
+    }
+
+    @Test
+    @DisplayName("Test sub-workflow task rerun with idempotencyKey - verify new instance creation")
+    public void testSubWorkflowRerunWithIdempotencyKey() {
+        String parentWorkflowName = "rerun-parent-with-idempotency";
+        String childWorkflowName = "rerun-child-with-idempotency";
+        String taskName = "simple-task-idempotency";
+        String idempotencyKey = "test-idempotency-" + System.currentTimeMillis();
+
+        terminateExistingRunningWorkflows(parentWorkflowName);
+        terminateExistingRunningWorkflows(childWorkflowName);
+
+        // Register workflows
+        registerWorkflowWithSubWorkflowDef(
+                parentWorkflowName, childWorkflowName, taskName, metadataClient);
+
+        // Add idempotency key to parent workflow definition
+        WorkflowDef parentDef = metadataClient.getWorkflowDef(parentWorkflowName, 1);
+        parentDef.getTasks().get(0).getInputParameters().put("idempotencyKey", idempotencyKey);
+        metadataClient.updateWorkflowDefs(List.of(parentDef));
+
+        StartWorkflowRequest startWorkflowRequest = new StartWorkflowRequest();
+        startWorkflowRequest.setName(parentWorkflowName);
+        startWorkflowRequest.setVersion(1);
+
+        String parentWorkflowId = workflowClient.startWorkflow(startWorkflowRequest);
+
+        // Wait for sub-workflow to be created
+        String initialChildWorkflowId =
+                await().atMost(30, TimeUnit.SECONDS)
+                        .until(
+                                () -> {
+                                    Workflow parentWorkflow =
+                                            workflowClient.getWorkflow(parentWorkflowId, true);
+                                    if (!parentWorkflow.getTasks().isEmpty()) {
+                                        return parentWorkflow.getTasks().get(0).getSubWorkflowId();
+                                    }
+                                    return null;
+                                },
+                                id -> id != null && !id.isEmpty());
+
+        // Fail the sub-workflow task
+        Workflow childWorkflow = workflowClient.getWorkflow(initialChildWorkflowId, true);
+        workflowClient.terminateWorkflow(parentWorkflowId, "Terminate to test sub-workflow rerun");
+
+        // Verify parent workflow terminated. Terminate propagation is async; awaiting it before the
+        // rerun below avoids a ConductorClientException from rerunning a not-yet-terminal workflow.
+        await().atMost(30, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                assertEquals(
+                                        Workflow.WorkflowStatus.TERMINATED,
+                                        workflowClient
+                                                .getWorkflow(parentWorkflowId, true)
+                                                .getStatus()));
+        Workflow parentWorkflow = workflowClient.getWorkflow(parentWorkflowId, true);
+
+        // Get sub-workflow task for rerun
+        Task subWorkflowTask =
+                parentWorkflow.getTasks().stream()
+                        .filter(t -> TaskType.SUB_WORKFLOW.name().equals(t.getTaskType()))
+                        .findFirst()
+                        .orElseThrow();
+
+        // Rerun from sub-workflow task
+        RerunWorkflowRequest rerunWorkflowRequest = new RerunWorkflowRequest();
+        rerunWorkflowRequest.setReRunFromWorkflowId(parentWorkflowId);
+        rerunWorkflowRequest.setReRunFromTaskId(subWorkflowTask.getTaskId());
+        workflowClient.rerunWorkflow(parentWorkflowId, rerunWorkflowRequest);
+
+        // Verify new sub-workflow instance is created. The sub-workflow is started by the
+        // system task worker, so its id shows up a moment after the rerun.
+        assertEquals(
+                Workflow.WorkflowStatus.RUNNING,
+                workflowClient.getWorkflow(parentWorkflowId, false).getStatus());
+        String newChildWorkflowId =
+                await().atMost(30, TimeUnit.SECONDS)
+                        .until(
+                                () -> {
+                                    Workflow parent =
+                                            workflowClient.getWorkflow(parentWorkflowId, true);
+                                    assertEquals(1, parent.getTasks().size());
+                                    return parent.getTasks().get(0).getSubWorkflowId();
+                                },
+                                id -> id != null && !id.isEmpty());
+        assertNotEquals(
+                initialChildWorkflowId,
+                newChildWorkflowId,
+                "New sub-workflow instance should be different from previous one");
+
+        // Complete the new sub-workflow
+        completeTask(awaitFirstTask(newChildWorkflowId), TaskResult.Status.COMPLETED);
+
+        // Verify parent completes
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                assertEquals(
+                                        Workflow.WorkflowStatus.COMPLETED,
+                                        workflowClient
+                                                .getWorkflow(parentWorkflowId, false)
+                                                .getStatus()));
+    }
+
+    private void registerForkJoinWorkflowDefWithPredecessorTask(
+            String workflowName, MetadataClient metadataClient) {
+
+        String simple_task = "simple_task_before_fork";
+        String fork_task = "fork_task";
+        String fork_task1 = "fork_task_1";
+        String fork_task2 = "fork_task_2";
+        String join_task = "join_task";
+
+        WorkflowTask simpleTask = new WorkflowTask();
+        simpleTask.setTaskReferenceName(simple_task);
+        simpleTask.setName(simple_task);
+        simpleTask.setWorkflowTaskType(TaskType.SIMPLE);
+
+        WorkflowTask fork_task_1 = new WorkflowTask();
+        fork_task_1.setTaskReferenceName(fork_task1);
+        fork_task_1.setName(fork_task1);
+        fork_task_1.setWorkflowTaskType(TaskType.SIMPLE);
+
+        WorkflowTask fork_task_2 = new WorkflowTask();
+        fork_task_2.setTaskReferenceName(fork_task2);
+        fork_task_2.setName(fork_task2);
+        fork_task_2.setWorkflowTaskType(TaskType.SIMPLE);
+
+        WorkflowTask fork_workflow_task = new WorkflowTask();
+        fork_workflow_task.setTaskReferenceName(fork_task);
+        fork_workflow_task.setName(fork_task);
+        fork_workflow_task.setWorkflowTaskType(TaskType.FORK_JOIN);
+        fork_workflow_task.setForkTasks(List.of(List.of(fork_task_1), List.of(fork_task_2)));
+
+        WorkflowTask join = new WorkflowTask();
+        join.setTaskReferenceName(join_task);
+        join.setName(join_task);
+        join.setWorkflowTaskType(TaskType.JOIN);
+        join.setJoinOn(List.of(fork_task1, fork_task2));
+
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName(workflowName);
+        workflowDef.setDescription("Workflow to test rerun from a task before a fork");
+        workflowDef.setTimeoutSeconds(600);
+        workflowDef.setTimeoutPolicy(WorkflowDef.TimeoutPolicy.TIME_OUT_WF);
+        workflowDef.setTasks(Arrays.asList(simpleTask, fork_workflow_task, join));
+        workflowDef.setOwnerEmail("test@conductor.io");
+        metadataClient.updateWorkflowDefs(List.of(workflowDef));
+    }
+
+    /** simple task → dynamic fork → join. For rerun-from-before-a-dynamic-fork coverage. */
+    private void registerDynamicForkJoinWorkflowDefWithPredecessorTask(String workflowName) {
+        WorkflowTask before = simpleTask("simple_before_dyn_fork");
+
+        WorkflowTask dynamicForkTask = new WorkflowTask();
+        dynamicForkTask.setTaskReferenceName("dynamic_fork_task");
+        dynamicForkTask.setName("dynamic_fork_task");
+        dynamicForkTask.setWorkflowTaskType(TaskType.FORK_JOIN_DYNAMIC);
+        dynamicForkTask.setInputParameters(
+                Map.of(
+                        "dynamicTasks",
+                        "${workflow.input.dynamicTasks}",
+                        "dynamicTasksInput",
+                        Map.of("taskInput", "test")));
+        dynamicForkTask.setDynamicForkTasksParam("dynamicTasks");
+        dynamicForkTask.setDynamicForkTasksInputParamName("dynamicTasksInput");
+
+        WorkflowTask joinTask = new WorkflowTask();
+        joinTask.setTaskReferenceName("join_task");
+        joinTask.setName("join_task");
+        joinTask.setWorkflowTaskType(TaskType.JOIN);
+
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName(workflowName);
+        workflowDef.setVersion(1);
+        workflowDef.setDescription("Rerun from a task before a dynamic fork");
+        workflowDef.setTimeoutSeconds(600);
+        workflowDef.setTimeoutPolicy(WorkflowDef.TimeoutPolicy.TIME_OUT_WF);
+        workflowDef.setTasks(List.of(before, dynamicForkTask, joinTask));
+        workflowDef.setOwnerEmail("test@conductor.io");
+        workflowDef.setInputParameters(List.of("dynamicTasks"));
+        metadataClient.updateWorkflowDefs(List.of(workflowDef));
+    }
+
+    private void registerDynamicForkJoinWorkflowDef(String workflowName) {
+        WorkflowTask dynamicForkTask = new WorkflowTask();
+        dynamicForkTask.setTaskReferenceName("dynamic_fork_task");
+        dynamicForkTask.setName("dynamic_fork_task");
+        dynamicForkTask.setWorkflowTaskType(TaskType.FORK_JOIN_DYNAMIC);
+        dynamicForkTask.setInputParameters(
+                Map.of(
+                        "dynamicTasks",
+                        "${workflow.input.dynamicTasks}",
+                        "dynamicTasksInput",
+                        Map.of("taskInput", "test")));
+        dynamicForkTask.setDynamicForkTasksParam("dynamicTasks");
+        dynamicForkTask.setDynamicForkTasksInputParamName("dynamicTasksInput");
+
+        WorkflowTask joinTask = new WorkflowTask();
+        joinTask.setTaskReferenceName("join_task");
+        joinTask.setName("join_task");
+        joinTask.setWorkflowTaskType(TaskType.JOIN);
+
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName(workflowName);
+        workflowDef.setVersion(1);
+        workflowDef.setDescription("Test dynamic fork join rerun behavior");
+        workflowDef.setTimeoutSeconds(600);
+        workflowDef.setTimeoutPolicy(WorkflowDef.TimeoutPolicy.TIME_OUT_WF);
+        workflowDef.setTasks(List.of(dynamicForkTask, joinTask));
+        workflowDef.setOwnerEmail("test@conductor.io");
+        workflowDef.setInputParameters(List.of("dynamicTasks"));
+
+        metadataClient.updateWorkflowDefs(List.of(workflowDef));
+    }
+
+    private void registerHumanTaskWorkflowDef(String workflowName) {
+        WorkflowTask humanTask = new WorkflowTask();
+        humanTask.setTaskReferenceName("human_task");
+        humanTask.setName("human_task");
+        humanTask.setWorkflowTaskType(TaskType.HUMAN);
+        humanTask.setInputParameters(
+                Map.of(
+                        "__humanTaskDefinition",
+                        Map.of(
+                                "assignmentCompletionStrategy",
+                                "LEAVE_OPEN",
+                                "assignments",
+                                List.of(
+                                        Map.of(
+                                                "assignee",
+                                                Map.of(
+                                                        "user",
+                                                        "jimmy",
+                                                        "userType",
+                                                        "EXTERNAL_USER"))))));
+
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName(workflowName);
+        workflowDef.setVersion(1);
+        workflowDef.setDescription("Test human task rerun behavior");
+        workflowDef.setTimeoutSeconds(600);
+        workflowDef.setTimeoutPolicy(WorkflowDef.TimeoutPolicy.TIME_OUT_WF);
+        workflowDef.setTasks(List.of(humanTask));
+        workflowDef.setOwnerEmail("test@conductor.io");
+
+        metadataClient.updateWorkflowDefs(List.of(workflowDef));
+    }
+
+    private void driveToCompletion(String workflowId) {
+        await().atMost(60, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Workflow current = workflowClient.getWorkflow(workflowId, true);
+                            current.getTasks().stream()
+                                    // Worker tasks are identified by exclusion: Task.getTaskType()
+                                    // is the task
+                                    // DEF name for SIMPLE tasks, and runtime-created dynamic-fork
+                                    // branch tasks
+                                    // carry no WorkflowTask over the API — so neither field can be
+                                    // matched
+                                    // positively for them.
+                                    .filter(
+                                            t ->
+                                                    !t.getStatus().isTerminal()
+                                                            && !ENGINE_MANAGED_TASK_TYPES.contains(
+                                                                    t.getTaskType()))
+                                    .forEach(
+                                            t ->
+                                                    taskClient.updateTaskSync(
+                                                            workflowId,
+                                                            t.getReferenceTaskName(),
+                                                            TaskResult.Status.COMPLETED,
+                                                            new HashMap<>()));
+                            assertEquals(
+                                    Workflow.WorkflowStatus.COMPLETED,
+                                    workflowClient.getWorkflow(workflowId, false).getStatus());
+                        });
+    }
+
+    private Task awaitTask(String workflowId, java.util.function.Predicate<Task> match) {
+        return await().atMost(30, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .until(
+                        () ->
+                                workflowClient.getWorkflow(workflowId, true).getTasks().stream()
+                                        .filter(match)
+                                        .findFirst(),
+                        Optional::isPresent)
+                .get();
+    }
+
+    @SneakyThrows
+    private static void sleepSeconds(int seconds) {
+        TimeUnit.SECONDS.sleep(seconds);
+    }
+
+    /** Task types the server runs itself; the test does not complete them. */
+    private static final Set<String> ENGINE_MANAGED_TASK_TYPES =
+            Set.of("FORK", "JOIN", "WAIT", "FORK_JOIN", "FORK_JOIN_DYNAMIC");
 }
