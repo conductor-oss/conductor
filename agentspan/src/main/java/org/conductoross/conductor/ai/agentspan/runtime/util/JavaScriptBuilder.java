@@ -589,10 +589,15 @@ public class JavaScriptBuilder {
      * <p>Input: {@code $.tool_calls} — array of {@code {name, input}} objects — and {@code $.tool},
      * an optional tool name: when it is set, only the calls of that tool are formatted. Output:
      * {@code {formatted: "Tool: name\nArguments: {...}\n---\n...", count: N}}
+     *
+     * <p>The calls go through {@code toPlain}: with the restricted host access of the server,
+     * {@code JSON.stringify} writes a nested Java map as {@code {}}, so a guardrail would not see
+     * nested arguments.
      */
     public static String formatToolCallsScript() {
         return iife(
-                "  var tcs = $.tool_calls || [];"
+                TO_PLAIN
+                        + "  var tcs = toPlain($.tool_calls) || [];"
                         + "  var lines = [];"
                         + "  var count = 0;"
                         + "  for (var i = 0; i < tcs.length; i++) {"

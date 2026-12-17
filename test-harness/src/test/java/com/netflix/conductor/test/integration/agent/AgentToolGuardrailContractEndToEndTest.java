@@ -165,6 +165,55 @@ class AgentToolGuardrailContractEndToEndTest {
         }
     }
 
+    /**
+     * A call guardrail checks nested arguments too. The call text had {@code {}} for each nested
+     * map under the restricted host access of the server, so a guardrail did not see a value in a
+     * nested argument (review of #2049, item 3).
+     */
+    @Test
+    void callGuardrailChecksNestedArguments() {
+        GuardrailConfig regex =
+                GuardrailConfig.builder()
+                        .name("no_ssn")
+                        .guardrailType("regex")
+                        .position("input")
+                        .patterns(List.of("\\d{3}-\\d{2}-\\d{4}"))
+                        .mode("block")
+                        .message("no SSN")
+                        .onFail("raise")
+                        .build();
+        String custom = makeName("no_ssn_worker");
+        for (GuardrailConfig guardrail : List.of(regex, buildGuardrail(custom, "input", "raise"))) {
+            String tool = makeName("send");
+            Workers workers =
+                    new Workers()
+                            .add(custom, rejectWhenContains("123-45-6789", "no SSN"))
+                            .add(tool, returnResult("sent"));
+            String run = startAgent(List.of(buildWorkerTool(tool, guardrail)), "Send the record");
+
+            completeScriptedLlm(
+                    runToNextLlmCall(run, workers),
+                    buildToolCallTurn(
+                            buildToolCall(
+                                    "call_1",
+                                    tool,
+                                    Map.of(
+                                            "payload",
+                                            Map.of("person", Map.of("ssn", "123-45-6789")),
+                                            "tags",
+                                            List.of(Map.of("id", "x"))))));
+
+            String label = guardrail.getGuardrailType() + ": ";
+            assertNull(runToNextLlmCall(run, workers), label + "the run must end");
+            Workflow workflow = executionService.getExecutionStatus(run, false);
+            assertEquals(Workflow.WorkflowStatus.FAILED, workflow.getStatus(), label + "status");
+            assertTrue(
+                    String.valueOf(workflow.getReasonForIncompletion()).contains("no SSN"),
+                    label + "reason: " + workflow.getReasonForIncompletion());
+            assertEquals(List.of(), workers.inputsOf(tool), label + "the tool must not run");
+        }
+    }
+
     // ── T4: verdicts on a call ─────────────────────────────────────────────────
 
     /** T4: a call that a guardrail rejects with retry never reaches the tool. */
