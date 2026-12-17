@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
@@ -40,6 +41,26 @@ import lombok.Data;
  * </ul>
  */
 public class GuardrailCompiler {
+
+    /**
+     * Maps the task reference name of a guardrail to the key of its retry count (rule T5 of
+     * specs/agent-guardrails/tool-guardrails.md). By default the key is the reference name.
+     */
+    private final UnaryOperator<String> retriesKey;
+
+    public GuardrailCompiler() {
+        this(UnaryOperator.identity());
+    }
+
+    /**
+     * A compiler whose guardrails count their retries under {@code retriesKey.apply(refName)}. A
+     * caller that compiles the same guardrail of one tool and position more than once (the direct
+     * and the approved paths of the tool calls) maps every copy to one key, so the copies share one
+     * retry count.
+     */
+    GuardrailCompiler(UnaryOperator<String> retriesKey) {
+        this.retriesKey = retriesKey;
+    }
 
     /**
      * An agent-level guardrail checks the agent's output when its position is {@code output} or not
@@ -88,12 +109,17 @@ public class GuardrailCompiler {
         return "_guardrail_retries_" + guardrailRef;
     }
 
-    private static String retriesRef(String guardrailRef) {
-        return "${workflow.variables." + retriesVariable(guardrailRef) + "}";
+    /** The workflow variable that counts the retries of the guardrail with this reference. */
+    private String retriesVariableOf(String guardrailRef) {
+        return retriesVariable(retriesKey.apply(guardrailRef));
+    }
+
+    private String retriesRef(String guardrailRef) {
+        return "${workflow.variables." + retriesVariableOf(guardrailRef) + "}";
     }
 
     /** An INLINE task that gives the retry count of a guardrail as an integer (0 before any). */
-    private static WorkflowTask buildRetriesTask(String guardrailRef) {
+    private WorkflowTask buildRetriesTask(String guardrailRef) {
         WorkflowTask task = new WorkflowTask();
         task.setTaskReferenceName(guardrailRef + "_retries");
         task.setType("INLINE");
@@ -636,7 +662,7 @@ public class GuardrailCompiler {
             saveCount.setTaskReferenceName(agentName + "_guardrail_retry_count_set" + s);
             Map<String, Object> saveInputs = new LinkedHashMap<>();
             saveInputs.put(
-                    retriesVariable(guardrailRef),
+                    retriesVariableOf(guardrailRef),
                     "${" + countUp.getTaskReferenceName() + ".output.result}");
             saveCount.setInputParameters(saveInputs);
 
