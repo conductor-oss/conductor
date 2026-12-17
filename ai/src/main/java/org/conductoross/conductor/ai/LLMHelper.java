@@ -90,6 +90,20 @@ public class LLMHelper {
     private static final TypeReference<List<WebSource>> WEB_SOURCES = new TypeReference<>() {};
     private static final Map<String, String> finishReasonMap =
             Map.of("end_turn", "STOP", "tool_use", "TOOL_CALLS", "refusal", "CONTENT_FILTER");
+
+    private static String normalizeFinishReason(String finishReason) {
+        if (finishReason == null) {
+            return null;
+        }
+        return finishReasonMap.getOrDefault(finishReason, finishReason).toUpperCase();
+    }
+
+    /** True when the provider stopped the response because it reached the output token limit. */
+    static boolean isOutputLimit(String finishReason) {
+        String normalized = normalizeFinishReason(finishReason);
+        return "MAX_TOKENS".equals(normalized) || "LENGTH".equals(normalized);
+    }
+
     private final ObjectMapper objectMapper = new ObjectMapperProvider().getObjectMapper();
 
     private final SchemaService schemaService;
@@ -131,7 +145,7 @@ public class LLMHelper {
             chatModel = recorder.wrap(llm, chatCompletion, chatModel);
         }
         ChatOptions chatOptions = llm.getChatOptions(chatCompletion);
-        LLMResponse response = chatComplete(chatModel, chatOptions, chatCompletion);
+        LLMResponse response = chatComplete(task, chatModel, chatOptions, chatCompletion);
 
         String prompt =
                 replacePromptVariables(
@@ -337,7 +351,7 @@ public class LLMHelper {
 
     @SneakyThrows
     private LLMResponse chatComplete(
-            ChatModel chatModel, ChatOptions chatOptions, ChatCompletion input) {
+            Task task, ChatModel chatModel, ChatOptions chatOptions, ChatCompletion input) {
         if (StringUtils.isNotBlank(input.getInstructions())) {
             input.getMessages()
                     .addFirst(new ChatMessage(ChatMessage.Role.system, input.getInstructions()));
@@ -370,7 +384,20 @@ public class LLMHelper {
         List<String> responses = new ArrayList<>();
         List<org.conductoross.conductor.ai.model.Media> media = new ArrayList<>();
         for (Generation result : chatResponse.getResults()) {
-            if (result.getOutput().hasToolCalls()) {
+            boolean hasToolCalls = result.getOutput().hasToolCalls();
+            boolean cutOff = isOutputLimit(result.getMetadata().getFinishReason());
+            if (hasToolCalls && cutOff) {
+                // The output limit cut the response off, so its last tool call can have
+                // missing arguments. Run none of them: the caller sees MAX_TOKENS and can ask
+                // the model to continue.
+                log.warn(
+                        "Dropped {} tool call(s) from a response cut off at the output token limit,"
+                                + " workflowId={}, taskId={}",
+                        result.getOutput().getToolCalls().size(),
+                        task == null ? null : task.getWorkflowInstanceId(),
+                        task == null ? null : task.getTaskId());
+            }
+            if (hasToolCalls && !cutOff) {
                 List<AssistantMessage.ToolCall> toolCalls = result.getOutput().getToolCalls();
                 tools = new ArrayList<>();
                 for (AssistantMessage.ToolCall toolCall : toolCalls) {
@@ -431,7 +458,7 @@ public class LLMHelper {
         if (responses.size() == 1) {
             result = responses.getFirst();
         }
-        finishReason = finishReasonMap.getOrDefault(finishReason, finishReason).toUpperCase();
+        finishReason = normalizeFinishReason(finishReason);
 
         // Extract response_id if present (set by OpenAI Responses API for chaining)
         String responseId = null;
