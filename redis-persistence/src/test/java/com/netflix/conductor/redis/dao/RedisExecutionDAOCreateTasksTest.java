@@ -177,6 +177,30 @@ public class RedisExecutionDAOCreateTasksTest {
         assertTrue(stored("t2"));
     }
 
+    /**
+     * A Redis Cluster client sends a command again when it lost the answer. The mark sent again
+     * answers 0, as if another create had set it: the create still stores and links its task.
+     */
+    @Test
+    public void aMarkSentAgainAfterItsAnswerWasLostKeepsTheTask() {
+        interceptor.start(
+                new InterceptingJedisCommands.Hook() {
+                    @Override
+                    public void before(int index, String command) {
+                        if (command.startsWith("hset")) { // the first send ran, its answer was lost
+                            try (Jedis jedis = pool.getResource()) {
+                                jedis.hset("test.SCHEDULED_TASKS." + WF, "pull__100", "t1");
+                            }
+                        }
+                    }
+                });
+        dao.createTasks(List.of(task("t1")));
+        interceptor.start(null);
+
+        assertEquals(List.of("t1"), taskIds());
+        assertTrue(stored("t1"));
+    }
+
     @Test
     public void aTaskThatWasCreatedIsNotCreatedAgain() {
         assertEquals(1, dao.createTasks(List.of(task("t1"))).size());
