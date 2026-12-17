@@ -32,10 +32,12 @@ import java.util.regex.Pattern;
 
 import org.conductoross.conductor.ai.agentspan.runtime.ai.AgentChatCompleteTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.compiler.AgentCompiler;
+import org.conductoross.conductor.ai.agentspan.runtime.compiler.HumanTaskBuilder;
 import org.conductoross.conductor.ai.agentspan.runtime.compiler.ToolCompiler;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.common.metadata.agent.AgentConfig;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
+import org.conductoross.conductor.common.metadata.agent.TerminationConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Value;
@@ -472,6 +474,217 @@ class AgentGuardrailDefectsTest {
         Map<String, Object> answer = Map.of("items", List.of(Map.of("code", "MARKER7")));
 
         assertThat(regexVerdict(answer).get("passed")).isEqualTo(false);
+    }
+
+    // ── 12. Review of #2049: an LLM judge verdict is the boolean true (item 1, #2076) ──
+    //
+    // The judge's reply reaches the parser as a map when the server parsed its JSON. These tests
+    // run the script through the engine of the INLINE task (ScriptEvaluator, restricted host
+    // access), with the input types of the server.
+
+    private static final String NO_VERDICT =
+            "no_pii returned no verdict: its passed field is not true or false";
+
+    @Test
+    void llmJudgePassedThatIsNotABooleanFailsAndFollowsOnFail() {
+        for (Object passed : new Object[] {"false", "true", "yes", 1, 0}) {
+            Map<String, Object> verdict =
+                    parseJudgeReply(Map.of("passed", passed, "reason", "It contains an SSN."), 1);
+
+            assertThat(verdict.get("passed")).as("passed=%s", passed).isEqualTo(false);
+            assertThat(verdict.get("on_fail")).as("passed=%s", passed).isEqualTo("retry");
+            assertThat(verdict.get("message")).as("passed=%s", passed).isEqualTo(NO_VERDICT);
+        }
+    }
+
+    @Test
+    void llmJudgeReplyWithoutAVerdictRaisesWhenTheRetriesAreUsedUp() {
+        Map<String, Object> verdict = parseJudgeReply(Map.of("passed", "false"), 3);
+
+        assertThat(verdict.get("passed")).isEqualTo(false);
+        assertThat(verdict.get("on_fail")).isEqualTo("raise");
+    }
+
+    @Test
+    void llmJudgeTextReplyWithATextVerdictFails() {
+        assertThat(parseJudgeReply("{\"passed\": \"true\"}", 1).get("passed")).isEqualTo(false);
+    }
+
+    // ── 13. Review of #2049: a tripwire verdict is true or false (item 2, #2076) ──
+
+    @Test
+    void tripwireThatIsNotTrueOrFalseHasNoVerdictAndRaises() {
+        for (String field : new String[] {"tripwire_triggered", "tripwireTriggered"}) {
+            for (String value : new String[] {"'true'", "'false'", "1", "0", "null"}) {
+                Value result =
+                        normalize(
+                                "{worker_output: {"
+                                        + field
+                                        + ": "
+                                        + value
+                                        + ", output_info: 'pii'}, guardrail_name: 'g', "
+                                        + "default_on_fail: 'retry', iteration: 0, max_retries: 3}");
+                String as = field + "=" + value;
+                assertThat(result.getMember("passed").asBoolean()).as(as).isFalse();
+                assertThat(result.getMember("on_fail").asString()).as(as).isEqualTo("raise");
+            }
+        }
+    }
+
+    @Test
+    void tripwireOutputWithoutTripwireTriggeredHasNoVerdictAndRaises() {
+        for (String output :
+                new String[] {
+                    "{output_info: {reason: 'pii'}}", "{outputInfo: 'pii'}", "{output_info: null}"
+                }) {
+            Value result =
+                    normalize(
+                            "{worker_output: "
+                                    + output
+                                    + ", guardrail_name: 'g', default_on_fail: 'retry', "
+                                    + "iteration: 0, max_retries: 3}");
+            assertThat(result.getMember("passed").asBoolean()).as(output).isFalse();
+            assertThat(result.getMember("on_fail").asString()).as(output).isEqualTo("raise");
+        }
+    }
+
+    /** The same cases with the input types of the server (a Java map, ScriptEvaluator). */
+    @Test
+    void tripwireWithoutABooleanFromAWorkerOnTheServerHasNoVerdict() {
+        for (Map<String, Object> workerOutput :
+                List.of(
+                        Map.<String, Object>of("tripwire_triggered", "true", "output_info", "pii"),
+                        Map.<String, Object>of("output_info", Map.of("reason", "pii")))) {
+            Map<String, Object> result =
+                    evalScript(
+                            JavaScriptBuilder.customGuardrailNormalizeScript(),
+                            Map.of(
+                                    "worker_output",
+                                    workerOutput,
+                                    "guardrail_name",
+                                    "pii_check",
+                                    "default_on_fail",
+                                    "retry",
+                                    "max_retries",
+                                    3));
+            assertThat(result.get("passed")).as("%s", workerOutput).isEqualTo(false);
+            assertThat(result.get("on_fail")).as("%s", workerOutput).isEqualTo("raise");
+        }
+    }
+
+    // ── 14. Review of #2049: a call guardrail sees nested arguments (item 3, #2076) ──
+
+    @Test
+    void formatWritesNestedArgumentsInFull() {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("ssn", "123-45-6789");
+        payload.put("tags", new ArrayList<>(List.of(Map.of("k", "v"), "plain")));
+        Map<String, Object> arguments = new HashMap<>();
+        arguments.put("payload", payload);
+        Map<String, Object> input = new HashMap<>();
+        input.put(
+                "tool_calls",
+                new ArrayList<>(List.of(Map.of("name", "send", "inputParameters", arguments))));
+
+        Map<String, Object> out = evalScript(JavaScriptBuilder.formatToolCallsScript(), input);
+
+        assertThat(String.valueOf(out.get("formatted"))).contains("123-45-6789");
+    }
+
+    // ── 15. Review of #2049: the loop ends on a rejected answer (item 4, #2076) ──
+
+    /**
+     * D14: an agent with tools checks the verdict of the last turn after its loop, before the
+     * after_agent callback and the output. A termination condition or stop_when can end the loop on
+     * a turn where an output guardrail asked for a retry.
+     */
+    @Test
+    void agentWithToolsChecksForARejectedAnswerAfterItsLoop() {
+        GuardrailConfig noSecret =
+                GuardrailConfig.builder()
+                        .name("no_secret")
+                        .guardrailType("regex")
+                        .position("output")
+                        .onFail("retry")
+                        .patterns(List.of("SECRET-\\d+"))
+                        .mode("block")
+                        .build();
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("tool_agent")
+                        .model("openai/gpt-4o")
+                        .tools(List.of(workerTool("lookup")))
+                        .guardrails(List.of(noSecret))
+                        .termination(
+                                TerminationConfig.builder()
+                                        .type("text_mention")
+                                        .text("DONE")
+                                        .build())
+                        .build();
+
+        List<WorkflowTask> tasks = compile(config).getTasks();
+
+        int loop = -1;
+        for (int i = 0; i < tasks.size(); i++) {
+            if ("DO_WHILE".equals(tasks.get(i).getType())) loop = i;
+        }
+        assertThat(loop).as("the agent loop").isGreaterThanOrEqualTo(0);
+        assertThat(tasks.size()).as("a task after the loop").isGreaterThan(loop + 1);
+        WorkflowTask check = tasks.get(loop + 1);
+        assertThat(check.getTaskReferenceName()).isEqualTo("tool_agent_guardrail_final_check");
+        assertThat(check.getType()).isEqualTo("SWITCH");
+    }
+
+    // ── 16. Review of #2049: the normalizer of a human review (item 12, #2076) ──
+    //
+    // The LLM normalizer turns a reviewer's free-text answer into JSON. Inside the agent loop it
+    // got
+    // the loop history: in a later review it read its own earlier answers.
+
+    @Test
+    void guardrailReviewNormalizerGetsNoHistory() {
+        assertNoHistory(
+                HumanTaskBuilder.create("agent_guardrail_human", "Guardrail Review")
+                        .guardrailValidation("openai/gpt-4o-mini", "${agent_llm.output.result}")
+                        .build());
+    }
+
+    @Test
+    void toolApprovalNormalizerGetsNoHistory() {
+        assertNoHistory(
+                HumanTaskBuilder.create("agent_approval_human", "Tool Approval")
+                        .contextInput("tool_calls", "${agent_llm.output.toolCalls}")
+                        .approvalValidation("openai/gpt-4o-mini")
+                        .build());
+    }
+
+    @Test
+    void graphNodeNormalizerGetsNoHistory() {
+        assertNoHistory(
+                HumanTaskBuilder.create("graph_human", "Review")
+                        .graphNodeValidation("openai/gpt-4o-mini", "Approve the plan?", Map.of())
+                        .build());
+    }
+
+    /** The pipeline's one LLM call, the normalizer, has the input {@code _no_history: true}. */
+    private static void assertNoHistory(HumanTaskBuilder.Pipeline pipeline) {
+        List<WorkflowTask> llmCalls =
+                flatten(pipeline.getTasks()).stream()
+                        .filter(t -> "LLM_CHAT_COMPLETE".equals(t.getType()))
+                        .toList();
+        assertThat(llmCalls).hasSize(1);
+        assertThat(llmCalls.get(0).getTaskReferenceName()).endsWith("_normalizer");
+        assertThat(llmCalls.get(0).getInputParameters()).containsEntry("_no_history", true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> parseJudgeReply(Object judgeReply, int iteration) {
+        Map<String, Object> input = new HashMap<>();
+        input.put("llm_result", judgeReply);
+        input.put("iteration", iteration);
+        return (Map<String, Object>)
+                ScriptEvaluator.eval(
+                        JavaScriptBuilder.llmGuardrailParserScript("retry", 3, "no_pii"), input);
     }
 
     // ── Script helpers ───────────────────────────────────────────────────────

@@ -32,6 +32,7 @@ import org.conductoross.conductor.ai.agentspan.runtime.service.AgentService;
 import org.conductoross.conductor.common.metadata.agent.AgentConfig;
 import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
+import org.conductoross.conductor.common.metadata.agent.HandoffConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -184,6 +185,187 @@ class AgentGuardrailUnfixedDefectsEndToEndTest {
                 runToNextLlmCallInRun(run, workers), "maxTurns leaves no turn for another retry");
         assertEquals(2, workers.inputsOf(answerCheck).size(), "the guardrail must check twice");
         assertRunFailedWithoutTheRejectedAnswer(run, "draft two");
+    }
+
+    // ── Multi-agent paths (review of #2049, items 5, 6 and 10) ─────────────────
+
+    /**
+     * Review item 5: a team's output guardrail fixes the team's answer, but the team's result is
+     * the result of its strategy. Nothing reads the fix, so the unfixed answer becomes the result.
+     */
+    @Test
+    void teamOutputGuardrailFixIsTheTeamsResult() {
+        String redact = makeName("redact");
+        Workers workers =
+                new Workers()
+                        .add(
+                                redact,
+                                input ->
+                                        readContent(input).contains("SECRET")
+                                                ? Map.of(
+                                                        "passed",
+                                                        false,
+                                                        "message",
+                                                        "redacted",
+                                                        "fixed_output",
+                                                        "[REDACTED]")
+                                                : Map.of("passed", true));
+        String team = makeName("team");
+        agentService.deploy(
+                AgentStartRequest.builder()
+                        .agentConfig(
+                                AgentConfig.builder()
+                                        .name(team)
+                                        .model(MODEL)
+                                        .strategy(AgentConfig.Strategy.SEQUENTIAL)
+                                        .agents(
+                                                List.of(
+                                                        AgentConfig.builder()
+                                                                .name(makeName("writer"))
+                                                                .model(MODEL)
+                                                                .build()))
+                                        .guardrails(
+                                                List.of(
+                                                        GuardrailConfig.builder()
+                                                                .name(redact)
+                                                                .guardrailType("custom")
+                                                                .taskName(redact)
+                                                                .position("output")
+                                                                .onFail("fix")
+                                                                .build()))
+                                        .build())
+                        .build());
+        String run = start(team, "Tell me the code");
+
+        completeScriptedLlm(
+                runToNextLlmCallInRun(run, workers), buildTextTurn("the code is SECRET-42"));
+
+        assertNull(runToNextLlmCallInRun(run, workers), "the run must end: " + statusOf(run));
+        assertEquals(1, workers.inputsOf(redact).size(), "the guardrail checks the answer");
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(Workflow.WorkflowStatus.COMPLETED, workflow.getStatus());
+        assertEquals(
+                "[REDACTED]",
+                workflow.getOutput().get("result"),
+                "the fix must be the result: " + workflow.getOutput());
+    }
+
+    /**
+     * Review item 6: a handoff agent with tools transfers to a sub-agent. The parent's output
+     * guardrail must check the sub-agent's answer, which becomes the result. It checks only the
+     * parent's own text.
+     */
+    @Test
+    void handoffAgentOutputGuardrailChecksTheAnswerOfItsSubAgent() {
+        String parent = makeName("parent");
+        String child = makeName("child");
+        String tool = makeName("lookup");
+        Workers workers = new Workers().add(tool, returnResult("ok"));
+        GuardrailConfig noSecret =
+                GuardrailConfig.builder()
+                        .name("no_secret")
+                        .guardrailType("regex")
+                        .position("output")
+                        .patterns(List.of("SECRET-\\d+"))
+                        .mode("block")
+                        .message("no secrets")
+                        .onFail("raise")
+                        .build();
+        agentService.deploy(
+                AgentStartRequest.builder()
+                        .agentConfig(
+                                AgentConfig.builder()
+                                        .name(parent)
+                                        .model(MODEL)
+                                        .strategy(AgentConfig.Strategy.HANDOFF)
+                                        .tools(List.of(buildWorkerTool(tool)))
+                                        .agents(
+                                                List.of(
+                                                        AgentConfig.builder()
+                                                                .name(child)
+                                                                .model(MODEL)
+                                                                .build()))
+                                        .guardrails(List.of(noSecret))
+                                        .maxTurns(10)
+                                        .build())
+                        .build());
+        String run = start(parent, "Tell me the code");
+
+        completeScriptedLlm(
+                runToNextLlmCallInRun(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", parent + "_transfer_to_" + child, Map.of())));
+        Task childTurn = runToNextLlmCallInRun(run, workers);
+        assertNotNull(childTurn, "the parent transfers to the child: " + statusOf(run));
+        completeScriptedLlm(childTurn, buildTextTurn("the code is SECRET-42"));
+
+        assertNull(runToNextLlmCallInRun(run, workers), "the run must end: " + statusOf(run));
+        assertRunFailedWithoutTheRejectedAnswer(run, "SECRET-42");
+    }
+
+    /**
+     * Review item 10: in a swarm with an {@code on_tool_result} rule, a call guardrail with {@code
+     * retry} blocks a call. The tool must not run, and the model must get the guardrail's message
+     * and another turn (spec T9). On {@code main} the call runs; on #2049 the swarm ends.
+     */
+    @Test
+    void swarmCallGuardrailRetryWithAToolResultRuleGivesTheModelFeedback() {
+        String lookup = makeName("lookup");
+        String target = makeName("b");
+        Workers workers = new Workers().add(lookup, input -> Map.of("result", "found X"));
+        GuardrailConfig noDrop =
+                GuardrailConfig.builder()
+                        .name("no_drop")
+                        .guardrailType("regex")
+                        .position("input")
+                        .patterns(List.of("DROP"))
+                        .mode("block")
+                        .message("no destructive query")
+                        .onFail("retry")
+                        .maxRetries(3)
+                        .build();
+        String team = makeName("team");
+        agentService.deploy(
+                AgentStartRequest.builder()
+                        .agentConfig(
+                                AgentConfig.builder()
+                                        .name(team)
+                                        .model(MODEL)
+                                        .strategy(AgentConfig.Strategy.SWARM)
+                                        .tools(List.of(buildWorkerTool(lookup, noDrop)))
+                                        .agents(
+                                                List.of(
+                                                        AgentConfig.builder()
+                                                                .name(target)
+                                                                .model(MODEL)
+                                                                .maxTurns(1)
+                                                                .build()))
+                                        .handoffs(
+                                                List.of(
+                                                        HandoffConfig.builder()
+                                                                .type("on_tool_result")
+                                                                .target(target)
+                                                                .toolName(lookup)
+                                                                .resultContains("X")
+                                                                .build()))
+                                        .maxTurns(3)
+                                        .synthesize(false)
+                                        .build())
+                        .build());
+        String run = start(team, "Find it");
+
+        completeScriptedLlm(
+                runToNextLlmCallInRun(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", lookup, Map.of("q", "DROP users"))));
+        Task next = runToNextLlmCallInRun(run, workers);
+
+        assertEquals(0, workers.inputsOf(lookup).size(), "the blocked call must not run");
+        assertNotNull(next, "the model must get another turn: " + statusOf(run));
+        assertTrue(
+                String.valueOf(next.getInputData().get("messages"))
+                        .contains("no destructive query"),
+                "the model must get the guardrail's message: "
+                        + next.getInputData().get("messages"));
     }
 
     // ── External guardrails ────────────────────────────────────────────────────

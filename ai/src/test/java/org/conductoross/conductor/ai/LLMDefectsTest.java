@@ -153,6 +153,37 @@ class LLMDefectsTest {
     }
 
     /**
+     * Review of #2049, item 13: a model can write a sentence before the fence. The call fails on
+     * that sentence, and a retry gets the same reply. Fixed in #2076.
+     */
+    @Test
+    void chatComplete_jsonOutputWithTextBeforeTheFence_parsesTheFencedJson() {
+        LLMResponse out =
+                chatCompleteJson(
+                        "Sure.\n```json\n{\"passed\":false,\"reason\":\"x\"}\n```",
+                        "Judge this, as json.");
+
+        assertThat(out.getResult())
+                .as("fenced JSON must parse; result was: %s", out.getResult())
+                .isInstanceOf(Map.class);
+        assertThat(((Map<?, ?>) out.getResult()).get("passed")).isEqualTo(false);
+    }
+
+    /** As above, with a note after the fence too. Fixed in #2076. */
+    @Test
+    void chatComplete_jsonOutputWithTextBeforeAndAfterTheFence_parsesTheFencedJson() {
+        LLMResponse out =
+                chatCompleteJson(
+                        "Here is my verdict:\n```\n{\"passed\":true}\n```\nI hope this helps.",
+                        "Judge this, as json.");
+
+        assertThat(out.getResult())
+                .as("fenced JSON must parse; result was: %s", out.getResult())
+                .isInstanceOf(Map.class);
+        assertThat(((Map<?, ?>) out.getResult()).get("passed")).isEqualTo(true);
+    }
+
+    /**
      * E2 (fixed by #2049, from #2054): an LLM attempt that failed is not a turn. When the server
      * maps the retry, the history has the earlier answer and not the text of the failed attempt.
      */
