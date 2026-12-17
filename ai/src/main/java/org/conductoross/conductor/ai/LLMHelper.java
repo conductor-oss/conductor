@@ -326,14 +326,20 @@ public class LLMHelper {
 
     /**
      * The JSON of a reply that puts it in a code fence ("```json", "```"): the text between the
-     * fences, without a language tag and without any text after the closing fence. Some models
-     * write a note after the fence. A reply without a fence comes back unchanged.
+     * fences, without a language tag and without any text before the opening fence or after the
+     * closing fence. Some models write a sentence before the fence or a note after it. A reply that
+     * starts as JSON, or has no fence, comes back unchanged: a fence inside one of its strings is
+     * content.
      */
     static String jsonInFence(String text) {
-        if (!text.startsWith("```")) {
+        if (text.startsWith("{") || text.startsWith("[")) {
             return text;
         }
-        int start = 3;
+        int open = text.indexOf("```");
+        if (open < 0) {
+            return text;
+        }
+        int start = open + 3;
         while (start < text.length() && Character.isLetter(text.charAt(start))) {
             start++; // the language tag, for example "json"
         }
