@@ -57,5 +57,5 @@
 | Status | Item | Details |
 |--------|------|---------|
 | Done | Deprecate Elasticsearch 6 | ES6 module replaced with deprecation stub |
-| Done | Elasticsearch 7 and 8 support | `es7-persistence` and `es8-persistence` modules (ES8 uses Java API client) |
+| Done | Elasticsearch 8 support | `es8-persistence` module (Java API client) is the default and only Elasticsearch backend; ES7 removed from the server build in 4.0.0 (#1725) |
 | Done | JOIN task performance | `FORK_JOIN` synchronous join mode (`joinMode=SYNC`) reduces polling overhead |

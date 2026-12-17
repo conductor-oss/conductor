@@ -32,11 +32,11 @@ Refer to the table below for various supported backend and required configuratio
 >
 
 Conductor is using Elasticsearch or OpenSearch for indexing the workflow data.
-Currently, Elasticsearch 7 and OpenSearch 2.x/3.x are supported.
+Currently, Elasticsearch 8 and OpenSearch 2.x/3.x are supported.
 
 We welcome community contributions for other indexing backends.
 
-**Note:** Docker images use Elasticsearch 7 by default. Elasticsearch 6 and OpenSearch 1.x are deprecated.
+**Note:** Docker images use Elasticsearch 8 by default. Elasticsearch 6 and 7 (removed in 4.0.0) are no longer supported, and OpenSearch 1.x is deprecated.
 
 ## Helm Charts
 TODO: Link to the helm charts
@@ -46,9 +46,9 @@ TODO: Link to the helm charts
 
 | Docker Compose                                               | Description                |
 |--------------------------------------------------------------|----------------------------|
-| [docker-compose.yaml](docker-compose.yaml)                   | Redis + Elasticsearch 7    |
-| [docker-compose-postgres.yaml](docker-compose-postgres.yaml) | Postgres + Elasticsearch 7 |
-| [docker-compose-mysql.yaml](docker-compose-mysql.yaml)    | Mysql + Elasticsearch 7    |
+| [docker-compose.yaml](docker-compose.yaml)                   | Redis + Elasticsearch 8    |
+| [docker-compose-postgres.yaml](docker-compose-postgres.yaml) | Postgres (Postgres indexing) |
+| [docker-compose-mysql.yaml](docker-compose-mysql.yaml)    | Mysql + Elasticsearch 8    |
 | [docker-compose-redis-os.yaml](docker-compose-redis-os.yaml) | Redis + OpenSearch 2.x (legacy - use os2) |
 | [docker-compose-redis-os2.yaml](docker-compose-redis-os2.yaml) | Redis + OpenSearch 2.x    |
 | [docker-compose-redis-os3.yaml](docker-compose-redis-os3.yaml) | Redis + OpenSearch 3.x    |
