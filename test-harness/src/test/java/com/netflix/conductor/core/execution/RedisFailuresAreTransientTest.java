@@ -14,11 +14,14 @@ package com.netflix.conductor.core.execution;
 
 import org.junit.Test;
 
+import redis.clients.jedis.ClusterCommandArguments;
+import redis.clients.jedis.Protocol;
 import redis.clients.jedis.exceptions.JedisClusterOperationException;
 import redis.clients.jedis.exceptions.JedisConnectionException;
 import redis.clients.jedis.exceptions.JedisDataException;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -48,5 +51,15 @@ public class RedisFailuresAreTransientTest {
         assertFalse(
                 WorkflowExecutorOps.isTransientStorageFailure(
                         new JedisDataException("WRONGTYPE Operation against a key")));
+    }
+
+    /** A command whose keys are in different cluster slots fails each time: it is not retried. */
+    @Test
+    public void aCommandAcrossClusterSlotsIsNot() {
+        JedisClusterOperationException crossSlot =
+                assertThrows(
+                        JedisClusterOperationException.class,
+                        () -> new ClusterCommandArguments(Protocol.Command.MGET).key("a").key("b"));
+        assertFalse(WorkflowExecutorOps.isTransientStorageFailure(crossSlot));
     }
 }

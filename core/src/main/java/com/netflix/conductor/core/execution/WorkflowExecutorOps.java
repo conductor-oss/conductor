@@ -2642,10 +2642,16 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     "redis.clients.jedis.exceptions.JedisConnectionException",
                     "redis.clients.jedis.exceptions.JedisClusterOperationException");
 
+    /**
+     * The message of a command whose keys are in different cluster slots: it fails each time it is
+     * sent, so it is a bug, not a lost connection.
+     */
+    private static final String CROSS_SLOT = "Keys must belong to same hashslot.";
+
     private static boolean isLostRedisConnection(Throwable t) {
         for (Class<?> c = t.getClass(); c != null; c = c.getSuperclass()) {
             if (LOST_REDIS_CONNECTION.contains(c.getName())) {
-                return true;
+                return !CROSS_SLOT.equals(t.getMessage());
             }
         }
         return false;
