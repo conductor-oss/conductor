@@ -1241,6 +1241,68 @@ class AgentGuardrailCompositionEndToEndTest {
         assertCompletedWith(run, workers, "all good");
     }
 
+    /**
+     * Review item 12: the normalizer that reads a reviewer's free-text answer gets only its own
+     * prompt and that answer. In the second turn it does not get its answer of the first turn, nor
+     * the agent's earlier turns.
+     */
+    @Test
+    void humanReviewNormalizerReadsOnlyTheReviewersAnswer() {
+        String tool = makeName("lookup");
+        String review = makeName("review");
+        String strict = makeName("strict");
+        Workers workers =
+                new Workers()
+                        .add(review, rejectWhenContains("DRAFT", "needs a review"))
+                        .add(strict, rejectWhenContains("DRAFT", "not a final answer"))
+                        .add(tool, returnResult("ok"));
+        String run =
+                deployAndStart(
+                        agentWithOutputGuardrails(
+                                tool,
+                                buildGuardrail(review, "output", "human"),
+                                buildRetryGuardrail(strict, "output", 3)),
+                        "Go");
+
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("DRAFT one"));
+        answerHumanReview(
+                runToHumanReview(run, workers),
+                Map.of("result", "Looks fine, go ahead with the first one"));
+        Task firstNormalizer = runToNextLlmCall(run, workers);
+        assertNotNull(firstNormalizer, "free text goes to the normalizer: " + statusOf(run));
+        assertTrue(
+                firstNormalizer.getReferenceTaskName().contains("_normalizer"),
+                "expected the normalizer, got " + firstNormalizer.getReferenceTaskName());
+        completeScriptedLlm(
+                firstNormalizer,
+                Map.of(
+                        "finishReason",
+                        "STOP",
+                        "result",
+                        Map.of("approved", true, "reason", "NORMALIZER-ONE")));
+
+        Task second = runToNextLlmCall(run, workers);
+        assertNotNull(second, "the retry gives another turn: " + statusOf(run));
+        completeScriptedLlm(second, buildTextTurn("DRAFT two"));
+        answerHumanReview(
+                runToHumanReview(run, workers),
+                Map.of("result", "Fine, approve the second one too"));
+        Task secondNormalizer = runToNextLlmCall(run, workers);
+        assertNotNull(secondNormalizer, "free text goes to the normalizer: " + statusOf(run));
+        assertTrue(
+                secondNormalizer.getReferenceTaskName().contains("_normalizer"),
+                "expected the normalizer, got " + secondNormalizer.getReferenceTaskName());
+
+        String messages = readMessages(secondNormalizer);
+        assertTrue(messages.contains("Fine, approve the second one too"), messages);
+        assertFalse(messages.contains("NORMALIZER-ONE"), messages);
+        assertFalse(messages.contains("DRAFT one"), messages);
+        assertTrue(
+                readMessageList(secondNormalizer).stream()
+                        .noneMatch(m -> "assistant".equals(String.valueOf(m.get("role")))),
+                messages);
+    }
+
     /** A fix of the last turn is still the final answer. */
     @Test
     void aFixOfTheLastTurnIsTheFinalAnswer() {
