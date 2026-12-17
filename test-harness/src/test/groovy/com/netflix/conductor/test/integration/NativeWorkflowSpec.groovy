@@ -20,9 +20,12 @@ import org.springframework.test.context.TestPropertySource
 import com.netflix.conductor.common.metadata.tasks.Task
 import com.netflix.conductor.common.metadata.tasks.TaskDef
 import com.netflix.conductor.common.metadata.tasks.TaskResult
+import com.netflix.conductor.common.metadata.workflow.RerunWorkflowRequest
+import com.netflix.conductor.common.metadata.workflow.WorkflowDef
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask
 import com.netflix.conductor.common.model.WorkflowMessage
 import com.netflix.conductor.common.run.Workflow
+import com.netflix.conductor.core.config.ConductorProperties
 import com.netflix.conductor.core.exception.ConflictException
 import com.netflix.conductor.core.execution.WorkflowExecutor
 import com.netflix.conductor.dao.QueueDAO
@@ -45,6 +48,8 @@ class NativeWorkflowSpec extends AbstractSpecification {
     static final String CODE_TYPE = 'native_skeleton.v1.code'
     static final String WITH_HANDLERS = 'native_handlers'
     static final String HANDLERS_CODE_TYPE = 'native_handlers.v1.code'
+    static final String INLINE = 'native_inline'
+    static final String INLINE_CODE_TYPE = 'native_inline.v1.code'
 
     @Autowired
     QueueDAO queueDAO
@@ -55,9 +60,16 @@ class NativeWorkflowSpec extends AbstractSpecification {
     @Autowired
     WorkflowExecutor workflowExecutor
 
+    @Autowired
+    ConductorProperties conductorProperties
+
     def setup() {
         workflowTestUtil.registerWorkflows('native_skeleton_integration_test.json',
                 'native_handlers_integration_test.json')
+    }
+
+    def cleanup() {
+        conductorProperties.nativeWorkflow.enabled = true
     }
 
     def "a linear native workflow grows its definition one continuation at a time and holds only the tasks the code called"() {
@@ -481,6 +493,110 @@ class NativeWorkflowSpec extends AbstractSpecification {
         type    | inputs
         'HUMAN' | [:]
         'WAIT'  | [duration: '1 hour']
+    }
+
+    def "an execution started from an inline native definition restarts and reruns from that definition"() {
+        given: 'a native workflow started from a definition that is not registered, run to its end'
+        def workflowId = workflowExecutor.startWorkflow(startWorkflowInput(inlineDefinition(), 'native-inline'))
+        runToTheEnd(INLINE_CODE_TYPE, workflowId)
+
+        when: 'it is restarted'
+        workflowExecutor.restart(workflowId, false)
+
+        then: 'its code runs again from the start'
+        isBackAtItsBeginning(workflowId)
+
+        when: 'it runs to its end again, and is rerun'
+        runToTheEnd(INLINE_CODE_TYPE, workflowId)
+        workflowExecutor.rerun(new RerunWorkflowRequest(reRunFromWorkflowId: workflowId))
+
+        then: 'its code runs again from the start'
+        isBackAtItsBeginning(workflowId)
+        runToTheEnd(INLINE_CODE_TYPE, workflowId)
+    }
+
+    def "with native workflows disabled, no native code starts from the beginning, and a run already going finishes"() {
+        given: 'a native run that ended, and a native run that waits on its first task'
+        def ended = startWorkflow(SKELETON, 1, 'native-disabled-ended', [:], null)
+        runToTheEnd(CODE_TYPE, ended)
+        def going = startWorkflow(SKELETON, 1, 'native-disabled-going', [:], null)
+        def bootstrap = workflowExecutionService.poll(CODE_TYPE, 'worker-a')
+        complete(bootstrap, 'worker-a', completion(bootstrap, [paused(simple('integration_task_1', [:]), 'main', 2)], null))
+
+        when: 'native workflows are disabled, and a registered native workflow is started'
+        conductorProperties.nativeWorkflow.enabled = false
+        startWorkflow(SKELETON, 1, 'native-disabled-new', [:], null)
+
+        then: 'it is refused'
+        def registered = thrown(IllegalArgumentException)
+        registered.message.contains('native workflows are disabled')
+
+        when: 'a native workflow is started from an inline definition'
+        workflowExecutor.startWorkflow(startWorkflowInput(inlineDefinition(), 'native-disabled-inline'))
+
+        then: 'it is refused'
+        thrown(IllegalArgumentException)
+
+        when: 'the run that ended is restarted'
+        workflowExecutor.restart(ended, false)
+
+        then: 'it is refused, and the run is as it was'
+        thrown(IllegalArgumentException)
+        endedWithItsTask(ended)
+
+        when: 'the run that ended is rerun'
+        workflowExecutor.rerun(new RerunWorkflowRequest(reRunFromWorkflowId: ended))
+
+        then: 'it is refused, and the run keeps its tasks'
+        thrown(IllegalArgumentException)
+        endedWithItsTask(ended)
+
+        when: 'the task of the run that is going completes, and its code returns'
+        workflowTestUtil.pollAndCompleteTask('integration_task_1', 'task1.worker', [result: 'ok'])
+        def next = workflowExecutionService.poll(CODE_TYPE, 'worker-a')
+        complete(next, 'worker-a', completion(next, [], null, true, [answer: 42]))
+
+        then: 'it completes'
+        with(workflowExecutionService.getExecutionStatus(going, true)) { Workflow wf ->
+            wf.status == Workflow.WorkflowStatus.COMPLETED
+            wf.output == [answer: 42]
+        }
+    }
+
+    /** The skeleton under another name, passed with the start request and never registered. */
+    private static WorkflowDef inlineDefinition() {
+        def definition = new WorkflowDef(name: INLINE, version: 1, schemaVersion: 2, ownerEmail: 'test@harness.com')
+        definition.metadata.native = [sdk: 'test-harness', protocol: 2, codeType: INLINE_CODE_TYPE, continuationTimeoutSeconds: 60]
+        return definition
+    }
+
+    /** The code calls one task, then returns: the workflow completes with that one task. */
+    private void runToTheEnd(String codeType, String workflowId) {
+        def bootstrap = workflowExecutionService.poll(codeType, 'worker-a')
+        assert bootstrap?.taskId == "${workflowId}|main"
+        complete(bootstrap, 'worker-a', completion(bootstrap, [paused(simple('integration_task_1', [:]), 'main', 2)], null))
+        workflowTestUtil.pollAndCompleteTask('integration_task_1', 'task1.worker', [result: 'ok'])
+        def next = workflowExecutionService.poll(codeType, 'worker-a')
+        assert next?.referenceTaskName == 'integration_task_1'
+        complete(next, 'worker-a', completion(next, [], null, true, [answer: 42]))
+        endedWithItsTask(workflowId)
+    }
+
+    private void endedWithItsTask(String workflowId) {
+        def wf = workflowExecutionService.getExecutionStatus(workflowId, true)
+        assert wf.status == Workflow.WorkflowStatus.COMPLETED
+        assert wf.output == [answer: 42]
+        assert wf.tasks*.referenceTaskName == ['integration_task_1']
+    }
+
+    /** The execution is back at its beginning: no tasks, and its first continuation not yet run. */
+    private boolean isBackAtItsBeginning(String workflowId) {
+        def wf = workflowExecutionService.getExecutionStatus(workflowId, true)
+        assert wf.status == Workflow.WorkflowStatus.RUNNING
+        assert wf.tasks.isEmpty()
+        assert wf.workflowDefinition.tasks.isEmpty()
+        assert !wf.nativeState.bootstrap.applied
+        return true
     }
 
     // ------------------------------------------------------------------ the SDK, in miniature
