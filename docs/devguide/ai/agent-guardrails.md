@@ -29,7 +29,7 @@ Use guardrails with **Conductor Agents** authored through the SDK. For a declara
 
 | Need | Put the control here | Typical action |
 |---|---|---|
-| Reject unsafe user input before the model sees it | Agent input guardrail | Block or return a safe response |
+| Reject unsafe user input before the model sees it | Agent input guardrail (see the note below) | Block or return a safe response |
 | Keep a model response within policy | Agent output guardrail | Retry, terminate, repair, or ask a reviewer |
 | Prevent a dangerous side effect | Tool input guardrail (position `input`, or no position) | Reject the call before the tool runs |
 | Validate data returned by a tool | Tool output guardrail (position `output`) | Block, repair, or escalate the result before the model sees it |
@@ -37,9 +37,15 @@ Use guardrails with **Conductor Agents** authored through the SDK. For a declara
 
 Tool-input guardrails are the critical boundary for writes. Do not rely on prompt instructions alone to protect a database mutation, shell command, payment, email, or GitHub write.
 
+The server does not run agent-level input guardrails yet. It compiles only the output guardrails of an agent, and it drops an agent guardrail with position `input` without an error. Only the Python SDK checks agent input guardrails, in its own worker. To check what reaches a tool, use a tool input guardrail.
+
 On a tool, position `input` checks the tool call before the tool runs. Position `output` checks what the tool returned, after it ran: a `raise` then ends the run, but the side effects of the tool stay. A tool guardrail without a position checks the call. A guardrail checks only the calls and results of its own tool.
 
-Older servers checked every tool guardrail before the tool ran, whatever its position. Older SDK versions send position `output` for a guardrail without a position, so on this server their tool guardrails check results. To keep checking the call, set position `input` on the tool guardrail.
+Older servers checked every tool guardrail before the tool ran, whatever its position. The SDK releases send position `output` for a guardrail without a position, so on this server their tool guardrails check results. This is true of python-sdk v2.1.0, java-sdk v6.1.0, javascript-sdk v4.0.1, go-sdk v1.10.3, csharp-sdk 3.1.0, ruby-sdk v0.1.2, rust-sdk v0.2.0 and the releases before them. To keep checking the call, set position `input` on the tool guardrail.
+
+A plan-and-compile (`plan_execute`) agent cannot check tool results yet: deploying one with a tool guardrail in position `output` fails, and the error names the guardrail. With the SDK releases above, a tool guardrail without a position is also sent as `output`, so set position `input` on the tool guardrails of a plan-and-compile agent.
+
+The released Java (v6.1.0) and C# (3.1.0) SDKs run all the guardrails of a tool in one worker, whatever their position. On this server that worker runs for the call and again for the result, so an `input` guardrail also checks the result, and an `output` guardrail also checks the call. Until those SDKs change, put guardrails of only one position on each tool.
 
 ## Guardrail types
 
@@ -71,10 +77,14 @@ Every guardrail declares an `onFail` policy:
 
 | Outcome | Behavior |
 |---|---|
-| `retry` | Add the failure feedback to the conversation and let the model produce another attempt, up to `maxRetries`. When the budget is spent, the next failure raises. On a single agent, an output guardrail's `retry` on the last turn that `maxTurns` allows also raises. |
+| `retry` | Add the failure feedback to the conversation and let the model produce another attempt, up to `maxRetries`. When the budget is spent, the next failure raises. On a single agent, an output guardrail's `retry` on the last turn that `maxTurns` allows also raises, and so does a `retry` on a turn that a termination condition, `stop_when` or a stop request ends: a rejected answer never becomes the result. |
 | `raise` | Terminate the agent execution as failed. Use for non-negotiable policy violations. |
-| `fix` | Accept a corrected `fixed_output` from a custom guardrail. |
-| `human` | Pause at a durable review step; the reviewer can approve, edit, or reject the output. |
+| `fix` | Accept a corrected `fixed_output` from a custom guardrail. On an agent's output, the fix replaces the answer of its own turn only: when the loop goes on and a later answer passes, the later answer is the result. |
+| `human` | Pause at a durable review step; the reviewer can approve, edit, or reject the output. An edit, like a fix, replaces the answer of its own turn only. |
+
+An LLM guardrail passes only when the judge returns `passed` as the boolean `true`; any other reply, also the text `"false"` or `"true"`, fails and follows `onFail`. A custom guardrail that returns the tripwire shape (`output_info`) must return `tripwire_triggered` as `true` or `false`; otherwise the run ends.
+
+When a tool with an output guardrail fails, the model does not get the error message of the failed attempt, because no guardrail checks it. It gets a short text that says the call failed. The execution history keeps the error.
 
 Use `retry` only when another generation could plausibly satisfy the rule. Regex and LLM guards are validation checks, not rewriters; use a custom guardrail when a deterministic repair is required. A human outcome applies to output review, not input validation.
 
