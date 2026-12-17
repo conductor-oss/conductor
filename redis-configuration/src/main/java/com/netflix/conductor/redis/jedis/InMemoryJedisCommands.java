@@ -19,6 +19,9 @@ import java.util.concurrent.ConcurrentSkipListSet;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
+import redis.clients.jedis.CommandArguments;
+import redis.clients.jedis.Protocol;
+import redis.clients.jedis.args.Rawable;
 import redis.clients.jedis.params.ScanParams;
 import redis.clients.jedis.params.SetParams;
 import redis.clients.jedis.params.ZAddParams;
@@ -69,24 +72,12 @@ public class InMemoryJedisCommands implements JedisCommands {
 
     @Override
     public String set(String key, String value, SetParams params) {
-        // Simplified: ignores EX/PX/NX/XX for in-memory testing
-        Boolean nx = getField(params, "nx");
-        if (nx != null && nx && strings.containsKey(key)) {
-            return null;
-        }
-        strings.put(key, value);
-        return "OK";
+        return set(strings, key, value, params);
     }
 
     @Override
     public String set(byte[] key, byte[] value, SetParams params) {
-        String k = new String(key, StandardCharsets.UTF_8);
-        Boolean nx = getField(params, "nx");
-        if (nx != null && nx && bytesStore.containsKey(k)) {
-            return null;
-        }
-        bytesStore.put(k, value);
-        return "OK";
+        return set(bytesStore, new String(key, StandardCharsets.UTF_8), value, params);
     }
 
     @Override
@@ -584,14 +575,33 @@ public class InMemoryJedisCommands implements JedisCommands {
 
     // --- Helpers ---
 
-    @SuppressWarnings("unchecked")
-    private <T> T getField(SetParams params, String fieldName) {
-        try {
-            var field = SetParams.class.getDeclaredField(fieldName);
-            field.setAccessible(true);
-            return (T) field.get(params);
-        } catch (Exception e) {
-            return null;
+    /**
+     * SET with NX (only an absent key) or XX (only a present key), as one step for every thread.
+     * The store keeps no TTL, so EX and PX have no effect. The options are read from the arguments
+     * the params write, not from their fields, which Jedis renames between versions.
+     */
+    private static <V> String set(
+            ConcurrentHashMap<String, V> store, String key, V value, SetParams params) {
+        Set<String> options = new HashSet<>();
+        if (params != null) {
+            CommandArguments args = new CommandArguments(Protocol.Command.SET);
+            params.addParams(args);
+            for (Rawable arg : args) {
+                options.add(new String(arg.getRaw(), StandardCharsets.UTF_8).toUpperCase());
+            }
         }
+        boolean nx = options.contains("NX");
+        boolean xx = options.contains("XX");
+        boolean[] written = new boolean[1];
+        store.compute(
+                key,
+                (k, existing) -> {
+                    if ((nx && existing != null) || (xx && existing == null)) {
+                        return existing;
+                    }
+                    written[0] = true;
+                    return value;
+                });
+        return written[0] ? "OK" : null;
     }
 }
