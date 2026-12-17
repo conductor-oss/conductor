@@ -7,7 +7,7 @@ protocol end to end with no SDK code involved.
 
 ## Conformance suite
 
-`native-examples/src/main/java/conformance/Conformance.java` checks that code is translated and run
+`harness/src/main/java/conformance/Conformance.java` checks that code is translated and run
 correctly against a live server: 160 scenarios combining the SDK's constructs in nested positions
 (a switch in a fork, a fan-out in a case, a loop in a lane, failures caught at each level, value
 types, `${` in every kind of value). Each has a hand-written expected result and graph; every run
@@ -20,7 +20,7 @@ finished execution replays against its code. It exits non-zero on any failure. A
 | Area | Tests | Location |
 |---|---|---|
 | `NativeDefinitionEdits.insertAfter`, `previousTask`, `removeAll` | top level; inside a `forkTasks` branch; inside `decisionCases` and `defaultCase`; inside `loopOver`; unknown reference returns false and changes nothing; `removeAll` removes at any depth | `core/src/test/java/.../execution/NativeDefinitionEditsTest` |
-| `NativeContinuationService` | `initialize` sets up the bootstrap and handler markers; the bootstrap completion appends the first entries and records the continuation; a completion on a task inserts after it and re-evaluates it; a fragment whose first entry names an anchor in `metadata.after` is inserted after that entry (after the switch, at its level, not inside the case the code paused in) and an anchor that names no entry is rejected and fails the workflow (`aFragmentAnchoredAfterASwitchLeavesTheCaseItPausedIn`); a stale completion is refused; the main lane returning completes the workflow; the main lane throwing fails the workflow with the cause; a diverged continuation holds the execution and backs off, and the run's reason says it is held across retries until a matching build applies and clears it (`aDivergedContinuationHoldsTheExecutionAndBacksOff`, `aHoldLastsAcrossRetriesUntilTheCodeMatches`); a worker error releases the lease for another run at `retryCount + 1`; completion is deferred while messages are pending; the handler lane, with messages queued, is offered before a continuation whose task ended earlier (`theHandlerLaneGoesBeforeACodeContinuationThatWaitedLonger`); a restart counts as a retry of the bootstrap and handler markers (`aRestartIsARetryOfTheLanesWithoutATask`); a leased offer is pushed again at the same `retryCount` (`aLeasedOfferIsPushedAgainAtTheSameRetryCount`); the variables a completion wrote are applied and what it started from is recorded (`appliesTheVariablesItsCompletionWroteAndRecordsWhatItStartedFrom`); fragments that break the rules are rejected; handler completions carry replies, seen and releases; a continuation runs once its task is evaluated, and queued messages go first (`aContinuationRunsOnceItsTaskIsEvaluatedAndQueuedMessagesGoFirst`); `lanesSettled` reads the markers; rerun resets the markers whose continuations must run again; a decide gives each scheduled task the code waits on its marker, a retried attempt the marker of the attempt before, reset, and the API shows each marker on its task (`aDecideGivesEachScheduledTaskTheCodeWaitsOnItsMarker`, `aRetriedAttemptWaitsWithTheMarkerOfTheAttemptBeforeReset`, `theApiShowsEachMarkerOnItsTask`) | `core/src/test/java/.../execution/NativeContinuationServiceTest` |
+| `NativeContinuationService` | `initialize` sets up the bootstrap and handler markers; the bootstrap completion appends the first entries and records the continuation; a completion on a task inserts after it and re-evaluates it; a fragment whose first entry names an anchor in `metadata.after` is inserted after that entry (after the switch, at its level, not inside the case the code paused in) and an anchor that names no entry is rejected and fails the workflow (`aFragmentAnchoredAfterASwitchLeavesTheCaseItPausedIn`); a stale completion is refused; the main lane returning completes the workflow; the main lane throwing fails the workflow with the cause; a diverged continuation holds the execution and backs off, and the run's reason says it is held across retries until a matching build applies and clears it (`aDivergedContinuationHoldsTheExecutionAndBacksOff`, `aHoldLastsAcrossRetriesUntilTheCodeMatches`); a worker error releases the lease for another run at `retryCount + 1`; completion is deferred while messages are pending; the handler lane, with messages queued, is offered before a continuation whose task ended earlier (`theHandlerLaneGoesBeforeACodeContinuationThatWaitedLonger`); a restart counts as a retry of the bootstrap and handler markers (`aRestartIsARetryOfTheLanesWithoutATask`); a leased offer is pushed again at the same `retryCount` (`aLeasedOfferIsPushedAgainAtTheSameRetryCount`); the variables a completion wrote are applied and what it started from is recorded (`appliesTheVariablesItsCompletionWroteAndRecordsWhatItStartedFrom`); fragments that break the rules are rejected; handler completions carry replies, seen and releases; a release ends a `HUMAN` or `WAIT` task `SKIPPED` when asked and the code awaiting it continues, and completes it otherwise (`aReleaseCanSkipAHumanTaskAndTheCodeAwaitingItContinues`, `aReleaseCompletesATaskThatIsNotHumanOrWaitEvenWhenAskedToSkipIt`); a continuation runs once its task is evaluated, and queued messages go first (`aContinuationRunsOnceItsTaskIsEvaluatedAndQueuedMessagesGoFirst`); `lanesSettled` reads the markers; rerun resets the markers whose continuations must run again; a decide gives each scheduled task the code waits on its marker, a retried attempt the marker of the attempt before, reset, and the API shows each marker on its task (`aDecideGivesEachScheduledTaskTheCodeWaitsOnItsMarker`, `aRetriedAttemptWaitsWithTheMarkerOfTheAttemptBeforeReset`, `theApiShowsEachMarkerOnItsTask`) | `core/src/test/java/.../execution/NativeContinuationServiceTest` |
 | Pinning (`NativeContinuationService`) | a completion whose worker parks the code pins the execution to it; one that parks nothing unpins and is acknowledged on both queues; a pin must name a domain that can be a queue; a handler run and a deferred completion leave the pin and its stamp; a pinned execution is offered to its worker with a fallback on the shared queue after the pin timeout, and to any worker once its worker stopped polling; a lease from the pinned queue gives the worker the pin timeout again, never more than the continuation timeout; a lease from the shared queue takes the message off the pinned queue; a lease hands out the stamp and the variables and stores neither; a rerun, a retry of the code, a rejected fragment and a restart unpin (`aCompletionWhoseWorkerParksTheCodePinsTheExecutionToIt` … `aRestartStartsUnpinned`) | `core/src/test/java/.../execution/NativeContinuationServiceTest` |
 | `NativeDriver` | an empty definition starts with no tasks; a failed optional task keeps how it failed; the output is not computed from the tasks; not complete until the code returned, nor while the tasks it called run, complete with no tasks when it returned; restart runs the registered (or latest) definition with no variables; a prompt revisit only shortens the decide offset; a retry reruns from the task that failed the run, or runs the last continuation again when the code failed, removing the mark of a throw; a rerun cannot start from the code's structure, removes what the code did after the task, starts a new child for a sub-workflow task and does not run a failure the code consumed | `core/src/test/java/.../execution/NativeDriverTest` |
 | `NativeDriver.wakeJoins` | a JOIN is not woken while a lane runs; it is checked with no delay when its last lane ended, and queued again if its message was lost; a finished JOIN is not woken | `core/src/test/java/.../execution/NativeDriverJoinTest` |
@@ -59,9 +59,9 @@ Scenario 2 is the acceptance test for the design: it is the kitchensink's `forkx
 
 Covered end to end by the SDK repository rather than by the harness: handlers (claimed messages,
 `replies`, `releases`, completion deferral), failover to another worker, `WAIT` and `HUMAN` timeouts,
-restart, rerun and retry (`native-examples`: kitchensink, `operator.OperatorChecks`, `chaos.sh`
+restart, rerun and retry (`harness`: kitchensink, `operator.OperatorServerTest`, `chaos.sh`
 and the durability bench, see [06-implementation.md](06-implementation.md)), every construct with
-its alternatives (`native-examples`' `primitives.Main`: one workflow per construct, each run against a
+its alternatives (`harness`' `primitives.PrimitivesServerTest`: one workflow per construct, each run against a
 server with its result, the execution's shape and a replay of the execution against the code
 checked), and `switchOn`
 (`conductor-client`'s `SwitchOnTest`: the first continuation emits the switch with every case and
@@ -75,7 +75,7 @@ only a recorded case the code no longer declares is a `NonDeterminismException`
 (`untakenCasesShowTheTasksTheyWouldHaveCalled`: `shipB_if_b`, a `fork_if_b` with two branches and
 its `fork_if_b_join`, `notify_if_b`, a nested `inner_if_c` switch with `shipA_if_c_x` and
 `shipB_if_c_default`, `notify_if_default`; every preview carries `metadata.preview` and no
-marker, and the live instance's fields are untouched). `native-examples`' `switches.Switches` runs
+marker, and the live instance's fields are untouched). `harness`' `switches.Switches` runs
 a nested switch, an empty case, the default case and an unhandled value against a server; the
 kitchensink checks the `SWITCH` task's `selectedCase` equals the input's `oddEven`). Discovery of
 the SDK's result format and task-definition ownership by `conductor-client`'s `WorkerProtocolTest` (a failed continuation carries `protocol`; a definition owned by someone else is not overwritten); the registered definition is covered by `conductor-client`'s `DiscoveryTest`
@@ -88,15 +88,15 @@ server-only test: that `initialize` clears a discovered task list from the execu
 (verified live, see 06). Not covered by any
 server-only test: a lease expiring and the queue redelivering the same offer at the same `retryCount`; the handler lane through
 the harness; rerun from a task inside a fork branch through the harness (covered against a live
-server by `operator.OperatorChecks`).
+server by `operator.OperatorServerTest`).
 
 ## Failure injection
 
-The durability bench (`java-sdk/native-examples/bench.sh`) runs with deliberate bugs switched on
+The durability bench (`java-sdk/harness/bench.sh`) runs with deliberate bugs switched on
 to prove its checker catches them. The bugs are not in the server or SDK code: each is a patch in
-`java-sdk/native-examples/mutants/` (`server/<name>.patch` against the server repository,
+`java-sdk/harness/mutants/` (`server/<name>.patch` against the server repository,
 `sdk/<name>.patch` against the SDK), applied to a scratch copy that is built and benched. See the
-SDK's `native-examples/DURABILITY-BENCH.md`. Server mutants:
+SDK's `harness/DURABILITY-BENCH.md`. Server mutants:
 
 | Mutant | What it disables | Where |
 |---|---|---|

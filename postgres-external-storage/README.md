@@ -7,7 +7,7 @@ went over the thresholds defined in properties named `conductor.[workflow|task].
 
 ### Usage
 
-Cf. Documentation [External Payload Storage](https://netflix.github.io/conductor/externalpayloadstorage/#postgresql-storage)
+Cf. Documentation [External Payload Storage](https://docs.conductor-oss.org/documentation/advanced/externalpayloadstorage.html#postgresql-storage)
 
 ### Example
 

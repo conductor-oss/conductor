@@ -24,9 +24,15 @@ import static com.netflix.conductor.cassandra.util.Constants.HANDLERS_KEY;
 import static com.netflix.conductor.cassandra.util.Constants.MESSAGE_ID_KEY;
 import static com.netflix.conductor.cassandra.util.Constants.PAYLOAD_KEY;
 import static com.netflix.conductor.cassandra.util.Constants.RATE_LIMIT_BUCKET_ID_KEY;
+import static com.netflix.conductor.cassandra.util.Constants.SCHEMA_DEFINITION_KEY;
+import static com.netflix.conductor.cassandra.util.Constants.SCHEMA_DEF_INDEX_KEY;
+import static com.netflix.conductor.cassandra.util.Constants.SCHEMA_NAME_KEY;
+import static com.netflix.conductor.cassandra.util.Constants.SCHEMA_VERSION_KEY;
 import static com.netflix.conductor.cassandra.util.Constants.SHARD_ID_KEY;
 import static com.netflix.conductor.cassandra.util.Constants.TABLE_EVENT_EXECUTIONS;
 import static com.netflix.conductor.cassandra.util.Constants.TABLE_EVENT_HANDLERS;
+import static com.netflix.conductor.cassandra.util.Constants.TABLE_SCHEMA_DEFS;
+import static com.netflix.conductor.cassandra.util.Constants.TABLE_SCHEMA_DEFS_INDEX;
 import static com.netflix.conductor.cassandra.util.Constants.TABLE_TASK_DEFS;
 import static com.netflix.conductor.cassandra.util.Constants.TABLE_TASK_DEF_LIMIT;
 import static com.netflix.conductor.cassandra.util.Constants.TABLE_TASK_LOOKUP;
@@ -303,6 +309,138 @@ public class Statements {
                 .from(keyspace, TABLE_TASK_DEFS)
                 .where(eq(TASK_DEFS_KEY, TASK_DEFS_KEY))
                 .and(eq(TASK_DEF_NAME_KEY, bindMarker()))
+                .getQueryString();
+    }
+
+    // SchemaDAO
+
+    /**
+     * @return cql query statement to upsert a schema definition into the "schema_defs" table
+     */
+    public String getInsertSchemaDefStatement() {
+        return QueryBuilder.insertInto(keyspace, TABLE_SCHEMA_DEFS)
+                .value(SCHEMA_NAME_KEY, bindMarker())
+                .value(SCHEMA_VERSION_KEY, bindMarker())
+                .value(SCHEMA_DEFINITION_KEY, bindMarker())
+                .getQueryString();
+    }
+
+    /**
+     * @return cql query statement to index a schema (name, version, and its payload) in the
+     *     "schema_defs_index" table
+     */
+    public String getInsertSchemaDefIndexStatement() {
+        return QueryBuilder.insertInto(keyspace, TABLE_SCHEMA_DEFS_INDEX)
+                .value(SCHEMA_DEF_INDEX_KEY, SCHEMA_DEF_INDEX_KEY)
+                .value(SCHEMA_NAME_KEY, bindMarker())
+                .value(SCHEMA_VERSION_KEY, bindMarker())
+                .value(SCHEMA_DEFINITION_KEY, bindMarker())
+                .getQueryString();
+    }
+
+    /**
+     * @return cql query statement to fetch a schema definition by name and version from the
+     *     "schema_defs" table
+     */
+    public String getSelectSchemaDefStatement() {
+        return QueryBuilder.select(SCHEMA_DEFINITION_KEY)
+                .from(keyspace, TABLE_SCHEMA_DEFS)
+                .where(eq(SCHEMA_NAME_KEY, bindMarker()))
+                .and(eq(SCHEMA_VERSION_KEY, bindMarker()))
+                .getQueryString();
+    }
+
+    /**
+     * @return cql query statement to fetch all versions of a schema by name from the "schema_defs"
+     *     table
+     */
+    public String getSelectAllSchemaDefVersionsByNameStatement() {
+        return QueryBuilder.select(SCHEMA_VERSION_KEY, SCHEMA_DEFINITION_KEY)
+                .from(keyspace, TABLE_SCHEMA_DEFS)
+                .where(eq(SCHEMA_NAME_KEY, bindMarker()))
+                .getQueryString();
+    }
+
+    /**
+     * @return cql query statement to fetch the latest version of a schema by name from the
+     *     "schema_defs" table. The table clusters by version descending, so the first row is the
+     *     newest version.
+     */
+    public String getSelectLatestSchemaDefByNameStatement() {
+        return QueryBuilder.select(SCHEMA_DEFINITION_KEY)
+                .from(keyspace, TABLE_SCHEMA_DEFS)
+                .where(eq(SCHEMA_NAME_KEY, bindMarker()))
+                .limit(1)
+                .getQueryString();
+    }
+
+    /**
+     * @return cql query statement to fetch all schema names and versions from the
+     *     "schema_defs_index" table
+     */
+    public String getSelectAllSchemaDefsStatement() {
+        return QueryBuilder.select(SCHEMA_NAME_KEY, SCHEMA_VERSION_KEY)
+                .from(keyspace, TABLE_SCHEMA_DEFS_INDEX)
+                .where(eq(SCHEMA_DEF_INDEX_KEY, bindMarker()))
+                .getQueryString();
+    }
+
+    /**
+     * @return cql query statement to fetch every schema's payload from the "schema_defs_index"
+     *     table in one read, ordered by name then version
+     */
+    public String getSelectAllSchemaDefPayloadsStatement() {
+        return QueryBuilder.select(SCHEMA_DEFINITION_KEY)
+                .from(keyspace, TABLE_SCHEMA_DEFS_INDEX)
+                .where(eq(SCHEMA_DEF_INDEX_KEY, bindMarker()))
+                .getQueryString();
+    }
+
+    /**
+     * @return cql query statement to delete a schema definition by name and version from the
+     *     "schema_defs" table
+     */
+    public String getDeleteSchemaDefStatement() {
+        return QueryBuilder.delete()
+                .from(keyspace, TABLE_SCHEMA_DEFS)
+                .where(eq(SCHEMA_NAME_KEY, bindMarker()))
+                .and(eq(SCHEMA_VERSION_KEY, bindMarker()))
+                .getQueryString();
+    }
+
+    /**
+     * @return cql query statement to delete a schema name/version from the "schema_defs_index"
+     *     table
+     */
+    public String getDeleteSchemaDefIndexStatement() {
+        return QueryBuilder.delete()
+                .from(keyspace, TABLE_SCHEMA_DEFS_INDEX)
+                .where(eq(SCHEMA_DEF_INDEX_KEY, bindMarker()))
+                .and(eq(SCHEMA_NAME_KEY, bindMarker()))
+                .and(eq(SCHEMA_VERSION_KEY, bindMarker()))
+                .getQueryString();
+    }
+
+    /**
+     * @return cql query statement to delete every version of a schema by name from the
+     *     "schema_defs" table
+     */
+    public String getDeleteAllSchemaDefByNameStatement() {
+        return QueryBuilder.delete()
+                .from(keyspace, TABLE_SCHEMA_DEFS)
+                .where(eq(SCHEMA_NAME_KEY, bindMarker()))
+                .getQueryString();
+    }
+
+    /**
+     * @return cql query statement to delete every indexed version of a schema by name from the
+     *     "schema_defs_index" table
+     */
+    public String getDeleteAllSchemaDefIndexByNameStatement() {
+        return QueryBuilder.delete()
+                .from(keyspace, TABLE_SCHEMA_DEFS_INDEX)
+                .where(eq(SCHEMA_DEF_INDEX_KEY, bindMarker()))
+                .and(eq(SCHEMA_NAME_KEY, bindMarker()))
                 .getQueryString();
     }
 

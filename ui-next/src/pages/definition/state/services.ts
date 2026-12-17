@@ -7,12 +7,13 @@ import {
 } from "pages/runWorkflow/runWorkflowUtils";
 import { fetchContextNonHook, fetchWithContext } from "plugins/fetch";
 import { queryClient } from "queryClient";
-import { WorkflowDef } from "types/WorkflowDef";
+import { WorkflowDefSummary } from "types/WorkflowDef";
 import {
   fetchCloudTemplatesPreferCached,
   fetchWorkflowWithDependencies,
   ImportSummary,
 } from "utils/cloudTemplates";
+import { workflowVersionsUrl } from "utils/constants/api";
 import { featureFlags, FEATURES } from "utils/flags";
 import { logger } from "utils/logger";
 import { getErrors } from "utils/utils";
@@ -158,22 +159,19 @@ export const refetchCurrentWorkflowVersionsService = async ({
     return { versions: [] };
   }
 
-  const url = `/metadata/workflow?includeShared=false&name=${encodeURIComponent(
-    workflowName,
-  )}`;
+  // Only this workflow's version summaries, not every definition in the cluster (#1590).
+  const url = workflowVersionsUrl(workflowName);
 
   try {
-    const result: WorkflowDef[] = await queryClient.fetchQuery(
+    const result: WorkflowDefSummary[] = await queryClient.fetchQuery(
       [fetchContext.stack, url],
       () => fetchWithContext(url, fetchContext, { headers }),
     );
-    // Some backends ignore the `name` param and return every definition in the
-    // cluster (#1590), so keep only this workflow's versions.
-    const versions =
-      result
-        ?.filter((item) => item?.name === workflowName)
-        .map((item) => item?.version)
-        .filter((v): v is number => typeof v === "number") ?? [];
+    const versions = Array.isArray(result)
+      ? result
+          .map((item) => item?.version)
+          .filter((v): v is number => typeof v === "number")
+      : [];
     return { versions };
   } catch {
     return { versions: [] };

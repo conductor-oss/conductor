@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeSet;
 
+import org.conductoross.conductor.core.execution.NativeWorkflows;
 import org.conductoross.conductor.core.listener.MetadataChangeListener;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -97,6 +98,14 @@ public class MetadataServiceImpl implements MetadataService {
         taskDefinition.setUpdateTime(System.currentTimeMillis());
         taskDefinition.setCreateTime(existing.getCreateTime());
         taskDefinition.setCreatedBy(existing.getCreatedBy());
+        // Preserve server-configured credential names when worker re-registration supplies an
+        // empty value. A fresh TaskDef defaults runtimeMetadata to an empty list, so an empty
+        // update cannot distinguish "clear" from "not provided"; keep the stored names and
+        // require an explicit non-empty list to change them.
+        if (taskDefinition.getRuntimeMetadata() == null
+                || taskDefinition.getRuntimeMetadata().isEmpty()) {
+            taskDefinition.setRuntimeMetadata(existing.getRuntimeMetadata());
+        }
         metadataDAO.updateTaskDef(taskDefinition);
         metadataChangeListener.onTaskDefUpdated(taskDefinition);
     }
@@ -150,13 +159,7 @@ public class MetadataServiceImpl implements MetadataService {
                 || !(workflowDef.getMetadata().get("native") instanceof Map<?, ?> nativeMeta)) {
             return;
         }
-        if (!nativeWorkflowsEnabled) {
-            throw new IllegalArgumentException(
-                    "workflow "
-                            + workflowDef.getName()
-                            + " is a native (code-defined) workflow, but native workflows are"
-                            + " disabled (conductor.app.nativeWorkflow.enabled=false)");
-        }
+        NativeWorkflows.checkEnabled(workflowDef, nativeWorkflowsEnabled);
         if (Boolean.TRUE.equals(nativeMeta.get("handlers")) && !workflowMessageQueueEnabled) {
             LOGGER.warn(
                     "Native workflow {} has signal, update or query handlers, but the workflow"

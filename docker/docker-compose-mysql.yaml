@@ -10,6 +10,11 @@ services:
     build:
       context: ../
       dockerfile: docker/server/Dockerfile
+      args:
+        # CI builds the elasticsearch8 server jar once and sets PREBUILT=true, so the image
+        # build copies it instead of building it again.
+        PREBUILT: "${PREBUILT:-false}"
+        SKIP_UI: "${SKIP_UI:-false}"
     networks:
       - internal
     ports:
@@ -57,13 +62,17 @@ services:
       retries: 12
 
   conductor-redis:
-    image: redis:6.2.3-alpine
+    image: redis:7.4-alpine
     volumes:
       - ./redis.conf:/usr/local/etc/redis/redis.conf
     networks:
       - internal
     healthcheck:
       test: [ "CMD", "redis-cli","ping" ]
+      # Without an explicit interval Docker defaults to 30s, and the server waits on this check.
+      interval: 2s
+      timeout: 2s
+      retries: 15
 
   conductor-elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.19.11

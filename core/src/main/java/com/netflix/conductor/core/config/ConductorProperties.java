@@ -171,7 +171,12 @@ public class ConductorProperties {
      */
     public static class NativeWorkflow {
 
-        /** Refuse to register native (code-first) workflow definitions when false. */
+        /**
+         * When false, refuse native (code-first) workflows from their beginning: registration, a
+         * start (of a registered or an inline definition), a restart and a full rerun. Runs already
+         * going finish: their continuations, task completions, retries and reruns from a task are
+         * not refused.
+         */
         private boolean enabled = true;
 
         /** Maximum serialized size of one fragment. */
@@ -179,6 +184,13 @@ public class ConductorProperties {
 
         /** Maximum number of tasks, nested ones included, in an execution's definition. */
         private int maxDefinitionTasks = 5000;
+
+        /**
+         * Percentage of {@code maxDefinitionTasks} at which an execution's growing definition is
+         * logged as a warning and counted. 0 or less turns the warning off; above 100 it never
+         * fires, because a definition cannot pass the limit.
+         */
+        private int definitionTasksWarnPercent = 80;
 
         /**
          * How long the worker that holds an execution in memory has to take a continuation offered
@@ -211,6 +223,14 @@ public class ConductorProperties {
 
         public void setMaxDefinitionTasks(int maxDefinitionTasks) {
             this.maxDefinitionTasks = maxDefinitionTasks;
+        }
+
+        public int getDefinitionTasksWarnPercent() {
+            return definitionTasksWarnPercent;
+        }
+
+        public void setDefinitionTasksWarnPercent(int definitionTasksWarnPercent) {
+            this.definitionTasksWarnPercent = definitionTasksWarnPercent;
         }
 
         public Duration getPinTimeout() {

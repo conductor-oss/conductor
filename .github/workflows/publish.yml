@@ -151,6 +151,36 @@ jobs:
       - name: Setup Blacksmith Builder
         uses: useblacksmith/setup-docker-builder@v1
 
+      # `:latest` must track the newest STABLE release across every line, not just
+      # "any non-prerelease that happens to publish". A patch on an older line
+      # (e.g. 3.33.x while 3.34.x is current) must not drag `:latest` backward.
+      # Resolve the highest stable tag (vX.Y.Z, no suffix) from the remote and only
+      # claim `:latest` when this release IS that tag.
+      - name: Determine whether this release owns :latest
+        id: latest_check
+        env:
+          TAG: ${{ needs.resolve-version.outputs.tag }}
+          EVENT: ${{ github.event_name }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          is_latest=false
+          if [[ "$EVENT" == "release" && "$IS_PRERELEASE" != "true" && "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            # Compare against all stable tags on the remote (the release tag is already pushed).
+            highest=$(git ls-remote --tags --refs origin 'v*' \
+              | awk -F/ '{print $NF}' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+              | sort -V | tail -1)
+            if [[ "$TAG" == "$highest" ]]; then
+              is_latest=true
+              echo "$TAG is the highest stable release -- moving :latest"
+            else
+              echo "$TAG is older than $highest -- :latest stays on $highest"
+            fi
+          else
+            echo "$TAG is a pre-release/qualified tag or non-release event -- not :latest"
+          fi
+          echo "is_latest=$is_latest" >> "$GITHUB_OUTPUT"
+
       - name: Build and push Server
         uses: useblacksmith/build-push-action@v2
         with:
@@ -164,6 +194,6 @@ jobs:
             conductoross/conductor:${{ needs.resolve-version.outputs.version }}
             orkesio/orkes-conductor-community-standalone:${{ needs.resolve-version.outputs.version }}
             orkesio/orkes-conductor-community:${{ needs.resolve-version.outputs.version }}
-            ${{ (github.event_name == 'release' && !github.event.release.prerelease && !contains(github.ref_name, 'rc') && !contains(github.ref_name, 'beta') && !contains(github.ref_name, 'alpha')) && 'conductoross/conductor:latest' || '' }}
-            ${{ (github.event_name == 'release' && !github.event.release.prerelease && !contains(github.ref_name, 'rc') && !contains(github.ref_name, 'beta') && !contains(github.ref_name, 'alpha')) && 'orkesio/orkes-conductor-community-standalone:latest' || '' }}
-            ${{ (github.event_name == 'release' && !github.event.release.prerelease && !contains(github.ref_name, 'rc') && !contains(github.ref_name, 'beta') && !contains(github.ref_name, 'alpha')) && 'orkesio/orkes-conductor-community:latest' || '' }}
+            ${{ steps.latest_check.outputs.is_latest == 'true' && 'conductoross/conductor:latest' || '' }}
+            ${{ steps.latest_check.outputs.is_latest == 'true' && 'orkesio/orkes-conductor-community-standalone:latest' || '' }}
+            ${{ steps.latest_check.outputs.is_latest == 'true' && 'orkesio/orkes-conductor-community:latest' || '' }}

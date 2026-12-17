@@ -343,7 +343,14 @@ public class GeminiApi {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ThinkingConfig(
             @JsonProperty("thinkingBudget") Integer thinkingBudget,
-            @JsonProperty("includeThoughts") Boolean includeThoughts) {}
+            @JsonProperty("includeThoughts") Boolean includeThoughts,
+            @JsonProperty("thinkingLevel") String thinkingLevel) {
+
+        /** Convenience constructor for requests that carry no thinking level. */
+        public ThinkingConfig(Integer thinkingBudget, Boolean includeThoughts) {
+            this(thinkingBudget, includeThoughts, null);
+        }
+    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record SpeechConfig(@JsonProperty("voiceConfig") VoiceConfig voiceConfig) {}

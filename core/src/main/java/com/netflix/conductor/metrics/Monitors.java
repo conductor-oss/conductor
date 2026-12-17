@@ -268,8 +268,17 @@ public class Monitors {
         counter("native_completion_deferred", "workflowName", workflowName, "reason", reason);
     }
 
+    /** A native workflow's definition reached the warning share of its task limit. */
+    public static void recordNativeDefinitionNearLimit(String workflowName) {
+        counter("native_definition_near_limit", "workflowName", workflowName);
+    }
+
     public static void recordNativeStaleCompletion(String workflowName) {
         counter("native_stale_completion", "workflowName", workflowName);
+    }
+
+    public static void recordWorkflowMessagesDiscarded(String workflowName) {
+        counter("workflow_messages_discarded", "workflowName", workflowName);
     }
 
     public static void recordTaskTimeout(String taskType) {

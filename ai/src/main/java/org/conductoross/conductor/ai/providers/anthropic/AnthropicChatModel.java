@@ -14,10 +14,14 @@ package org.conductoross.conductor.ai.providers.anthropic;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
+import org.conductoross.conductor.ai.model.WebSource;
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi;
+import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.Citation;
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.ContentBlock;
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.Message;
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.MessagesRequest;
@@ -26,6 +30,7 @@ import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesAp
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.ResponseContentBlock;
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.ResponseUsage;
 import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.Thinking;
+import org.conductoross.conductor.ai.providers.anthropic.api.AnthropicMessagesApi.WebSearchResult;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.messages.SystemMessage;
@@ -52,6 +57,9 @@ import tools.jackson.databind.ObjectMapper;
  */
 @Slf4j
 public class AnthropicChatModel implements ChatModel {
+
+    /** The text LLMHelper gives a tool-call turn; it is not model output. */
+    private static final String TOOL_CALL_PLACEHOLDER_TEXT = "{}";
 
     private static final int DEFAULT_MAX_TOKENS = 8192;
     private static final int MIN_ANSWER_TOKENS = 8192;
@@ -127,7 +135,18 @@ public class AnthropicChatModel implements ChatModel {
             boolean wantsThinking = budget != null && budget > 0;
             String effort = opts.getReasoningEffort();
 
-            if (adaptiveOnly) {
+            if (EFFORT_NONE.equalsIgnoreCase(effort)) {
+                // reasoningEffort "none" asks for no thinking. Recent models think by default when
+                // the thinking field is omitted, and each line has its own off switch (see
+                // thinkingOff). An off switch replaces any thinking budget, and
+                // output_config.effort
+                // is left out: between_tools and disabled reject the xhigh and max levels.
+                ThinkingOff off = thinkingOff(opts.getModel());
+                effort = off.effort();
+                if (off.thinking() != null) {
+                    builder.thinking(off.thinking());
+                }
+            } else if (adaptiveOnly) {
                 if (wantsThinking) {
                     builder.thinking(Thinking.adaptive());
                     if (effort == null || effort.isBlank()) {
@@ -216,8 +235,12 @@ public class AnthropicChatModel implements ChatModel {
                 if (assistantMsg.hasToolCalls()) {
                     // Convert tool calls to content blocks
                     List<ContentBlock> blocks = new ArrayList<>();
-                    if (assistantMsg.getText() != null && !assistantMsg.getText().isBlank()) {
-                        blocks.add(ContentBlock.text(assistantMsg.getText()));
+                    // A placeholder text block makes Claude Opus 5.5 refuse the request.
+                    String text = assistantMsg.getText();
+                    if (text != null
+                            && !text.isBlank()
+                            && !TOOL_CALL_PLACEHOLDER_TEXT.equals(text.trim())) {
+                        blocks.add(ContentBlock.text(text));
                     }
                     for (AssistantMessage.ToolCall tc : assistantMsg.getToolCalls()) {
                         Object input;
@@ -257,6 +280,7 @@ public class AnthropicChatModel implements ChatModel {
         List<AssistantMessage.ToolCall> toolCalls = new ArrayList<>();
         StringBuilder textBuilder = new StringBuilder();
         StringBuilder reasoningBuilder = new StringBuilder();
+        Map<String, WebSource> sources = new LinkedHashMap<>();
         String finishReason = mapStopReason(result.stopReason());
         boolean surfaceReasoning =
                 options instanceof AnthropicChatOptions aco
@@ -273,7 +297,9 @@ public class AnthropicChatModel implements ChatModel {
                             }
                             textBuilder.append(block.text());
                         }
+                        addCitedText(block.citations(), sources);
                     }
+                    case "web_search_tool_result" -> addSearchResults(block.content(), sources);
                     case "tool_use" -> {
                         String argsJson;
                         try {
@@ -302,7 +328,7 @@ public class AnthropicChatModel implements ChatModel {
                         }
                     }
                     default -> {
-                        // web_search_tool_result, code_execution_tool_result, etc.
+                        // code_execution_tool_result, etc.
                         // Server-side tool results — the text output is already in text blocks
                         log.debug("Ignoring content block type: {}", block.type());
                     }
@@ -343,8 +369,47 @@ public class AnthropicChatModel implements ChatModel {
         if (!reasoningBuilder.isEmpty()) {
             metaBuilder.keyValue("reasoning", reasoningBuilder.toString());
         }
+        if (!sources.isEmpty()) {
+            metaBuilder.keyValue(WebSource.METADATA_KEY, List.copyOf(sources.values()));
+        }
 
         return new ChatResponse(generations, metaBuilder.build());
+    }
+
+    /** Adds the pages a web_search_tool_result block lists; an error result lists none. */
+    private void addSearchResults(Object content, Map<String, WebSource> sources) {
+        if (content instanceof List<?> items) {
+            items.stream()
+                    .map(item -> objectMapper.convertValue(item, WebSearchResult.class))
+                    .filter(page -> "web_search_result".equals(page.type()) && page.url() != null)
+                    .forEach(
+                            page ->
+                                    sources.putIfAbsent(
+                                            page.url(),
+                                            new WebSource(
+                                                    page.title(),
+                                                    page.url(),
+                                                    page.pageAge(),
+                                                    null)));
+        }
+    }
+
+    /** Gives each page the text block cites the cited text as its snippet. */
+    private static void addCitedText(List<Citation> citations, Map<String, WebSource> sources) {
+        if (citations == null) {
+            return;
+        }
+        citations.stream()
+                .filter(c -> "web_search_result_location".equals(c.type()) && c.url() != null)
+                .forEach(
+                        c ->
+                                sources.merge(
+                                        c.url(),
+                                        new WebSource(c.title(), c.url(), null, c.citedText()),
+                                        (page, cited) ->
+                                                page.snippet() != null
+                                                        ? page
+                                                        : page.withSnippet(cited.snippet())));
     }
 
     /**
@@ -364,6 +429,43 @@ public class AnthropicChatModel implements ChatModel {
         if (model == null) return false;
         String m = model.toLowerCase();
         return ADAPTIVE_LINES.stream().anyMatch(m::contains);
+    }
+
+    /** The reasoningEffort value that asks for no thinking. */
+    public static final String EFFORT_NONE = "none";
+
+    /** What a request without thinking sends: the thinking field (null: none) and the effort. */
+    public record ThinkingOff(Thinking thinking, String effort) {}
+
+    private static final Pattern SONNET_5_5 = Pattern.compile("sonnet-5-5");
+    private static final Pattern DISABLE_LINES =
+            Pattern.compile("sonnet-5(-\\d{8})?$|haiku-5|opus-5(-\\d{8})?$");
+
+    /**
+     * How to turn thinking off on {@code model} (reasoningEffort "none"). Omitting the thinking
+     * field no longer means "no thinking": Sonnet 5, Sonnet 5.5, Haiku 5.x, Opus 5 and later run
+     * adaptive thinking by default. Per the Anthropic model docs (checked 2026-12):
+     *
+     * <ul>
+     *   <li>Sonnet 5.5 rejects {@code disabled}; its off switch is {@code between_tools} (the model
+     *       does not think before responding).
+     *   <li>Sonnet 5, Haiku 5.x and Opus 5 accept {@code disabled}.
+     *   <li>Opus 5.5, Fable and Mythos cannot turn thinking off: the lowest effort is the closest.
+     *   <li>Earlier models (the 4.x and 3.x lines) do not think unless asked: nothing is sent.
+     * </ul>
+     */
+    public static ThinkingOff thinkingOff(String model) {
+        String m = model == null ? "" : model.toLowerCase();
+        if (SONNET_5_5.matcher(m).find()) {
+            return new ThinkingOff(Thinking.betweenTools(), null);
+        }
+        if (DISABLE_LINES.matcher(m).find()) {
+            return new ThinkingOff(Thinking.disabled(), null);
+        }
+        if (requiresAdaptiveThinking(m) && !m.contains("-4-")) {
+            return new ThinkingOff(null, "low");
+        }
+        return new ThinkingOff(null, null);
     }
 
     /**

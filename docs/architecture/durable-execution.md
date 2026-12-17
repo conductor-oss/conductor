@@ -57,8 +57,8 @@ Here is exactly what happens in each failure scenario:
 
 | Scenario | What Conductor does | Outcome |
 |---|---|---|
-| **Worker crashes after poll, before any work** | Response timeout fires. Task returns to `SCHEDULED`. New worker picks it up. | Task is retried automatically. No data loss. |
-| **Worker crashes after side effect, before completion update** | Response timeout fires. Task is redelivered to another worker. | Task executes again. Workers must be idempotent for side effects, or use the task's `updateTime` to detect redelivery. |
+| **Worker crashes after poll, before any work** | Response timeout fires. The task is marked `TIMED_OUT` and a new attempt is scheduled. New worker picks it up. | Task is retried automatically. No data loss. |
+| **Worker crashes after side effect, before completion update** | Response timeout fires. The task is marked `TIMED_OUT` and a new attempt is delivered to another worker. | Task executes again. Workers must be idempotent for side effects, or use the task's `updateTime` to detect redelivery. |
 | **Worker reports FAILED** | Conductor creates a new task execution based on retry configuration (`retryCount`, `retryDelaySeconds`, `retryLogic`). | Retried up to the configured limit. After exhaustion, task moves to `FAILED` and the workflow's failure handling kicks in. |
 | **Worker reports FAILED_WITH_TERMINAL_ERROR** | No retry. Task is terminal. | Workflow fails or executes the configured `failureWorkflow`. |
 | **Server restarts during workflow execution** | On restart, the sweeper service picks up in-progress workflows from persistent storage and re-evaluates them. | Execution resumes from the last persisted state. No manual intervention needed. |
@@ -66,7 +66,7 @@ Here is exactly what happens in each failure scenario:
 | **Signal/webhook arrives for a paused workflow** | The Task Update API or event handler sets the WAIT/HUMAN task to `COMPLETED` with the provided output. | Workflow resumes immediately with the signal payload available as task output. |
 | **Workflow definition updated while executions are running** | Running executions continue using the **snapshot** of the definition taken at start time. New executions use the updated definition. | No running execution is affected by definition changes. Zero-downtime upgrades. |
 | **Workflow version deleted while executions are running** | Running executions are decoupled from the metadata store. They continue using their embedded definition snapshot. | Existing executions complete normally. Only new starts are affected. |
-| **Network partition between worker and server** | Worker's updates don't reach the server. Response timeout fires, task is requeued. | After partition heals, a new worker (or the same one) picks up the task. |
+| **Network partition between worker and server** | Worker's updates don't reach the server. Response timeout fires, the task is marked `TIMED_OUT` and a new attempt is scheduled. | After partition heals, a new worker (or the same one) picks up the task. |
 
 
 ## Task state transitions
@@ -85,7 +85,7 @@ SCHEDULED ──→ IN_PROGRESS ──→ COMPLETED
      └──→ CANCELED (workflow terminated)
 ```
 
-**Terminal states**: `COMPLETED`, `FAILED` (after retries exhausted), `FAILED_WITH_TERMINAL_ERROR`, `CANCELED`, `COMPLETED_WITH_ERRORS` (optional tasks).
+**Terminal states**: `COMPLETED`, `FAILED`, `FAILED_WITH_TERMINAL_ERROR`, `TIMED_OUT`, `CANCELED`, `COMPLETED_WITH_ERRORS` (optional tasks), `SKIPPED`. A retry does not reopen a terminal task: it schedules a new task execution with a new task ID.
 
 Each transition is persisted before any subsequent action is taken.
 

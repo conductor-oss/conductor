@@ -15,6 +15,8 @@ on:
   schedule:
     - cron: "30 5 * * 1"
   pull_request:
+    # Draft PRs skip CI; ready_for_review triggers the run when the draft is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/llm-media-integration.yml"
       # Provider adapter changes are exactly what these tests exist to catch;
@@ -32,6 +34,7 @@ permissions:
 
 jobs:
   media-integration:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 20
     steps:

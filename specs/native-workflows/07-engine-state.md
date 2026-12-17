@@ -486,7 +486,7 @@ Internals:
 ## 7. Work plan
 
 All seven items landed on this branch; [06](06-implementation.md) has the validation status. The
-recording `kitchensink-odd.json` in the SDK's `native-examples` test resources was re-recorded on
+recording `kitchensink-odd.json` in the SDK's `harness` test resources was re-recorded on
 protocol 2 on 2026-11-08.
 
 | # | Scope | Contents |

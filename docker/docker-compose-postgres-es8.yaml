@@ -11,6 +11,10 @@ services:
       dockerfile: docker/server/Dockerfile
       args:
         INDEXING_BACKEND: elasticsearch8
+        # CI builds the elasticsearch8 server jar once and sets PREBUILT=true, so the image
+        # build copies it instead of building it again.
+        PREBUILT: "${PREBUILT:-false}"
+        SKIP_UI: "${SKIP_UI:-false}"
     networks:
       - internal
     ports:

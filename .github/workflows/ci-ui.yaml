@@ -7,6 +7,8 @@ name: CI UI
 
 on:
   pull_request:
+    # Draft PRs skip CI; ready_for_review triggers the run when the draft is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
     paths:
@@ -28,6 +30,7 @@ permissions:
 jobs:
   lint-format-test:
     name: Lint, Format & Test
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: blacksmith-4vcpu-ubuntu-2604
     defaults:
       run:
@@ -92,6 +95,7 @@ jobs:
 
   e2e-integration:
     name: E2E (Integration)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # 8 vCPUs: Playwright runs 4 workers against the live server here.
     runs-on: blacksmith-8vcpu-ubuntu-2604
 

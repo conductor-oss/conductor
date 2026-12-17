@@ -1431,6 +1431,52 @@ class PlanAndCompileTaskTest {
     }
 
     @Test
+    void webToolOpsCompileToWebSystemTasksWithConfigAndArgs() {
+        // Without these cases a web tool op falls through to a SIMPLE task
+        // that no worker polls, so the plan never finishes.
+        String planJson =
+                """
+                {
+                  "steps": [{"id": "s1", "operations": [
+                    {"tool": "web_search", "args": {"query": "conductor"}},
+                    {"tool": "web_fetch", "args": {"url": "https://example.com"}}
+                  ]}]
+                }""";
+        Map<String, Object> cfg = Map.of("llmProvider", "openai", "model", "gpt-4o-mini");
+        Map<String, Object> search =
+                Map.of("name", "web_search", "toolType", "web_search", "config", cfg);
+        Map<String, Object> fetch = Map.of("name", "web_fetch", "toolType", "web_fetch");
+        Map<String, Object> output =
+                runWithParentTools(
+                        planJson, null, List.of("web_search", "web_fetch"), List.of(search, fetch));
+        assertThat(output.get("error")).isNull();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> wf = (Map<String, Object>) output.get("workflowDef");
+        List<Map<String, Object>> all = allTasks(wf);
+        assertThat(all).noneMatch(t -> "SIMPLE".equals(t.get("type")));
+
+        Map<String, Object> searchTask = taskOfType(all, "WEB_SEARCH");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> searchInputs = (Map<String, Object>) searchTask.get("inputParameters");
+        assertThat(searchInputs)
+                .containsEntry("llmProvider", "openai")
+                .containsEntry("model", "gpt-4o-mini")
+                .containsEntry("query", "conductor");
+
+        Map<String, Object> fetchTask = taskOfType(all, "WEB_FETCH");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> fetchInputs = (Map<String, Object>) fetchTask.get("inputParameters");
+        assertThat(fetchInputs).containsEntry("url", "https://example.com");
+    }
+
+    private static Map<String, Object> taskOfType(List<Map<String, Object>> all, String type) {
+        return all.stream()
+                .filter(t -> type.equals(t.get("type")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("expected a " + type + " task"));
+    }
+
+    @Test
     void testAgentToolOpEmitsSubWorkflow() {
         // The headline change: a plan op whose tool has toolType=agent_tool
         // must compile to a SUB_WORKFLOW with the workflow name from

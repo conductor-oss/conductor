@@ -15,6 +15,9 @@ package org.conductoross.conductor.ai.agentspan.runtime.compiler;
 import java.util.*;
 import java.util.stream.Collectors;
 
+import org.conductoross.conductor.ai.WebSearch;
+import org.conductoross.conductor.ai.agentspan.runtime.service.AgentTokenCheckTask;
+import org.conductoross.conductor.ai.agentspan.runtime.util.ExecutionLimits;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.ai.agentspan.runtime.util.WorkflowTaskUtils;
 import org.conductoross.conductor.common.metadata.agent.*;
@@ -47,6 +50,17 @@ public class AgentCompiler {
      * maxTokens emitted by {@link #buildLlmTask}.
      */
     static final int DEFAULT_THINKING_BUDGET_TOKENS = 8192;
+
+    /** Task types that spend no tokens. Any other task after the loop may start an LLM call. */
+    private static final Set<String> DATA_TASK_TYPES =
+            Set.of("INLINE", "SET_VARIABLE", "JSON_JQ_TRANSFORM");
+
+    /**
+     * Whether the agent tree being compiled has a token or time limit. {@link #compile(AgentConfig,
+     * boolean)} binds it for the whole compile, sub-agents included, so a loop gets a limit check
+     * only when a limit can stop it.
+     */
+    private static final ScopedValue<Boolean> LIMITS_IN_TREE = ScopedValue.newInstance();
 
     private static final List<String> WORKFLOW_INPUTS =
             List.of("prompt", "session_id", "media", "cwd");
@@ -114,6 +128,25 @@ public class AgentCompiler {
      * from the SDK, never injected here.
      */
     public WorkflowDef compile(AgentConfig config) {
+        return compile(config, false);
+    }
+
+    /**
+     * Compiles an agent that can run under limits it does not declare itself: an agent tool's
+     * child, which is registered as its own workflow but runs inside its parent's execution.
+     *
+     * @param underLimits whether the execution the agent runs in has a token or time limit
+     */
+    public WorkflowDef compile(AgentConfig config, boolean underLimits) {
+        if (LIMITS_IN_TREE.isBound()) {
+            // A sub-agent compiled inside its parent's compile: the parent's tree includes it.
+            return compileAgent(config);
+        }
+        boolean limitsInTree = underLimits || ExecutionLimits.ofTree(config) != null;
+        return ScopedValue.where(LIMITS_IN_TREE, limitsInTree).call(() -> compileAgent(config));
+    }
+
+    private WorkflowDef compileAgent(AgentConfig config) {
         WorkflowDef wf;
 
         // Passthrough check MUST be first — passthrough configs have null model.
@@ -130,6 +163,7 @@ public class AgentCompiler {
                             + "' directly. "
                             + "External agents are compiled as SubWorkflowTask references.");
         } else {
+            resolveWebTools(config);
             // ``hasAgents`` covers any of the ways an agent can declare
             // sub-agents: the legacy ``agents=[…]`` list, OR the named
             // PLAN_EXECUTE slots (``planner=`` and/or ``fallback=``).
@@ -224,6 +258,7 @@ public class AgentCompiler {
         // classifier is what execution search indexes, so agent runs do not appear in the
         // workflow-only execution list.
         stampAgentMetadata(wf, config);
+        addLimitReasonOutput(wf, config);
 
         // Ensure every task has a name (Conductor requires it for execution)
         if (wf.getTasks() != null) {
@@ -242,6 +277,47 @@ public class AgentCompiler {
     }
 
     /**
+     * When the agent has enforced token or time limits, its output gets {@code limitReason}: the
+     * reason from a limit check when a limit was reached, else null. A check reports the usage at
+     * the time it runs, so the reason comes from a check after every task that can spend tokens.
+     * When the last top-level task that can spend tokens is a loop, that is the loop's own check.
+     * Otherwise (a hybrid agent's transfer to a sub-agent after its loop; sequential, parallel,
+     * plan_execute, a single call) a token check is added as the last task.
+     */
+    private static void addLimitReasonOutput(WorkflowDef wf, AgentConfig config) {
+        // stampAgentMetadata has already walked the agent tree and stored the limits.
+        if (wf.getMetadata() == null
+                || !wf.getMetadata().containsKey(ExecutionLimits.METADATA_KEY)
+                || wf.getTasks() == null) {
+            return;
+        }
+        // The tree has limits, so buildDoWhile gave every loop a check.
+        String checkRef =
+                wf.getTasks().reversed().stream()
+                        .filter(task -> !DATA_TASK_TYPES.contains(task.getType()))
+                        .findFirst()
+                        .filter(task -> "DO_WHILE".equals(task.getType()))
+                        .map(loop -> TerminationCompiler.tokenCheckRef(loop.getTaskReferenceName()))
+                        .orElseGet(() -> appendFinalCheck(wf, config));
+        Map<String, Object> outputs =
+                wf.getOutputParameters() != null
+                        ? new LinkedHashMap<>(wf.getOutputParameters())
+                        : new LinkedHashMap<>();
+        outputs.put("limitReason", "${" + checkRef + ".output.reason}");
+        wf.setOutputParameters(outputs);
+    }
+
+    /** Adds a token check as the last task and returns its reference name. */
+    private static String appendFinalCheck(WorkflowDef wf, AgentConfig config) {
+        String checkRef = TerminationCompiler.tokenCheckRef(toRef(config.getName()));
+        List<WorkflowTask> tasks = new ArrayList<>(wf.getTasks());
+        // Only an agent whose tree has limits gets the final check.
+        tasks.add(buildTokenCheckTask(checkRef, true));
+        wf.setTasks(tasks);
+        return checkRef;
+    }
+
+    /**
      * Marks a generated workflow definition as an agent and retains the source definition needed to
      * render its details. Embedded swarm workflows call this directly because they are built as
      * inline {@code SUB_WORKFLOW} definitions and bypass {@link #compile(AgentConfig)}.
@@ -253,6 +329,14 @@ public class AgentCompiler {
                         : new LinkedHashMap<>();
         metadata.put("classifier", WorkflowClassifier.AGENT);
         metadata.put("agent_capabilities", new ArrayList<>(collectCapabilities(config)));
+        // Token and time limits the server enforces with the per-turn limit check. On the root
+        // of an execution they limit the whole execution; on a sub-agent, its own loop.
+        ExecutionLimits limits = ExecutionLimits.ofTree(config);
+        if (limits != null) {
+            metadata.put(ExecutionLimits.METADATA_KEY, limits.toMap());
+        } else {
+            metadata.remove(ExecutionLimits.METADATA_KEY);
+        }
         try {
             metadata.put("agentDef", MAPPER.convertValue(config, Map.class));
         } catch (Exception e) {
@@ -315,6 +399,7 @@ public class AgentCompiler {
             simpleOutput.put("finishReason", ref(llmRef + ".output.finishReason"));
             simpleOutput.put("context", "${workflow.input.context}");
             wf.setOutputParameters(simpleOutput);
+            applyTimeout(wf, config);
             return wf;
         }
 
@@ -661,7 +746,7 @@ public class AgentCompiler {
 
         // Optional termination condition
         String terminationRef = null;
-        if (config.getTermination() != null) {
+        if (TerminationCompiler.needsWorker(config.getTermination())) {
             WorkflowTask termTask =
                     TerminationCompiler.compileTermination(
                             config.getTermination(), config.getName(), llmRef);
@@ -748,6 +833,7 @@ public class AgentCompiler {
         Map<String, Object> initVars = new LinkedHashMap<>();
         initVars.put("_agent_state", "${" + ctxResolveRef + ".output.result}");
         initVars.put("_last_tool_results", List.of());
+        initVars.put("_tool_result_rules", List.of());
         initVars.put("_stop_requested", false);
         initVars.put("_signal_injection", "");
         if (hasApproval) {
@@ -1039,6 +1125,16 @@ public class AgentCompiler {
             for (String rr : retryRefs) participants.put(rr, "user");
             llmTask.getInputParameters().put("participants", participants);
         }
+
+        // Optional termination condition, as in compileWithTools
+        String terminationRef = null;
+        if (TerminationCompiler.needsWorker(config.getTermination())) {
+            loopTasks.add(
+                    TerminationCompiler.compileTermination(
+                            config.getTermination(), config.getName(), llmRef));
+            terminationRef = toRef(config.getName()) + "_termination";
+        }
+
         // DoWhile loop
         String loopRef = toRef(config.getName()) + "_loop";
         int maxTurns = config.getMaxTurns() > 0 ? config.getMaxTurns() : 25;
@@ -1057,16 +1153,29 @@ public class AgentCompiler {
             loopReason = hasToolCalls;
         }
 
+        String terminationClause =
+                terminationRef == null
+                        ? ""
+                        : String.format(" && $.%s.should_continue == true", terminationRef);
         String termCondition =
                 String.format(
-                        "if ( $.%s['iteration'] < %d && $._stop_requested != true && ($.%s['finishReason'] == 'LENGTH' || $.%s['finishReason'] == 'MAX_TOKENS' || (%s && %s)) ) { true; } else { false; }",
-                        loopRef, maxTurns, llmRef, llmRef, loopReason, notTransfer);
+                        "if ( $.%s['iteration'] < %d && $._stop_requested != true && ($.%s['finishReason'] == 'LENGTH' || $.%s['finishReason'] == 'MAX_TOKENS' || (%s && %s))%s ) { true; } else { false; }",
+                        loopRef,
+                        maxTurns,
+                        llmRef,
+                        llmRef,
+                        loopReason,
+                        notTransfer,
+                        terminationClause);
 
         Map<String, Object> loopInputs = new LinkedHashMap<>();
         loopInputs.put(loopRef, "${" + loopRef + "}");
         loopInputs.put(llmRef, "${" + llmRef + "}");
         loopInputs.put("_stop_requested", "${workflow.variables._stop_requested}");
         loopInputs.put(checkTransferRef, "${" + checkTransferRef + "}");
+        if (terminationRef != null) {
+            loopInputs.put(terminationRef, "${" + terminationRef + "}");
+        }
         addGuardrailInputs(loopInputs, guardrailRefs);
         WorkflowTask loop = buildDoWhile(loopRef, termCondition, loopTasks, loopInputs);
 
@@ -1108,6 +1217,7 @@ public class AgentCompiler {
         Map<String, Object> initHybridVars = new LinkedHashMap<>();
         initHybridVars.put("_agent_state", "${" + hybridCtxResolveRef + ".output.result}");
         initHybridVars.put("_last_tool_results", List.of());
+        initHybridVars.put("_tool_result_rules", List.of());
         initHybridVars.put("_stop_requested", false);
         initHybridVars.put("_signal_injection", "");
         if (hasApproval) {
@@ -1347,10 +1457,13 @@ public class AgentCompiler {
         inputs.put("model", parsed.getModel());
 
         if (usesProviderNativeWebSearch(config)) {
-            String provider = parsed.getProvider().toLowerCase(Locale.ROOT);
-            if (!Set.of("openai", "anthropic").contains(provider)) {
+            // The agent's own model searches inline here; a web_search tool runs WEB_SEARCH
+            // instead. Both need a provider with built-in search.
+            if (!WebSearch.supports(parsed.getProvider())) {
                 throw new IllegalArgumentException(
-                        "Provider-native web search requires an OpenAI or Anthropic model; got '"
+                        "Provider-native web search needs a model from "
+                                + WebSearch.SUPPORTED_PROVIDERS
+                                + "; got '"
                                 + parsed.getProvider()
                                 + "'");
             }
@@ -1799,25 +1912,97 @@ public class AgentCompiler {
         return mergeTask;
     }
 
+    /**
+     * Builds an agent loop. A loop gets the per-turn token check ({@link AgentTokenCheckTask}) when
+     * the agent tree has a limit or the loop's termination worker reads token usage or time: it
+     * goes before the termination task, or at the end of the body. The loop goes on only while the
+     * check does not ask to stop.
+     */
     WorkflowTask buildDoWhile(
             String loopRef,
             String termCondition,
             List<WorkflowTask> loopTasks,
             Map<String, Object> inputParams) {
+        List<WorkflowTask> body = new ArrayList<>(loopTasks);
+        Map<String, Object> inputs =
+                inputParams == null ? new LinkedHashMap<>() : new LinkedHashMap<>(inputParams);
+        int terminationIndex = terminationIndex(body);
+        boolean terminationReadsUsage =
+                terminationIndex < body.size() && readsCheckOutputs(body.get(terminationIndex));
+        String loopCondition = termCondition;
+        // Outside a compile nothing says whether the tree has a limit; keeping the check is safe.
+        boolean limitsInTree = LIMITS_IN_TREE.orElse(true);
+        if (terminationReadsUsage || limitsInTree) {
+            String checkRef = TerminationCompiler.tokenCheckRef(loopRef);
+            WorkflowTask check = buildTokenCheckTask(checkRef, limitsInTree);
+            if (terminationReadsUsage) {
+                // The termination worker reads the check's token_usage, so the check must compute
+                // it even when no agent in the tree has a limit.
+                check.getInputParameters().put(AgentTokenCheckTask.NEEDS_USAGE_INPUT, true);
+            }
+            body.add(terminationIndex, check);
+            inputs.put(checkRef, "${" + checkRef + "}");
+            loopCondition = stopWhenTokenCheckSaysSo(checkRef, termCondition);
+        }
         WorkflowTask doWhile = new WorkflowTask();
         doWhile.setType("DO_WHILE");
         doWhile.setTaskReferenceName(loopRef);
-        doWhile.setLoopCondition(termCondition);
-        doWhile.setLoopOver(loopTasks);
-        doWhile.setInputParameters(inputParams);
+        doWhile.setLoopCondition(loopCondition);
+        doWhile.setLoopOver(body);
+        doWhile.setInputParameters(inputs);
         return doWhile;
     }
 
     /**
-     * Builds the per-turn context-injection INLINE task: computes the state, signals, and
-     * immediately preceding tool-result prefix for the next LLM turn. Tool results are the durable
-     * observation channel for a ReAct turn — without them a resumed LLM only sees the original user
-     * prompt and can repeat a completed human/tool call indefinitely.
+     * Wraps the loop condition instead of editing it, so it works for any condition form: the loop
+     * ends when the token check asks to stop, and otherwise the condition decides.
+     */
+    static String stopWhenTokenCheckSaysSo(String checkRef, String termCondition) {
+        return "if ( $.%s['stop'] == true ) { false; } else { %s }"
+                .formatted(checkRef, termCondition);
+    }
+
+    /** Whether a termination task reads the check's outputs; see TerminationCompiler. */
+    private static boolean readsCheckOutputs(WorkflowTask termination) {
+        return termination.getInputParameters() != null
+                && termination
+                        .getInputParameters()
+                        .containsKey(AgentTokenCheckTask.TOKEN_USAGE_OUTPUT);
+    }
+
+    private static int terminationIndex(List<WorkflowTask> body) {
+        for (int i = 0; i < body.size(); i++) {
+            String ref = body.get(i).getTaskReferenceName();
+            if (ref != null && ref.endsWith("_termination")) {
+                return i;
+            }
+        }
+        return body.size();
+    }
+
+    private static WorkflowTask buildTokenCheckTask(String checkRef, boolean limitsInTree) {
+        WorkflowTask check = new WorkflowTask();
+        // The name matches the reference name; see TerminationCompiler.tokenCheckRef.
+        check.setName(checkRef);
+        check.setTaskReferenceName(checkRef);
+        check.setType(AgentTokenCheckTask.TASK_TYPE);
+        check.setInputParameters(new LinkedHashMap<>());
+        if (limitsInTree) {
+            check.getInputParameters().put(AgentTokenCheckTask.LIMITS_IN_TREE_INPUT, true);
+        }
+        // Inline definition: the system task needs no registered task definition.
+        TaskDef checkDef = new TaskDef();
+        checkDef.setName(checkRef);
+        checkDef.setRetryCount(0);
+        check.setTaskDefinition(checkDef);
+        return check;
+    }
+
+    /**
+     * Builds the per-turn context-injection INLINE task: computes the state and signals prefix for
+     * the next LLM turn. Tool results are not repeated here: the chat completion mapper rebuilds
+     * every tool call and result from the executed tasks, and {@code _last_tool_results} only says
+     * where this turn's results are.
      *
      * <p>Size limits come from this compiler's configured {@code contextMaxSizeBytes} / {@code
      * contextMaxValueSizeBytes} so every loop (single-agent, hybrid, swarm) honors the same
@@ -1831,7 +2016,6 @@ public class AgentCompiler {
         inputs.put("evaluatorType", "graaljs");
         inputs.put("state", "${workflow.variables._agent_state}");
         inputs.put("signals", "${workflow.variables._signal_injection}");
-        inputs.put("toolResults", "${workflow.variables._last_tool_results}");
         inputs.put("maxSize", contextMaxSizeBytes);
         inputs.put("maxValueSize", contextMaxValueSizeBytes);
         inputs.put("expression", JavaScriptBuilder.contextInjectionScript());
@@ -2020,6 +2204,133 @@ public class AgentCompiler {
 
     static String ref(String path) {
         return "${" + path + "}";
+    }
+
+    /**
+     * Completes each web_search and web_fetch tool of the agent and its sub-agents. The search runs
+     * on the agent's own model unless the tool's config names a "model". A model whose provider has
+     * no built-in web search is a configuration error, reported here rather than at the first
+     * search.
+     */
+    static void resolveWebTools(AgentConfig config) {
+        if (config.getTools() != null) {
+            for (ToolConfig tool : config.getTools()) {
+                if ("web_search".equals(tool.getToolType())) {
+                    resolveWebSearchTool(tool, config.getModel());
+                    applyWebSearchToolDefaults(tool);
+                } else if ("web_fetch".equals(tool.getToolType())) {
+                    applyWebFetchToolDefaults(tool);
+                }
+            }
+        }
+        if (config.getAgents() != null) {
+            for (AgentConfig sub : config.getAgents()) {
+                resolveWebTools(sub);
+            }
+        }
+    }
+
+    private static void applyWebFetchToolDefaults(ToolConfig tool) {
+        if (tool.getDescription() == null || tool.getDescription().isBlank()) {
+            tool.setDescription(
+                    "Read a web page, PDF or text file as text. Returns about 8000 characters"
+                            + " from line offset, and nextOffset when there is more; or, with"
+                            + " find, the numbered lines from offset on that mention those words,"
+                            + " and nextOffset when more lines mention them.");
+        }
+        if (tool.getInputSchema() == null || tool.getInputSchema().isEmpty()) {
+            tool.setInputSchema(WebToolSchemas.webFetch());
+        }
+    }
+
+    /**
+     * The config keys a web_search tool accepts: "model" from the client, and "llmProvider" that
+     * resolving the model adds. Any other key is refused, so a key a later server adds (such as a
+     * search provider) fails the deploy on this server instead of being ignored.
+     */
+    static final Set<String> WEB_SEARCH_CONFIG_KEYS = Set.of("model", "llmProvider");
+
+    private static void resolveWebSearchTool(ToolConfig tool, String agentModel) {
+        Map<String, Object> cfg =
+                tool.getConfig() != null
+                        ? new LinkedHashMap<>(tool.getConfig())
+                        : new LinkedHashMap<>();
+        requireKnownKeys(tool, cfg);
+        if (cfg.containsKey("llmProvider")) {
+            // Already resolved, or sent by the client: nothing to resolve, only to check.
+            checkNamedProvider(tool, cfg);
+            return;
+        }
+        Object configured = cfg.remove("model");
+        String searchModel = configured != null ? configured.toString() : agentModel;
+        if (searchModel == null || searchModel.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Tool '"
+                            + tool.getName()
+                            + "' searches the web but has no model to search with");
+        }
+        ParsedModel parsed = ModelParser.parse(searchModel);
+        requireBuiltInSearch(tool, searchModel, parsed.getProvider());
+        cfg.put("llmProvider", parsed.getProvider());
+        cfg.put("model", parsed.getModel());
+        tool.setConfig(cfg);
+    }
+
+    private static void requireKnownKeys(ToolConfig tool, Map<String, Object> cfg) {
+        List<String> unknown =
+                cfg.keySet().stream()
+                        .filter(key -> !WEB_SEARCH_CONFIG_KEYS.contains(key))
+                        .sorted()
+                        .toList();
+        if (!unknown.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Tool '"
+                            + tool.getName()
+                            + "' has unknown config keys "
+                            + unknown
+                            + "; web_search accepts only "
+                            + new TreeSet<>(WEB_SEARCH_CONFIG_KEYS));
+        }
+    }
+
+    /** A config that names its provider needs a model, and the provider needs built-in search. */
+    private static void checkNamedProvider(ToolConfig tool, Map<String, Object> cfg) {
+        String provider = String.valueOf(cfg.get("llmProvider"));
+        Object model = cfg.get("model");
+        if (model == null || model.toString().isBlank()) {
+            throw new IllegalArgumentException(
+                    "Tool '"
+                            + tool.getName()
+                            + "' names provider '"
+                            + provider
+                            + "' but no model to search with");
+        }
+        requireBuiltInSearch(tool, provider + "/" + model, provider);
+    }
+
+    private static void requireBuiltInSearch(ToolConfig tool, String searchModel, String provider) {
+        if (!WebSearch.supports(provider)) {
+            throw new IllegalArgumentException(
+                    "Tool '"
+                            + tool.getName()
+                            + "' searches the web with '"
+                            + searchModel
+                            + "', but provider '"
+                            + provider
+                            + "' has no built-in web search. Set the tool's model to one from "
+                            + WebSearch.SUPPORTED_PROVIDERS);
+        }
+    }
+
+    private static void applyWebSearchToolDefaults(ToolConfig tool) {
+        if (tool.getDescription() == null || tool.getDescription().isBlank()) {
+            tool.setDescription(
+                    "Search the web. Returns the title, URL, publication date and a snippet of each"
+                            + " result.");
+        }
+        if (tool.getInputSchema() == null || tool.getInputSchema().isEmpty()) {
+            tool.setInputSchema(WebToolSchemas.webSearch());
+        }
     }
 
     private static boolean usesProviderNativeWebSearch(AgentConfig config) {

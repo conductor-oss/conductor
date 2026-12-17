@@ -122,7 +122,7 @@ public class TaskResourceTest {
         taskResult.setStatus(TaskResult.Status.COMPLETED);
         taskResult.setTaskId("123");
         taskResult.setWorkerId("worker-1");
-        taskResult.setOutputData(Map.of("protocol", 2, "done", true));
+        taskResult.setOutputData(Map.of("protocol", 2, "n", 3, "retryCount", 0, "done", true));
         TaskModel standIn = new TaskModel(); // what a continuation's completion returns
         standIn.setTaskId("123");
         standIn.setTaskType("orders.v1.code");
@@ -142,6 +142,27 @@ public class TaskResourceTest {
         when(mockTaskService.batchPoll("orders.v1.code", "worker-1", "pin-worker-1-abc", 1, 0))
                 .thenReturn(List.of(next));
         assertEquals(ResponseEntity.ok(next), taskResource.updateTaskV2(taskResult));
+    }
+
+    @Test
+    public void updateV2OfATaskWhoseOutputHasAProtocolFieldPollsItsOwnType() {
+        TaskResult taskResult = new TaskResult();
+        taskResult.setStatus(TaskResult.Status.COMPLETED);
+        taskResult.setTaskId("123");
+        taskResult.setWorkerId("worker-1");
+        taskResult.setOutputData(Map.of("host", "example.com", "protocol", "https"));
+        TaskModel updated = new TaskModel();
+        updated.setTaskId("123");
+        updated.setTaskType("endpoint");
+        updated.setStatus(TaskModel.Status.COMPLETED);
+        when(mockTaskService.updateTask(any(TaskResult.class))).thenReturn(updated);
+        Task next = new Task();
+        next.setTaskId("124");
+        when(mockTaskService.poll("endpoint", "worker-1", null)).thenReturn(next);
+
+        assertEquals(ResponseEntity.ok(next), taskResource.updateTaskV2(taskResult));
+        verify(mockTaskService, times(0))
+                .batchPoll(anyString(), anyString(), any(), anyInt(), anyInt());
     }
 
     @Test

@@ -23,6 +23,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.conductoross.conductor.core.execution.NativeDefinitionEdits;
+import org.conductoross.conductor.core.execution.NativeWorkflows;
 import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.annotations.VisibleForTesting;
@@ -31,8 +33,6 @@ import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
 import com.netflix.conductor.common.utils.TaskUtils;
 import com.netflix.conductor.core.config.ConductorProperties;
-import com.netflix.conductor.core.execution.NativeDefinitionEdits;
-import com.netflix.conductor.core.execution.NativeWorkflows;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
@@ -461,6 +461,15 @@ public class Join extends WorkflowSystemTask {
 
         double exp = pollCount - properties.getSystemTaskPostponeThreshold();
         return Optional.of(Math.min((long) Math.pow(EVALUATION_OFFSET_BASE, exp), maxOffset));
+    }
+
+    /**
+     * Evaluating a JOIN only reads the state of its targets, so running it again is harmless and a
+     * JOIN whose server died mid-evaluation is picked up again in about a minute.
+     */
+    @Override
+    public boolean isExecuteIdempotent() {
+        return true;
     }
 
     public boolean isAsync() {
