@@ -46,6 +46,9 @@ dependencies {
     implementation project(':conductor-postgres-persistence')
     implementation project(':conductor-mysql-persistence')
     implementation project(':conductor-sqlite-persistence')
+    // ES7 was removed in 4.0.0: this stub only fails startup with a migration message when a
+    // deployment still selects ES7.
+    implementation project(':conductor-es7-persistence')
 
     // Indexing backend selection (build-time) to avoid Lucene conflicts between ES and OS
     def indexingBackend = project.findProperty('indexingBackend') ?: 'elasticsearch8'

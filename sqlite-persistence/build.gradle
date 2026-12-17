@@ -26,7 +26,7 @@ dependencies {
     testImplementation "org.apache.groovy:groovy-json"
     testImplementation project(':conductor-server')
     testImplementation project(':conductor-grpc-client')
-    testImplementation project(':conductor-es7-persistence')
+    testImplementation project(':conductor-es8-persistence')
 
     testImplementation rootProject.project(':conductor-test-util').sourceSets.test.output
     testImplementation rootProject.project(':conductor-common-persistence').sourceSets.test.output
