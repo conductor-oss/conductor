@@ -1303,6 +1303,79 @@ class AgentGuardrailCompositionEndToEndTest {
                 messages);
     }
 
+    // ── #2049 fixes on the agent's output, on the engine (they had unit tests only) ──
+
+    /**
+     * D10 on the agent's output (#2049 defect 8, #2006): a custom output guardrail whose worker
+     * returns no verdict ends the run, also with on_fail retry. The answer does not become the
+     * result.
+     */
+    @Test
+    void anOutputGuardrailWithoutAVerdictEndsTheRun() {
+        String tool = makeName("lookup");
+        String check = makeName("check");
+        Workers workers =
+                new Workers()
+                        .add(check, input -> Map.of("note", "looked at it"))
+                        .add(tool, returnResult("ok"));
+        String run =
+                deployAndStart(
+                        agentWithOutputGuardrails(tool, buildGuardrail(check, "output", "retry")),
+                        "Go");
+
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("the code is SECRET-42"));
+
+        assertNull(runToNextLlmCall(run, workers), "the run must end: " + statusOf(run));
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(
+                Workflow.WorkflowStatus.FAILED,
+                workflow.getStatus(),
+                "output: " + workflow.getOutput());
+        assertTrue(
+                String.valueOf(workflow.getReasonForIncompletion()).contains("returned no verdict"),
+                "reason: " + workflow.getReasonForIncompletion());
+        assertFalse(
+                String.valueOf(workflow.getOutput()).contains("SECRET-42"),
+                "the unchecked answer became the result: " + workflow.getOutput());
+        assertEquals(1, workers.inputsOf(check).size(), "the guardrail runs once");
+    }
+
+    /**
+     * #2049 defect 13: a regex output guardrail checks an answer that is valid JSON. The server
+     * keeps such an answer as an object, and the guardrail script tested the text "[object
+     * Object]", so the answer passed every block pattern.
+     */
+    @Test
+    void aRegexOutputGuardrailChecksAJsonAnswer() {
+        String tool = makeName("lookup");
+        Workers workers = new Workers().add(tool, returnResult("ok"));
+        GuardrailConfig noSecret =
+                GuardrailConfig.builder()
+                        .name("no_secret")
+                        .guardrailType("regex")
+                        .position("output")
+                        .patterns(List.of("SECRET-\\d+"))
+                        .mode("block")
+                        .message("no secrets")
+                        .onFail("raise")
+                        .build();
+        String run = deployAndStart(agentWithOutputGuardrails(tool, noSecret), "Go");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                Map.of("finishReason", "STOP", "result", Map.of("code", "SECRET-42")));
+
+        assertNull(runToNextLlmCall(run, workers), "the run must end: " + statusOf(run));
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(
+                Workflow.WorkflowStatus.FAILED,
+                workflow.getStatus(),
+                "output: " + workflow.getOutput());
+        assertTrue(
+                String.valueOf(workflow.getReasonForIncompletion()).contains("no secrets"),
+                "reason: " + workflow.getReasonForIncompletion());
+    }
+
     /** A fix of the last turn is still the final answer. */
     @Test
     void aFixOfTheLastTurnIsTheFinalAnswer() {

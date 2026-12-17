@@ -424,7 +424,8 @@ The tests in this table run the real engine in `AgentToolGuardrailContractEndToE
 | The retry budget counts failures, not turns, for a tool guardrail and for an agent-level guardrail. | T5 | F |
 | The next LLM call shows what ran. | T6 | C1 (blocked), D (fixed) |
 | A blocked call has a tool result in the next LLM call. | T6, D9 | #2003 |
-| A custom guardrail output without a verdict ends the run. | D10 | #2006 (test in #1978) |
+| A custom guardrail output without a verdict ends the run: on a tool, `customGuardrailWithoutAVerdictEndsTheRun` (`AgentToolGuardrailContractEndToEndTest`); on the agent's output, also with `on_fail: retry`, `anOutputGuardrailWithoutAVerdictEndsTheRun` (`AgentGuardrailCompositionEndToEndTest`) | D10 | #2006 |
+| A regex output guardrail checks an answer that is valid JSON: `aRegexOutputGuardrailChecksAJsonAnswer` (`AgentGuardrailCompositionEndToEndTest`) | M26 | #2049 |
 | The judge's reason for a blocked result never reaches the model: `judgeReasonForABlockedResultNeverReachesTheModel` | T6, D12 | #2025 |
 | An output guardrail that rejects the answer of the last allowed turn ends the run, for an agent with and without tools (`AgentGuardrailRetryBudgetEndToEndTest`). Single agents only; no test covers a team (see [Known issues](#known-issues-outside-this-split)). | D13 | #2049 |
 | An LLM output guardrail judges a retried answer alone, without its earlier verdicts: `llmOutputGuardrailJudgesTheRetriedAnswerAlone` | M24 | #2049 |

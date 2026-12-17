@@ -217,6 +217,34 @@ class AgentToolGuardrailContractEndToEndTest {
     // ── D10: a verdict is true or false ────────────────────────────────────────
 
     /**
+     * D10: a custom guardrail that returns no verdict (an empty output) ends the run before the
+     * tool runs. Its call must not get through (#2049 defect 8, #2006).
+     */
+    @Test
+    void customGuardrailWithoutAVerdictEndsTheRun() {
+        String tool = makeName("db");
+        String guard = makeName("no_verdict");
+        Workers workers = new Workers().add(guard, input -> Map.of()).add(tool, returnResult("ok"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "retry"))),
+                        "Clean up the database");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("q", "DROP TABLE users"))));
+
+        assertNull(runToNextLlmCall(run, workers), "the run must end");
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(Workflow.WorkflowStatus.FAILED, workflow.getStatus());
+        assertTrue(
+                String.valueOf(workflow.getReasonForIncompletion()).contains("returned no verdict"),
+                "the run must say that the guardrail returned no verdict: "
+                        + workflow.getReasonForIncompletion());
+        assertEquals(List.of(), workers.inputsOf(tool), "the call must not run");
+    }
+
+    /**
      * D10: an LLM judge passes a call only with {@code passed} as the boolean {@code true}. The
      * text {@code "true"} is no verdict: the guardrail fails and its on_fail applies (review of
      * #2049, item 1).
