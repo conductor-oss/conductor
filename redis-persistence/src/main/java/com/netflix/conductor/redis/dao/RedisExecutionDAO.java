@@ -84,9 +84,7 @@ public class RedisExecutionDAO extends BaseDynoDAO
                 "Task reads for a workflow: {}",
                 batchedTaskReads ? "one batched read" : "one GET per task");
         this.compressPayloads = properties.isPayloadCompressionEnabled();
-        LOGGER.info(
-                "Workflow and task payloads are written to Redis as {}",
-                compressPayloads ? "gzip" : "JSON");
+        LOGGER.info("compressPayloads: {}", compressPayloads);
         this.queueDAO = queueDAO;
     }
 
