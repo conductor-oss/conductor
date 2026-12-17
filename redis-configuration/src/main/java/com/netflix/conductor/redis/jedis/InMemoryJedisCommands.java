@@ -22,6 +22,7 @@ import java.util.stream.Collectors;
 import redis.clients.jedis.CommandArguments;
 import redis.clients.jedis.Protocol;
 import redis.clients.jedis.args.Rawable;
+import redis.clients.jedis.params.IParams;
 import redis.clients.jedis.params.ScanParams;
 import redis.clients.jedis.params.SetParams;
 import redis.clients.jedis.params.ZAddParams;
@@ -325,11 +326,7 @@ public class InMemoryJedisCommands implements JedisCommands {
 
     @Override
     public Long zadd(String key, double score, String member) {
-        ConcurrentSkipListSet<ScoredMember> zset =
-                sortedSets.computeIfAbsent(key, k -> new ConcurrentSkipListSet<>());
-        ScoredMember sm = new ScoredMember(member, score);
-        zset.remove(sm); // Remove old score if present
-        return zset.add(sm) ? 1L : 0L;
+        return zadd(key, score, member, null);
     }
 
     @Override
@@ -343,15 +340,32 @@ public class InMemoryJedisCommands implements JedisCommands {
 
     @Override
     public Long zadd(String key, double score, String member, ZAddParams params) {
-        // Simplified NX support
+        Set<String> options = options(params, Protocol.Command.ZADD);
         ConcurrentSkipListSet<ScoredMember> zset =
                 sortedSets.computeIfAbsent(key, k -> new ConcurrentSkipListSet<>());
-        ScoredMember sm = new ScoredMember(member, score);
-        // NX: only add if not exists
-        if (zset.contains(sm)) {
-            zset.remove(sm);
+        synchronized (zset) {
+            // the set orders and finds by score: the member's entry is found by its name
+            Double current =
+                    zset.stream()
+                            .filter(sm -> sm.member.equals(member))
+                            .findFirst()
+                            .map(sm -> sm.score)
+                            .orElse(null);
+            if (current == null ? options.contains("XX") : options.contains("NX")) {
+                return 0L;
+            }
+            if (current != null
+                    && (current == score
+                            || (options.contains("LT") && score >= current)
+                            || (options.contains("GT") && score <= current))) {
+                return 0L;
+            }
+            if (current != null) {
+                zset.removeIf(sm -> sm.member.equals(member));
+            }
+            zset.add(new ScoredMember(member, score));
+            return current == null || options.contains("CH") ? 1L : 0L;
         }
-        return zset.add(sm) ? 1L : 0L;
     }
 
     @Override
@@ -576,20 +590,28 @@ public class InMemoryJedisCommands implements JedisCommands {
     // --- Helpers ---
 
     /**
-     * SET with NX (only an absent key) or XX (only a present key), as one step for every thread.
-     * The store keeps no TTL, so EX and PX have no effect. The options are read from the arguments
-     * the params write, not from their fields, which Jedis renames between versions.
+     * The options that {@code params} write after {@code command}, in upper case. They are read
+     * from the arguments, not from the fields of the params, which Jedis renames between versions.
      */
-    private static <V> String set(
-            ConcurrentHashMap<String, V> store, String key, V value, SetParams params) {
+    private static Set<String> options(IParams params, Protocol.Command command) {
         Set<String> options = new HashSet<>();
         if (params != null) {
-            CommandArguments args = new CommandArguments(Protocol.Command.SET);
+            CommandArguments args = new CommandArguments(command);
             params.addParams(args);
             for (Rawable arg : args) {
                 options.add(new String(arg.getRaw(), StandardCharsets.UTF_8).toUpperCase());
             }
         }
+        return options;
+    }
+
+    /**
+     * SET with NX (only an absent key) or XX (only a present key), as one step for every thread.
+     * The store keeps no TTL, so EX and PX have no effect.
+     */
+    private static <V> String set(
+            ConcurrentHashMap<String, V> store, String key, V value, SetParams params) {
+        Set<String> options = options(params, Protocol.Command.SET);
         boolean nx = options.contains("NX");
         boolean xx = options.contains("XX");
         boolean[] written = new boolean[1];
