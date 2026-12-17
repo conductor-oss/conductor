@@ -40,7 +40,7 @@ public class InMemoryWorkflowMessageQueueDAO implements WorkflowMessageQueueDAO 
     private final Map<String, Queue<WorkflowMessage>> queues = new HashMap<>();
 
     /** Per workflow, each claimant's claim. */
-    private final Map<String, Map<String, Claim>> claims = new HashMap<>();
+    private final Map<String, Map<String, Claim>> claimsByWorkflowId = new HashMap<>();
 
     /** A claimant's claim: the ordinal it claimed with and the messages it got. */
     private record Claim(long ordinal, List<WorkflowMessage> messages) {}
@@ -80,7 +80,8 @@ public class InMemoryWorkflowMessageQueueDAO implements WorkflowMessageQueueDAO 
     @Override
     public synchronized List<WorkflowMessage> claim(
             String workflowId, int maxCount, String claimant, long ordinal) {
-        Map<String, Claim> mine = claims.computeIfAbsent(workflowId, k -> new HashMap<>());
+        Map<String, Claim> mine =
+                claimsByWorkflowId.computeIfAbsent(workflowId, k -> new HashMap<>());
         Claim current = mine.get(claimant);
         if (current != null && ordinal < current.ordinal()) {
             // a later run of this pull has claimed: this run is stale, takes nothing new
@@ -110,6 +111,6 @@ public class InMemoryWorkflowMessageQueueDAO implements WorkflowMessageQueueDAO 
     @Override
     public synchronized void delete(String workflowId) {
         queues.remove(workflowId);
-        claims.remove(workflowId);
+        claimsByWorkflowId.remove(workflowId);
     }
 }
