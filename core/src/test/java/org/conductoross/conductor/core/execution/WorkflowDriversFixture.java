@@ -67,7 +67,6 @@ public final class WorkflowDriversFixture {
                         standard,
                         nativeContinuationService,
                         new NativeRerunPlanner(),
-                        metadataDAO,
                         new MetadataMapperService(metadataDAO),
                         executionDAOFacade,
                         queueDAO,
