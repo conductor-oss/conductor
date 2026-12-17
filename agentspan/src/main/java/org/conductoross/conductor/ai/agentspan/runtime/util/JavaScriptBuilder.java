@@ -73,6 +73,19 @@ public class JavaScriptBuilder {
     public static final String NO_HISTORY = "_no_history";
 
     /**
+     * Input key of an agent's LLM call: the names of the tools that have a result guardrail. For a
+     * failed attempt of such a tool, the history mapper gives the model {@link
+     * #TOOL_FAILED_MESSAGE}, not the error text of the attempt: the result guardrail does not check
+     * that text (decision D15 of specs/agent-guardrails/tool-guardrails.md).
+     */
+    public static final String RESULT_CHECKED_TOOLS = "_result_checked_tools";
+
+    /** What the model gets for a failed attempt of a tool that has a result guardrail. */
+    public static final String TOOL_FAILED_MESSAGE =
+            "The tool call failed. A guardrail checks the results of this tool, so the error"
+                    + " message is not shown.";
+
+    /**
      * JavaScript {@code readVerdicts(group)}: reads the guardrail results of one tool and returns
      * {@code {blocked, fixers}}. {@code blocked} lists a reason for each guardrail that blocks:
      * {@code retry}, or any failed verdict that is not a {@code fix}, a human approval or a human
@@ -527,6 +540,13 @@ public class JavaScriptBuilder {
      * failed check, in place of the judge's reason, which moves to {@code judge_reason}. The server
      * shows the message to the model, and a judge can quote the content it rejected in its reason:
      * for a tool result, that is content the model must not see.
+     *
+     * <p>Only a {@code passed} that is the boolean {@code true} is a pass. A judge reply that is
+     * not an object, or whose {@code passed} is not {@code true} or {@code false} (for example the
+     * text {@code "false"}), has no verdict: it fails and follows {@code on_fail}, as an
+     * unparseable reply does. Unlike a custom guardrail without a verdict (decision D10 of
+     * specs/agent-guardrails/tool-guardrails.md), it does not raise at once: the next judge call
+     * can give a verdict.
      */
     public static String llmGuardrailParserScript(
             String onFail, int maxRetries, String guardrailName, String failMessage) {
@@ -552,7 +572,14 @@ public class JavaScriptBuilder {
                         + "  var data;"
                         + "  try { data = typeof raw === 'string' ? JSON.parse(raw) : raw; }"
                         + "  catch(e) { data = {passed: false, reason: 'Unparseable LLM response'}; }"
-                        + "  if (!!data.passed) {"
+                        + "  if (data == null || typeof data !== 'object') {"
+                        + "    data = {passed: false, reason: 'Unparseable LLM response'};"
+                        + "  }"
+                        + "  if (typeof data.passed !== 'boolean') {"
+                        + "    data = {passed: false, reason: (guardrail_name || 'guardrail')"
+                        + "        + ' returned no verdict: its passed field is not true or false'};"
+                        + "  }"
+                        + "  if (data.passed === true) {"
                         + "    return {passed: true, message: '', on_fail: 'pass',"
                         + "            fixed_output: null, guardrail_name: '', should_continue: false};"
                         + "  }"
@@ -575,10 +602,15 @@ public class JavaScriptBuilder {
      * <p>Input: {@code $.tool_calls} — array of {@code {name, input}} objects — and {@code $.tool},
      * an optional tool name: when it is set, only the calls of that tool are formatted. Output:
      * {@code {formatted: "Tool: name\nArguments: {...}\n---\n...", count: N}}
+     *
+     * <p>The calls go through {@code toPlain}: with the restricted host access of the server,
+     * {@code JSON.stringify} writes a nested Java map as {@code {}}, so a guardrail would not see
+     * nested arguments.
      */
     public static String formatToolCallsScript() {
         return iife(
-                "  var tcs = $.tool_calls || [];"
+                TO_PLAIN
+                        + "  var tcs = toPlain($.tool_calls) || [];"
                         + "  var lines = [];"
                         + "  var count = 0;"
                         + "  for (var i = 0; i < tcs.length; i++) {"
@@ -867,8 +899,10 @@ public class JavaScriptBuilder {
      *
      * <p>An output without a verdict fails closed with {@code on_fail: raise}: an empty output, an
      * output that is not an object, an object without {@code passed}, a non-null {@code on_fail} or
-     * the tripwire fields, or a {@code passed} that is not {@code true} or {@code false} (decision
-     * D10 of specs/agent-guardrails/tool-guardrails.md). A retry would get the same answer.
+     * the tripwire fields, a {@code passed} that is not {@code true} or {@code false}, or a
+     * tripwire output ({@code output_info}) whose {@code tripwire_triggered} is missing or is not
+     * {@code true} or {@code false} (decision D10 of specs/agent-guardrails/tool-guardrails.md). A
+     * retry would get the same answer.
      */
     public static String customGuardrailNormalizeScript() {
         return iife(
@@ -928,7 +962,17 @@ public class JavaScriptBuilder {
                         + "  if (raw != null && typeof raw === 'object'"
                         + "      && (raw.tripwire_triggered !== undefined || raw.tripwireTriggered !== undefined"
                         + "          || raw.output_info !== undefined || raw.outputInfo !== undefined)) {"
-                        + "    var tripwire = raw.tripwire_triggered === true || raw.tripwireTriggered === true;"
+                        + "    var tripwires = [raw.tripwire_triggered, raw.tripwireTriggered]"
+                        + "        .filter(function(t) { return t !== undefined; });"
+                        + "    if (tripwires.length === 0) return noVerdict('its output has no tripwire_triggered field');"
+                        + "    for (var ti = 0; ti < tripwires.length; ti++) {"
+                        + "      if (typeof tripwires[ti] !== 'boolean') {"
+                        + "        return noVerdict('its tripwire_triggered field is not true or false');"
+                        + "      }"
+                        + "    }"
+                        // Either spelling set to true triggers the tripwire: when the two
+                        // disagree, the content does not get through.
+                        + "    var tripwire = tripwires.indexOf(true) >= 0;"
                         + "    var info = raw.output_info !== undefined ? raw.output_info : raw.outputInfo;"
                         + "    var reason = '';"
                         + "    if (typeof info === 'string') {"
@@ -968,14 +1012,23 @@ public class JavaScriptBuilder {
     /**
      * Build the output resolution JavaScript. Checks if a guardrail fix or human edit stored a
      * replacement output in workflow variables, and uses it instead of the raw LLM output.
+     *
+     * <p>A fix or an edit replaces the output only when it corrected the answer of the last turn:
+     * {@code $.fixed_turn} and {@code $.edited_turn} (the task id of the LLM call whose answer was
+     * corrected) must equal {@code $.turn} (the task id of the last LLM call). A correction of an
+     * earlier turn does not replace a later answer that passed the guardrails.
      */
     public static String resolveOutputScript() {
         return iife(
                 "  var fixed = $.fixed_output;"
                         + "  var edited = $.edited_output;"
-                        + "  if (edited != null && edited !== '' && edited !== 'null') {"
+                        + "  var turn = $.turn;"
+                        + "  function ofLastTurn(t) { return t != null && t !== '' && t === turn; }"
+                        + "  if (edited != null && edited !== '' && edited !== 'null'"
+                        + "      && ofLastTurn($.edited_turn)) {"
                         + "    return {result: edited, finishReason: 'STOP'};"
-                        + "  } else if (fixed != null && fixed !== '' && fixed !== 'null') {"
+                        + "  } else if (fixed != null && fixed !== '' && fixed !== 'null'"
+                        + "      && ofLastTurn($.fixed_turn)) {"
                         + "    return {result: fixed, finishReason: 'STOP'};"
                         + "  } else {"
                         + "    return {result: $.llm_result, finishReason: $.finish_reason};"

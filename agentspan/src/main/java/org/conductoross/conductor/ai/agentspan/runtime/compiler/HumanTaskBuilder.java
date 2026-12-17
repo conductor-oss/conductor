@@ -408,6 +408,9 @@ public class HumanTaskBuilder {
                                         "${" + validateRef + ".output.result.raw_text}")));
                 normInputs.put("temperature", 0);
                 normInputs.put("jsonOutput", true);
+                // The prompt and the reviewer's answer are the whole input. In an agent loop the
+                // history would add the normalizer's answers of earlier reviews.
+                normInputs.put(JavaScriptBuilder.NO_HISTORY, true);
                 normTask.setInputParameters(normInputs);
 
                 normSwitch.setDecisionCases(Map.of("needs_normalize", List.of(normTask)));

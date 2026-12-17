@@ -340,7 +340,8 @@ class GuardrailCompilerTest {
                                 false,
                                 null,
                                 "${agent_loop.output.iteration}",
-                                3)
+                                3,
+                                "${agent_llm.taskId}")
                         .getSwitchTask();
 
         assertThat(sw.getEvaluatorType()).isEqualTo("graaljs");
@@ -377,7 +378,8 @@ class GuardrailCompilerTest {
                                 true,
                                 null,
                                 "${agent_loop.output.iteration}",
-                                3)
+                                3,
+                                "${agent_llm.taskId}")
                         .getSwitchTask();
 
         assertThat(sw.getEvaluatorType()).isEqualTo("value-param");

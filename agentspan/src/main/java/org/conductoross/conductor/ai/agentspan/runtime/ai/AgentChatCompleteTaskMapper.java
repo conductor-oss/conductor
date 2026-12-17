@@ -13,7 +13,9 @@
 package org.conductoross.conductor.ai.agentspan.runtime.ai;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -499,6 +501,11 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                             task.getWorkflowTask().getTaskReferenceName(), k -> new ArrayList<>())
                     .add(task);
         }
+        Set<String> resultCheckedTools = new HashSet<>();
+        if (chatCompleteTask.getInputData().get(JavaScriptBuilder.RESULT_CHECKED_TOOLS)
+                instanceof Collection<?> names) {
+            names.forEach(name -> resultCheckedTools.add(String.valueOf(name)));
+        }
 
         String historyContextTaskRefName =
                 chatCompleteTask.getWorkflowTask().getTaskReferenceName();
@@ -711,7 +718,11 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                         } else {
                             // Failed tool — send error feedback to LLM
                             String reason = toolModel.getReasonForIncompletion();
-                            if (reason == null || reason.isEmpty()) {
+                            if (resultCheckedTools.contains(toolCall.getName())) {
+                                // A result guardrail checks the results of this tool, not the
+                                // error text of a failed attempt (D15).
+                                reason = JavaScriptBuilder.TOOL_FAILED_MESSAGE;
+                            } else if (reason == null || reason.isEmpty()) {
                                 reason =
                                         "Tool execution failed (status: "
                                                 + toolModel.getStatus()

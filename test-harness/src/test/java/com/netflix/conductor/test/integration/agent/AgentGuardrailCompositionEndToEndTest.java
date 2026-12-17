@@ -1148,7 +1148,284 @@ class AgentGuardrailCompositionEndToEndTest {
         assertTrue(results.contains(BLOCKED), "the call must show as blocked: " + results);
     }
 
+    // ── A fix or a human edit applies to the answer of its own turn only ───────
+    //
+    // Review of #2049, item 7. A fix of an agent-level output guardrail is stored in
+    // _fixed_output, a human edit in _human_edited_output, and the final answer prefers them to
+    // the last LLM answer. A correction of an earlier turn must not replace a later answer that
+    // passed the guardrails.
+
+    /** A custom output guardrail that replaces an answer containing PHONE with [FIXED]. */
+    private static Function<Map<String, Object>, Map<String, Object>> fixPhone() {
+        return input ->
+                readContent(input).contains("PHONE")
+                        ? Map.of("passed", false, "message", "fixed", "fixed_output", "[FIXED]")
+                        : Map.of("passed", true);
+    }
+
+    /** A fix of a turn that ended on LENGTH: the loop goes on, and the next answer passes. */
+    @Test
+    void aFixOfAnEarlierTurnDoesNotReplaceALaterAnswerAfterALengthTurn() {
+        String tool = makeName("lookup");
+        String guard = makeName("phone");
+        Workers workers = new Workers().add(guard, fixPhone()).add(tool, returnResult("ok"));
+        String run =
+                deployAndStart(
+                        agentWithOutputGuardrails(tool, buildGuardrail(guard, "output", "fix")),
+                        "Go");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                Map.of("finishReason", "LENGTH", "result", "call PHONE 555"));
+        Task second = runToNextLlmCall(run, workers);
+        assertNotNull(second, "a LENGTH turn goes on: " + statusOf(run));
+        completeScriptedLlm(second, buildTextTurn("all good"));
+
+        assertCompletedWith(run, workers, "all good");
+    }
+
+    /** A fix and a retry in the same turn: the retry gives a later answer that passes both. */
+    @Test
+    void aFixOfAnEarlierTurnDoesNotReplaceALaterAnswerAfterARetry() {
+        String tool = makeName("lookup");
+        String guard = makeName("phone");
+        String strict = makeName("strict");
+        Workers workers =
+                new Workers()
+                        .add(guard, fixPhone())
+                        .add(strict, rejectWhenContains("PHONE", "no phone numbers"))
+                        .add(tool, returnResult("ok"));
+        String run =
+                deployAndStart(
+                        agentWithOutputGuardrails(
+                                tool,
+                                buildGuardrail(guard, "output", "fix"),
+                                buildRetryGuardrail(strict, "output", 3)),
+                        "Go");
+
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("call PHONE 555"));
+        Task second = runToNextLlmCall(run, workers);
+        assertNotNull(second, "the retry gives another turn: " + statusOf(run));
+        completeScriptedLlm(second, buildTextTurn("all good"));
+
+        assertCompletedWith(run, workers, "all good");
+    }
+
+    /** As above, for a human edit and a retry in the same turn. */
+    @Test
+    void aHumanEditOfAnEarlierTurnDoesNotReplaceALaterAnswer() {
+        String tool = makeName("lookup");
+        String review = makeName("review");
+        String strict = makeName("strict");
+        Workers workers =
+                new Workers()
+                        .add(review, rejectWhenContains("DRAFT", "needs a review"))
+                        .add(strict, rejectWhenContains("DRAFT", "not a final answer"))
+                        .add(tool, returnResult("ok"));
+        String run =
+                deployAndStart(
+                        agentWithOutputGuardrails(
+                                tool,
+                                buildGuardrail(review, "output", "human"),
+                                buildRetryGuardrail(strict, "output", 3)),
+                        "Go");
+
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("DRAFT one"));
+        Task humanReview = runToHumanReview(run, workers);
+        assertNotNull(humanReview, "the human guardrail asks for a review: " + statusOf(run));
+        answerHumanReview(humanReview, Map.of("approved", false, "edited_output", "EDITED one"));
+        Task second = runToNextLlmCall(run, workers);
+        assertNotNull(second, "the retry gives another turn: " + statusOf(run));
+        completeScriptedLlm(second, buildTextTurn("all good"));
+
+        assertCompletedWith(run, workers, "all good");
+    }
+
+    /**
+     * Review item 12: the normalizer that reads a reviewer's free-text answer gets only its own
+     * prompt and that answer. In the second turn it does not get its answer of the first turn, nor
+     * the agent's earlier turns.
+     */
+    @Test
+    void humanReviewNormalizerReadsOnlyTheReviewersAnswer() {
+        String tool = makeName("lookup");
+        String review = makeName("review");
+        String strict = makeName("strict");
+        Workers workers =
+                new Workers()
+                        .add(review, rejectWhenContains("DRAFT", "needs a review"))
+                        .add(strict, rejectWhenContains("DRAFT", "not a final answer"))
+                        .add(tool, returnResult("ok"));
+        String run =
+                deployAndStart(
+                        agentWithOutputGuardrails(
+                                tool,
+                                buildGuardrail(review, "output", "human"),
+                                buildRetryGuardrail(strict, "output", 3)),
+                        "Go");
+
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("DRAFT one"));
+        answerHumanReview(
+                runToHumanReview(run, workers),
+                Map.of("result", "Looks fine, go ahead with the first one"));
+        Task firstNormalizer = runToNextLlmCall(run, workers);
+        assertNotNull(firstNormalizer, "free text goes to the normalizer: " + statusOf(run));
+        assertTrue(
+                firstNormalizer.getReferenceTaskName().contains("_normalizer"),
+                "expected the normalizer, got " + firstNormalizer.getReferenceTaskName());
+        completeScriptedLlm(
+                firstNormalizer,
+                Map.of(
+                        "finishReason",
+                        "STOP",
+                        "result",
+                        Map.of("approved", true, "reason", "NORMALIZER-ONE")));
+
+        Task second = runToNextLlmCall(run, workers);
+        assertNotNull(second, "the retry gives another turn: " + statusOf(run));
+        completeScriptedLlm(second, buildTextTurn("DRAFT two"));
+        answerHumanReview(
+                runToHumanReview(run, workers),
+                Map.of("result", "Fine, approve the second one too"));
+        Task secondNormalizer = runToNextLlmCall(run, workers);
+        assertNotNull(secondNormalizer, "free text goes to the normalizer: " + statusOf(run));
+        assertTrue(
+                secondNormalizer.getReferenceTaskName().contains("_normalizer"),
+                "expected the normalizer, got " + secondNormalizer.getReferenceTaskName());
+
+        String messages = readMessages(secondNormalizer);
+        assertTrue(messages.contains("Fine, approve the second one too"), messages);
+        assertFalse(messages.contains("NORMALIZER-ONE"), messages);
+        assertFalse(messages.contains("DRAFT one"), messages);
+        assertTrue(
+                readMessageList(secondNormalizer).stream()
+                        .noneMatch(m -> "assistant".equals(String.valueOf(m.get("role")))),
+                messages);
+    }
+
+    // ── #2049 fixes on the agent's output, on the engine (they had unit tests only) ──
+
+    /**
+     * D10 on the agent's output (#2049 defect 8, #2006): a custom output guardrail whose worker
+     * returns no verdict ends the run, also with on_fail retry. The answer does not become the
+     * result.
+     */
+    @Test
+    void anOutputGuardrailWithoutAVerdictEndsTheRun() {
+        String tool = makeName("lookup");
+        String check = makeName("check");
+        Workers workers =
+                new Workers()
+                        .add(check, input -> Map.of("note", "looked at it"))
+                        .add(tool, returnResult("ok"));
+        String run =
+                deployAndStart(
+                        agentWithOutputGuardrails(tool, buildGuardrail(check, "output", "retry")),
+                        "Go");
+
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("the code is SECRET-42"));
+
+        assertNull(runToNextLlmCall(run, workers), "the run must end: " + statusOf(run));
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(
+                Workflow.WorkflowStatus.FAILED,
+                workflow.getStatus(),
+                "output: " + workflow.getOutput());
+        assertTrue(
+                String.valueOf(workflow.getReasonForIncompletion()).contains("returned no verdict"),
+                "reason: " + workflow.getReasonForIncompletion());
+        assertFalse(
+                String.valueOf(workflow.getOutput()).contains("SECRET-42"),
+                "the unchecked answer became the result: " + workflow.getOutput());
+        assertEquals(1, workers.inputsOf(check).size(), "the guardrail runs once");
+    }
+
+    /**
+     * #2049 defect 13: a regex output guardrail checks an answer that is valid JSON. The server
+     * keeps such an answer as an object, and the guardrail script tested the text "[object
+     * Object]", so the answer passed every block pattern.
+     */
+    @Test
+    void aRegexOutputGuardrailChecksAJsonAnswer() {
+        String tool = makeName("lookup");
+        Workers workers = new Workers().add(tool, returnResult("ok"));
+        GuardrailConfig noSecret =
+                GuardrailConfig.builder()
+                        .name("no_secret")
+                        .guardrailType("regex")
+                        .position("output")
+                        .patterns(List.of("SECRET-\\d+"))
+                        .mode("block")
+                        .message("no secrets")
+                        .onFail("raise")
+                        .build();
+        String run = deployAndStart(agentWithOutputGuardrails(tool, noSecret), "Go");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                Map.of("finishReason", "STOP", "result", Map.of("code", "SECRET-42")));
+
+        assertNull(runToNextLlmCall(run, workers), "the run must end: " + statusOf(run));
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(
+                Workflow.WorkflowStatus.FAILED,
+                workflow.getStatus(),
+                "output: " + workflow.getOutput());
+        assertTrue(
+                String.valueOf(workflow.getReasonForIncompletion()).contains("no secrets"),
+                "reason: " + workflow.getReasonForIncompletion());
+    }
+
+    /** A fix of the last turn is still the final answer. */
+    @Test
+    void aFixOfTheLastTurnIsTheFinalAnswer() {
+        String tool = makeName("lookup");
+        String guard = makeName("phone");
+        Workers workers = new Workers().add(guard, fixPhone()).add(tool, returnResult("ok"));
+        String run =
+                deployAndStart(
+                        agentWithOutputGuardrails(tool, buildGuardrail(guard, "output", "fix")),
+                        "Go");
+
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("call PHONE 555"));
+
+        assertCompletedWith(run, workers, "[FIXED]");
+    }
+
+    private void assertCompletedWith(String run, Workers workers, String result) {
+        assertNull(runToNextLlmCall(run, workers), "the run must end");
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(
+                Workflow.WorkflowStatus.COMPLETED,
+                workflow.getStatus(),
+                "reason: " + workflow.getReasonForIncompletion());
+        assertEquals(result, workflow.getOutput().get("result"), "output: " + workflow.getOutput());
+    }
+
     // ── Engine driver ──────────────────────────────────────────────────────────
+
+    private String deployAndStart(AgentConfig config, String prompt) {
+        agentService.deploy(AgentStartRequest.builder().agentConfig(config).build());
+        return agentService
+                .start(AgentStartRequest.builder().name(config.getName()).prompt(prompt).build())
+                .getExecutionId();
+    }
+
+    /** An agent with one worker tool and these agent-level output guardrails. */
+    private static AgentConfig agentWithOutputGuardrails(
+            String tool, GuardrailConfig... guardrails) {
+        return AgentConfig.builder()
+                .name(makeName("agent"))
+                .model(MODEL)
+                .tools(List.of(buildWorkerTool(tool)))
+                .guardrails(List.of(guardrails))
+                .maxTurns(10)
+                .build();
+    }
+
+    private static Map<String, Object> buildTextTurn(String text) {
+        return Map.of("finishReason", "STOP", "result", text);
+    }
 
     /** Deploys and starts an agent with these tools. Returns the execution id. */
     private String startAgent(List<ToolConfig> tools, String prompt) {

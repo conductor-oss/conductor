@@ -22,6 +22,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -2115,6 +2116,15 @@ public class ToolCompiler {
         return tool.getGuardrails().stream().filter(ToolCompiler::isResultCheck).toList();
     }
 
+    /** The names of the tools that have a result guardrail. */
+    static List<String> toolsWithResultChecks(List<ToolConfig> tools) {
+        if (tools == null) return List.of();
+        return tools.stream()
+                .filter(t -> t.getName() != null && !resultChecksOf(t).isEmpty())
+                .map(ToolConfig::getName)
+                .toList();
+    }
+
     /**
      * Build the tasks after a tool JOIN: the result guardrails, if the tools have any, then the
      * state merge.
@@ -2148,7 +2158,7 @@ public class ToolCompiler {
 
         List<WorkflowTask> tasks = new ArrayList<>();
         List<Map<String, Object>> groups = new ArrayList<>();
-        GuardrailCompiler gc = new GuardrailCompiler();
+        GuardrailCompiler gc = new GuardrailCompiler(retriesKeyWithoutPath(agentRef, p));
         for (ToolConfig tool : checkedTools) {
             tasks.add(checkOneToolResult(agentRef, p, joinOutput, toolCallsRef, tool, gc, groups));
         }
@@ -2171,6 +2181,22 @@ public class ToolCompiler {
                 buildStateMergeTasksFor(
                         agentName, "${" + applyRef + ".output.result.joinOutput}", prefix));
         return tasks;
+    }
+
+    /**
+     * The key of the retry count of a result guardrail, without the prefix of the path ({@code
+     * direct_} or {@code approved_}). An agent with an approval tool compiles the result checks
+     * once in its direct path and once in its approved path. Rule T5 gives a guardrail one count
+     * for each tool and position, so both copies must count under one key.
+     */
+    private static UnaryOperator<String> retriesKeyWithoutPath(String agentRef, String pathPrefix) {
+        if (pathPrefix.isEmpty()) {
+            return UnaryOperator.identity();
+        }
+        String withPath = agentRef + "_" + pathPrefix;
+        String withoutPath = agentRef + "_";
+        return ref ->
+                ref.startsWith(withPath) ? withoutPath + ref.substring(withPath.length()) : ref;
     }
 
     /**

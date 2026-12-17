@@ -696,8 +696,10 @@ public class AgentService {
      * Gracefully stop an agent execution by setting the _stop_requested flag.
      *
      * <p>The loop exits after the current iteration completes and the workflow reaches COMPLETED
-     * status with the last LLM output as the result. Also sends a WMQ message to unblock agents
-     * waiting on PULL_WORKFLOW_MESSAGES.
+     * status with the last LLM output as the result. When an output guardrail rejected that output
+     * and asked for a retry, the run fails instead: a rejected answer never becomes the result
+     * (decision D14 of specs/agent-guardrails/tool-guardrails.md). Also sends a WMQ message to
+     * unblock agents waiting on PULL_WORKFLOW_MESSAGES.
      */
     public void stopAgent(String executionId) {
         // Set the stop flag — the DoWhile loop condition checks this variable.

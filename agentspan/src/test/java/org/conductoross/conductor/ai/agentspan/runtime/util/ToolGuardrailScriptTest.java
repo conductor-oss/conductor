@@ -14,6 +14,7 @@ package org.conductoross.conductor.ai.agentspan.runtime.util;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -60,6 +61,50 @@ class ToolGuardrailScriptTest {
         assertThat(String.valueOf(out.get("formatted")))
                 .contains("Tool: db")
                 .contains("Tool: mail");
+    }
+
+    @Test
+    void formatWritesNestedArgumentsInFull() {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("ssn", "123-45-6789");
+        payload.put("tags", new ArrayList<>(List.of(Map.of("k", "v"), "plain")));
+        Map<String, Object> arguments = new HashMap<>();
+        arguments.put("payload", payload);
+        Map<String, Object> input = new HashMap<>();
+        input.put(
+                "tool_calls",
+                new ArrayList<>(List.of(Map.of("name", "send", "inputParameters", arguments))));
+
+        Map<String, Object> out = eval(JavaScriptBuilder.formatToolCallsScript(), input);
+
+        assertThat(out.get("formatted"))
+                .isEqualTo(
+                        "Tool: send\nArguments: "
+                                + "{\"payload\":{\"ssn\":\"123-45-6789\",\"tags\":[{\"k\":\"v\"},\"plain\"]}}"
+                                + "\n---");
+    }
+
+    @Test
+    void formatKeepsTheTypesOfArgumentsAndDropsMethod() {
+        Map<String, Object> arguments = new HashMap<>();
+        arguments.put("method", "send");
+        arguments.put("count", 3);
+        arguments.put("dry", false);
+        arguments.put("note", null);
+        Map<String, Object> input = new HashMap<>();
+        input.put(
+                "tool_calls",
+                new ArrayList<>(List.of(Map.of("name", "send", "inputParameters", arguments))));
+
+        String formatted =
+                String.valueOf(
+                        eval(JavaScriptBuilder.formatToolCallsScript(), input).get("formatted"));
+
+        assertThat(formatted)
+                .contains("\"count\":3")
+                .contains("\"dry\":false")
+                .contains("\"note\":null")
+                .doesNotContain("method");
     }
 
     // ── carryGuardrailContentScript ────────────────────────────────────────────
