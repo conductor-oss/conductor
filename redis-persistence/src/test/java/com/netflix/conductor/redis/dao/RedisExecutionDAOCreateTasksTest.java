@@ -126,9 +126,12 @@ public class RedisExecutionDAOCreateTasksTest {
         assertEquals(List.of(), taskIds());
 
         // the decide runs again and makes the task again, with a new id
-        assertEquals(0, dao.createTasks(List.of(task("t2"))).size());
+        TaskModel again = task("t2");
+        assertEquals(0, dao.createTasks(List.of(again)).size());
         assertEquals(List.of("t1"), taskIds());
         assertFalse(stored("t2"));
+        // the caller starts or queues the stored task, not the one it made
+        assertEquals("t1", again.getTaskId());
     }
 
     @Test
@@ -142,6 +145,9 @@ public class RedisExecutionDAOCreateTasksTest {
     }
 
     /** Server B creates the same task after command number {@code index} of server A's create. */
+    /** Server B's task in the last {@link #anotherServerCreatesAfter}. */
+    private static TaskModel serverBTask;
+
     private static void anotherServerCreatesAfter(int index, int expectedCreated) {
         interceptor.start(
                 new InterceptingJedisCommands.Hook() {
@@ -149,7 +155,8 @@ public class RedisExecutionDAOCreateTasksTest {
                     public void after(int i, String command) {
                         if (i == index) {
                             assertEquals(
-                                    expectedCreated, dao.createTasks(List.of(task("t2"))).size());
+                                    expectedCreated,
+                                    dao.createTasks(List.of(serverBTask = task("t2"))).size());
                         }
                     }
                 });
@@ -159,6 +166,7 @@ public class RedisExecutionDAOCreateTasksTest {
     public void aCreateThatOverlapsAMarkedCreateStoresNothing() {
         anotherServerCreatesAfter(3, 0); // server A has marked its task, not linked it
         assertEquals(1, dao.createTasks(List.of(task("t1"))).size());
+        assertEquals("t1", serverBTask.getTaskId()); // server B goes on with A's task
         interceptor.start(null);
 
         assertEquals(List.of("t1"), taskIds());
@@ -169,7 +177,9 @@ public class RedisExecutionDAOCreateTasksTest {
     @Test
     public void aCreateThatMarksFirstWinsOverAStoredCreate() {
         anotherServerCreatesAfter(2, 1); // server A has stored its task, not marked it
-        assertEquals(0, dao.createTasks(List.of(task("t1"))).size());
+        TaskModel serverATask = task("t1");
+        assertEquals(0, dao.createTasks(List.of(serverATask)).size());
+        assertEquals("t2", serverATask.getTaskId()); // server A goes on with B's task
         interceptor.start(null);
 
         assertEquals(List.of("t2"), taskIds());

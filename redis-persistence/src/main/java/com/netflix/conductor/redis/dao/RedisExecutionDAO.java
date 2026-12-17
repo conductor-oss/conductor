@@ -19,6 +19,7 @@ import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.BeanUtils;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
 
@@ -183,6 +184,14 @@ public class RedisExecutionDAO extends BaseDynoDAO
                 // sweeper queues a scheduled task that is not in its queue.
                 correlateTaskToWorkflowInDS(markedTaskId, task.getWorkflowInstanceId());
                 jedisProxy.sadd(inProgressTaskKey, markedTaskId);
+                if (!markedTaskId.equals(task.getTaskId())) {
+                    // The caller starts or queues the tasks it asked for: give it the task that
+                    // is stored, so it does not run, and save again, a task that is not.
+                    TaskModel marked = getTask(markedTaskId);
+                    if (marked != null) {
+                        BeanUtils.copyProperties(marked, task);
+                    }
+                }
                 LOGGER.debug(
                         "Task already scheduled, skipping the run "
                                 + task.getTaskId()
