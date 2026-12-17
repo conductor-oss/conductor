@@ -241,27 +241,18 @@ public class RedisExecutionDAO extends BaseDynoDAO
 
     /**
      * Writes a task's payload only if the stored task has not finished, in one step:
-     * KEYS=[taskKey], ARGV=[payload, expected, the terminal statuses...]. Returns 1 when it wrote,
-     * 0 when the stored task is gone or has a terminal status.
-     *
-     * <p>The script cannot read a gzip payload. For one it returns -1; the caller then reads the
-     * stored task, checks its status and passes what it read as {@code expected}, and the script
-     * writes only if that is still what is stored (-1 again if not). An empty {@code expected}
-     * means the script checks the status itself.
+     * KEYS=[taskKey], ARGV=[payload, the terminal statuses...]. Returns 1 when it wrote, 0 when the
+     * stored task is gone or has a terminal status, and -1, having written nothing, when the stored
+     * task is gzip, which a script cannot read.
      */
     private static final String SET_TASK_IF_NOT_TERMINAL =
             "local stored = redis.call('GET', KEYS[1])\n"
                     + "if not stored then return 0 end\n"
-                    + "if ARGV[2] ~= '' then\n"
-                    + "  if stored ~= ARGV[2] then return -1 end\n"
-                    + "elseif string.byte(stored, 1) == 31 then\n"
-                    + "  return -1\n"
-                    + "else\n"
-                    + "  local ok, task = pcall(cjson.decode, stored)\n"
-                    + "  if ok and type(task) == 'table' then\n"
-                    + "    for i = 3, #ARGV do\n"
-                    + "      if task['status'] == ARGV[i] then return 0 end\n"
-                    + "    end\n"
+                    + "if string.byte(stored, 1) == 31 then return -1 end\n"
+                    + "local ok, task = pcall(cjson.decode, stored)\n"
+                    + "if ok and type(task) == 'table' then\n"
+                    + "  for i = 2, #ARGV do\n"
+                    + "    if task['status'] == ARGV[i] then return 0 end\n"
                     + "  end\n"
                     + "end\n"
                     + "redis.call('SET', KEYS[1], ARGV[1])\n"
@@ -279,34 +270,19 @@ public class RedisExecutionDAO extends BaseDynoDAO
     /**
      * The payload is written by a script that checks the stored task's status first, so two updates
      * of the same task need no lock: the first terminal write wins. A store that runs no scripts
-     * (the in-memory one) reads, checks and writes instead.
+     * (the in-memory one) reads, checks and writes instead, and so does this one for a gzip
+     * payload, which a script cannot read.
      */
     @Override
     public boolean updateTaskIfNotTerminal(TaskModel task) {
-        String payload = toJson(task);
-        String key = nsKey(TASK, task.getTaskId());
-        boolean readFirst = compressPayloads;
-        byte[] expected = new byte[0];
-        Object written;
-        while (true) {
-            if (readFirst) {
-                expected = jedisProxy.getBytes(key);
-                if (expected == null) {
-                    return false;
-                }
-                TaskModel.Status stored = readValue(decode(expected), TaskModel.class).getStatus();
-                if (stored != null && stored.isTerminal()) {
-                    return false;
-                }
-            }
-            written = setTaskIfNotTerminal(key, encode(payload), expected);
-            if (written == null || ((Number) written).longValue() != -1L) {
-                break;
-            }
-            // the stored task is gzip, or it changed after it was read: read it and try again
-            readFirst = true;
+        if (compressPayloads) {
+            // a script cannot read gzip: read, check and write
+            return ExecutionDAO.super.updateTaskIfNotTerminal(task);
         }
-        if (written == null) {
+        String payload = toJson(task);
+        Object written = setTaskIfNotTerminal(task.getTaskId(), payload);
+        if (written == null || ((Number) written).longValue() == -1L) {
+            // no scripts, or a task stored as gzip while compression was on
             return ExecutionDAO.super.updateTaskIfNotTerminal(task);
         }
         if (((Number) written).longValue() != 1L) {
@@ -319,29 +295,25 @@ public class RedisExecutionDAO extends BaseDynoDAO
     }
 
     /** Runs SET_TASK_IF_NOT_TERMINAL: 1, 0 or -1, or null when the store runs no scripts. */
-    private Object setTaskIfNotTerminal(String key, byte[] payload, byte[] expected) {
-        List<byte[]> keys = List.of(key.getBytes(StandardCharsets.UTF_8));
-        List<byte[]> args = new ArrayList<>(TERMINAL_TASK_STATUSES.size() + 2);
+    private Object setTaskIfNotTerminal(String taskId, String payload) {
+        String key = nsKey(TASK, taskId);
+        List<String> keys = List.of(key);
+        List<String> args = new ArrayList<>(TERMINAL_TASK_STATUSES.size() + 1);
         args.add(payload);
-        args.add(expected);
-        for (String status : TERMINAL_TASK_STATUSES) {
-            args.add(status.getBytes(StandardCharsets.UTF_8));
-        }
+        args.addAll(TERMINAL_TASK_STATUSES);
         String sha = setTaskIfNotTerminalSha;
         if (sha == null && (sha = loadSetTaskIfNotTerminal(key)) == null) {
             return null;
         }
         try {
-            return jedisProxy.evalsha(sha.getBytes(StandardCharsets.UTF_8), keys, args);
+            return jedisProxy.evalsha(sha, keys, args);
         } catch (RuntimeException e) {
             if (e.getMessage() == null || !e.getMessage().contains("NOSCRIPT")) {
                 throw e;
             }
             // the node lost its scripts (a restart, a failover) or never had it (another shard)
             sha = loadSetTaskIfNotTerminal(key);
-            return sha == null
-                    ? null
-                    : jedisProxy.evalsha(sha.getBytes(StandardCharsets.UTF_8), keys, args);
+            return sha == null ? null : jedisProxy.evalsha(sha, keys, args);
         }
     }
 
