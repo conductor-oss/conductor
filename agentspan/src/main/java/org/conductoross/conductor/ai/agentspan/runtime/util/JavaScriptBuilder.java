@@ -527,6 +527,13 @@ public class JavaScriptBuilder {
      * failed check, in place of the judge's reason, which moves to {@code judge_reason}. The server
      * shows the message to the model, and a judge can quote the content it rejected in its reason:
      * for a tool result, that is content the model must not see.
+     *
+     * <p>Only a {@code passed} that is the boolean {@code true} is a pass. A judge reply that is
+     * not an object, or whose {@code passed} is not {@code true} or {@code false} (for example the
+     * text {@code "false"}), has no verdict: it fails and follows {@code on_fail}, as an
+     * unparseable reply does. Unlike a custom guardrail without a verdict (decision D10 of
+     * specs/agent-guardrails/tool-guardrails.md), it does not raise at once: the next judge call
+     * can give a verdict.
      */
     public static String llmGuardrailParserScript(
             String onFail, int maxRetries, String guardrailName, String failMessage) {
@@ -552,7 +559,14 @@ public class JavaScriptBuilder {
                         + "  var data;"
                         + "  try { data = typeof raw === 'string' ? JSON.parse(raw) : raw; }"
                         + "  catch(e) { data = {passed: false, reason: 'Unparseable LLM response'}; }"
-                        + "  if (!!data.passed) {"
+                        + "  if (data == null || typeof data !== 'object') {"
+                        + "    data = {passed: false, reason: 'Unparseable LLM response'};"
+                        + "  }"
+                        + "  if (typeof data.passed !== 'boolean') {"
+                        + "    data = {passed: false, reason: (guardrail_name || 'guardrail')"
+                        + "        + ' returned no verdict: its passed field is not true or false'};"
+                        + "  }"
+                        + "  if (data.passed === true) {"
                         + "    return {passed: true, message: '', on_fail: 'pass',"
                         + "            fixed_output: null, guardrail_name: '', should_continue: false};"
                         + "  }"
@@ -867,8 +881,10 @@ public class JavaScriptBuilder {
      *
      * <p>An output without a verdict fails closed with {@code on_fail: raise}: an empty output, an
      * output that is not an object, an object without {@code passed}, a non-null {@code on_fail} or
-     * the tripwire fields, or a {@code passed} that is not {@code true} or {@code false} (decision
-     * D10 of specs/agent-guardrails/tool-guardrails.md). A retry would get the same answer.
+     * the tripwire fields, a {@code passed} that is not {@code true} or {@code false}, or a
+     * tripwire output ({@code output_info}) whose {@code tripwire_triggered} is missing or is not
+     * {@code true} or {@code false} (decision D10 of specs/agent-guardrails/tool-guardrails.md). A
+     * retry would get the same answer.
      */
     public static String customGuardrailNormalizeScript() {
         return iife(
@@ -928,7 +944,17 @@ public class JavaScriptBuilder {
                         + "  if (raw != null && typeof raw === 'object'"
                         + "      && (raw.tripwire_triggered !== undefined || raw.tripwireTriggered !== undefined"
                         + "          || raw.output_info !== undefined || raw.outputInfo !== undefined)) {"
-                        + "    var tripwire = raw.tripwire_triggered === true || raw.tripwireTriggered === true;"
+                        + "    var tripwires = [raw.tripwire_triggered, raw.tripwireTriggered]"
+                        + "        .filter(function(t) { return t !== undefined; });"
+                        + "    if (tripwires.length === 0) return noVerdict('its output has no tripwire_triggered field');"
+                        + "    for (var ti = 0; ti < tripwires.length; ti++) {"
+                        + "      if (typeof tripwires[ti] !== 'boolean') {"
+                        + "        return noVerdict('its tripwire_triggered field is not true or false');"
+                        + "      }"
+                        + "    }"
+                        // Either spelling set to true triggers the tripwire: when the two
+                        // disagree, the content does not get through.
+                        + "    var tripwire = tripwires.indexOf(true) >= 0;"
                         + "    var info = raw.output_info !== undefined ? raw.output_info : raw.outputInfo;"
                         + "    var reason = '';"
                         + "    if (typeof info === 'string') {"
