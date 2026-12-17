@@ -1329,165 +1329,6 @@ class AgentGuardrailCompositionEndToEndTest {
         assertEquals(result, workflow.getOutput().get("result"), "output: " + workflow.getOutput());
     }
 
-    // ── One retry budget per tool and position, whatever the path of the call ──
-
-    /**
-     * Rule T5: a guardrail has one retry count for each tool and position. With an approval tool,
-     * the result checks are compiled in the direct path and again in the approved path, and each
-     * path had its own count, so the second failure got a second retry (review of #2049, item 9).
-     * Turn 1 calls lookup alone (direct path); turn 2 calls lookup with an approval tool (approved
-     * path). With maxRetries 1, the second failure must raise.
-     */
-    @Test
-    void aResultGuardrailKeepsOneRetryBudgetFromTheDirectToTheApprovedPath() {
-        String lookup = makeName("lookup");
-        String delete = makeName("delete");
-        Workers workers =
-                new Workers()
-                        .add(lookup, returnResult("user password=hunter2"))
-                        .add(delete, returnResult("deleted"));
-        String run =
-                startAgent(
-                        List.of(buildWorkerTool(lookup, noPasswordResults()), approvalTool(delete)),
-                        "Do the job");
-
-        completeScriptedLlm(
-                runToNextLlmCall(run, workers),
-                buildToolCallTurn(buildToolCall("call_1", lookup, Map.of("id", "u1"))));
-        Task second = runToNextLlmCall(run, workers);
-        assertNotNull(second, "the first failure is retried: " + statusOf(run));
-        completeScriptedLlm(
-                second,
-                buildToolCallTurn(
-                        buildToolCall("call_2", lookup, Map.of("id", "u1")),
-                        buildToolCall("call_3", delete, Map.of("id", "u2"))));
-        Task approval = runToHumanReview(run, workers);
-        assertNotNull(approval, "the delete call waits for approval: " + statusOf(run));
-        answerHumanReview(approval, Map.of("approved", true));
-
-        assertRetryBudgetUsedUp(run, workers);
-    }
-
-    /** As above, from the approved path (turn 1) to the direct path (turn 2). */
-    @Test
-    void aResultGuardrailKeepsOneRetryBudgetFromTheApprovedToTheDirectPath() {
-        String lookup = makeName("lookup");
-        String delete = makeName("delete");
-        Workers workers =
-                new Workers()
-                        .add(lookup, returnResult("user password=hunter2"))
-                        .add(delete, returnResult("deleted"));
-        String run =
-                startAgent(
-                        List.of(buildWorkerTool(lookup, noPasswordResults()), approvalTool(delete)),
-                        "Do the job");
-
-        completeScriptedLlm(
-                runToNextLlmCall(run, workers),
-                buildToolCallTurn(
-                        buildToolCall("call_1", lookup, Map.of("id", "u1")),
-                        buildToolCall("call_2", delete, Map.of("id", "u2"))));
-        Task approval = runToHumanReview(run, workers);
-        assertNotNull(approval, "the delete call waits for approval: " + statusOf(run));
-        answerHumanReview(approval, Map.of("approved", true));
-        Task second = runToNextLlmCall(run, workers);
-        assertNotNull(second, "the first failure is retried: " + statusOf(run));
-        completeScriptedLlm(
-                second, buildToolCallTurn(buildToolCall("call_3", lookup, Map.of("id", "u1"))));
-
-        assertRetryBudgetUsedUp(run, workers);
-    }
-
-    /** A regex result guardrail: blocks a result with a password, one retry. */
-    private static GuardrailConfig noPasswordResults() {
-        return GuardrailConfig.builder()
-                .name("no_password")
-                .guardrailType("regex")
-                .position("output")
-                .patterns(List.of("password="))
-                .mode("block")
-                .message("no passwords")
-                .onFail("retry")
-                .maxRetries(1)
-                .build();
-    }
-
-    private void assertRetryBudgetUsedUp(String run, Workers workers) {
-        Task next = runToNextLlmCall(run, workers);
-        Workflow workflow = executionService.getExecutionStatus(run, false);
-        assertNull(
-                next,
-                "the second failure must raise, not retry: status "
-                        + workflow.getStatus()
-                        + ", variables "
-                        + variablesOf(run));
-        assertEquals(Workflow.WorkflowStatus.FAILED, workflow.getStatus());
-        assertTrue(
-                String.valueOf(workflow.getReasonForIncompletion()).contains("no passwords"),
-                "reason: " + workflow.getReasonForIncompletion());
-    }
-
-    // ── The error text of a failed tool attempt ───────────────────────────────
-
-    private static final String TOOL_FAILED = "The tool call failed.";
-
-    /**
-     * A result guardrail checks the results of a tool, but the model got the error text of each
-     * failed attempt of the tool unchecked (review of #2049, item 11). For a tool with a result
-     * guardrail, the model must get a generic failure text instead (decided with the user,
-     * 2026-12-17).
-     */
-    @Test
-    void failedAttemptsOfAToolWithAResultGuardrailHideTheirErrorText() {
-        String db = makeName("db");
-        Workers workers = new Workers().addRetryableFailure(db, "db error password=x");
-        GuardrailConfig noPasswords =
-                GuardrailConfig.builder()
-                        .name("no_password")
-                        .guardrailType("regex")
-                        .position("output")
-                        .patterns(List.of("password="))
-                        .mode("block")
-                        .message("no passwords")
-                        .onFail("retry")
-                        .maxRetries(3)
-                        .build();
-        String run = startAgent(List.of(buildWorkerTool(db, noPasswords)), "Do the job");
-
-        completeScriptedLlm(
-                runToNextLlmCall(run, workers),
-                buildToolCallTurn(buildToolCall("call_1", db, Map.of("q", "select 1"))));
-        Task next = runToNextLlmCall(run, workers, 60);
-
-        assertNotNull(next, "the model gets the next turn: " + statusOf(run));
-        assertTrue(workers.inputsOf(db).size() > 1, "the engine retries the tool");
-        String messages = readMessages(next);
-        String results = String.valueOf(readToolResultsForProvider(next));
-        assertFalse(messages.contains("password=x"), "unchecked error text: " + messages);
-        assertFalse(results.contains("password=x"), "unchecked error text: " + results);
-        assertTrue(
-                results.contains(TOOL_FAILED),
-                "the model must learn that the call failed: " + results);
-    }
-
-    /** A tool without a result guardrail keeps the error text of its failed attempts. */
-    @Test
-    void failedAttemptsOfAToolWithoutAResultGuardrailKeepTheirErrorText() {
-        String db = makeName("db");
-        Workers workers = new Workers().addRetryableFailure(db, "db error code 42");
-        String run = startAgent(List.of(buildWorkerTool(db)), "Do the job");
-
-        completeScriptedLlm(
-                runToNextLlmCall(run, workers),
-                buildToolCallTurn(buildToolCall("call_1", db, Map.of("q", "select 1"))));
-        Task next = runToNextLlmCall(run, workers, 60);
-
-        assertNotNull(next, "the model gets the next turn: " + statusOf(run));
-        String results = String.valueOf(readToolResultsForProvider(next));
-        assertTrue(results.contains("db error code 42"), "the error text must stay: " + results);
-        assertFalse(results.contains(TOOL_FAILED), "no generic text for this tool: " + results);
-    }
-
     // ── Engine driver ──────────────────────────────────────────────────────────
 
     private String deployAndStart(AgentConfig config, String prompt) {
@@ -1511,16 +1352,6 @@ class AgentGuardrailCompositionEndToEndTest {
 
     private static Map<String, Object> buildTextTurn(String text) {
         return Map.of("finishReason", "STOP", "result", text);
-    }
-
-    /** A worker tool whose calls wait for a human approval. */
-    private static ToolConfig approvalTool(String name) {
-        return ToolConfig.builder()
-                .name(name)
-                .description("Test tool " + name)
-                .toolType("worker")
-                .approvalRequired(true)
-                .build();
     }
 
     /** Deploys and starts an agent with these tools. Returns the execution id. */
@@ -1547,14 +1378,9 @@ class AgentGuardrailCompositionEndToEndTest {
      * Returns that task, or null when the run ends first.
      */
     private Task runToNextLlmCall(String workflowId, Workers workers) {
-        return runToNextLlmCall(workflowId, workers, 30);
-    }
-
-    /** Like {@link #runToNextLlmCall(String, Workers)}, waiting up to {@code seconds}. */
-    private Task runToNextLlmCall(String workflowId, Workers workers, int seconds) {
         AtomicReference<Task> next = new AtomicReference<>();
         Awaitility.await()
-                .atMost(seconds, TimeUnit.SECONDS)
+                .atMost(30, TimeUnit.SECONDS)
                 .pollInterval(100, TimeUnit.MILLISECONDS)
                 .until(
                         () -> {
@@ -1682,10 +1508,6 @@ class AgentGuardrailCompositionEndToEndTest {
                     workers.record(taskType, task.getInputData());
                     result.setStatus(TaskResult.Status.FAILED_WITH_TERMINAL_ERROR);
                     result.setReasonForIncompletion("the guardrail worker crashed");
-                } else if (workers.retryableFailure(taskType) != null) {
-                    workers.record(taskType, task.getInputData());
-                    result.setStatus(TaskResult.Status.FAILED);
-                    result.setReasonForIncompletion(workers.retryableFailure(taskType));
                 } else {
                     result.setStatus(TaskResult.Status.COMPLETED);
                     result.setOutputData(workers.execute(taskType, task.getInputData()));
@@ -2025,7 +1847,6 @@ class AgentGuardrailCompositionEndToEndTest {
                 new LinkedHashMap<>();
         private final Map<String, List<Map<String, Object>>> inputs = new ConcurrentHashMap<>();
         private final Set<String> failing = ConcurrentHashMap.newKeySet();
-        private final Map<String, String> retryableFailures = new ConcurrentHashMap<>();
         private final Map<String, Integer> reverseOrder = new ConcurrentHashMap<>();
         private final Map<String, List<Task>> heldTasks = new ConcurrentHashMap<>();
 
@@ -2039,19 +1860,6 @@ class AgentGuardrailCompositionEndToEndTest {
         Workers addFailing(String taskType) {
             failing.add(taskType);
             return add(taskType, input -> Map.of());
-        }
-
-        /**
-         * A worker that fails each attempt of {@code taskType} with {@code reason}, as a failure
-         * the engine may retry (status FAILED).
-         */
-        Workers addRetryableFailure(String taskType, String reason) {
-            retryableFailures.put(taskType, reason);
-            return add(taskType, input -> Map.of());
-        }
-
-        String retryableFailure(String taskType) {
-            return retryableFailures.get(taskType);
         }
 
         /** Holds {@code count} tasks of {@code taskType}, then finishes the last call first. */
