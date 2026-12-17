@@ -230,7 +230,6 @@ public class OpenAIResponsesChatModel implements ChatModel {
                     toolCalls.add(
                             new AssistantMessage.ToolCall(
                                     item.callId(), "function", item.name(), item.arguments()));
-                    finishReason = "TOOL_CALLS";
                 } else if ("reasoning".equals(item.type()) && item.summary() != null) {
                     // Chain-of-thought summaries returned when the request set
                     // reasoning.summary. Concatenate so downstream consumers
@@ -260,6 +259,11 @@ public class OpenAIResponsesChatModel implements ChatModel {
 
             // Map status to finish reason
             String mappedReason = mapFinishReason(finishReason);
+            // Tool calls turn a normal stop into TOOL_CALLS. Any other reason stays, so a
+            // response cut off at the output limit keeps MAX_TOKENS.
+            if (!toolCalls.isEmpty() && "STOP".equals(mappedReason)) {
+                mappedReason = "TOOL_CALLS";
+            }
             ChatGenerationMetadata genMeta =
                     ChatGenerationMetadata.builder().finishReason(mappedReason).build();
             generations.add(new Generation(assistantMessage, genMeta));
@@ -317,7 +321,6 @@ public class OpenAIResponsesChatModel implements ChatModel {
         if (status == null) return "STOP";
         return switch (status) {
             case "completed" -> "STOP";
-            case "TOOL_CALLS" -> "TOOL_CALLS";
             case "incomplete" -> "MAX_TOKENS";
             case "failed" -> "ERROR";
             default -> status.toUpperCase();

@@ -318,6 +318,39 @@ class AgentChatCompleteTaskMapperTest {
     }
 
     @Test
+    void noPrefillProviderTellsTheModelAboutATurnCutOffAtTheOutputLimit() throws Exception {
+        String llmRef = "agent_llm";
+        TaskModel priorLlm = loopIteration(llmRef, 1);
+        priorLlm.setStatus(TaskModel.Status.COMPLETED);
+        priorLlm.setOutputData(Map.of("result", "", "finishReason", "MAX_TOKENS"));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(priorLlm));
+
+        ChatCompletion completion = new ChatCompletion();
+        completion.setLlmProvider("anthropic");
+        invokeGetHistory(providerMapper, workflow, loopIteration(llmRef, 2), completion);
+
+        assertThat(completion.getMessages())
+                .singleElement()
+                .satisfies(
+                        msg -> {
+                            assertThat(msg.getRole()).isEqualTo(ChatMessage.Role.user);
+                            assertThat(msg.getMessage())
+                                    .isEqualTo(
+                                            AgentChatCompleteTaskMapper
+                                                    .continuationAfterOutputLimit(null));
+                        });
+    }
+
+    @Test
+    void partialTextOfATurnCutOffAtTheOutputLimitIsQuoted() {
+        assertThat(AgentChatCompleteTaskMapper.continuationAfterOutputLimit("Step 1 done"))
+                .startsWith("You were saying:\n\nStep 1 done\n\n")
+                .contains("output token limit")
+                .contains("not run");
+    }
+
+    @Test
     void noPrefillProviderKeepsEveryToolTurnInOrder() throws Exception {
         String llmRef = "agent_llm";
         TaskModel textReply = loopIteration(llmRef, 2);

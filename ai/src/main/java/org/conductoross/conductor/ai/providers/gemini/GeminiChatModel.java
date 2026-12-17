@@ -338,7 +338,11 @@ public class GeminiChatModel implements ChatModel {
                 }
                 toolCalls.add(new AssistantMessage.ToolCall(id, "function", name, argsJson));
             }
-            finishReason = "TOOL_CALLS";
+            // Tool calls turn a normal stop into TOOL_CALLS. Any other reason stays, so a
+            // response cut off at the output limit keeps MAX_TOKENS.
+            if ("STOP".equals(finishReason)) {
+                finishReason = "TOOL_CALLS";
+            }
         }
 
         // Build AssistantMessage
