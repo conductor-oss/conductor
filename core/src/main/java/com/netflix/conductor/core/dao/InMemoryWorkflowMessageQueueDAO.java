@@ -77,7 +77,12 @@ public class InMemoryWorkflowMessageQueueDAO implements WorkflowMessageQueueDAO 
     /** Marks {@code workflowId} in use, and drops the workflows idle for the TTL. */
     private void used(String workflowId) {
         long now = clock.getAsLong();
-        lastUsed.put(workflowId, now);
+        Long last = lastUsed.put(workflowId, now);
+        if (ttlMillis > 0 && last != null && now - last > ttlMillis) {
+            // idle for the TTL before this use: gone, as an expired Redis key is
+            queues.remove(workflowId);
+            claimsByWorkflowId.remove(workflowId);
+        }
         if (ttlMillis > 0 && now >= nextExpiry) {
             nextExpiry = now + ttlMillis / 2;
             lastUsed.entrySet()

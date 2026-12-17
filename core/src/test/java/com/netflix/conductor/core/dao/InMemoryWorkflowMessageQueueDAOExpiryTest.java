@@ -55,6 +55,19 @@ public class InMemoryWorkflowMessageQueueDAOExpiryTest {
         assertEquals(1, dao.workflowsHeld());
     }
 
+    /** Its own next use finds an idle workflow gone, as Redis finds an expired key. */
+    @Test
+    public void anExpiredClaimDoesNotFenceTheNextPull() {
+        InMemoryWorkflowMessageQueueDAO dao = dao(60);
+        dao.claim("wf", 5, "pull", 3);
+
+        now.addAndGet(61_000);
+        dao.push("wf", message("a", "wf"));
+        assertEquals(
+                List.of("a"),
+                dao.claim("wf", 5, "pull", 1).stream().map(WorkflowMessage::getId).toList());
+    }
+
     @Test
     public void aWorkflowInUseIsKept() {
         InMemoryWorkflowMessageQueueDAO dao = dao(60);
