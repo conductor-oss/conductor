@@ -136,7 +136,8 @@ public class InMemoryJedisCommands implements JedisCommands {
                 || hashes.containsKey(key)
                 || sets.containsKey(key)
                 || sortedSets.containsKey(key)
-                || bytesStore.containsKey(key);
+                || bytesStore.containsKey(key)
+                || lists.containsKey(key);
     }
 
     @Override
@@ -182,6 +183,7 @@ public class InMemoryJedisCommands implements JedisCommands {
                         || sets.remove(key) != null
                         || sortedSets.remove(key) != null
                         || bytesStore.remove(key) != null;
+        removed |= lists.remove(key) != null;
         counters.remove(key);
         return removed ? 1L : 0L;
     }
@@ -504,47 +506,68 @@ public class InMemoryJedisCommands implements JedisCommands {
     }
 
     // --- List commands ---
+    // A list is not safe for use by several threads: each command holds the lock of its list.
 
     @Override
     public Long llen(String key) {
         LinkedList<String> list = lists.get(key);
-        return list != null ? (long) list.size() : 0L;
+        if (list == null) return 0L;
+        synchronized (list) {
+            return (long) list.size();
+        }
     }
 
     @Override
     public Long rpush(String key, String... values) {
-        LinkedList<String> list = lists.computeIfAbsent(key, k -> new LinkedList<>());
-        for (String value : values) {
-            list.addLast(value);
-        }
-        return (long) list.size();
+        long[] size = new long[1];
+        // in compute, so that a del or a trim at the same time cannot drop the list in between
+        lists.compute(
+                key,
+                (k, existing) -> {
+                    LinkedList<String> list = existing != null ? existing : new LinkedList<>();
+                    synchronized (list) {
+                        Collections.addAll(list, values);
+                        size[0] = list.size();
+                    }
+                    return list;
+                });
+        return size[0];
     }
 
     @Override
     public List<String> lrange(String key, long start, long end) {
         LinkedList<String> list = lists.get(key);
-        if (list == null || list.isEmpty()) return new ArrayList<>();
-        int size = list.size();
-        int s = (int) Math.max(start, 0);
-        int e = end < 0 ? size + (int) end : (int) Math.min(end, size - 1);
-        if (s > e) return new ArrayList<>();
-        return new ArrayList<>(list.subList(s, e + 1));
+        if (list == null) return new ArrayList<>();
+        synchronized (list) {
+            if (list.isEmpty()) return new ArrayList<>();
+            int size = list.size();
+            int s = (int) Math.max(start, 0);
+            int e = end < 0 ? size + (int) end : (int) Math.min(end, size - 1);
+            if (s > e) return new ArrayList<>();
+            return new ArrayList<>(list.subList(s, e + 1));
+        }
     }
 
     @Override
     public String ltrim(String key, long start, long end) {
-        LinkedList<String> list = lists.get(key);
-        if (list == null) return "OK";
-        int size = list.size();
-        int s = (int) Math.max(start, 0);
-        int e = end < 0 ? size + (int) end : (int) Math.min(end, size - 1);
-        if (s > e) {
-            list.clear();
-        } else {
-            List<String> kept = new ArrayList<>(list.subList(s, e + 1));
-            list.clear();
-            list.addAll(kept);
-        }
+        lists.computeIfPresent(
+                key,
+                (k, list) -> {
+                    synchronized (list) {
+                        int size = list.size();
+                        int s = (int) Math.max(start, 0);
+                        int e = end < 0 ? size + (int) end : (int) Math.min(end, size - 1);
+                        if (s > e) {
+                            list.clear();
+                        } else {
+                            List<String> kept = new ArrayList<>(list.subList(s, e + 1));
+                            list.clear();
+                            list.addAll(kept);
+                        }
+                        // as in Redis, a list with no element is no key
+                        return list.isEmpty() ? null : list;
+                    }
+                });
         return "OK";
     }
 
