@@ -12,7 +12,10 @@
  */
 package org.conductoross.conductor.gcs.storage;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URL;
+import java.nio.channels.Channels;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -22,6 +25,9 @@ import org.conductoross.conductor.core.storage.StorageFileInfo;
 import org.conductoross.conductor.gcs.config.GcsFileStorageProperties;
 import org.conductoross.conductor.model.file.StorageType;
 
+import com.netflix.conductor.core.exception.TransientException;
+
+import com.google.cloud.WriteChannel;
 import com.google.cloud.storage.*;
 
 /** {@link FileStorage} backed by Google Cloud Storage. */
@@ -65,6 +71,32 @@ public class GcsFileStorage implements FileStorage {
         info.setContentHash(blob.getMd5());
         info.setContentSize(blob.getSize());
         return info;
+    }
+
+    /**
+     * Streams content through a resumable upload. The writer is closed only after the whole stream
+     * is copied: closing finalizes the object, and an abandoned session expires unseen.
+     *
+     * <p>The failure is transient, unlike on S3 and Azure. The GCS write channel wraps its own
+     * service errors in {@link IOException}, so here an {@code IOException} can be a failed write
+     * to GCS as well as a failed read of {@code content}. S3 and Azure throw service errors as
+     * runtime exceptions; their {@code IOException} is always a failed read.
+     */
+    @Override
+    public void writeContent(String storagePath, InputStream content) {
+        WriteChannel writer =
+                storage.writer(BlobInfo.newBuilder(BlobId.of(bucketName, storagePath)).build());
+        try {
+            content.transferTo(Channels.newOutputStream(writer));
+            writer.close();
+        } catch (IOException e) {
+            throw new TransientException("Failed to write content to " + storagePath, e);
+        }
+    }
+
+    @Override
+    public InputStream readContent(String storagePath) {
+        return Channels.newInputStream(storage.reader(BlobId.of(bucketName, storagePath)));
     }
 
     @Override

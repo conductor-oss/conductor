@@ -23,6 +23,8 @@ import org.conductoross.conductor.core.storage.converter.FileModelConverter;
 import org.conductoross.conductor.dao.FileMetadataDAO;
 import org.conductoross.conductor.model.FileModel;
 import org.conductoross.conductor.model.file.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.stereotype.Service;
@@ -44,6 +46,8 @@ import com.google.common.base.Preconditions;
 @EnableConfigurationProperties(FileStorageProperties.class)
 public class FileStorageServiceImpl implements FileStorageService {
 
+    private static final Logger log = LoggerFactory.getLogger(FileStorageServiceImpl.class);
+
     private static final String STORAGE_PATH = "conductor/%s/%s";
 
     private final FileStorage fileStorage;
@@ -64,6 +68,76 @@ public class FileStorageServiceImpl implements FileStorageService {
 
     @Override
     public FileUploadResponse createFile(FileUploadRequest request) {
+        FileModel model = createFileRecord(request);
+        String storagePath = model.getStoragePath();
+
+        String uploadUrl =
+                fileStorage.generateUploadUrl(storagePath, properties.getSignedUrlExpiration());
+        long expiresAt = Instant.now().plus(properties.getSignedUrlExpiration()).toEpochMilli();
+
+        return FileModelConverter.toFileUploadResponse(model, uploadUrl, expiresAt);
+    }
+
+    @Override
+    public String storeContent(FileUploadRequest request, InputStream content) {
+        FileModel stored = uploadedByTask(request);
+        if (stored != null) {
+            log.info(
+                    "Task {} of workflow {} already stored {} as file {}; returning that file",
+                    request.getTaskId(),
+                    request.getWorkflowId(),
+                    request.getFileName(),
+                    stored.getFileId());
+            return FileIdToFileHandleIdConverter.toFileHandleId(stored.getFileId());
+        }
+        FileModel model = createFileRecord(request);
+        try {
+            writeContent(request.getWorkflowId(), model.getFileId(), content);
+            return confirmUpload(request.getWorkflowId(), model.getFileId()).getFileHandleId();
+        } catch (RuntimeException e) {
+            markFailed(request.getWorkflowId(), model.getFileId(), e);
+            throw e;
+        }
+    }
+
+    /**
+     * The file this task already stored under the same name. A task that runs again, for example
+     * after a server restart, then returns the first file instead of storing a second one.
+     *
+     * <p>The lookup and the write are not atomic: two runs of the same task at the same time can
+     * both miss and each store a file. The result is one extra file, which is accepted; preventing
+     * it needs a unique key in every file metadata DAO.
+     */
+    private FileModel uploadedByTask(FileUploadRequest request) {
+        if (request.getTaskId() == null) {
+            return null;
+        }
+        return fileMetadataDAO.getFilesByTaskId(request.getTaskId()).stream()
+                .filter(file -> file.getUploadStatus() == FileUploadStatus.UPLOADED)
+                .filter(file -> request.getWorkflowId().equals(file.getWorkflowId()))
+                .filter(file -> request.getFileName().equals(file.getFileName()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    /**
+     * The server owns the whole write, so it marks the record itself; no client retries it. A
+     * failed status update is attached to the write failure so the real cause is kept.
+     */
+    private void markFailed(String workflowId, String fileId, RuntimeException failure) {
+        log.warn(
+                "Server-side write failed for workflowId={} fileId={}",
+                workflowId,
+                fileId,
+                failure);
+        try {
+            fileMetadataDAO.updateUploadStatus(fileId, FileUploadStatus.FAILED);
+        } catch (RuntimeException statusFailure) {
+            failure.addSuppressed(statusFailure);
+        }
+    }
+
+    private FileModel createFileRecord(FileUploadRequest request) {
         Preconditions.checkArgument(
                 request.getWorkflowId() != null && !request.getWorkflowId().isBlank(),
                 "workflowId is required");
@@ -75,12 +149,7 @@ public class FileStorageServiceImpl implements FileStorageService {
                 FileModelConverter.toFileModel(
                         request, fileId, storagePath, fileStorage.getStorageType());
         fileMetadataDAO.createFileMetadata(model);
-
-        String uploadUrl =
-                fileStorage.generateUploadUrl(storagePath, properties.getSignedUrlExpiration());
-        long expiresAt = Instant.now().plus(properties.getSignedUrlExpiration()).toEpochMilli();
-
-        return FileModelConverter.toFileUploadResponse(model, uploadUrl, expiresAt);
+        return model;
     }
 
     @Override
@@ -151,11 +220,26 @@ public class FileStorageServiceImpl implements FileStorageService {
 
     @Override
     public void uploadContent(String workflowId, String fileId, InputStream content) {
+        writeContent(workflowId, fileId, content);
+    }
+
+    private void writeContent(String workflowId, String fileId, InputStream content) {
         FileModel model = getOwnedFile(workflowId, fileId);
         if (model.getUploadStatus() != FileUploadStatus.UPLOADING) {
             throw new ConflictException("File is not accepting content uploads: " + fileId);
         }
-        fileStorage.writeContent(model.getStoragePath(), content);
+        fileStorage.writeContent(model.getStoragePath(), limited(content));
+    }
+
+    /**
+     * Applies {@code max-content-size} to backends without their own limit. The {@code conductor}
+     * backend enforces {@code conductor.file-storage.conductor.max-size} itself.
+     */
+    private InputStream limited(InputStream content) {
+        if (fileStorage.getStorageType() == StorageType.CONDUCTOR) {
+            return content;
+        }
+        return new SizeLimitedInputStream(content, properties.getMaxContentSize());
     }
 
     @Override

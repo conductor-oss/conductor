@@ -15,6 +15,7 @@ package com.netflix.conductor.test.config;
 import java.net.URI;
 
 import org.conductoross.conductor.core.storage.FileStorage;
+import org.conductoross.conductor.core.storage.FileStorageProperties;
 import org.conductoross.conductor.s3.config.S3FileStorageProperties;
 import org.conductoross.conductor.s3.storage.S3FileStorage;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -45,7 +46,8 @@ public class LocalStackS3FileStorageConfiguration {
 
     @Bean
     @Primary
-    public FileStorage localStackS3FileStorage(S3FileStorageProperties properties) {
+    public FileStorage localStackS3FileStorage(
+            S3FileStorageProperties properties, FileStorageProperties fileStorageProperties) {
         var creds = StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"));
         var s3Builder =
                 S3Client.builder()
@@ -59,6 +61,10 @@ public class LocalStackS3FileStorageConfiguration {
             s3Builder.endpointOverride(endpoint);
             presignerBuilder.endpointOverride(endpoint);
         }
-        return new S3FileStorage(properties, s3Builder.build(), presignerBuilder.build());
+        return new S3FileStorage(
+                properties,
+                s3Builder.build(),
+                presignerBuilder.build(),
+                fileStorageProperties.getStreamPartSize());
     }
 }
