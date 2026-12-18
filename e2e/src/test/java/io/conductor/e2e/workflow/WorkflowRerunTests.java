@@ -502,8 +502,6 @@ public class WorkflowRerunTests {
     }
 
     @Test
-    @Disabled(
-            "Rerun from DO_WHILE task after fork terminates workflow instead of resuming in conductor-oss")
     @DisplayName("Check workflow fork join task rerun")
     public void testRerunForkJoinWorkflowWithLoopTask() {
 
@@ -565,8 +563,6 @@ public class WorkflowRerunTests {
     }
 
     @Test
-    @Disabled(
-            "Rerun from DO_WHILE task after fork terminates workflow instead of resuming in conductor-oss")
     @DisplayName("Check workflow fork join task rerun as loop task to rerun from")
     public void testRerunForkJoinWorkflowWithLoopTask2() {
 
@@ -629,8 +625,6 @@ public class WorkflowRerunTests {
     }
 
     @Test
-    @Disabled(
-            "Rerun from DO_WHILE iteration task after fork terminates workflow instead of resuming in conductor-oss")
     @DisplayName("Check workflow fork join task rerun with iteration more than 1")
     public void testRerunForkJoinWorkflowWithLoopOverTask() {
 
@@ -780,8 +774,6 @@ public class WorkflowRerunTests {
     }
 
     @Test
-    @Disabled(
-            "Rerun from sub-workflow task inside fork terminates workflow instead of resuming in conductor-oss")
     @DisplayName(
             "Ticket #7097: Rerun from SUB_WORKFLOW task inside FORK should not restart from beginning")
     public void testRerunSubWorkflowInsideFork() {
@@ -1096,8 +1088,6 @@ public class WorkflowRerunTests {
     }
 
     @Test
-    @Disabled(
-            "Rerun from sub-workflow task inside fork terminates workflow instead of resuming in conductor-oss")
     @DisplayName(
             "Ticket #7097 (full): Rerun from second SUB_WORKFLOW in FORK branch with preceding task")
     public void testRerunSubWorkflowInsideFork_SequentialBranch() {
@@ -1265,13 +1255,9 @@ public class WorkflowRerunTests {
                                                                         .equals(subWfBranch2bRef)));
                             });
 
-            workflow = workflowClient.getWorkflow(workflowId, true);
-            Task branch2b =
-                    workflow.getTasks().stream()
-                            .filter(t -> t.getReferenceTaskName().equals(subWfBranch2bRef))
-                            .findFirst()
-                            .orElseThrow();
-            String subWfId2b = branch2b.getSubWorkflowId();
+            // the sub-workflow is started by the system task worker, so its id shows up a
+            // moment after the task does
+            String subWfId2b = awaitSubWorkflowId(workflowId, subWfBranch2bRef);
             await().atMost(10, TimeUnit.SECONDS)
                     .untilAsserted(
                             () -> {
@@ -1641,8 +1627,6 @@ public class WorkflowRerunTests {
     }
 
     @Test
-    @Disabled(
-            "DO_WHILE task rerun leaves workflow TERMINATED due to sync task status not being reset to SCHEDULED in conductor-oss")
     @DisplayName(
             "Test do_while task rerun - verify cancellation of previous iterations and fresh start")
     public void testDoWhileRerun() {
@@ -1749,8 +1733,6 @@ public class WorkflowRerunTests {
     }
 
     @Test
-    @Disabled(
-            "SWITCH task rerun leaves workflow TERMINATED due to sync task status not being reset to SCHEDULED in conductor-oss")
     @DisplayName(
             "Test switch task rerun - verify cancellation of previous branches and re-execution")
     public void testSwitchTaskRerun() {
@@ -1797,8 +1779,7 @@ public class WorkflowRerunTests {
     }
 
     @Test
-    @Disabled(
-            "Rerun from fork-join workflow with wait/switch tasks terminates workflow instead of resuming in conductor-oss")
+    @Disabled("The workflow uses a WAIT_FOR_WEBHOOK task, which conductor-oss does not have")
     @DisplayName("Test rerun with fork-join containing wait, wait_for_webhook, and switch tasks")
     public void testRerunForkJoinWithWaitAndSwitchTasks() {
         String workflowName = "test-rerun-fork-join-wait-switch-" + System.currentTimeMillis();
@@ -2002,8 +1983,6 @@ public class WorkflowRerunTests {
     }
 
     @Test
-    @Disabled(
-            "SWITCH task rerun leaves workflow TERMINATED due to sync task status not being reset to SCHEDULED in conductor-oss")
     @SneakyThrows
     @DisplayName("When rerunning a workflow, tasks in a SWITCH are executed again")
     public void switchRerunIssue() {
@@ -2078,7 +2057,6 @@ public class WorkflowRerunTests {
     }
 
     @Test
-    @Disabled("SWITCH task inside DO_WHILE rerun leaves workflow TERMINATED in conductor-oss")
     @SneakyThrows
     @DisplayName(
             "When rerunning a workflow, tasks in a SWITCH task inside a DO_WHILE are executed again")
@@ -4510,12 +4488,6 @@ public class WorkflowRerunTests {
      * in-place sibling reset wipes terminal-unsuccessful siblings' subWorkflowIds → fresh children
      * for both failing and cancelled branches; COMPLETED sibling untouched.
      */
-    @Disabled(
-            "Race family: rerun's in-place SUB_WORKFLOW reset regenerates the deterministic child"
-                    + " id, and the idempotent start can race its own status sync against the old"
-                    + " FAILED child under the same identity — the parent re-fails citing the"
-                    + " superseded child (census WFDUMPs). Needs the startWorkflowIdempotent/sync"
-                    + " engine fix (compare OrkesWorkflowExecutor); re-enable with it.")
     @Test
     @DisplayName(
             "Rerun FAILED sub-workflow task in parent spawns fresh children for failing + cancelled siblings, leaves COMPLETED sibling alone")
@@ -4974,12 +4946,6 @@ public class WorkflowRerunTests {
         workflowClient.terminateWorkflow(workflowId, "Test completed");
     }
 
-    @Disabled(
-            "Race family: rerun's in-place SUB_WORKFLOW reset regenerates the deterministic child"
-                    + " id, and the idempotent start can race its own status sync against the old"
-                    + " FAILED child under the same identity — the parent re-fails citing the"
-                    + " superseded child (census WFDUMPs). Needs the startWorkflowIdempotent/sync"
-                    + " engine fix (compare OrkesWorkflowExecutor); re-enable with it.")
     @Test
     @DisplayName("Test rerun from http task inside do_while loop with nested tasks")
     public void testRerunFromHttpTaskInDoWhileWithNestedTasks() {
@@ -6602,13 +6568,6 @@ public class WorkflowRerunTests {
      * Verifies the dynamic-fork rerun path produces three new sub-workflows, regardless of the
      * previous branches' terminal status.
      */
-    @Disabled(
-            "Race: a rerun issued while the original child-failure propagation is still in flight"
-                    + " loses to that decide's stale snapshot — the parent is re-FAILED citing a task"
-                    + " id that is no longer in its own task list (WFDUMP evidence in CI). The"
-                    + " updateParentWorkflowTask generation fence closes the late-event door but not"
-                    + " the in-flight-decide door; fixing that needs rerun/decide lock-versioning."
-                    + " Re-enable with that engine fix.")
     @Test
     @DisplayName(
             "PR #3596: Rerun from the FORK_JOIN_DYNAMIC task itself re-spawns the three SUB_WORKFLOW branches with fresh ids")
@@ -7275,8 +7234,6 @@ public class WorkflowRerunTests {
     @Test
     @DisplayName(
             "Test dynamic_fork_join task rerun - verify cancellation of all forked tasks and new scheduling")
-    @Disabled(
-            "Rerun from a dynamic fork ignores the new task input and forks the original tasks again")
     public void testDynamicForkJoinRerunWithNewInputToFork() {
         String workflowName = "rerun-dynamic-fork-join-workflow";
         registerDynamicForkJoinWorkflowDef(workflowName);
@@ -7396,8 +7353,6 @@ public class WorkflowRerunTests {
 
     @Test
     @DisplayName("Test rerun switch task inside do_while loop")
-    @Disabled(
-            "Rerun from a SWITCH inside DO_WHILE with a new case does not schedule the tasks of that case")
     public void testRerunSwitchTaskInsideDoWhile() {
         String workflowName = "rerun-switch-in-do-while-workflow";
         registerSwitchInsideDoWhileWorkflowDef(workflowName);
@@ -7500,30 +7455,17 @@ public class WorkflowRerunTests {
         // Complete the case2 task
         workflow = completeTask(case2Task, TaskResult.Status.COMPLETED);
 
-        // Wait for third iteration or completion
-        await().atMost(30, TimeUnit.SECONDS)
-                .untilAsserted(
-                        () -> {
-                            Workflow wf = workflowClient.getWorkflow(workflowId, true);
-                            assertTrue(
-                                    wf.getTasks().stream().anyMatch(t -> t.getIteration() == 3)
-                                            || wf.getStatus() == Workflow.WorkflowStatus.RUNNING);
-                        });
-
-        // Complete remaining iterations if needed
+        // The new input applies to the SWITCH that was rerun. The next iteration reads the
+        // workflow input again, so it takes case1.
+        driveToCompletion(workflowId);
         workflow = workflowClient.getWorkflow(workflowId, true);
-        if (workflow.getStatus() == Workflow.WorkflowStatus.RUNNING) {
-            workflow.getTasks().stream()
-                    .filter(
-                            t ->
-                                    !t.getStatus().isTerminal()
-                                            && "case2_task".equals(t.getTaskDefName()))
-                    .forEach(task -> completeTask(task, TaskResult.Status.COMPLETED));
-
-            sleepSeconds(2);
-            workflow = workflowClient.getWorkflow(workflowId, true);
-            assertEquals(Workflow.WorkflowStatus.COMPLETED, workflow.getStatus());
-        }
+        assertTrue(
+                workflow.getTasks().stream()
+                        .anyMatch(
+                                t ->
+                                        "case1_task".equals(t.getTaskDefName())
+                                                && t.getIteration() == 3
+                                                && t.getStatus() == Task.Status.COMPLETED));
     }
 
     @Test
