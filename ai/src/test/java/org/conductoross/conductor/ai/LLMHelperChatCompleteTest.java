@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.conductoross.conductor.ai.document.FileStorageFixture;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.ChatMessage;
 import org.conductoross.conductor.ai.model.EmbeddingGenRequest;
@@ -40,11 +41,13 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.image.ImageModel;
 
 import com.netflix.conductor.common.metadata.tasks.Task;
+import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -189,6 +192,63 @@ public class LLMHelperChatCompleteTest {
         assertTrue(
                 sentMessages.stream().anyMatch(m -> "You are concise.".equals(m.getText())),
                 "system instruction must reach the chat model");
+    }
+
+    // =================================================================
+    // chatComplete — a file handle as media takes the stored content type
+    // =================================================================
+
+    @Test
+    void chatComplete_fileHandleMediaWithoutMimeType_usesTheStoredContentType() throws Exception {
+        FileStorageFixture storage = new FileStorageFixture();
+        FileStorageFixture.runAs("wf-1", "task-1");
+        String handle =
+                storage.loader.upload(Map.of(), "image/png", new byte[] {1, 2, 3}, "charts/chart");
+        LLMHelper withLoader = new LLMHelper(null, List.of(storage.loader));
+        StagedChatModel model = new StagedChatModel();
+        model.stage(responseOf(new AssistantMessage("a chart"), "stop", metaWithUsage(1, 1, 2)));
+
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        ChatMessage message = new ChatMessage(ChatMessage.Role.user, "What is in this image?");
+        message.setMedia(List.of(handle));
+        in.getMessages().add(message);
+
+        try {
+            withLoader.chatComplete(task("t1"), new FakeAIModel(model), in, null, log -> {});
+        } finally {
+            FileStorageFixture.clearRunningTask();
+        }
+
+        UserMessage sent =
+                (UserMessage)
+                        model.lastPrompt.getInstructions().stream()
+                                .filter(UserMessage.class::isInstance)
+                                .findFirst()
+                                .orElseThrow();
+        assertEquals(1, sent.getMedia().size());
+        assertEquals("image/png", sent.getMedia().get(0).getMimeType().toString());
+    }
+
+    @Test
+    void chatComplete_fileHandleMediaWithoutFileStorage_failsBeforeTheModelIsCalled() {
+        StagedChatModel model = new StagedChatModel();
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        ChatMessage message = new ChatMessage(ChatMessage.Role.user, "What is in this image?");
+        message.setMedia(List.of("conductor://file/abc"));
+        in.getMessages().add(message);
+
+        NonRetryableException error =
+                assertThrows(
+                        NonRetryableException.class,
+                        () ->
+                                helper.chatComplete(
+                                        task("t1"), new FakeAIModel(model), in, null, log -> {}));
+        assertTrue(error.getMessage().contains("file storage is not enabled"), error.getMessage());
+        assertNull(model.lastPrompt);
     }
 
     // =================================================================

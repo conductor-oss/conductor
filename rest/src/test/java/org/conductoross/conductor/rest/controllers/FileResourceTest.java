@@ -20,8 +20,10 @@ import java.util.List;
 import org.conductoross.conductor.controllers.FileResource;
 import org.conductoross.conductor.core.exception.FileStorageException;
 import org.conductoross.conductor.core.storage.FileContent;
+import org.conductoross.conductor.core.storage.FileStorage;
 import org.conductoross.conductor.core.storage.FileStorageService;
 import org.conductoross.conductor.model.file.FileHandle;
+import org.conductoross.conductor.model.file.StorageType;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
@@ -59,13 +61,16 @@ public class FileResourceTest {
     private static final String CONTENT_PATH = "/api/files/content/" + WORKFLOW_ID + "/" + FILE_ID;
 
     private FileStorageService fileStorageService;
+    private FileStorage fileStorage;
     private MockMvc mockMvc;
 
     @Before
     public void setUp() {
         fileStorageService = mock(FileStorageService.class);
+        fileStorage = mock(FileStorage.class);
+        when(fileStorage.getStorageType()).thenReturn(StorageType.CONDUCTOR);
         mockMvc =
-                MockMvcBuilders.standaloneSetup(new FileResource(fileStorageService))
+                MockMvcBuilders.standaloneSetup(new FileResource(fileStorageService, fileStorage))
                         .setControllerAdvice(new ApplicationExceptionMapper())
                         .build();
     }
@@ -204,6 +209,18 @@ public class FileResourceTest {
                 .andExpect(status().isPayloadTooLarge());
 
         verify(fileStorageService).uploadContent(eq(WORKFLOW_ID), eq(FILE_ID), any());
+        verifyNoMoreInteractions(fileStorageService);
+    }
+
+    @Test
+    public void contentRoutesRejectAnObjectStore() throws Exception {
+        when(fileStorage.getStorageType()).thenReturn(StorageType.S3);
+
+        mockMvc.perform(MockMvcRequestBuilders.put(CONTENT_PATH).content("data"))
+                .andExpect(status().isPayloadTooLarge());
+        mockMvc.perform(MockMvcRequestBuilders.get(CONTENT_PATH))
+                .andExpect(status().isPayloadTooLarge());
+
         verifyNoMoreInteractions(fileStorageService);
     }
 

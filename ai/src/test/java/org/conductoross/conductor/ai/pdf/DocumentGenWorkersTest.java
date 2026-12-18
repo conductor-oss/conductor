@@ -55,7 +55,7 @@ class DocumentGenWorkersTest {
         when(env.getProperty(eq("conductor.file-storage.parentDir"), anyString()))
                 .thenReturn("/tmp/test-payload/");
 
-        workers = new DocumentGenWorkers(mockConverter, List.of(mockLoader), env);
+        workers = new DocumentGenWorkers(mockConverter, List.of(), List.of(mockLoader), env);
     }
 
     private void withMockedTaskContext(Runnable action) {

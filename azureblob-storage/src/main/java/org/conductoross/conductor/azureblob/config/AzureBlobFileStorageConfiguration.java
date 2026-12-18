@@ -14,6 +14,7 @@ package org.conductoross.conductor.azureblob.config;
 
 import org.conductoross.conductor.azureblob.storage.AzureBlobFileStorage;
 import org.conductoross.conductor.core.storage.FileStorage;
+import org.conductoross.conductor.core.storage.FileStorageProperties;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -26,7 +27,7 @@ import com.azure.storage.blob.BlobServiceClient;
 import com.azure.storage.blob.BlobServiceClientBuilder;
 
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties(AzureBlobFileStorageProperties.class)
+@EnableConfigurationProperties({AzureBlobFileStorageProperties.class, FileStorageProperties.class})
 @ConditionalOnProperty(name = "conductor.file-storage.enabled", havingValue = "true")
 public class AzureBlobFileStorageConfiguration {
 
@@ -44,9 +45,11 @@ public class AzureBlobFileStorageConfiguration {
     public FileStorage azureBlobFileStorage(
             IDGenerator idGenerator,
             AzureBlobFileStorageProperties properties,
+            FileStorageProperties fileStorageProperties,
             @Qualifier("fileStorageBlobServiceClient") BlobServiceClient blobServiceClient) {
         return new AzureBlobFileStorage(
                 idGenerator,
-                blobServiceClient.getBlobContainerClient(properties.getContainerName()));
+                blobServiceClient.getBlobContainerClient(properties.getContainerName()),
+                fileStorageProperties.getStreamPartSize());
     }
 }

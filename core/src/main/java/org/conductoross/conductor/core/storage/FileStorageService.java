@@ -100,6 +100,14 @@ public interface FileStorageService {
             @NotBlank String workflowId, @NotBlank String fileId, @NotNull InputStream content);
 
     /**
+     * Stores content the server itself produced, such as a file an AI task generated: creates the
+     * file record, streams the content to storage and marks it uploaded, without issuing transfer
+     * URLs. Returns the file handle. When the same task already stored an uploaded file with the
+     * same name, returns that file's handle and does not store the content again.
+     */
+    String storeContent(@NotNull @Valid FileUploadRequest request, @NotNull InputStream content);
+
+    /**
      * Opens completed file content for a member of the owning workflow's family, matching {@link
      * #getDownloadUrl} — for the Conductor backend that URL <em>is</em> this endpoint, so a
      * narrower rule here would hand a caller a URL it is then forbidden to fetch. The caller must

@@ -1181,6 +1181,28 @@ class MarkdownToPdfConverterTest {
     // ========================================================================
 
     @Nested
+    class CharactersOutsideTheFont {
+
+        @Test
+        void characterTheFontCannotEncodeIsDrawnAsAQuestionMark() throws IOException {
+            String markdown =
+                    "# Plan \u2192 result\n\n"
+                            + "Revenue grew \u2192 fast, margin \u2265 20%, \u4e2d\u6587 and \ud83d\ude80.\n\n"
+                            + "- step one \u2192 two\n\n"
+                            + "| From | To |\n|------|----|\n| A \u2192 | B |\n\n"
+                            + "Inline `x \u2192 y` and a [link \u2192](https://example.com).\n\n"
+                            + "```\ncode \u2192 block\n```\n";
+            try (PDDocument doc = convertAndLoad(markdown)) {
+                String text = extractText(doc);
+                assertTrue(text.contains("Plan ? result"), text);
+                assertTrue(text.contains("grew ? fast, margin ? 20%, ?? and ?."), text);
+                assertTrue(text.contains("step one ? two"), text);
+                assertTrue(text.contains("code ? block"), text);
+            }
+        }
+    }
+
+    @Nested
     @DisplayName("Error Handling")
     class ErrorHandling {
 

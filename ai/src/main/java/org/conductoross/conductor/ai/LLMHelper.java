@@ -26,6 +26,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 import org.apache.commons.lang3.StringUtils;
+import org.conductoross.conductor.ai.document.DataUri;
 import org.conductoross.conductor.ai.document.DocumentLoader;
 import org.conductoross.conductor.ai.http.AIHttpClients;
 import org.conductoross.conductor.ai.model.AudioGenRequest;
@@ -41,6 +42,7 @@ import org.conductoross.conductor.ai.model.WebSource;
 import org.conductoross.conductor.ai.recording.LLMCallRecorder;
 import org.conductoross.conductor.common.utils.StringTemplate;
 import org.conductoross.conductor.core.exception.SchemaValidationException;
+import org.conductoross.conductor.model.file.FileIdToFileHandleIdConverter;
 import org.conductoross.conductor.service.SchemaService;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -64,6 +66,7 @@ import org.springframework.util.MimeType;
 import com.netflix.conductor.common.config.ObjectMapperProvider;
 import com.netflix.conductor.common.metadata.SchemaDef;
 import com.netflix.conductor.common.metadata.tasks.Task;
+import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
 
 import com.google.common.annotations.VisibleForTesting;
 import lombok.SneakyThrows;
@@ -217,6 +220,7 @@ public class LLMHelper {
             String payloadStoreLocation,
             Consumer<TokenUsageLog> tokenUsageLogger) {
 
+        videoGenRequest.setInputImage(handleAsDataUri(videoGenRequest.getInputImage()));
         return llm.generateVideo(videoGenRequest);
     }
 
@@ -715,25 +719,80 @@ public class LLMHelper {
         if (uri == null) {
             return Media.builder().data(content).mimeType(MimeType.valueOf(mimeType)).build();
         }
-        Optional<byte[]> data =
-                documentLoaders.stream()
-                        .filter(documentLoader -> documentLoader.supports(content))
-                        .findFirst()
-                        .map(loader -> loader.download(content));
-        final String mimeTypeResolved =
-                Optional.ofNullable(mimeType)
-                        .orElse(MimeExtensionResolver.getMimeTypeFromUrl(content, ""));
-        return data.map(
-                        bytes ->
-                                Media.builder()
-                                        .data(bytes)
-                                        .mimeType(MimeType.valueOf(mimeTypeResolved))
-                                        .build())
-                .orElse(null);
+        LoadedFile file = load(content, mimeType);
+        if (file == null && FileIdToFileHandleIdConverter.isFileHandleId(content)) {
+            throw fileStorageNotEnabled(content);
+        }
+        if (file == null) {
+            return null;
+        }
+        return Media.builder()
+                .data(file.data())
+                .mimeType(MimeType.valueOf(file.mimeType()))
+                .build();
     }
 
-    private void storeMedia(
-            String location, List<org.conductoross.conductor.ai.model.Media> media) {
+    /**
+     * Provider adapters read data URIs, URLs and base64, not file handles. So a handle is read here
+     * and passed on as a data URI; any other value is returned unchanged.
+     */
+    private String handleAsDataUri(String location) {
+        if (!FileIdToFileHandleIdConverter.isFileHandleId(location)) {
+            return location;
+        }
+        LoadedFile file = load(location, null);
+        if (file == null) {
+            throw fileStorageNotEnabled(location);
+        }
+        return DataUri.of(file.mimeType(), file.data());
+    }
+
+    private static NonRetryableException fileStorageNotEnabled(String handle) {
+        return new NonRetryableException("Cannot read " + handle + ": file storage is not enabled");
+    }
+
+    /** A file read through a document loader, with its content type. */
+    private record LoadedFile(byte[] data, String mimeType) {}
+
+    /**
+     * Reads a location through the first loader that supports it, or returns null when no loader
+     * supports it or it has no data. A given {@code mimeType} wins; otherwise the stored content
+     * type, then a guess from the file extension.
+     */
+    private LoadedFile load(String location, String mimeType) {
+        DocumentLoader loader =
+                documentLoaders.stream()
+                        .filter(documentLoader -> documentLoader.supports(location))
+                        .findFirst()
+                        .orElse(null);
+        if (loader == null) {
+            return null;
+        }
+        DocumentLoader.DownloadedDocument document = loader.downloadWithContentType(location);
+        if (document == null) {
+            return null;
+        }
+        return new LoadedFile(
+                document.data(), mimeType != null ? mimeType : mimeTypeOf(location, document));
+    }
+
+    /**
+     * The stored content type when the loader has one, else a guess from the file extension, else a
+     * guess from the bytes. A file handle has no extension, and its stored type is optional.
+     */
+    private static String mimeTypeOf(String location, DocumentLoader.DownloadedDocument document) {
+        String stored = document.contentType();
+        if (stored != null && !stored.isBlank()) {
+            return stored;
+        }
+        String fromExtension = MimeExtensionResolver.getMimeTypeFromUrl(location, null);
+        return fromExtension != null
+                ? fromExtension
+                : MimeExtensionResolver.getMimeTypeFromContent(document.data());
+    }
+
+    @VisibleForTesting
+    void storeMedia(String location, List<org.conductoross.conductor.ai.model.Media> media) {
 
         if (media == null || media.isEmpty()) {
             return;
@@ -748,22 +807,19 @@ public class LLMHelper {
             log.debug("no document loaders found, media will not be stored");
             return;
         }
-        media.stream()
-                .filter(m1 -> m1.getData() != null)
-                .forEach(
-                        m -> {
-                            // Each media item gets a unique path with file extension
-                            // to prevent overwriting when multiple items exist
-                            // (e.g., video + thumbnail)
-                            String ext = getExtension(m.getMimeType());
-                            String uniqueLocation =
-                                    location + "_" + java.util.UUID.randomUUID() + ext;
-                            String uploadLocation =
-                                    documentLoader.upload(
-                                            Map.of(), m.getMimeType(), m.getData(), uniqueLocation);
-                            m.setLocation(uploadLocation);
-                            m.setData(null);
-                        });
+        var withData = media.stream().filter(m1 -> m1.getData() != null).toList();
+        for (int i = 0; i < withData.size(); i++) {
+            var m = withData.get(i);
+            // Each media item gets its own path, from its index in the response, so items
+            // do not overwrite each other (e.g., video + thumbnail). The path is the same
+            // when the same task runs again, so the stored file is reused.
+            String ext = getExtension(m.getMimeType());
+            String itemLocation = location + "_" + i + ext;
+            String uploadLocation =
+                    documentLoader.upload(Map.of(), m.getMimeType(), m.getData(), itemLocation);
+            m.setLocation(uploadLocation);
+            m.setData(null);
+        }
     }
 
     /**
@@ -782,9 +838,7 @@ public class LLMHelper {
                         .findFirst();
         if (docLoader.isPresent()) {
             String ext = getExtension(mimeType);
-            String uniqueLocation = location + "_" + java.util.UUID.randomUUID() + ext;
-            docLoader.get().upload(Map.of(), mimeType, stream, uniqueLocation);
-            return uniqueLocation;
+            return docLoader.get().upload(Map.of(), mimeType, stream, location + ext);
         }
         return null;
     }
