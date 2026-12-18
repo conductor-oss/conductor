@@ -165,6 +165,14 @@ public class RedisProperties {
      */
     private boolean batchedTaskReadsEnabled = false;
 
+    /**
+     * Gzip the workflow and task payloads written to Redis. Disabled by default: set to true to
+     * enable. Reads accept gzip and plain JSON whatever this is set to, so it can be switched
+     * either way with a rolling restart and no data migration. Only enable it once every server
+     * sharing this Redis runs a version that has this property: an older server cannot read gzip.
+     */
+    private boolean payloadCompressionEnabled = false;
+
     public int getReplicasToSync() {
         return replicasToSync;
     }
@@ -450,6 +458,14 @@ public class RedisProperties {
 
     public void setBatchedTaskReadsEnabled(boolean batchedTaskReadsEnabled) {
         this.batchedTaskReadsEnabled = batchedTaskReadsEnabled;
+    }
+
+    public boolean isPayloadCompressionEnabled() {
+        return payloadCompressionEnabled;
+    }
+
+    public void setPayloadCompressionEnabled(boolean payloadCompressionEnabled) {
+        this.payloadCompressionEnabled = payloadCompressionEnabled;
     }
 
     public Duration getEventExecutionPersistenceTTL() {
