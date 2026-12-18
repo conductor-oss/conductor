@@ -3200,6 +3200,10 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             } else {
                 if (taskInput != null) {
                     rerunFromTask.setInputData(taskInput);
+                    if (isMappedAgainOnRerun(workflow, rerunFromTask)) {
+                        // the mapper reads the input from the task's definition
+                        rerunFromTask.getWorkflowTask().getInputParameters().putAll(taskInput);
+                    }
                 }
                 if (systemTaskRegistry.isSystemTask(rerunFromTask.getTaskType())
                         && !systemTaskRegistry.get(rerunFromTask.getTaskType()).isAsync()) {
@@ -3207,6 +3211,12 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     systemTaskRegistry
                             .get(rerunFromTask.getTaskType())
                             .start(workflow, rerunFromTask, this);
+                    if (TaskType.TASK_TYPE_DO_WHILE.equals(rerunFromTask.getTaskType())
+                            && rerunFromTask.getStatus() == SCHEDULED) {
+                        // a loop that runs is IN_PROGRESS, as the mapper creates it; left
+                        // SCHEDULED it ran, but showed as not started until it completed
+                        rerunFromTask.setStatus(IN_PROGRESS);
+                    }
                 } else if (TaskType.FORK_JOIN_DYNAMIC
                         .name()
                         .equalsIgnoreCase(rerunFromTask.getTaskType())) {
@@ -3250,17 +3260,35 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         return false;
     }
 
+    /**
+     * A dynamic fork and a SWITCH get their tasks from their mapper, so a rerun from one of them
+     * runs the mapper again instead of starting the old task.
+     */
+    private static boolean isMappedAgainOnRerun(WorkflowModel workflow, TaskModel task) {
+        if (task.getWorkflowTask() == null) {
+            return false;
+        }
+        if (TaskType.TASK_TYPE_SWITCH.equalsIgnoreCase(task.getTaskType())) {
+            // a native workflow's code picks the case, not the mapper
+            return !NativeWorkflows.isNative(workflow);
+        }
+        return TaskType.TASK_TYPE_FORK.equalsIgnoreCase(task.getTaskType())
+                && TaskType.FORK_JOIN_DYNAMIC
+                        .name()
+                        .equalsIgnoreCase(task.getWorkflowTask().getType());
+    }
+
     private void finalizeRerun(WorkflowModel workflow, TaskModel rerunFromTask) {
         // FORK_JOIN_DYNAMIC rerun: rerunFromTask is the TASK_TYPE_FORK model created by the
         // mapper (task type "FORK", not "FORK_JOIN_DYNAMIC"). Seq-based removal already stripped
         // the branch tasks and JOIN but left the FORK task itself (same seq). Remove it and
         // directly re-invoke the mapper so that branch tasks are re-created — decide()'s
         // getNextTask(FORK) path only returns the JOIN task and never re-expands branches.
-        if (TaskType.TASK_TYPE_FORK.equalsIgnoreCase(rerunFromTask.getTaskType())
-                && rerunFromTask.getWorkflowTask() != null
-                && TaskType.FORK_JOIN_DYNAMIC
-                        .name()
-                        .equalsIgnoreCase(rerunFromTask.getWorkflowTask().getType())) {
+        //
+        // A SWITCH is mapped again the same way: its mapper picks the case and creates the tasks
+        // of that case, and the task itself only completes. Without this a rerun from a SWITCH
+        // completed it and went on to what follows, and no task of the case ran.
+        if (isMappedAgainOnRerun(workflow, rerunFromTask)) {
             executionDAOFacade.removeTask(rerunFromTask.getTaskId());
             final String forkTaskId = rerunFromTask.getTaskId();
             workflow.setTasks(
@@ -3270,6 +3298,18 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             List<TaskModel> newTasks =
                     deciderService.getTasksToBeScheduled(
                             workflow, rerunFromTask.getWorkflowTask(), 0);
+            if (rerunFromTask.isLoopOverTask() && rerunFromTask.getIteration() > 0) {
+                // the mapper does not know the iteration the task belongs to
+                newTasks.forEach(
+                        task -> {
+                            task.setReferenceTaskName(
+                                    TaskUtils.appendIteration(
+                                            task.getReferenceTaskName(),
+                                            rerunFromTask.getIteration()));
+                            task.setIteration(rerunFromTask.getIteration());
+                        });
+            }
+            setTaskDomains(newTasks, workflow);
             dedupAndAddTasks(workflow, newTasks);
             scheduleTask(workflow, newTasks);
             queueDAO.push(
