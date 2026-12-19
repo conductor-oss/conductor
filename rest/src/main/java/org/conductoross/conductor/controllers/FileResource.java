@@ -15,11 +15,13 @@ package org.conductoross.conductor.controllers;
 import java.io.IOException;
 
 import org.conductoross.conductor.core.exception.FileStorageException;
+import org.conductoross.conductor.core.storage.AttachmentDisposition;
 import org.conductoross.conductor.core.storage.FileContent;
 import org.conductoross.conductor.core.storage.FileStorage;
 import org.conductoross.conductor.core.storage.FileStorageService;
 import org.conductoross.conductor.model.file.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -91,6 +93,9 @@ public class FileResource {
         fileStorageService.uploadContent(workflowId, fileId, request.getInputStream());
     }
 
+    // A browser page on another origin, such as the UI, may read the content: the URL is the
+    // download URL the server handed out, so reading it grants nothing more.
+    @CrossOrigin(methods = RequestMethod.GET)
     @GetMapping("/content/{workflowId}/{fileId}")
     @Operation(summary = "Stream raw file content from Conductor storage")
     public ResponseEntity<StreamingResponseBody> downloadFileContent(
@@ -99,10 +104,15 @@ public class FileResource {
         FileContent content = fileStorageService.downloadContent(workflowId, fileId);
         StreamingResponseBody responseBody = outputStream -> copyAndClose(content, outputStream);
 
-        return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType(content.getContentType()))
-                .contentLength(content.getContentLength())
-                .body(responseBody);
+        ResponseEntity.BodyBuilder response =
+                ResponseEntity.ok()
+                        .contentType(MediaType.parseMediaType(content.getContentType()))
+                        .contentLength(content.getContentLength());
+        String disposition = AttachmentDisposition.of(content.getFileName());
+        if (disposition != null) {
+            response.header(HttpHeaders.CONTENT_DISPOSITION, disposition);
+        }
+        return response.body(responseBody);
     }
 
     @PostMapping("/{workflowId}/{fileId}/upload-complete")

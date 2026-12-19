@@ -25,6 +25,7 @@ import org.conductoross.conductor.model.file.StorageType;
 public class StubFileStorage implements FileStorage {
 
     private int generatedUploadUrlCount;
+    private String lastDownloadDisposition;
 
     private final Map<String, byte[]> files = new ConcurrentHashMap<>();
     private final Map<String, String> abortedUploads = new ConcurrentHashMap<>();
@@ -51,7 +52,9 @@ public class StubFileStorage implements FileStorage {
     }
 
     @Override
-    public String generateDownloadUrl(String storagePath, Duration expiration) {
+    public String generateDownloadUrl(
+            String storagePath, Duration expiration, String contentDisposition) {
+        lastDownloadDisposition = contentDisposition;
         return "stub://download/" + storagePath;
     }
 
@@ -114,5 +117,9 @@ public class StubFileStorage implements FileStorage {
 
     public boolean wasMultipartUploadAborted(String storagePath, String uploadId) {
         return uploadId.equals(abortedUploads.get(storagePath));
+    }
+
+    public String getLastDownloadDisposition() {
+        return lastDownloadDisposition;
     }
 }

@@ -18,6 +18,7 @@ import java.net.URL;
 import java.nio.channels.Channels;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import org.conductoross.conductor.core.storage.FileStorage;
@@ -32,6 +33,9 @@ import com.google.cloud.storage.*;
 
 /** {@link FileStorage} backed by Google Cloud Storage. */
 public class GcsFileStorage implements FileStorage {
+
+    /** The signed URL query parameter that sets the download response's Content-Disposition. */
+    public static final String RESPONSE_CONTENT_DISPOSITION = "response-content-disposition";
 
     private final String bucketName;
     private final Storage storage;
@@ -49,15 +53,19 @@ public class GcsFileStorage implements FileStorage {
     @Override
     public String generateUploadUrl(String storagePath, Duration expiration) {
         BlobInfo blobInfo = BlobInfo.newBuilder(BlobId.of(bucketName, storagePath)).build();
-        URL url = getSignedUrl(blobInfo, expiration, HttpMethod.PUT);
+        URL url = getSignedUrl(blobInfo, expiration, HttpMethod.PUT, Map.of());
         return url.toString();
     }
 
     @Override
-    public String generateDownloadUrl(String storagePath, Duration expiration) {
+    public String generateDownloadUrl(
+            String storagePath, Duration expiration, String contentDisposition) {
         BlobInfo blobInfo = BlobInfo.newBuilder(BlobId.of(bucketName, storagePath)).build();
-        URL url = getSignedUrl(blobInfo, expiration, HttpMethod.GET);
-        return url.toString();
+        Map<String, String> queryParams =
+                contentDisposition == null
+                        ? Map.of()
+                        : Map.of(RESPONSE_CONTENT_DISPOSITION, contentDisposition);
+        return getSignedUrl(blobInfo, expiration, HttpMethod.GET, queryParams).toString();
     }
 
     @Override
@@ -119,12 +127,17 @@ public class GcsFileStorage implements FileStorage {
         // GCS resumable upload auto-completes on final byte range — no-op
     }
 
-    private URL getSignedUrl(BlobInfo blobInfo, Duration expiration, HttpMethod httpMethod) {
+    private URL getSignedUrl(
+            BlobInfo blobInfo,
+            Duration expiration,
+            HttpMethod httpMethod,
+            Map<String, String> queryParams) {
         return storage.signUrl(
                 blobInfo,
                 expiration.getSeconds(),
                 TimeUnit.SECONDS,
                 Storage.SignUrlOption.httpMethod(httpMethod),
-                Storage.SignUrlOption.withV4Signature());
+                Storage.SignUrlOption.withV4Signature(),
+                Storage.SignUrlOption.withQueryParams(queryParams));
     }
 }
