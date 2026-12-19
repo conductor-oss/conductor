@@ -71,13 +71,33 @@ public class LocalOnlyLock implements Lock {
                 unit,
                 leaseTime,
                 unit);
-        if (acquireLock(lockId, timeToTry, unit)) {
+        ReentrantLock lock = LOCKIDTOSEMAPHOREMAP.get(lockId);
+        try {
+            if (!lock.tryLock(timeToTry, unit)) {
+                return false;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(e);
+        }
+        // A re-entrant acquisition is covered by the lease of the outermost one. Scheduling a
+        // second job here would replace the first one in SCHEDULEDFUTURES, and the first job
+        // would then never be cancelled.
+        if (lock.getHoldCount() == 1) {
             LOGGER.trace("Releasing {} automatically after {} {}", lockId, leaseTime, unit);
             SCHEDULEDFUTURES.put(
-                    lockId, SCHEDULER.schedule(() -> deleteLock(lockId), leaseTime, unit));
-            return true;
+                    lockId, SCHEDULER.schedule(() -> expireLease(lockId, lock), leaseTime, unit));
         }
-        return false;
+        return true;
+    }
+
+    /**
+     * Removes the lock when its lease expires, but only if it is still the instance the lease was
+     * taken on. A lock that was deleted and created again since then belongs to another holder.
+     */
+    private void expireLease(String lockId, ReentrantLock lock) {
+        LOGGER.trace("Lease expired for {}", lockId);
+        LOCKIDTOSEMAPHOREMAP.asMap().remove(lockId, lock);
     }
 
     private void removeLeaseExpirationJob(String lockId) {
@@ -92,18 +112,24 @@ public class LocalOnlyLock implements Lock {
     public void releaseLock(String lockId) {
         // Synchronized to prevent race condition between semaphore check and actual release
         synchronized (LOCKIDTOSEMAPHOREMAP) {
-            if (LOCKIDTOSEMAPHOREMAP.getIfPresent(lockId) == null) {
+            ReentrantLock lock = LOCKIDTOSEMAPHOREMAP.getIfPresent(lockId);
+            if (lock == null) {
                 return;
             }
             LOGGER.trace("Releasing {}", lockId);
             try {
-                LOCKIDTOSEMAPHOREMAP.get(lockId).unlock();
+                lock.unlock();
             } catch (IllegalMonitorStateException e) {
                 // Releasing a lock without holding it can cause this exception, which can be
                 // ignored.
                 // This matches the behavior of RedisLock implementation.
+                // The lease job belongs to the current holder, so it is left in place.
+                return;
             }
-            removeLeaseExpirationJob(lockId);
+            // Only the outermost release ends the lease.
+            if (lock.getHoldCount() == 0) {
+                removeLeaseExpirationJob(lockId);
+            }
         }
     }
 
