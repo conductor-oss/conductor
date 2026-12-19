@@ -187,12 +187,16 @@ public class OpenAICompatChatModel implements ChatModel {
                     }
                     assistantMessage =
                             AssistantMessage.builder().content(text).toolCalls(toolCalls).build();
-                    finishReason = "TOOL_CALLS";
                 } else {
                     assistantMessage = new AssistantMessage(text);
                 }
 
                 String mappedReason = mapFinishReason(finishReason);
+                // Tool calls turn a normal stop into TOOL_CALLS. Any other reason stays, so a
+                // response cut off at the output limit keeps MAX_TOKENS.
+                if (assistantMessage.hasToolCalls() && "STOP".equals(mappedReason)) {
+                    mappedReason = "TOOL_CALLS";
+                }
                 ChatGenerationMetadata genMeta =
                         ChatGenerationMetadata.builder().finishReason(mappedReason).build();
                 generations.add(new Generation(assistantMessage, genMeta));

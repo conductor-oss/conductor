@@ -460,6 +460,31 @@ public class LLMHelperChatCompleteTest {
     }
 
     @Test
+    void chatComplete_responseCutOffAtOutputLimit_dropsItsToolCalls() {
+        // The output limit cut the response off inside a tool call, so the call has only some
+        // of its arguments. The helper must not run it and must keep MAX_TOKENS.
+        AssistantMessage.ToolCall call =
+                new AssistantMessage.ToolCall(
+                        "call_1", "function", "write_file", "{\"path\":\"report.md\"}");
+        AssistantMessage assistant =
+                AssistantMessage.builder().content("Writing").toolCalls(List.of(call)).build();
+        StagedChatModel model = new StagedChatModel();
+        model.stage(responseOf(assistant, "MAX_TOKENS", metaWithUsage(5, 5, 10)));
+
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, "write the report"));
+
+        LLMResponse out =
+                helper.chatComplete(task("t7b"), new FakeAIModel(model), in, null, x -> {});
+
+        assertEquals("MAX_TOKENS", out.getFinishReason());
+        assertNull(out.getToolCalls());
+        assertEquals("Writing", out.getResult());
+    }
+
+    @Test
     void chatComplete_toolUseWithBlankId_generatesUuidTaskReferenceName() {
         AssistantMessage.ToolCall call =
                 new AssistantMessage.ToolCall("", "function", "noop", "{}");
