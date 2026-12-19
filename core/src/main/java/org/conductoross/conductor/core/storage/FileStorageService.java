@@ -95,17 +95,24 @@ public interface FileStorageService {
      */
     FileDownloadUrlResponse getDownloadUrl(@NotBlank String workflowId, @NotBlank String fileId);
 
-    /** Streams upload content for a file owned by {@code workflowId}. */
+    /**
+     * Streams content into a file that {@link #createFile} created and {@code workflowId} owns. The
+     * file stays {@code UPLOADING} until the caller calls {@link #confirmUpload}.
+     */
     void uploadContent(
             @NotBlank String workflowId, @NotBlank String fileId, @NotNull InputStream content);
 
     /**
-     * Stores content the server itself produced, such as a file an AI task generated: creates the
-     * file record, streams the content to storage and marks it uploaded, without issuing transfer
-     * URLs. Returns the file handle. When the same task already stored an uploaded file with the
-     * same name, returns that file's handle and does not store the content again.
+     * Uploads content the server itself produced, such as a file an AI task generated, as a new
+     * file: creates the file record, streams the content to storage and marks it {@code UPLOADED},
+     * without issuing transfer URLs. Returns the uploaded file.
+     *
+     * <p>Each call creates a new file, even when a task uploaded one under the same name before:
+     * generated content can differ between runs, so an earlier file may not match the rest of the
+     * task output.
      */
-    String storeContent(@NotNull @Valid FileUploadRequest request, @NotNull InputStream content);
+    FileHandle uploadContent(
+            @NotNull @Valid FileUploadRequest request, @NotNull InputStream content);
 
     /**
      * Opens completed file content for a member of the owning workflow's family, matching {@link

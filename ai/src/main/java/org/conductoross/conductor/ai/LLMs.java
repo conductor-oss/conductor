@@ -132,9 +132,8 @@ public class LLMs {
     }
 
     /**
-     * The base location for files a task generates. It is the same when the server runs one
-     * scheduled task again, so the task gets the files it already stored. A retry is a new task,
-     * and a rerun from this task schedules it again; both get a new location.
+     * The base location for files a task generates. The file name starts with the task ID, so a
+     * stored file shows which task generated it.
      */
     public String getPayloadStoreLocation(Task task) {
         return payloadStoreLocation
