@@ -19,6 +19,7 @@ import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.BeanUtils;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
 
@@ -156,13 +157,41 @@ public class RedisExecutionDAO extends BaseDynoDAO
 
             recordRedisDaoRequests("createTask", task.getTaskType(), task.getWorkflowType());
 
+            if (task.getStatus() != null
+                    && !task.getStatus().isTerminal()
+                    && task.getScheduledTime() == 0) {
+                task.setScheduledTime(System.currentTimeMillis());
+            }
+
             String taskKey = task.getReferenceTaskName() + "" + task.getRetryCount();
-            Long added =
-                    jedisProxy.hset(
-                            nsKey(SCHEDULED_TASKS, task.getWorkflowInstanceId()),
-                            taskKey,
-                            task.getTaskId());
-            if (added < 1) {
+            String scheduledKey = nsKey(SCHEDULED_TASKS, task.getWorkflowInstanceId());
+            String inProgressTaskKey = nsKey(IN_PROGRESS_TASKS, task.getTaskDefName());
+            // The task is stored before its scheduled mark, so a mark always names a stored task.
+            String markedTaskId = jedisProxy.hget(scheduledKey, taskKey);
+            if (markedTaskId == null) {
+                String payloadKey = nsKey(TASK, task.getTaskId());
+                jedisProxy.set(payloadKey, toJson(task));
+                if (jedisProxy.hsetnx(scheduledKey, taskKey, task.getTaskId()) < 1) {
+                    // another create marked the task first
+                    markedTaskId = jedisProxy.hget(scheduledKey, taskKey);
+                    if (!task.getTaskId().equals(markedTaskId)) {
+                        jedisProxy.del(payloadKey);
+                    }
+                }
+            }
+            if (markedTaskId != null) {
+                // A create that stopped after its mark did not link its task. Link it: the
+                // sweeper queues a scheduled task that is not in its queue.
+                correlateTaskToWorkflowInDS(markedTaskId, task.getWorkflowInstanceId());
+                jedisProxy.sadd(inProgressTaskKey, markedTaskId);
+                if (!markedTaskId.equals(task.getTaskId())) {
+                    // The caller starts or queues the tasks it asked for: give it the task that
+                    // is stored, so it does not run, and save again, a task that is not.
+                    TaskModel marked = getTask(markedTaskId);
+                    if (marked != null) {
+                        BeanUtils.copyProperties(marked, task);
+                    }
+                }
                 LOGGER.debug(
                         "Task already scheduled, skipping the run "
                                 + task.getTaskId()
@@ -173,12 +202,6 @@ public class RedisExecutionDAO extends BaseDynoDAO
                 continue;
             }
 
-            if (task.getStatus() != null
-                    && !task.getStatus().isTerminal()
-                    && task.getScheduledTime() == 0) {
-                task.setScheduledTime(System.currentTimeMillis());
-            }
-
             correlateTaskToWorkflowInDS(task.getTaskId(), task.getWorkflowInstanceId());
             LOGGER.debug(
                     "Scheduled task added to WORKFLOW_TO_TASKS workflowId: {}, taskId: {}, taskType: {} during createTasks",
@@ -186,7 +209,6 @@ public class RedisExecutionDAO extends BaseDynoDAO
                     task.getTaskId(),
                     task.getTaskType());
 
-            String inProgressTaskKey = nsKey(IN_PROGRESS_TASKS, task.getTaskDefName());
             jedisProxy.sadd(inProgressTaskKey, task.getTaskId());
             LOGGER.debug(
                     "Scheduled task added to IN_PROGRESS_TASKS with inProgressTaskKey: {}, workflowId: {}, taskId: {}, taskType: {} during createTasks",
