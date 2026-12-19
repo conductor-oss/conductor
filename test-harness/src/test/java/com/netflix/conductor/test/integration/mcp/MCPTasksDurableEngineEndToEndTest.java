@@ -75,7 +75,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * <p>The embedded server speaks the MCP {@code 2026-07-28} form: {@code tools/call} with the Tasks
  * extension declared returns a {@code CreateTaskResult}, {@code tasks/get} reports {@code working}
  * for a few checks and then the scripted outcome, and {@code tasks/cancel} is recorded. A {@code
- * tools/call} without {@code _meta} (the legacy request) gets an immediate result.
+ * tools/call} without {@code _meta} (the legacy request) gets an immediate result; it is preceded
+ * by the legacy {@code initialize} handshake, which the fake server answers by negotiating {@code
+ * 2025-03-26}.
  */
 @SpringBootTest(classes = ConductorTestApp.class)
 @TestPropertySource(
@@ -287,7 +289,10 @@ class MCPTasksDurableEngineEndToEndTest {
         Workflow done = awaitTerminal(workflowId);
 
         assertEquals(Workflow.WorkflowStatus.COMPLETED, done.getStatus());
-        assertEquals(List.of("tools/call"), mcp.methods(), "one legacy tools/call, nothing else");
+        assertEquals(
+                List.of("initialize", "notifications/initialized", "tools/call"),
+                mcp.methods(),
+                "the initialize handshake, then one legacy tools/call");
         assertFalse(mcp.lastToolsCallHadMeta(), "the legacy request carries no _meta");
         assertNull(mcp.lastProtocolVersionHeader(), "no MCP-Protocol-Version header");
         FakeMcpServer.Call call = mcp.lastCall();
@@ -595,8 +600,21 @@ class MCPTasksDurableEngineEndToEndTest {
                             params == null ? null : (String) params.get("taskId"),
                             mcpHeaders));
 
+            if (method.startsWith("notifications/")) {
+                exchange.sendResponseHeaders(202, -1);
+                return;
+            }
+
             Object result =
                     switch (method) {
+                        case "initialize" ->
+                                Map.of(
+                                        "protocolVersion",
+                                        "2025-03-26",
+                                        "capabilities",
+                                        Map.of(),
+                                        "serverInfo",
+                                        Map.of("name", "fake", "version", "1"));
                         case "tools/list" ->
                                 Map.of(
                                         "tools",
