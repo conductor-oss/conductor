@@ -7,6 +7,7 @@
 import { MessageContext } from "components/providers/messageContext";
 import { useContext } from "react";
 import { IObject } from "types/common";
+import { buildApiUrl } from "utils/basePath";
 import { asciiSafeJson } from "utils/strings";
 import { getErrorMessage, tryToJson } from "utils/utils";
 import { useEnv as hardcodeEnv } from "./env";
@@ -50,10 +51,11 @@ export async function fetchWithContext(
     }
   }
 
-  // Need for build version (can't use proxy)
-  const newPath = `${
-    VITE_ENVIRONMENT === "test" ? VITE_WF_SERVER : ""
-  }/api/${path}`;
+  // Need for build version (can't use proxy). The API base is independent of
+  // the UI base path and stays at the origin root unless explicitly set.
+  const newPath = `${VITE_ENVIRONMENT === "test" ? VITE_WF_SERVER : ""}${buildApiUrl(
+    `/api/${path}`,
+  )}`;
 
   const cleanPath = newPath.replace(/([^:]\/)\/+/g, "$1"); // Cleanup duplicated slashes
 

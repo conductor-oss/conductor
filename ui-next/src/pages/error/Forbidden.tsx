@@ -1,5 +1,6 @@
 import { useAuth } from "components/features/auth"; // TODO missing error page
 import Error from "components/ui/Error";
+import { appPath } from "utils/basePath";
 import useInterval from "utils/useInterval";
 import { tryToJson } from "utils/utils";
 import { ParsedErrorMessage } from "./types";
@@ -33,7 +34,7 @@ export default function Forbidden({ parsedMessage }: ForbiddenProps) {
     });
 
     if (invalidClientId) {
-      window.location.replace("/");
+      window.location.replace(appPath("/"));
     }
   }, 1000);
 

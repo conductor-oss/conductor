@@ -1,9 +1,12 @@
 import { useEffect } from "react";
 import { useNavigate, useLocation } from "react-router";
 import { Box, CircularProgress, Typography } from "@mui/material";
+import { apiPath } from "utils/basePath";
 
 const getSwaggerUrl = () =>
-  `//${window.location.host}/swagger-ui/index.html?configUrl=/api-docs/swagger-config#/`;
+  `//${window.location.host}${apiPath(
+    "/swagger-ui/index.html?configUrl=/api-docs/swagger-config#/",
+  )}`;
 
 export default function ApiReferencePage() {
   const navigate = useNavigate();

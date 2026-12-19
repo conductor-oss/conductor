@@ -19,6 +19,7 @@ import { CaretDown, CaretRight } from "@phosphor-icons/react";
 import ConductorInput from "components/ui/inputs/ConductorInput";
 import { ConductorAutocompleteVariables } from "components/FlatMapForm/ConductorAutocompleteVariables";
 import MuiTypography from "components/ui/MuiTypography";
+import { appPath } from "utils/basePath";
 import PromptVariables from "components/PromptVariables";
 import { path as _path } from "lodash/fp";
 import { useCallback, useMemo, useState } from "react";
@@ -114,7 +115,7 @@ export const LLMInstructionsWithPromptPicker = ({
           <Link
             sx={{ fontWeight: 400 }}
             target="_blank"
-            href="/ai_prompts/new_ai_prompt_model"
+            href={appPath("/ai_prompts/new_ai_prompt_model")}
             rel="noreferrer"
           >
             create a new one.

@@ -4,6 +4,7 @@ import { Theme } from "@mui/material/styles";
 import MuiButton from "components/ui/buttons/MuiButton";
 import MuiTypography from "components/ui/MuiTypography";
 import { useNavigate } from "react-router";
+import { appPath } from "utils/basePath";
 import { HttpStatusCode } from "utils/constants/httpStatusCode";
 import { clear as clearTokens } from "components/features/auth/tokenManagerJotai";
 
@@ -41,7 +42,7 @@ export default function Error({
       sessionStorage.clear(); // Clear OIDC state to prevent auth loop
 
       // Force reload to login page to ensure clean state
-      window.location.href = "/";
+      window.location.href = appPath("/");
       return;
     }
 

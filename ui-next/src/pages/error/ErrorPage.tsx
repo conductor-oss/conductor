@@ -13,6 +13,7 @@ import {
 } from "components/features/auth/silentRefresh";
 import { canRefreshToken } from "components/features/auth/tokenManagerJotai";
 import { HttpStatusCode } from "utils/constants/httpStatusCode";
+import { appPath } from "utils/basePath";
 import { useErrorMonitoring } from "utils/monitoring";
 import Forbidden from "./Forbidden";
 import type { ParsedErrorMessage } from "./types";
@@ -143,14 +144,14 @@ export default function ErrorPage() {
         const refreshed = await silentlyRefreshToken(oidcConfig);
 
         if (refreshed) {
-          window.location.replace("/");
+          window.location.replace(appPath("/"));
           return;
         }
       }
     }
 
     solveExpireToken();
-    window.location.replace("/");
+    window.location.replace(appPath("/"));
   }, [solveExpireToken, code, oidcConfig]);
 
   const parsedMessage = parseMessage({ code, error, message, onDone, logOut });

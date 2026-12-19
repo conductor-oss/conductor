@@ -23,6 +23,7 @@ import React, {
 } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { Link, matchPath, useLocation } from "react-router";
+import { appPath } from "utils/basePath";
 import { colors } from "theme/tokens/variables";
 import { HOT_KEYS_SIDEBAR } from "utils/constants/common";
 import HotKeysButton from "./HotKeysButton";
@@ -180,7 +181,7 @@ export const SidebarItem = ({
       if (item.handler) {
         item.handler();
       } else if (item.linkTo && !hasChildren) {
-        window.location.href = item.linkTo;
+        window.location.href = appPath(item.linkTo);
       }
     },
     {

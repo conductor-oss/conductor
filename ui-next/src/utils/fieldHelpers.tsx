@@ -3,6 +3,7 @@ import { useSelector } from "@xstate/react";
 import { ConductorAutocompleteVariables } from "components/FlatMapForm/ConductorAutocompleteVariables";
 import PromptVariables from "components/PromptVariables";
 import MuiTypography from "components/ui/MuiTypography";
+import { appPath } from "./basePath";
 import { path as _path, clone, setWith } from "lodash/fp";
 import { ConductorValueInput } from "pages/definition/EditorPanel/TaskFormTab/forms/ConductorValueInput";
 import { ConductorArrayMapFormBase } from "pages/definition/EditorPanel/TaskFormTab/forms/LLMFormFields/ConductorArrayMapForm";
@@ -128,7 +129,7 @@ const createPromptTemplateField = ({
             <Link
               sx={{ fontWeight: 400 }}
               target="_blank"
-              href="/ai_prompts/new_ai_prompt_model"
+              href={appPath("/ai_prompts/new_ai_prompt_model")}
               rel="noreferrer"
             >
               create a new one.
