@@ -79,45 +79,18 @@ public class FileStorageServiceImpl implements FileStorageService {
     }
 
     @Override
-    public String storeContent(FileUploadRequest request, InputStream content) {
-        FileModel stored = uploadedByTask(request);
-        if (stored != null) {
-            log.info(
-                    "Task {} of workflow {} already stored {} as file {}; returning that file",
-                    request.getTaskId(),
-                    request.getWorkflowId(),
-                    request.getFileName(),
-                    stored.getFileId());
-            return FileIdToFileHandleIdConverter.toFileHandleId(stored.getFileId());
-        }
+    public FileHandle uploadContent(FileUploadRequest request, InputStream content) {
         FileModel model = createFileRecord(request);
         try {
-            writeContent(request.getWorkflowId(), model.getFileId(), content);
-            return confirmUpload(request.getWorkflowId(), model.getFileId()).getFileHandleId();
+            uploadContent(request.getWorkflowId(), model.getFileId(), content);
+            confirmUpload(request.getWorkflowId(), model.getFileId());
         } catch (RuntimeException e) {
             markFailed(request.getWorkflowId(), model.getFileId(), e);
             throw e;
         }
-    }
-
-    /**
-     * The file this task already stored under the same name. A task that runs again, for example
-     * after a server restart, then returns the first file instead of storing a second one.
-     *
-     * <p>The lookup and the write are not atomic: two runs of the same task at the same time can
-     * both miss and each store a file. The result is one extra file, which is accepted; preventing
-     * it needs a unique key in every file metadata DAO.
-     */
-    private FileModel uploadedByTask(FileUploadRequest request) {
-        if (request.getTaskId() == null) {
-            return null;
-        }
-        return fileMetadataDAO.getFilesByTaskId(request.getTaskId()).stream()
-                .filter(file -> file.getUploadStatus() == FileUploadStatus.UPLOADED)
-                .filter(file -> request.getWorkflowId().equals(file.getWorkflowId()))
-                .filter(file -> request.getFileName().equals(file.getFileName()))
-                .findFirst()
-                .orElse(null);
+        // Read back outside the try: a failed read must not mark a stored file as failed.
+        return FileModelConverter.toFileHandle(
+                getOwnedFile(request.getWorkflowId(), model.getFileId()));
     }
 
     /**
@@ -220,10 +193,6 @@ public class FileStorageServiceImpl implements FileStorageService {
 
     @Override
     public void uploadContent(String workflowId, String fileId, InputStream content) {
-        writeContent(workflowId, fileId, content);
-    }
-
-    private void writeContent(String workflowId, String fileId, InputStream content) {
         FileModel model = getOwnedFile(workflowId, fileId);
         if (model.getUploadStatus() != FileUploadStatus.UPLOADING) {
             throw new ConflictException("File is not accepting content uploads: " + fileId);

@@ -109,9 +109,11 @@ public abstract class AbstractFileStorageIntegrationTest {
         new Random(42).nextBytes(payload);
         String fileId =
                 FileIdToFileHandleIdConverter.toFileId(
-                        fileStorageService.storeContent(
-                                newRequest("stream.bin", "application/octet-stream"),
-                                new ByteArrayInputStream(payload)));
+                        fileStorageService
+                                .uploadContent(
+                                        newRequest("stream.bin", "application/octet-stream"),
+                                        new ByteArrayInputStream(payload))
+                                .getFileHandleId());
 
         try (FileContent content = fileStorageService.downloadContent(WORKFLOW_ID, fileId)) {
             assertEquals(payload.length, content.getContentLength());
@@ -139,7 +141,7 @@ public abstract class AbstractFileStorageIntegrationTest {
         assertThrows(
                 FileStorageException.class,
                 () ->
-                        limitedService.storeContent(
+                        limitedService.uploadContent(
                                 request, new ByteArrayInputStream(new byte[2 * partSize])));
 
         List<FileModel> records = fileMetadataDAO.getFilesByWorkflowId(request.getWorkflowId());
