@@ -12,7 +12,7 @@ import {
   MenuItem,
 } from "@mui/material";
 import { X as CloseIcon, ArrowRight, Scissors } from "@phosphor-icons/react";
-import { Tab, Tabs } from "components";
+import { NavLink, Tab, Tabs } from "components";
 import { pluginRegistry } from "plugins/registry";
 import { AgentDefinitionDetails } from "components/features/agents/AgentSnapshotDetails";
 import { ContentView, JsonView } from "./ContentViews";
@@ -35,6 +35,7 @@ import {
 } from "./agentExecutionUtils";
 import { WorkflowExecution } from "types/Execution";
 import { durationRenderer } from "utils/date";
+import { WORKFLOW_EXECUTION_URL } from "utils/constants/route";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -1206,6 +1207,19 @@ function SummaryContent({
             value={<StatusBadgeInline status={node.status} />}
           />
           <SummaryRow label="Task name" value={ev?.toolName ?? node.label} />
+          {ev?.startedWorkflowId && (
+            <SummaryRow
+              label="Workflow"
+              value={
+                <NavLink
+                  path={`${WORKFLOW_EXECUTION_URL.BASE}/${ev.startedWorkflowId}`}
+                  newTab
+                >
+                  {ev.startedWorkflowId}
+                </NavLink>
+              }
+            />
+          )}
           {meta?.referenceTaskName && (
             <SummaryRow label="Task reference" value={meta.referenceTaskName} />
           )}
