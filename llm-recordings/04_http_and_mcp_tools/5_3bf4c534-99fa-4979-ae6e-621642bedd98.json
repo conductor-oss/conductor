@@ -119,11 +119,9 @@
         "type" : "object",
         "properties" : {
           "a" : {
-            "title" : "A",
             "type" : "number"
           },
           "b" : {
-            "title" : "B",
             "type" : "number"
           }
         },
@@ -136,7 +134,6 @@
         "type" : "object",
         "properties" : {
           "text" : {
-            "title" : "Text",
             "type" : "string"
           }
         },
@@ -149,11 +146,9 @@
         "type" : "object",
         "properties" : {
           "delimiter" : {
-            "title" : "Delimiter",
             "type" : "string"
           },
           "items" : {
-            "title" : "Items",
             "type" : "array",
             "items" : {
               "type" : "string"
