@@ -71,6 +71,7 @@ import com.netflix.conductor.core.metadata.MetadataMapperService;
 import com.netflix.conductor.core.utils.ExternalPayloadStorageUtils;
 import com.netflix.conductor.core.utils.IDGenerator;
 import com.netflix.conductor.core.utils.ParametersUtils;
+import com.netflix.conductor.core.utils.Utils;
 import com.netflix.conductor.dao.MetadataDAO;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.model.TaskModel;
@@ -290,7 +291,14 @@ public class TestWorkflowExecutor {
         // or
         // the sweeper does not park until the responseTimeout-postponed decider entry fires.
         assertNull(result);
-        verify(queueDAO).push(DECIDER_QUEUE, workflowId, 0, Duration.ofMillis(250));
+        // On the workflow's retry entry: the decide holding the lock moves the workflow's own entry
+        // when it finishes.
+        verify(queueDAO)
+                .push(
+                        DECIDER_QUEUE,
+                        Utils.deciderRetryEntry(workflowId),
+                        0,
+                        Duration.ofMillis(250));
         verify(executionLockService, never()).releaseLock(workflowId);
     }
 

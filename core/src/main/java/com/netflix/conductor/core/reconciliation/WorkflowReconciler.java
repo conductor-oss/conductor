@@ -23,6 +23,7 @@ import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.core.LifecycleAwareComponent;
 import com.netflix.conductor.core.config.ConductorProperties;
+import com.netflix.conductor.core.utils.Utils;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.metrics.Monitors;
 
@@ -75,6 +76,7 @@ public class WorkflowReconciler extends LifecycleAwareComponent {
                     // wait for all workflow ids to be "swept"
                     CompletableFuture.allOf(
                                     workflowIds.stream()
+                                            .map(this::workflowIdOf)
                                             .map(workflowSweeper::sweepAsync)
                                             .toArray(CompletableFuture[]::new))
                             .get();
@@ -93,6 +95,15 @@ public class WorkflowReconciler extends LifecycleAwareComponent {
                 Thread.currentThread().interrupt();
             }
         }
+    }
+
+    /** The workflow an entry is for; a retry entry is removed, nothing else removes it. */
+    private String workflowIdOf(String entry) {
+        String workflowId = Utils.workflowIdFromQueueEntry(entry);
+        if (!workflowId.equals(entry)) {
+            queueDAO.remove(DECIDER_QUEUE, entry);
+        }
+        return workflowId;
     }
 
     private void recordQueueDepth() {
