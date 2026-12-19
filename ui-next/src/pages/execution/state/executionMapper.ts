@@ -24,7 +24,6 @@ import {
   TypeStatusMap,
 } from "./StatusMapTypes";
 import { heldReason } from "../held";
-import { codeLoopStatus, isCodeLoop } from "./codeLoops";
 import { detachedTasksByParent } from "./detachedTasks";
 import { TaskDefExecutionContext, WorkflowDefExecutionContext } from "./types";
 
@@ -235,9 +234,7 @@ export const taskStatusUpdater = (
       return {
         ...task,
         loopOver,
-        executionData: isCodeLoop(task)
-          ? { ...executionData, status: codeLoopStatus(loopOver) }
-          : executionData,
+        executionData,
       } as TaskDefExecutionContext;
     } else if (
       type === TaskType.FORK_JOIN_DYNAMIC &&

@@ -5,7 +5,6 @@ import _initial from "lodash/initial";
 import { extractVariablesFromTask } from "../helpers";
 import { ActorRef } from "xstate";
 import { WorkflowDefinitionEvents } from "./types";
-import { definitionAsDrawn } from "pages/execution/state/codeLoops";
 
 export const useGetVariablesForSelectedTasks = (
   workflowDefinitionActor: ActorRef<WorkflowDefinitionEvents> | undefined,
@@ -21,7 +20,7 @@ export const useGetVariablesForSelectedTasks = (
     (state) => state.context.workflowChanges,
   );
   const editorTasks = useMemo(
-    () => definitionAsDrawn(workflowChanges ?? {})?.tasks ?? [],
+    () => workflowChanges?.tasks ?? [],
     [workflowChanges],
   );
 

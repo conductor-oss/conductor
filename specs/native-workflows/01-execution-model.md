@@ -12,7 +12,9 @@ SDK **discovered** from the code (`Registration.skeleton` → `Replayer.discover
 read from the compiled workflow method without running it (`CodeReader`), every call becoming a
 definition entry under the plain reference name an execution would allocate, switches with all
 their cases, `async` blocks as `FORK_JOIN` + `JOIN`, loops as `DO_WHILE`. When the code cannot be
-read the list is empty and the SDK logs why. The definition also carries `inputParameters`. `WorkflowDef` still accepts an empty task
+read the list is empty and the SDK logs why. The same list is the execution's **graph**: kept in
+`metadata.native.graph`, copied into the execution at start and never changed after, it is what
+the execution page draws (03, UI). The definition also carries `inputParameters`. `WorkflowDef` still accepts an empty task
 list when `metadata.native` is present, which is what the test harness registers.
 
 The discovered tasks are the definition view and the inventory; they are not what runs.
@@ -278,7 +280,7 @@ missing from the definition it reads waits for the next evaluation. Failure sema
 
 `async` does not make the code wait. Lanes still running when the code next does something durable
 are forked with a `JOIN` marked `metadata.detached`, which completes at once, and the code carries
-on. `join(p)` or `p.get()` on a lane already running adds its own `JOIN`, `<fork>_wait`, whose
+on. `join(p)` or `p.get()` on a lane already running adds its own `JOIN`, `join`, whose
 `metadata.waitFor` lists the lane ids it waits for. Such a `JOIN` can sit anywhere after its fork.
 A lane's targets include what it started: each branch end, and the branch ends of any fork inside
 it, so a wait bubbles up through nested lanes. Lanes never joined still run: the execution completes
