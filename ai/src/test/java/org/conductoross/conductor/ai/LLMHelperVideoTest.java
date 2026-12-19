@@ -107,7 +107,10 @@ class LLMHelperVideoTest {
         FileUploadRequest upload = new FileUploadRequest();
         upload.setWorkflowId("wf-1");
         upload.setFileName("start");
-        String handle = storage.service.storeContent(upload, new ByteArrayInputStream(png));
+        String handle =
+                storage.service
+                        .uploadContent(upload, new ByteArrayInputStream(png))
+                        .getFileHandleId();
         VideoGenRequest request = new VideoGenRequest();
         request.setInputImage(handle);
 

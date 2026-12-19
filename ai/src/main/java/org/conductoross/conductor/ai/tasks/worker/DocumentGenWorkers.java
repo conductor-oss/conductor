@@ -169,10 +169,7 @@ public class DocumentGenWorkers implements AnnotatedSystemTaskWorker {
         return format == null ? "" : format.trim().toLowerCase(Locale.ROOT);
     }
 
-    /**
-     * The same name when the server runs one scheduled task again, so it stores no second file. A
-     * retry is a new task, and a rerun from this task schedules it again; both get a new name.
-     */
+    /** The file name starts with the task ID, so a stored file shows which task generated it. */
     private String outputLocation(String requested, Task task, String extension) {
         if (!isBlank(requested)) {
             return requested;
