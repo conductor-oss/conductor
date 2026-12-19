@@ -1676,9 +1676,10 @@ public class MultiAgentCompiler {
                                         transferToolNames(transferTools))));
 
         // Tool call routing (the transfer detector makes this a no-op for a transfer turn).
-        WorkflowTask toolRouter =
-                tc.buildToolCallRouting(
+        ToolCompiler.ToolCallRoutingResult toolRouting =
+                tc.buildToolCallRoutingWithResult(
                         agent.getName(), llmRef, allTools, hasApproval, agent.getModel());
+        WorkflowTask toolRouter = toolRouting.getRouterTask();
         toolRouter
                 .getInputParameters()
                 .put("isTransfer", ref(checkTransferRef + ".output.result.is_transfer"));
@@ -2673,6 +2674,28 @@ public class MultiAgentCompiler {
         // (if any). Empty/null degrades gracefully — no allowlist check, no
         // guardrail wrapping; the recommended shape always sets tools.
         List<ToolConfig> parentTools = config.getTools() != null ? config.getTools() : List.of();
+
+        // Plan mode checks every tool guardrail before its tool runs (PlanAndCompileTask), so a
+        // tool guardrail with position ``output`` would check the call instead of the result.
+        List<String> resultChecks = new ArrayList<>();
+        for (ToolConfig t : parentTools) {
+            if (t.getGuardrails() == null) continue;
+            for (GuardrailConfig g : t.getGuardrails()) {
+                if ("output".equals(g.getPosition())) {
+                    resultChecks.add(t.getName() + ":" + g.getName());
+                }
+            }
+        }
+        if (!resultChecks.isEmpty()) {
+            throw new IllegalStateException(
+                    "PLAN_EXECUTE harness '"
+                            + config.getName()
+                            + "' has tool guardrails with position=output: "
+                            + String.join(", ", resultChecks)
+                            + ". On a tool, position output checks the result of the tool, and plan"
+                            + " mode does not support result checks yet. To check the call before"
+                            + " the tool runs, use position input.");
+        }
 
         // Warn when a tool's guardrail uses a non-RAISE on_fail and there's
         // no fallback agent to recover. In plan mode, RETRY/FIX/HUMAN all

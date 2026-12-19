@@ -33,8 +33,13 @@ public class GuardrailConfig {
     /** Guardrail type: regex, llm, custom, external. */
     private String guardrailType;
 
-    /** Position: input or output. */
-    @Builder.Default private String position = "output";
+    /**
+     * Position. On an agent: {@code input} or {@code output}; not set means {@code output}. On a
+     * tool: {@code input} checks the tool call before the tool runs, {@code output} checks the
+     * result of the tool after it runs; not set means {@code input}, so a tool guardrail without a
+     * position never runs after the side effect of its tool.
+     */
+    private String position;
 
     /** Action on failure: retry, raise, fix, human. */
     @Builder.Default private String onFail = "retry";

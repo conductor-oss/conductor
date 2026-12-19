@@ -668,16 +668,89 @@ public class DeciderService {
             rescheduled.addInput(task.getInputData());
         }
         if (workflowTask != null && workflow.getWorkflowDefinition().getSchemaVersion() > 1) {
-            Map<String, Object> taskInput =
-                    parametersUtils.getTaskInputV2(
-                            workflowTask.getInputParameters(),
-                            workflow,
-                            rescheduled.getTaskId(),
-                            taskDefinition);
-            rescheduled.addInput(taskInput);
+            Optional<Map<String, Object>> rebuilt =
+                    rebuildInputForRetry(workflow, workflowTask, taskDefinition, rescheduled);
+            if (rebuilt.isPresent()) {
+                // As for a newly scheduled task: the mapper gives the whole input, and a large
+                // input goes to external storage again when the task is created.
+                rescheduled.setInputData(rebuilt.get());
+                rescheduled.setExternalInputPayloadStoragePath(null);
+            } else {
+                Map<String, Object> taskInput =
+                        parametersUtils.getTaskInputV2(
+                                workflowTask.getInputParameters(),
+                                workflow,
+                                rescheduled.getTaskId(),
+                                taskDefinition);
+                rescheduled.addInput(taskInput);
+            }
         }
         // for the schema version 1, we do not have to recompute the inputs
         return Optional.of(rescheduled);
+    }
+
+    /**
+     * The input of a retried task whose mapper builds part of it ({@link
+     * TaskMapper#rebuildsInputOnRetry()}). The mapper runs again, as it did when the task was first
+     * scheduled, so the retry keeps what the mapper added to the input parameters. Empty when the
+     * mapper does not opt in, and when the rebuild fails. The caller then resolves the input
+     * parameters, as for any other task.
+     *
+     * @param retried the new attempt; its task id, retry count and retried task id are set
+     */
+    public Optional<Map<String, Object>> rebuildInputForRetry(
+            WorkflowModel workflow,
+            WorkflowTask workflowTask,
+            TaskDef taskDefinition,
+            TaskModel retried) {
+        if (workflowTask == null) {
+            return Optional.empty();
+        }
+        TaskMapper mapper = taskMappers.get(workflowTask.getType());
+        if (mapper == null || !mapper.rebuildsInputOnRetry()) {
+            return Optional.empty();
+        }
+        try {
+            Map<String, Object> input =
+                    parametersUtils.getTaskInput(
+                            workflowTask.getInputParameters(),
+                            workflow,
+                            taskDefinition,
+                            retried.getTaskId());
+            TaskMapperContext context =
+                    TaskMapperContext.newBuilder()
+                            .withWorkflowModel(workflow)
+                            .withTaskDefinition(taskDefinition)
+                            .withWorkflowTask(workflowTask)
+                            .withTaskInput(input)
+                            .withRetryCount(retried.getRetryCount())
+                            .withRetryTaskId(retried.getRetriedTaskId())
+                            .withTaskId(retried.getTaskId())
+                            .withDeciderService(this)
+                            .build();
+            List<TaskModel> mapped = mapper.getMappedTasks(context);
+            if (mapped.size() == 1) {
+                return Optional.of(new HashMap<>(mapped.get(0).getInputData()));
+            }
+            LOGGER.error(
+                    "retry_input_rebuild_failed workflowId={} taskId={} taskType={}: the mapper"
+                            + " returned {} tasks, expected 1; resolving the input parameters"
+                            + " instead",
+                    workflow.getWorkflowId(),
+                    retried.getTaskId(),
+                    workflowTask.getType(),
+                    mapped.size());
+        } catch (Exception e) {
+            LOGGER.error(
+                    "retry_input_rebuild_failed workflowId={} taskId={} taskType={}: resolving the"
+                            + " input parameters instead",
+                    workflow.getWorkflowId(),
+                    retried.getTaskId(),
+                    workflowTask.getType(),
+                    e);
+        }
+        Monitors.error(DeciderService.class.getSimpleName(), "rebuildInputForRetry");
+        return Optional.empty();
     }
 
     private void resetRetriedTaskRuntimeState(TaskModel task) {

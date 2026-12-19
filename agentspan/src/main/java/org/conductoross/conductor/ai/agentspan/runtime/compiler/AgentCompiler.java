@@ -438,7 +438,10 @@ public class AgentCompiler {
                             config.getName(),
                             suffix,
                             gr.isInline(),
-                            config.getModel());
+                            config.getModel(),
+                            loopTurnRef(config),
+                            maxTurnsOf(config),
+                            answerRef(llmRef));
             loopTasks.addAll(gr.getTasks());
             loopTasks.add(routing.getSwitchTask());
             guardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
@@ -490,6 +493,7 @@ public class AgentCompiler {
         tasks.addAll(resolvedInstructions.getPreTasks());
         tasks.addAll(prefill.tasks());
         tasks.add(loop);
+        tasks.addAll(buildRejectedAnswerCheck(config.getName(), guardrailRefs));
         tasks.add(resolveTask);
         CallbackConfig afterAgent = findCallback(config, "after_agent");
         if (afterAgent != null) {
@@ -664,7 +668,11 @@ public class AgentCompiler {
         if (afterTool != null) {
             // This remains after the dynamic fork/JOIN/state merge chain and is never reached for
             // an approval rejection because that branch deliberately TERMINATEs the agent run.
-            toolCallTasks.add(buildCallbackTask(afterTool, config.getName(), llmRef));
+            // It goes where the tools run, so it does not run when a tool guardrail blocked the
+            // calls of the turn.
+            toolRoutingResult
+                    .getExecutionTasks()
+                    .add(buildCallbackTask(afterTool, config.getName(), llmRef));
         }
 
         // Build loop body
@@ -711,7 +719,10 @@ public class AgentCompiler {
                                 config.getName(),
                                 suffix,
                                 gr.isInline(),
-                                config.getModel());
+                                config.getModel(),
+                                loopTurnRef(config),
+                                maxTurnsOf(config),
+                                answerRef(llmRef));
                 loopTasks.addAll(gr.getTasks());
                 loopTasks.add(routing.getSwitchTask());
                 guardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
@@ -721,11 +732,12 @@ public class AgentCompiler {
 
         loopTasks.add(toolRouter);
 
-        // Merge tool-level guardrail refs (from tool routing) into tracking lists
-        guardrailRefs.addAll(toolRoutingResult.getToolGuardrailRefs());
-        retryRefs.addAll(toolRoutingResult.getToolGuardrailRetryRefs());
+        // Tool guardrail refs stay out of the loop condition: tool guardrails only run in
+        // tool-call turns, which continue the loop anyway, and in a later turn without tool calls
+        // the condition would read a stale result from an earlier turn. The model learns about a
+        // blocked tool call from the result of that call (see AgentChatCompleteTaskMapper).
 
-        // Wire all retry refs (agent + tool guardrails) into LLM participants
+        // Wire the retry refs of the agent guardrails into LLM participants
         if (!retryRefs.isEmpty()) {
             Map<String, Object> participants = new LinkedHashMap<>();
             for (String rr : retryRefs) {
@@ -880,6 +892,9 @@ public class AgentCompiler {
         } else {
             allTasks.add(loop);
         }
+
+        // A rejected answer of the last turn ends the run (D14), before after_agent sees it.
+        allTasks.addAll(buildRejectedAnswerCheck(config.getName(), guardrailRefs));
 
         // Callback: after_agent (runs once after the loop)
         CallbackConfig afterAgent = findCallback(config, "after_agent");
@@ -1103,7 +1118,10 @@ public class AgentCompiler {
                                 config.getName(),
                                 suffix,
                                 gr.isInline(),
-                                config.getModel());
+                                config.getModel(),
+                                loopTurnRef(config),
+                                maxTurnsOf(config),
+                                answerRef(llmRef));
                 loopTasks.addAll(gr.getTasks());
                 loopTasks.add(routing.getSwitchTask());
                 guardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
@@ -1115,11 +1133,9 @@ public class AgentCompiler {
         loopTasks.add(checkTransferTask);
         loopTasks.add(toolRouter);
 
-        // Merge tool-level guardrail refs
-        guardrailRefs.addAll(toolRoutingResult.getToolGuardrailRefs());
-        retryRefs.addAll(toolRoutingResult.getToolGuardrailRetryRefs());
+        // Tool guardrail refs stay out of the loop condition (see compileWithTools).
 
-        // Wire all retry refs into LLM participants
+        // Wire the retry refs of the agent guardrails into LLM participants
         if (!retryRefs.isEmpty()) {
             Map<String, Object> participants = new LinkedHashMap<>();
             for (String rr : retryRefs) participants.put(rr, "user");
@@ -1235,6 +1251,7 @@ public class AgentCompiler {
             allTasks.add(initStateHybrid);
             allTasks.addAll(hybridPrefill.tasks());
             allTasks.add(loop);
+            allTasks.addAll(buildRejectedAnswerCheck(config.getName(), guardrailRefs));
             allTasks.add(transferSwitch);
             wf.setTasks(allTasks);
         } else {
@@ -1243,6 +1260,7 @@ public class AgentCompiler {
             allTasks.add(initStateHybrid);
             allTasks.addAll(hybridPrefill.tasks());
             allTasks.add(loop);
+            allTasks.addAll(buildRejectedAnswerCheck(config.getName(), guardrailRefs));
             allTasks.add(transferSwitch);
             wf.setTasks(allTasks);
         }
@@ -1607,6 +1625,13 @@ public class AgentCompiler {
 
         if (toolSpecs != null) {
             inputs.put("tools", toolSpecs);
+        }
+
+        // The history mapper must not show the model the error text of a failed attempt of a
+        // tool whose results a guardrail checks (decision D15).
+        List<String> resultCheckedTools = ToolCompiler.toolsWithResultChecks(config.getTools());
+        if (!resultCheckedTools.isEmpty()) {
+            inputs.put(JavaScriptBuilder.RESULT_CHECKED_TOOLS, resultCheckedTools);
         }
 
         // Default maxTokens to 16384 when not explicitly configured.
@@ -2057,8 +2082,58 @@ public class AgentCompiler {
     }
 
     /**
+     * The check after an agent loop with output guardrails (decision D14 of
+     * specs/agent-guardrails/tool-guardrails.md). A termination condition, {@code stop_when} or a
+     * stop request can end the loop on a turn where an output guardrail asked for a retry. The
+     * rejected answer must not become the agent's result, so the run fails with the message of that
+     * guardrail, as {@code raise} does. D13 covers the last turn that {@code maxTurns} allows.
+     *
+     * <p>Each guardrail task runs in every turn of the loop, so after the loop its output is the
+     * verdict of the last turn. Returns no task when the agent has no output guardrail.
+     */
+    List<WorkflowTask> buildRejectedAnswerCheck(String agentName, List<String[]> guardrailRefs) {
+        if (guardrailRefs.isEmpty()) {
+            return List.of();
+        }
+        String prefix = toRef(agentName) + "_guardrail_final";
+        Map<String, Object> inputs = new LinkedHashMap<>();
+        Map<String, List<WorkflowTask>> cases = new LinkedHashMap<>();
+        StringBuilder expression = new StringBuilder();
+        for (int i = 0; i < guardrailRefs.size(); i++) {
+            String refName = guardrailRefs.get(i)[0];
+            boolean isInline = Boolean.parseBoolean(guardrailRefs.get(i)[1]);
+            String outPath = isInline ? refName + ".output.result" : refName + ".output";
+            inputs.put("retry" + i, "${" + outPath + ".should_continue}");
+            expression.append("$.retry").append(i).append(" == true ? 'retry").append(i);
+            expression.append("' : ");
+
+            WorkflowTask terminate = new WorkflowTask();
+            terminate.setType("TERMINATE");
+            terminate.setTaskReferenceName(prefix + "_terminate_" + i);
+            Map<String, Object> terminateInputs = new LinkedHashMap<>();
+            terminateInputs.put("terminationStatus", "FAILED");
+            terminateInputs.put("terminationReason", "${" + outPath + ".message}");
+            terminate.setInputParameters(terminateInputs);
+            cases.put("retry" + i, List.of(terminate));
+        }
+        expression.append("'none'");
+
+        WorkflowTask check = new WorkflowTask();
+        check.setType("SWITCH");
+        check.setTaskReferenceName(prefix + "_check");
+        check.setEvaluatorType("graaljs");
+        check.setExpression(expression.toString());
+        check.setInputParameters(inputs);
+        check.setDecisionCases(cases);
+        check.setDefaultCase(new ArrayList<>());
+        return List.of(check);
+    }
+
+    /**
      * Build a post-loop InlineTask that resolves the final output. Checks workflow variables for
-     * guardrail fix or human edit overrides.
+     * guardrail fix or human edit overrides. A fix or an edit applies only when it corrected the
+     * answer of the last turn: each one stores the task id of the LLM call whose answer it
+     * corrected, and the task compares it with the last LLM call.
      */
     WorkflowTask buildResolveOutputTask(String resolveRef, String llmRef) {
         WorkflowTask task = new WorkflowTask();
@@ -2072,9 +2147,27 @@ public class AgentCompiler {
         inputs.put("finish_reason", ref(llmRef + ".output.finishReason"));
         inputs.put("fixed_output", "${workflow.variables._fixed_output}");
         inputs.put("edited_output", "${workflow.variables._human_edited_output}");
+        inputs.put("fixed_turn", "${workflow.variables._fixed_output_turn}");
+        inputs.put("edited_turn", "${workflow.variables._human_edited_output_turn}");
+        inputs.put("turn", answerRef(llmRef));
         task.setInputParameters(inputs);
 
         return task;
+    }
+
+    /** The identity of the answer of an LLM call: its task id (one per turn of the loop). */
+    private static String answerRef(String llmRef) {
+        return "${" + llmRef + ".taskId}";
+    }
+
+    /** The current turn of the agent's loop, for tasks in the loop body. */
+    private static String loopTurnRef(AgentConfig config) {
+        return "${" + toRef(config.getName()) + "_loop.output.iteration}";
+    }
+
+    /** The last turn that the agent's loop allows. */
+    private static int maxTurnsOf(AgentConfig config) {
+        return config.getMaxTurns() > 0 ? config.getMaxTurns() : 25;
     }
 
     /**
@@ -2123,7 +2216,7 @@ public class AgentCompiler {
     List<GuardrailConfig> getOutputGuardrails(AgentConfig config) {
         if (config.getGuardrails() == null) return List.of();
         return config.getGuardrails().stream()
-                .filter(g -> "output".equals(g.getPosition()))
+                .filter(GuardrailCompiler::checksAgentOutput)
                 .toList();
     }
 

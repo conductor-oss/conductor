@@ -38,11 +38,6 @@
           "role" : "Senior Developer"
         }
       } ]
-    }, {
-      "role" : "user",
-      "text" : "Please continue where you left off.",
-      "toolCalls" : [ ],
-      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "get_user_profile",

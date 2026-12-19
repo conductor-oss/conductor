@@ -18,6 +18,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -293,7 +294,9 @@ public class LLMHelper {
     private Object tryToConvertToJSON(String responseText, ChatCompletion chatCompletion) {
         try {
             responseText = responseText.trim();
-            if (responseText.startsWith("```json")) {
+            if (chatCompletion.isJsonOutput()) {
+                responseText = jsonInFence(responseText);
+            } else if (responseText.startsWith("```json")) {
                 responseText = responseText.substring("```json".length());
                 responseText =
                         responseText.substring(0, responseText.length() - "```".length() - 1);
@@ -325,6 +328,29 @@ public class LLMHelper {
         }
     }
 
+    /**
+     * The JSON of a reply that puts it in a code fence ("```json", "```"): the text between the
+     * fences, without a language tag and without any text before the opening fence or after the
+     * closing fence. Some models write a sentence before the fence or a note after it. A reply that
+     * starts as JSON, or has no fence, comes back unchanged: a fence inside one of its strings is
+     * content.
+     */
+    static String jsonInFence(String text) {
+        if (text.startsWith("{") || text.startsWith("[")) {
+            return text;
+        }
+        int open = text.indexOf("```");
+        if (open < 0) {
+            return text;
+        }
+        int start = open + 3;
+        while (start < text.length() && Character.isLetter(text.charAt(start))) {
+            start++; // the language tag, for example "json"
+        }
+        int close = text.indexOf("```", start);
+        return (close < 0 ? text.substring(start) : text.substring(start, close)).trim();
+    }
+
     /** Validates data against schema; returns the error message or null on success. */
     private String validateJsonSchema(final SchemaDef schema, Map<String, Object> data) {
         try {
@@ -347,6 +373,7 @@ public class LLMHelper {
                 new ArrayList<>(input.getMessages().stream().map(this::constructMessage).toList());
 
         ensureLastMessageIsFromUser(messages);
+        ensureJsonInstruction(messages, input.isJsonOutput());
 
         Prompt prompt = new Prompt(messages, chatOptions);
         // Options are already resolved by the provider. ChatClient's Spring AI 2 option merge
@@ -920,6 +947,32 @@ public class LLMHelper {
         return result;
     }
 
+    /** The user message that asks a JSON-output call for JSON. */
+    public static final String JSON_INSTRUCTION =
+            "Formatting instruction: return the response as json.";
+
+    /**
+     * Makes sure that a JSON-output call has a user message that mentions JSON. OpenAI's JSON mode
+     * rejects a request without the word "json" in its messages (HTTP 400).
+     *
+     * <p>The agent history mapper adds {@link #JSON_INSTRUCTION} when it schedules the task, so on
+     * a first attempt this check finds it and does nothing. A retried task gets its input again
+     * from the workflow definition, without the mapper, and loses the message. This check adds it
+     * back, so a retry does not fail on every attempt.
+     */
+    static void ensureJsonInstruction(List<Message> messages, boolean jsonOutput) {
+        if (!jsonOutput) return;
+        boolean userMentionsJson =
+                messages.stream()
+                        .filter(UserMessage.class::isInstance)
+                        .map(Message::getText)
+                        .filter(Objects::nonNull)
+                        .anyMatch(text -> text.toLowerCase(Locale.ROOT).contains("json"));
+        if (!userMentionsJson) {
+            messages.add(UserMessage.builder().text(JSON_INSTRUCTION).build());
+        }
+    }
+
     /**
      * Ensures the conversation ends with a user message. Some providers (e.g. Anthropic/Claude)
      * reject requests where the last message has an assistant or tool_call role ("assistant message
@@ -928,12 +981,16 @@ public class LLMHelper {
      * the history. Appending a user continuation prompt is safe for all providers — OpenAI and
      * others simply treat it as the next user turn.
      *
+     * <p>Tool results are a complete last turn: every provider expects the model's next step after
+     * them, and Anthropic sends them in a user turn. So nothing is appended after them. A
+     * continuation prompt there reads as a new user request.
+     *
      * @param messages The mutable list of messages to check and potentially modify
      */
     public static void ensureLastMessageIsFromUser(List<Message> messages) {
         if (messages.isEmpty()) return;
         Message last = messages.getLast();
-        if (last instanceof UserMessage) return;
+        if (last instanceof UserMessage || last instanceof ToolResponseMessage) return;
 
         if (last instanceof AssistantMessage assistantMsg) {
             // Replace trailing assistant message with a user message that includes
