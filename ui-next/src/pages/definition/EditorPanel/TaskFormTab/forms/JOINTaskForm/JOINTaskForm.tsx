@@ -1,4 +1,3 @@
-import { definitionAsDrawn } from "pages/execution/state/codeLoops";
 import { Box, Grid, Stack, Typography } from "@mui/material";
 import FormControlLabel from "@mui/material/FormControlLabel";
 import { useSelector } from "@xstate/react";
@@ -53,7 +52,7 @@ export const JOINTaskForm = ({ task, onChange }: TaskFormProps) => {
     (state) => state.context.workflowChanges,
   );
   const editorTasks = useMemo(
-    () => definitionAsDrawn(workflowChanges ?? {})?.tasks ?? [],
+    () => workflowChanges?.tasks ?? [],
     [workflowChanges],
   );
 
