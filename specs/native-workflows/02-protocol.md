@@ -83,7 +83,7 @@ as in a switch preview (§9), except: reference names are the plain ones an exec
 is no `metadata.preview` and `optional` is kept. A `switchOn` emits the switch with
 `switchCaseValue: ""` and every case; `async` bodies become one `FORK_JOIN` + `JOIN` when the code
 joins them next, or a `JOIN` with `metadata.detached` when it does not, and a later `join` or `get`
-becomes a `JOIN` `fork_wait` with `metadata.waitForFork`; `fanOut`
+becomes a `JOIN` `join` with `metadata.waitForFork`; `fanOut`
 becomes a `FORK_JOIN_DYNAMIC` + `JOIN`, since its items exist only at run time; `repeatUntil` and
 `forEach` become a `DO_WHILE` with `loopCondition: "false"`; `once`, `now` and `random` are not
 steps; an `if` or `switch` whose arms call the server becomes a `SWITCH` with every arm. Reading
@@ -92,6 +92,13 @@ of a loop once, and a catch block after its try. Inputs are not read, apart from
 method and URI and an event sink; a task name computed at run time shows as `task`; a call through
 an interface or into another package is not followed; a case key that is not a constant shows as
 `unknown_<n>`.
+A Java loop or a `doWhile` becomes a `DO_WHILE` named after it (`<Class>_loop_<first line>`, or
+the `doWhile` name) whose `loopOver` is the loop's body; an `async` started in a loop is a
+`FORK_JOIN` inside it, with its `JOIN` inside it when the code joins in the loop and, when the code
+joins after the loop, no `JOIN` in the loop and the later `join` after it. Every entry has
+`inputParameters`, and an `INLINE` one `evaluatorType` and `expression`, as a hand-written
+definition's would. This list is the **graph**: the SDK stores it in `metadata.native.graph`, the
+server copies it into the execution at start, and it never changes after.
 `Conductor.definitions(Class)` returns this JSON without registering it; `Conductor.register(Class...)`
 registers it without starting workers; `Workers.start()` registers it too.
 
@@ -470,7 +477,11 @@ SDK obligations the server does not validate:
 ## 9. Lowering table
 
 What each SDK call emits (`Replayer`, `Entries`). "pauses" means the entry carries the lane's
-`metadata.continuation`. Every entry carries `metadata.lane` and `metadata.site`.
+`metadata.continuation`. Every entry carries `metadata.lane` and `metadata.site`, and
+`metadata.graphRef`: the reference name of the graph entry it runs (§ Discovery), or `null` for an
+entry the run needs and the code does not have (the fork around a loop's passes and the `JOIN` of
+each pass, below). An entry made inside Java or `doWhile` loops carries them in `metadata.loops`,
+outermost first, and its pass of each, counted from 1, in `metadata.passes`.
 
 | SDK call | Fragment entries |
 |---|---|
@@ -480,7 +491,8 @@ What each SDK call emits (`Replayer`, `Entries`). "pauses" means the entry carri
 | `async` ×2 then `join` | `FORK_JOIN` `fork` (then `fork_2`, …) with one branch per lane that paused, each branch the lane's entries ending in its marker; lanes that finished contribute their entries before the fork; `JOIN` `fork_join` with `joinOn: []`; the join pauses the lane that called it |
 | `async`, then a durable call, or the lane returns, with lanes still running | the same `FORK_JOIN`, with a `JOIN` carrying `metadata.detached: true`, which completes at once and does not pause |
 | `join(p)` or `p.get()` naming only some of the lanes just forked | the `FORK_JOIN` + `JOIN`, with `metadata.waitFor: [<lane ids>]` on the `JOIN` |
-| `join(p)` or `p.get()` on a lane already forked and still running | `JOIN` `<fork>_wait` with `joinOn: []` and `metadata.waitFor: [<lane ids>]`; pauses the calling lane. Nothing when the lane and everything it started have finished |
+| `join(p)` or `p.get()` on a lane already forked and still running | `JOIN` `join` (then `join_2`, …) with `joinOn: []` and `metadata.waitFor: [<lane ids>]`; pauses the calling lane. Nothing when the lane and everything it started have finished |
+| `async` in a loop, with lanes started on several passes still running at the next durable call | one `FORK_JOIN` `fork_passes` around the passes (`graphRef: null`), one branch per pass; each branch is that pass's `FORK_JOIN` (`fork`, `fork_2`, …, `graphRef` the fork in the loop) holding its lanes, then its `JOIN` (`graphRef: null`), which waits for them. The code's `join` is the outer fork's `JOIN`, `join`, so it completes only after every lane, and the passes run side by side, as a JSON workflow's `DO_WHILE` iterations never do |
 | `fanOut(items, fn)` | a `FORK_JOIN` with one lane per item, as `async` |
 | `child(Sub::run, in)` | `SUB_WORKFLOW` `sub_flow_1` with `subWorkflowParam {name, version}`; pauses |
 | `childAsync` | same inside an `async` lane |
@@ -488,7 +500,7 @@ What each SDK call emits (`Replayer`, `Entries`). "pauses" means the entry carri
 | `sleep(d)`, `sleepUntil(t)` | `WAIT` `sleep` (then `sleep_2`, …) with `duration` in `"1d 2h 3m 4s"` form, or `until`; pauses |
 | `repeatUntil(body, cond, backoff)` | `DO_WHILE` `poll` with `loopCondition` over the check task's output; `loopOver: [INLINE poll_backoff (next duration from the iteration, never zero), WAIT poll_wait duration=${poll_backoff.output.result}, SIMPLE poll_check]`, so the first check happens after one interval; the loop pauses |
 | `forEach(name, items, tasks::method)` on a task stub, or `forEach(name, items, Tasks::method)` | `DO_WHILE` with `inputParameters._items`, `loopCondition: "true"`, `loopOver: [the task]`; pauses |
-| `doWhile(name, body, cond)` | no task of its own: `body` runs as ordinary code, then again while `cond` holds, and every entry emitted from `body` or `cond` carries `name` in `metadata.loops`, inside the Java loops around the call, as a Java `do`-`while` read from the compiled code is tagged; the console draws those entries as one loop named `name`; pauses at each call inside |
+| `doWhile(name, body, cond)` | no task of its own: `body` runs as ordinary code, then again while `cond` holds, and every entry emitted from `body` or `cond` carries `name` in `metadata.loops`, inside the Java loops around the call, as a Java `do`-`while` read from the compiled code is tagged, with its pass in `metadata.passes`; the graph draws the body as a `DO_WHILE` named `name`; pauses at each call inside |
 | `external(ref).await(T.class, timeout)` | `WAIT` `ref` with `duration` = timeout; completed by `POST /api/tasks/{workflowId}/{ref}/COMPLETED`; pauses |
 | `awaitCondition(cond, timeout)` | `WAIT` `condition` (then `condition_2`, …) with `duration`; the handler lane's completion names it in `releases` when `cond` holds; pauses |
 | `human(ref)…await(T, timeout)` | `HUMAN` `ref` with assignment and form input, `optional: true`, inline `taskDefinition` (`timeoutSeconds` = timeout, `timeoutPolicy: RETRY`, `retryCount: 0`); `TIMED_OUT` becomes an empty `Optional`; pauses |

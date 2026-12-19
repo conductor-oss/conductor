@@ -420,8 +420,14 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
 
 ### Change
 
-1. Nothing to fold: an execution holds only the tasks the code called, so the diagram is the
-   definition's tasks, and lanes come from `metadata.lane` on each entry.
+1. Drawn from the graph, with the standard diagram (`withNativeGraph` in
+   `ui-next/src/pages/execution/state/nativeGraph.ts`). When
+   `workflowDefinition.metadata.native.graph` has a value, the page uses it as the definition's
+   `tasks`, maps each task to the graph entry its `metadata.graphRef` names (inside a loop, as the
+   iteration its `metadata.passes` gives) and adds a `DO_WHILE` task for each loop the code ran.
+   From there no rendering decision asks whether the workflow is native: the diagram, statuses
+   and iterations are those of any workflow. A task with `graphRef: null` is listed among the
+   execution's tasks and not drawn. Without a graph, the definition's tasks are drawn as they are.
 2. `TaskSummary.tsx`: when `taskResult.continuation` is set, a "Continuation" row with
    `lane #n — state` (`continuationOf` in `held.ts`: lane and number from the task's
    `workflowTask.metadata`, the state derived as in 02 §5: waiting, runnable, leased or applied),
@@ -440,12 +446,7 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
    they render as the untaken branch of a JSON switch does: the nodes the branch would have run,
    without a status. Neither the server nor `ui-next` reads `metadata.preview`. The decision with
    all its cases, and what each would have done, is visible as it is for a JSON switch.
-5. A JOIN with `metadata.detached` is not drawn: the path goes on from its fork, and the branches
-   end there (`core.ts`). `join.ts` draws a JOIN with `metadata.waitFor` or `metadata.waitForFork`
-   with a dashed line from the last node of each lane or branch.
-6. Consecutive steps with the same `metadata.loops` entry are drawn as one loop (`codeLoops.ts`). The
-   server stores them as ordinary steps; only the diagram groups them.
-7. A held execution draws a pseudo step, type `HELD_STEP`, after the task the code paused on
+5. A held execution draws a pseudo step, type `HELD_STEP`, after the task the code paused on
    (`executionMapper.ts`, `HeldStep.jsx`): a dashed box reading "Waiting for compatible code".
    Clicking it opens `HeldStepPanel.tsx` in the right panel, which shows what the execution did
    against what the code calls now, why it is waiting, what that means, the current state and what

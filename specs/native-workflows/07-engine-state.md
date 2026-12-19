@@ -442,8 +442,9 @@ Internals:
 
 ## 4. What an operator sees
 
-- **Diagram and task list**: exactly the definition's tasks, so no fold, no `?showHidden`. Lanes
-  come from `metadata.lane` on each task, as the diagram reads them now.
+- **Diagram and task list**: the task list is exactly the execution's tasks, so no fold, no
+  `?showHidden`. The diagram is the graph the code had at start (`metadata.native.graph`), drawn
+  as any definition, each task on the entry its `metadata.graphRef` names.
 - **The task panel** (`ui-next/src/pages/execution/TaskSummary.tsx`) shows a task's continuation
   when it has one: lane and number (from the entry's metadata), the derived state and the applied
   time (`endTime`). Why the last attempt was deferred is the workflow's `reasonForIncompletion`. A
