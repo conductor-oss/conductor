@@ -55,12 +55,13 @@ public class AzureBlobFileStorage implements FileStorage {
 
     @Override
     public String generateUploadUrl(String storagePath, Duration expiration) {
-        return generateSasUrl(storagePath, expiration, true);
+        return generateSasUrl(storagePath, expiration, true, null);
     }
 
     @Override
-    public String generateDownloadUrl(String storagePath, Duration expiration) {
-        return generateSasUrl(storagePath, expiration, false);
+    public String generateDownloadUrl(
+            String storagePath, Duration expiration, String contentDisposition) {
+        return generateSasUrl(storagePath, expiration, false, contentDisposition);
     }
 
     @Override
@@ -121,7 +122,7 @@ public class AzureBlobFileStorage implements FileStorage {
     @Override
     public String generatePartUploadUrl(
             String storagePath, String uploadId, int partNumber, Duration expiration) {
-        return generateSasUrl(storagePath, expiration, true);
+        return generateSasUrl(storagePath, expiration, true, null);
     }
 
     @Override
@@ -132,7 +133,8 @@ public class AzureBlobFileStorage implements FileStorage {
         blockBlobClient.commitBlockList(partETags);
     }
 
-    private String generateSasUrl(String storagePath, Duration expiration, boolean write) {
+    private String generateSasUrl(
+            String storagePath, Duration expiration, boolean write, String contentDisposition) {
         BlobContainerSasPermission permission = new BlobContainerSasPermission();
         if (write) {
             permission.setWritePermission(true).setCreatePermission(true);
@@ -140,8 +142,8 @@ public class AzureBlobFileStorage implements FileStorage {
             permission.setReadPermission(true);
         }
         BlobServiceSasSignatureValues values =
-                new BlobServiceSasSignatureValues(
-                        OffsetDateTime.now().plus(expiration), permission);
+                new BlobServiceSasSignatureValues(OffsetDateTime.now().plus(expiration), permission)
+                        .setContentDisposition(contentDisposition);
         var blobClient = containerClient.getBlobClient(storagePath);
         return blobClient.getBlobUrl() + "?" + blobClient.generateSas(values);
     }

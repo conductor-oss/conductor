@@ -76,7 +76,7 @@ public class ConductorFileStorageTest {
         URI downloadUrl =
                 URI.create(
                         storage.generateDownloadUrl(
-                                "conductor/workflow-1/file-1", Duration.ofSeconds(60)));
+                                "conductor/workflow-1/file-1", Duration.ofSeconds(60), null));
 
         assertEquals("https", uploadUrl.getScheme());
         assertEquals("conductor.example", uploadUrl.getHost());
@@ -111,7 +111,9 @@ public class ConductorFileStorageTest {
                         assertEquals(
                                 "https://files.example/conductor/api/files/content/workflow-1/file-1",
                                 storage.generateDownloadUrl(
-                                        "conductor/workflow-1/file-1", Duration.ofSeconds(60)));
+                                        "conductor/workflow-1/file-1",
+                                        Duration.ofSeconds(60),
+                                        null));
                     } finally {
                         RequestContextHolder.resetRequestAttributes();
                     }
