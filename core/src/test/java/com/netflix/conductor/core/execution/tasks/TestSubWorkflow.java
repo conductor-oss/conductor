@@ -14,6 +14,7 @@ package com.netflix.conductor.core.execution.tasks;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -541,6 +542,68 @@ public class TestSubWorkflow {
 
         assertEquals(CHILD_SUB_WORKFLOW_ID, task.getSubWorkflowId());
         verify(idGenerator, never()).generate();
+    }
+
+    @Test
+    public void testGetEvaluationOffsetBacksOffWhileScheduled() {
+        TaskModel task = newTask();
+        task.setStatus(TaskModel.Status.SCHEDULED);
+
+        // First poll: no offset override
+        task.setPollCount(1);
+        assertEquals(Optional.empty(), subWorkflow.getEvaluationOffset(task, 30L));
+
+        // Subsequent polls: exponential backoff
+        task.setPollCount(2);
+        assertEquals(Optional.of(2L), subWorkflow.getEvaluationOffset(task, 30L));
+
+        task.setPollCount(3);
+        assertEquals(Optional.of(4L), subWorkflow.getEvaluationOffset(task, 30L));
+
+        task.setPollCount(4);
+        assertEquals(Optional.of(8L), subWorkflow.getEvaluationOffset(task, 30L));
+
+        task.setPollCount(5);
+        assertEquals(Optional.of(16L), subWorkflow.getEvaluationOffset(task, 30L));
+
+        // Capped by maxOffset
+        task.setPollCount(6);
+        assertEquals(Optional.of(30L), subWorkflow.getEvaluationOffset(task, 30L));
+
+        // When task is IN_PROGRESS, no offset override (standard polling cadence preserved)
+        task.setStatus(TaskModel.Status.IN_PROGRESS);
+        task.setPollCount(5);
+        assertEquals(Optional.empty(), subWorkflow.getEvaluationOffset(task, 30L));
+
+        // When task is terminal, no offset override
+        task.setStatus(TaskModel.Status.COMPLETED);
+        assertEquals(Optional.empty(), subWorkflow.getEvaluationOffset(task, 30L));
+    }
+
+    @Test
+    public void testStartHandlesTransientExceptionGracefully() {
+        WorkflowModel workflowInstance = newParentWorkflow();
+        TaskModel task = newTask();
+        task.setInputData(inputData("UnitWorkFlow", 1));
+
+        when(idGenerator.generateSubWorkflowId(
+                        PARENT_WORKFLOW_ID, PARENT_TASK_ID, task.getRetryCount()))
+                .thenReturn(CHILD_SUB_WORKFLOW_ID);
+        when(workflowExecutor.startWorkflowIdempotent(any()))
+                .thenThrow(
+                        new TransientException(
+                                "Error acquiring lock when creating workflow: "
+                                        + CHILD_SUB_WORKFLOW_ID));
+
+        subWorkflow.start(workflowInstance, task, workflowExecutor);
+
+        assertEquals(TaskModel.Status.SCHEDULED, task.getStatus());
+        assertNull(task.getSubWorkflowId());
+        assertTrue(
+                task.getReasonForIncompletion().contains("Transient error starting sub workflow"));
+        assertEquals(
+                "Error acquiring lock when creating workflow: " + CHILD_SUB_WORKFLOW_ID,
+                task.getOutputData().get("subWorkflowLaunchError"));
     }
 
     private WorkflowModel newParentWorkflow() {

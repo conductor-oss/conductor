@@ -1543,7 +1543,69 @@ public class TestWorkflowExecutor {
         verify(executionDAOFacade, never()).getWorkflowModel("existing-workflow-id", false);
         verify(queueDAO, never()).push(anyString(), anyString(), anyInt(), anyLong());
         verify(queueDAO, never()).postpone(anyString(), anyString(), anyInt(), anyLong());
-        verify(executionLockService).releaseLock("existing-workflow-id");
+        verify(executionLockService, never()).acquireLock(anyString());
+        verify(executionLockService, never()).releaseLock(anyString());
+    }
+
+    @Test
+    public void testStartWorkflowIdempotentReturnsExistingWorkflowWithoutAcquiringBusyLock() {
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("busy-workflow");
+        workflowDef.setVersion(1);
+
+        StartWorkflowInput input = new StartWorkflowInput();
+        input.setWorkflowDefinition(workflowDef);
+        input.setName(workflowDef.getName());
+        input.setVersion(workflowDef.getVersion());
+        input.setWorkflowInput(Collections.emptyMap());
+        input.setWorkflowId("busy-workflow-id");
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("busy-workflow-id");
+        workflow.setStatus(WorkflowModel.Status.RUNNING);
+
+        // Lock would fail if attempted (e.g. held by child workflow decide/sweep)
+        when(executionLockService.acquireLock("busy-workflow-id")).thenReturn(false);
+        when(executionDAOFacade.getWorkflowModelFromExecutionDAO("busy-workflow-id", false))
+                .thenReturn(workflow);
+
+        WorkflowModel found = workflowExecutor.startWorkflowIdempotent(input);
+
+        assertSame(workflow, found);
+        verify(executionLockService, never()).acquireLock(anyString());
+        verify(executionLockService, never()).releaseLock(anyString());
+        verify(executionDAOFacade, never()).createWorkflow(any());
+    }
+
+    @Test
+    public void testStartWorkflowIdempotentReChecksAfterAcquiringLock() {
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("concurrent-workflow");
+        workflowDef.setVersion(1);
+
+        StartWorkflowInput input = new StartWorkflowInput();
+        input.setWorkflowDefinition(workflowDef);
+        input.setName(workflowDef.getName());
+        input.setVersion(workflowDef.getVersion());
+        input.setWorkflowInput(Collections.emptyMap());
+        input.setWorkflowId("concurrent-workflow-id");
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("concurrent-workflow-id");
+        workflow.setStatus(WorkflowModel.Status.RUNNING);
+
+        when(executionLockService.acquireLock("concurrent-workflow-id")).thenReturn(true);
+        // First check (lock-free) throws NotFoundException; second check (inside lock) finds it
+        when(executionDAOFacade.getWorkflowModelFromExecutionDAO("concurrent-workflow-id", false))
+                .thenThrow(new NotFoundException("not found yet"))
+                .thenReturn(workflow);
+
+        WorkflowModel found = workflowExecutor.startWorkflowIdempotent(input);
+
+        assertSame(workflow, found);
+        verify(executionLockService).acquireLock("concurrent-workflow-id");
+        verify(executionLockService).releaseLock("concurrent-workflow-id");
+        verify(executionDAOFacade, never()).createWorkflow(any());
     }
 
     @Test
@@ -1598,7 +1660,8 @@ public class TestWorkflowExecutor {
         assertEquals(Set.of("static_worker"), new HashSet<>(response.getRequiredWorkers()));
         verify(metadataDAO, never()).getLatestWorkflowDef(anyString());
         verify(executionDAOFacade, never()).createWorkflow(any());
-        verify(executionLockService).releaseLock(idempotentWorkflowId);
+        verify(executionLockService, never()).acquireLock(anyString());
+        verify(executionLockService, never()).releaseLock(anyString());
     }
 
     @Test
@@ -1673,7 +1736,8 @@ public class TestWorkflowExecutor {
         } finally {
             verify(executionDAOFacade, never()).createWorkflow(any());
             verify(executionDAOFacade, never()).removeWorkflow(anyString(), anyBoolean());
-            verify(executionLockService).releaseLock("owned-workflow-id");
+            verify(executionLockService, never()).acquireLock(anyString());
+            verify(executionLockService, never()).releaseLock(anyString());
         }
     }
 
@@ -1979,7 +2043,8 @@ public class TestWorkflowExecutor {
         } finally {
             verify(executionDAOFacade, never()).createWorkflow(any());
             verify(executionDAOFacade, never()).removeWorkflow(anyString(), anyBoolean());
-            verify(executionLockService).releaseLock("transient-workflow-id");
+            verify(executionLockService, never()).acquireLock(anyString());
+            verify(executionLockService, never()).releaseLock(anyString());
         }
     }
 
