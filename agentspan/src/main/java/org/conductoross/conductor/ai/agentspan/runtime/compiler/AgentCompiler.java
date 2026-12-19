@@ -719,6 +719,10 @@ public class AgentCompiler {
             }
         }
 
+        boolean hasWorkflowTool =
+                WorkflowToolEndCompiler.addCheck(
+                        config, llmRef, loopTasks, guardrailRefs, retryRefs);
+
         loopTasks.add(toolRouter);
 
         // Merge tool-level guardrail refs (from tool routing) into tracking lists
@@ -880,6 +884,9 @@ public class AgentCompiler {
         } else {
             allTasks.add(loop);
         }
+        if (hasWorkflowTool) {
+            allTasks.add(WorkflowToolEndCompiler.buildWait(config.getName(), loop));
+        }
 
         // Callback: after_agent (runs once after the loop)
         CallbackConfig afterAgent = findCallback(config, "after_agent");
@@ -916,6 +923,13 @@ public class AgentCompiler {
             outputParams.put("finishReason", ref(llmRef + ".output.finishReason"));
             outputParams.put("rejectionReason", "${workflow.variables.rejectionReason}");
             outputParams.put("context", "${workflow.variables._agent_state}");
+            wf.setOutputParameters(outputParams);
+        }
+        if (hasWorkflowTool) {
+            Map<String, Object> outputParams = new LinkedHashMap<>(wf.getOutputParameters());
+            outputParams.put(
+                    "startedWorkflows",
+                    WorkflowToolEndCompiler.startedWorkflowsOutput(config.getName()));
             wf.setOutputParameters(outputParams);
         }
 
@@ -1111,6 +1125,10 @@ public class AgentCompiler {
             }
         }
 
+        boolean hasWorkflowTool =
+                WorkflowToolEndCompiler.addCheck(
+                        config, llmRef, loopTasks, guardrailRefs, retryRefs);
+
         // Detection must run before routing so a valid transfer does not reach the dynamic fork.
         loopTasks.add(checkTransferTask);
         loopTasks.add(toolRouter);
@@ -1235,6 +1253,9 @@ public class AgentCompiler {
             allTasks.add(initStateHybrid);
             allTasks.addAll(hybridPrefill.tasks());
             allTasks.add(loop);
+            if (hasWorkflowTool) {
+                allTasks.add(WorkflowToolEndCompiler.buildWait(config.getName(), loop));
+            }
             allTasks.add(transferSwitch);
             wf.setTasks(allTasks);
         } else {
@@ -1243,6 +1264,9 @@ public class AgentCompiler {
             allTasks.add(initStateHybrid);
             allTasks.addAll(hybridPrefill.tasks());
             allTasks.add(loop);
+            if (hasWorkflowTool) {
+                allTasks.add(WorkflowToolEndCompiler.buildWait(config.getName(), loop));
+            }
             allTasks.add(transferSwitch);
             wf.setTasks(allTasks);
         }
@@ -1263,6 +1287,11 @@ public class AgentCompiler {
         hybridOutput.put("result", outputRefs);
         hybridOutput.put("finishReason", ref(llmRef + ".output.finishReason"));
         hybridOutput.put("context", "${workflow.variables._agent_state}");
+        if (hasWorkflowTool) {
+            hybridOutput.put(
+                    "startedWorkflows",
+                    WorkflowToolEndCompiler.startedWorkflowsOutput(config.getName()));
+        }
         wf.setOutputParameters(hybridOutput);
         applyTimeout(wf, config);
         return wf;

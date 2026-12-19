@@ -17,6 +17,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.AgentWorkflowToolTask;
+import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.StartedWorkflowResults;
 import org.conductoross.conductor.ai.model.LLMResponse;
 import org.junit.jupiter.api.Test;
 
@@ -196,6 +198,51 @@ class TreeWalkTokenUsageSourceTest {
         verify(workflowService, times(2)).getExecutionStatus("done", true);
     }
 
+    @Test
+    void aWorkflowStartedByAWorkflowToolIsCounted() {
+        put(workflow("root", Workflow.WorkflowStatus.RUNNING, llm(200, 100, 300), call("started")));
+        put(workflow("started", Workflow.WorkflowStatus.COMPLETED, llm(50, 10, 60)));
+
+        assertThat(source.get("root").getTotalTokens()).isEqualTo(360L);
+    }
+
+    @Test
+    void aStillRunningStartedWorkflowIsCountedAfterTheCallReturnedAHandle() {
+        put(workflow("root", Workflow.WorkflowStatus.RUNNING, call("started")));
+        put(workflow("started", Workflow.WorkflowStatus.RUNNING, llm(50, 10, 60)));
+        assertThat(source.get("root").getTotalTokens()).isEqualTo(60L);
+
+        put(workflow("started", Workflow.WorkflowStatus.RUNNING, llm(50, 10, 60), llm(30, 10, 40)));
+        assertThat(source.get("root").getTotalTokens()).isEqualTo(100L);
+    }
+
+    @Test
+    void aStartedWorkflowAndItsSubWorkflowsAreCountedOnceAcrossCompanionCalls() {
+        put(
+                workflow(
+                        "root",
+                        Workflow.WorkflowStatus.RUNNING,
+                        call("started"),
+                        companion("started")));
+        put(workflow("started", Workflow.WorkflowStatus.COMPLETED, sub("nested")));
+        put(workflow("nested", Workflow.WorkflowStatus.COMPLETED, llm(20, 4, 24)));
+
+        assertThat(source.get("root").getTotalTokens()).isEqualTo(24L);
+    }
+
+    @Test
+    void aStartedWorkflowOfAnInMemoryRootIsCounted() {
+        put(workflow("started", Workflow.WorkflowStatus.COMPLETED, llm(50, 10, 60)));
+        WorkflowModel root = new WorkflowModel();
+        root.setWorkflowId("root");
+        TaskModel call = new TaskModel();
+        call.setTaskType(AgentWorkflowToolTask.TASK_TYPE);
+        call.setOutputData(new HashMap<>(Map.of(StartedWorkflowResults.WORKFLOW_ID, "started")));
+        root.setTasks(List.of(call));
+
+        assertThat(source.get(root).getTotalTokens()).isEqualTo(60L);
+    }
+
     private void put(Workflow workflow) {
         executions.put(workflow.getWorkflowId(), workflow);
     }
@@ -228,6 +275,21 @@ class TreeWalkTokenUsageSourceTest {
         output.put(LLMResponse.COMPLETION_TOKENS, completion);
         output.put(LLMResponse.TOKEN_USED, total);
         task.setOutputData(output);
+        return task;
+    }
+
+    private static Task call(String startedId) {
+        Task task = new Task();
+        task.setTaskType(AgentWorkflowToolTask.TASK_TYPE);
+        task.setOutputData(new HashMap<>(Map.of(StartedWorkflowResults.WORKFLOW_ID, startedId)));
+        return task;
+    }
+
+    /** A status, wait, cancel or retry call: its output names a workflow it did not start. */
+    private static Task companion(String workflowId) {
+        Task task = new Task();
+        task.setTaskType("AGENT_WORKFLOW_WAIT");
+        task.setOutputData(new HashMap<>(Map.of(StartedWorkflowResults.WORKFLOW_ID, workflowId)));
         return task;
     }
 

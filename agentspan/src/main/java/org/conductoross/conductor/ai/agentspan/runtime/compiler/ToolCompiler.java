@@ -26,6 +26,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
+import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.WorkflowToolInputs;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.conductoross.conductor.common.metadata.agent.ModelParser;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
@@ -156,7 +157,21 @@ public class ToolCompiler {
                     Map.entry("rag_search", "LLM_SEARCH_INDEX"),
                     Map.entry("web_search", "WEB_SEARCH"),
                     Map.entry("web_fetch", "WEB_FETCH"),
-                    Map.entry("pull_workflow_messages", "PULL_WORKFLOW_MESSAGES"));
+                    Map.entry("pull_workflow_messages", "PULL_WORKFLOW_MESSAGES"),
+                    Map.entry("workflow", "AGENT_WORKFLOW_TOOL"),
+                    Map.entry("workflow_status", "AGENT_WORKFLOW_STATUS"),
+                    Map.entry("workflow_wait", "AGENT_WORKFLOW_WAIT"),
+                    Map.entry("workflow_cancel", "AGENT_WORKFLOW_CANCEL"),
+                    Map.entry("workflow_retry", "AGENT_WORKFLOW_RETRY"));
+
+    /** A workflow tool and its companion tools; each runs as its own system task. */
+    private static final Set<String> WORKFLOW_TOOL_TYPES =
+            Set.of(
+                    "workflow",
+                    "workflow_status",
+                    "workflow_wait",
+                    "workflow_cancel",
+                    "workflow_retry");
 
     /**
      * Task types counted as tool calls for the purpose of emitting tool call and tool result
@@ -169,6 +184,25 @@ public class ToolCompiler {
                             MEDIA_TOOL_TYPES.stream().map(t -> t.toUpperCase(Locale.ROOT)))
                     .filter(taskType -> !"SIMPLE".equals(taskType) && !"SWITCH".equals(taskType))
                     .collect(Collectors.toUnmodifiableSet());
+
+    /**
+     * Dispatch entry of a workflow tool or a companion tool. It is kept in the agent tool config
+     * with its task type; the dispatch script builds these tasks in their own branch, and an {@code
+     * agent_tool} entry (which has no task type) keeps its own.
+     */
+    private static Map<String, Object> workflowToolEntry(String toolType, Map<String, Object> cfg) {
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("taskType", TYPE_MAP.get(toolType));
+        if ("workflow".equals(toolType)) {
+            entry.putAll(WorkflowToolInputs.callInputs(cfg));
+        }
+        return entry;
+    }
+
+    /** The Conductor task type of a tool type, or null when the tool type has no fixed one. */
+    public static String taskTypeOf(String toolType) {
+        return TYPE_MAP.get(toolType);
+    }
 
     // ── Public API ───────────────────────────────────────────────────────
 
@@ -405,6 +439,7 @@ public class ToolCompiler {
                                     "human",
                                     "pull_workflow_messages",
                                     "decision"));
+            serverSideTypes.addAll(WORKFLOW_TOOL_TYPES);
 
             for (ToolConfig tool : tools) {
                 String toolType = tool.getToolType() != null ? tool.getToolType() : "worker";
@@ -433,6 +468,8 @@ public class ToolCompiler {
                                     ? escapeCredentialPlaceholders((Map<?, ?>) mcpHeaders)
                                     : mcpHeaders);
                     mcpConfig.put(tool.getName(), mcpEntry);
+                } else if (WORKFLOW_TOOL_TYPES.contains(toolType)) {
+                    agentToolConfig.put(tool.getName(), workflowToolEntry(toolType, cfg));
                 } else if ("agent_tool".equals(toolType)) {
                     // workflowName is set by AgentService.registerAgentToolWorkflows()
                     String workflowName =
@@ -1636,6 +1673,8 @@ public class ToolCompiler {
 
                 if ("http".equals(toolType)) {
                     httpConfig.put(tool.getName(), escapeHeadersInConfig(cfg));
+                } else if (WORKFLOW_TOOL_TYPES.contains(toolType)) {
+                    agentToolConfig.put(tool.getName(), workflowToolEntry(toolType, cfg));
                 } else if ("agent_tool".equals(toolType)) {
                     String workflowName =
                             (String) cfg.getOrDefault("workflowName", tool.getName() + "_agent_wf");
