@@ -1,65 +1,127 @@
 import { TaskStatus, TaskType } from "types";
 
 /**
- * A workflow generated from code (an SDK's native workflow) carries the shape of its code in
- * `metadata.native.graph`: every step the code can reach, as a definition's tasks, with its loops
- * as DO_WHILE. When an execution has one, that graph is its definition here, and each task is put
- * on the graph entry it ran (`metadata.graphRef` of the entry it was scheduled from), in the pass of
- * each loop it ran in (`metadata.passes`). This is done once, when the execution is fetched; from
- * then on the execution is drawn as any other is.
- *
- * A loop of the code has no task on the server, as its passes are the code's own: it gets one
- * here, a DO_WHILE whose iterations are those passes.
+ * A workflow generated from code (an SDK's native workflow) is drawn as what it ran: the
+ * execution's own definition, the tasks in the order the code called them. Plain Java (an if, a
+ * switch, a for loop) is code and has no task. A loop of the code (`doWhile`, or a `forEach` whose
+ * body is code) has no task on the server either: the entries its passes made are put in a
+ * DO_WHILE named after it, each of its tasks in the iteration of the pass it ran in, and the loop
+ * gets a DO_WHILE task whose iterations are those passes. The server names the loop as each such
+ * task's `parentTaskReferenceName`, and the diagram draws, in the iteration selected, only the
+ * tasks that ran in it (`executionMapper`, `drawnInParents`). This is done once, when the
+ * execution is fetched; from then on the execution is drawn as any other is.
  */
 
 const SHOWN = "nativeGraphShown";
 
-type Placed = {
-  entry: any;
-  /** The code loops around the entry, outermost first: DO_WHILE entries with `metadata.loop`. */
-  loops: any[];
-  /** Inside a DO_WHILE the server runs, which numbers its iterations itself. */
-  inServerLoop: boolean;
+const loopsOf = (entry: any): string[] =>
+  Array.isArray(entry?.metadata?.loops) ? entry.metadata.loops : [];
+
+const passAt = (entry: any, depth: number): number => {
+  const pass = entry?.metadata?.passes?.[depth];
+  return typeof pass === "number" ? pass : 1;
 };
 
-const isCodeLoop = (entry: any): boolean =>
-  entry?.type === TaskType.DO_WHILE && entry?.metadata?.loop != null;
+const childLists = (entry: any): any[][] => [
+  ...(entry?.forkTasks ?? []),
+  ...Object.values(entry?.decisionCases ?? {}),
+  entry?.defaultCase ?? [],
+  entry?.loopOver ?? [],
+];
 
-const place = (
-  list: any[],
-  loops: any[],
-  inServerLoop: boolean,
-  out: Map<string, Placed>,
-) => {
+const nested = (entry: any, out: any[] = []): any[] => {
+  childLists(entry).forEach((list) =>
+    (list ?? []).forEach((child: any) => {
+      out.push(child);
+      nested(child, out);
+    }),
+  );
+  return out;
+};
+
+type InLoop = {
+  loop: string;
+  pass: number;
+  outer?: string;
+  outerPass?: number;
+};
+
+/**
+ * The loop and pass each task ran in, by reference name: an entry the loop made is in the pass it
+ * made it in, and so is everything nested in it (the lanes of a fork it started), whichever pass
+ * those ran on.
+ */
+const passesOf = (list: any[], out: Map<string, InLoop>) => {
   for (const entry of list ?? []) {
-    out.set(entry.taskReferenceName, { entry, loops, inServerLoop });
-    (entry.forkTasks ?? []).forEach((b: any[]) =>
-      place(b, loops, inServerLoop, out),
-    );
-    Object.values(entry.decisionCases ?? {}).forEach((c: any) =>
-      place(c, loops, inServerLoop, out),
-    );
-    place(entry.defaultCase ?? [], loops, inServerLoop, out);
-    if (entry.loopOver) {
-      const code = isCodeLoop(entry);
-      place(
-        entry.loopOver,
-        code ? [...loops, entry] : loops,
-        inServerLoop || !code,
-        out,
-      );
+    const loops = loopsOf(entry);
+    if (loops.length === 0) {
+      childLists(entry).forEach((l) => passesOf(l, out));
+      continue;
     }
+    const depth = loops.length - 1;
+    const at: InLoop = {
+      loop: loops[depth],
+      pass: passAt(entry, depth),
+      ...(depth > 0
+        ? { outer: loops[depth - 1], outerPass: passAt(entry, depth - 1) }
+        : {}),
+    };
+    out.set(entry.taskReferenceName, at);
+    nested(entry).forEach((child) => {
+      const inner = loopsOf(child);
+      if (inner[inner.length - 1] === at.loop)
+        out.set(child.taskReferenceName, at);
+    });
   }
 };
 
-const refOf = (task: any): string =>
-  task.workflowTask?.taskReferenceName ?? task.referenceTaskName;
+/** A code loop as a definition's DO_WHILE: its body is every entry its passes made. */
+const loopEntry = (name: string, body: any[]) => ({
+  name,
+  taskReferenceName: name,
+  type: TaskType.DO_WHILE,
+  inputParameters: {},
+  loopCondition: "",
+  loopOver: body,
+  metadata: { loop: name },
+});
 
-/** The pass of a code loop a run entry ran in, as the code counted it. */
-const passIn = (meta: any = {}, loop: any): number | undefined => {
-  const at = (meta.loops ?? []).indexOf(loop.metadata.loop);
-  const pass = at < 0 ? undefined : meta.passes?.[at];
-  return typeof pass === "number" ? pass : undefined;
+/** The run's entries, each stretch a code loop made as that loop's DO_WHILE. */
+const asRun = (list: any[], depth: number): any[] => {
+  const out: any[] = [];
+  let open: { name: string; body: any[] } | undefined;
+  for (const entry of list ?? []) {
+    const name = loopsOf(entry)[depth];
+    if (name !== undefined) {
+      if (open?.name !== name) {
+        open = { name, body: [] };
+        out.push(open);
+      }
+      open.body.push(entry);
+      continue;
+    }
+    open = undefined;
+    const inner = (l: any[]) => asRun(l, loopsOf(entry).length);
+    out.push({
+      ...entry,
+      ...(entry.forkTasks ? { forkTasks: entry.forkTasks.map(inner) } : {}),
+      ...(entry.decisionCases
+        ? {
+            decisionCases: Object.fromEntries(
+              Object.entries(entry.decisionCases).map(
+                ([k, c]: [string, any]) => [k, inner(c)],
+              ),
+            ),
+          }
+        : {}),
+      ...(entry.defaultCase ? { defaultCase: inner(entry.defaultCase) } : {}),
+    });
+  }
+  return out.map((e) =>
+    e.body && !e.taskReferenceName
+      ? loopEntry(e.name, asRun(e.body, depth + 1))
+      : e,
+  );
 };
 
 const statusOf = (statuses: TaskStatus[]): TaskStatus => {
@@ -86,92 +148,72 @@ export const withNativeGraph = <
   execution: E,
 ): E => {
   const definition = execution?.workflowDefinition;
-  const graph = definition?.metadata?.native?.graph;
-  if (
-    !Array.isArray(graph) ||
-    graph.length === 0 ||
-    (execution as any)[SHOWN]
-  ) {
+  if (definition?.metadata?.native == null || (execution as any)[SHOWN]) {
     return execution;
   }
-  const placed = new Map<string, Placed>();
-  place(graph, [], false, placed);
+  const inLoop = new Map<string, InLoop>();
+  passesOf(definition.tasks ?? [], inLoop);
 
-  // the metadata of the entry each task was scheduled from: the loops and passes it ran in
-  const ran: any[] = (execution.tasks ?? []).map(
-    (task) => task.workflowTask?.metadata,
-  );
-  const tasks: any[] = (execution.tasks ?? []).map((task, i) => {
-    const at = placed.get(ran[i]?.graphRef);
-    if (!at) {
-      // a step the graph does not draw: listed, not drawn, and not counted as a step drawn by its name
-      return placed.has(refOf(task))
-        ? {
-            ...task,
-            workflowTask: {
-              ...task.workflowTask,
-              taskReferenceName: `${refOf(task)}__undrawn_${task.seq}`,
-            },
-          }
-        : task;
-    }
-    const inner = at.loops[at.loops.length - 1];
-    const pass = inner && !at.inServerLoop ? passIn(ran[i], inner) : undefined;
-    return {
-      ...task,
-      workflowTask: at.entry,
-      ...(pass !== undefined ? { iteration: pass, loopOverTask: true } : {}),
-    };
+  // each task of a code loop, in the iteration of the pass it ran in
+  const tasks: any[] = (execution.tasks ?? []).map((task) => {
+    const at = inLoop.get(task.referenceTaskName);
+    return at
+      ? {
+          ...task,
+          parentTaskReferenceName: task.parentTaskReferenceName ?? at.loop,
+          iteration: at.pass,
+          loopOverTask: true,
+        }
+      : task;
   });
 
   // a DO_WHILE task for each code loop that ran, before the first task it ran
+  const byLoop = new Map<string, number[]>();
+  tasks.forEach((task, index) => {
+    const at = inLoop.get(task.referenceTaskName);
+    if (at) byLoop.set(at.loop, [...(byLoop.get(at.loop) ?? []), index]);
+  });
   const before = new Map<number, any[]>();
-  placed.forEach(({ entry: loop, loops: outer }) => {
-    if (!isCodeLoop(loop)) return;
-    const members: { index: number; pass: number }[] = [];
-    tasks.forEach((task, index) => {
-      const at = placed.get(refOf(task));
-      if (at?.loops.includes(loop)) {
-        const pass = passIn(ran[index], loop);
-        if (pass !== undefined) members.push({ index, pass });
-      }
-    });
-    if (members.length === 0) return;
+  byLoop.forEach((indexes, loop) => {
+    const members = indexes.map((i) => tasks[i]);
     const output: Record<string, any> = {};
-    members.forEach(({ index, pass }) => {
-      output[pass] = {
-        ...(output[pass] ?? {}),
-        [refOf(tasks[index])]: tasks[index].outputData ?? {},
+    members.forEach((t) => {
+      output[t.iteration] = {
+        ...(output[t.iteration] ?? {}),
+        [t.referenceTaskName]: t.outputData ?? {},
       };
     });
-    const memberTasks = members.map(({ index }) => tasks[index]);
+    // a forEach knows its passes beforehand: one per item, also those that called nothing
+    const items = members
+      .map((t) => t.workflowTask?.metadata?.loopItems?.[loop])
+      .filter((n) => typeof n === "number");
+    const passes = Math.max(...members.map((t) => t.iteration), ...items);
     // a step retried after a failure is as its latest attempt
     const latest = new Map<string, any>();
-    memberTasks.forEach((t) => latest.set(t.referenceTaskName, t));
+    members.forEach((t) => latest.set(t.referenceTaskName, t));
     const status = statusOf([...latest.values()].map((t) => t.status));
-    const passes = Math.max(...members.map((m) => m.pass));
-    const first = Math.min(...members.map((m) => m.index));
-    const starts = memberTasks.map((t) => t.startTime).filter((x) => x > 0);
-    const outerLoop = outer[outer.length - 1];
-    const outerPass = outerLoop ? passIn(ran[first], outerLoop) : undefined;
+    const first = Math.min(...indexes);
+    const starts = members.map((t) => t.startTime).filter((x) => x > 0);
+    const at = inLoop.get(tasks[first].referenceTaskName)!;
     const synthetic = {
-      taskId: `native-loop:${loop.taskReferenceName}`,
+      taskId: `native-loop:${loop}`,
       taskType: TaskType.DO_WHILE,
-      taskDefName: loop.name,
-      referenceTaskName: loop.taskReferenceName,
+      taskDefName: loop,
+      referenceTaskName: loop,
       status,
-      iteration: outerPass ?? passes,
-      loopOverTask: outerPass !== undefined,
+      iteration: at.outerPass ?? passes,
+      loopOverTask: at.outerPass !== undefined,
+      ...(at.outer ? { parentTaskReferenceName: at.outer } : {}),
       inputData: {},
       outputData: { iteration: passes, ...output },
-      workflowTask: loop,
+      workflowTask: loopEntry(loop, []),
       seq: tasks[first].seq,
       scheduledTime: tasks[first].scheduledTime,
       startTime: starts.length > 0 ? Math.min(...starts) : 0,
       endTime:
         status === TaskStatus.IN_PROGRESS
           ? 0
-          : Math.max(...memberTasks.map((t) => t.endTime ?? 0)),
+          : Math.max(...members.map((t) => t.endTime ?? 0)),
     };
     before.set(first, [...(before.get(first) ?? []), synthetic]);
   });
@@ -179,7 +221,10 @@ export const withNativeGraph = <
   return {
     ...execution,
     [SHOWN]: true,
-    workflowDefinition: { ...definition, tasks: graph },
+    workflowDefinition: {
+      ...definition,
+      tasks: asRun(definition.tasks ?? [], 0),
+    },
     tasks: tasks.flatMap((task, i) => [...(before.get(i) ?? []), task]),
   };
 };

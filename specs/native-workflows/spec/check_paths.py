@@ -2,9 +2,10 @@
 """Checks that the workflow a native execution built matches the path its code took.
 
 A native execution starts with an empty definition; each continuation appends what the code did:
-the tasks it called, the forks it started, a SWITCH for every if, switch or switchOn whose arms
-call the server (with every arm, the untaken ones holding previews of what they would call), and,
-when the code threw, a mark where it threw followed by previews of what it skipped. This checker
+the tasks it called, the forks it started, a SWITCH for every switchOn (with every arm, the untaken
+ones holding previews of what they would call), and, when the code threw, a mark where it threw. A
+plain Java if, switch or loop is code and draws nothing. (The protocol lets a mark be followed by
+previews of what the code skipped, marked metadata.previewAfter; the java-sdk draws none.) This checker
 reads one finished execution and checks that this drawing and the tasks that ran agree:
 
   P1 Ran as drawn     every reference is drawn once; every task that ran has an entry; every entry that is not a preview ran,
@@ -18,8 +19,9 @@ reads one finished execution and checks that this drawing and the tasks that ran
                       the switch cases inside it (a lane whose block calls nothing itself has no
                       branch of its own: what it starts sits where it would have been).
   P5 Order            the tasks of a list were scheduled in the order of the list.
-  P6 Loops            an entry inside a switch case or a fork branch is in at least the Java loops
-                      the switch or fork is in (metadata.loops starts with theirs).
+  P6 Loops            an entry inside a switch case or a fork branch is in at least the code loops
+                      (doWhile, a forEach whose body is code) the switch or fork is in
+                      (metadata.loops starts with theirs).
   P7 Outcome          a COMPLETED execution holds no mark of an exception and names no failed task; a
                       FAILED one names the task it failed at (failedTaskId): the mark where its code
                       threw, or the task whose failure it did not catch, shown failed, with the

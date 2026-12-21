@@ -10,17 +10,21 @@ continuation timeout and whether the class declares `@Signal`, `@Update` or `@Qu
 (`handlers`); its code type is `<workflow>.v<version>.code`. The definition holds a task list the
 SDK **discovered** from the code (`Registration.skeleton` → `Replayer.discover`):
 read from the compiled workflow method without running it (`CodeReader`), every call becoming a
-definition entry under the plain reference name an execution would allocate, switches with all
-their cases, `async` blocks as `FORK_JOIN` + `JOIN`, loops as `DO_WHILE`. When the code cannot be
+definition entry under the plain reference name an execution would allocate, `switchOn` switches
+with all their cases, `async` blocks as `FORK_JOIN` + `JOIN`, `doWhile`, `forEach` and `repeatUntil`
+as `DO_WHILE`. Plain Java `if`, `switch` and loops are code, not steps: their calls are read once, in
+place, with no `SWITCH` or `DO_WHILE` around them. When the code cannot be
 read the list is empty and the SDK logs why. The same list is the execution's **graph**: kept in
-`metadata.native.graph`, copied into the execution at start and never changed after, it is what
-the execution page draws (03, UI). The definition also carries `inputParameters`. `WorkflowDef` still accepts an empty task
+`metadata.native.graph`, copied into the execution at start and never changed after. The definition also carries `inputParameters`. `WorkflowDef` still accepts an empty task
 list when `metadata.native` is present, which is what the test harness registers.
 
 The discovered tasks are the definition view and the inventory; they are not what runs.
 `NativeContinuationService.initialize`, at start and at restart, clears the execution's own copy of
 the definition's tasks (`WorkflowModel.workflowDefinition`), so every execution starts empty and
-its copy grows as the code runs, holding exactly the tasks the code called. The registered
+its copy grows as the code runs, holding exactly the tasks the code called. That copy, the **run
+list**, is what the execution page draws (03, UI). The graph is what a host compares its own code
+with before it replays an execution (`StartedDefinition.difference`), to hold one its code no
+longer matches. The registered
 definition never changes; the per-execution copy does. A definition shows what the code can do; an
 execution shows what it did.
 
@@ -61,8 +65,8 @@ Which continuation the marker is stays on the entry: the marker holds
 only its progress. A JOIN, a DO_WHILE and a WAIT carry it like a worker task does, since the code
 pauses on them too.
 
-Example, the kitchensink's odd path. After `task_2` the main lane reaches the plain Java
-`switch (oddEven.oddEven())`, takes case `"1"`, runs until `join(wf3, wf4)` and its continuation
+Example, the kitchensink's odd path. After `task_2` the main lane reaches
+`switchOn("switch_oddEven", oddEven.oddEven())`, takes case `"1"`, runs until `join(wf3, wf4)` and its continuation
 completes with (reference names as the SDK derives them; the JSON kitchensink calls them
 `oddEvenDecision`, `forkx` and `join2`):
 
@@ -74,17 +78,17 @@ SWITCH switch_oddEven, switchCaseValue "1"
       branch 0: task_10  (continuation {lane fork_1.0, n 1})
       branch 1: task_11  (continuation {lane fork_1.1, n 1})
     JOIN fork_join, joinOn [] (live targets), continuation {lane main, n 4}
-  defaultCase: (empty: the default arm throws before any call)
+  defaultCase: (empty: `otherwise` throws before any call)
 ```
 
 The switch is the only top-level entry of that fragment; the fork and the join sit inside the case
-the value took, because the case's calls were placed there. The SDK knows which arm of a plain
-`if` or `switch` a call is in from the line it is made on, read with the arms from the compiled
-code; `switchOn(name, value)` is the explicit form of the same SWITCH. The untaken case `"0"` is
-not empty: the SDK previews it (see below) and it shows what its arm would have called,
+the value took, because the case's calls were placed there: the case body is a lambda the SDK
+runs, so every call it makes belongs to that case. Only `switchOn` makes a SWITCH; a plain Java
+`if` or `switch` is code, and the run list holds the calls of the arm the code took, in order,
+with nothing around them. The untaken case `"0"` is not empty: the SDK previews it (see below) and it shows what its arm would have called,
 `task_4_if_0` and the fan-out `fanout1_if_0` with its join, as preview entries.
 
-**Preview entries.** When the SDK first emits a switch, every untaken case (and the default arm,
+**Preview entries.** When the SDK first emits a `switchOn` switch, every untaken case (and the default arm,
 when a declared case was taken) is read from its compiled code, without running it, to find the
 calls it would make (`Replayer.previewOf`, `CodeReader`). Those calls arrive as ordinary
 entries inside the untaken case's list, with `metadata.preview: true`, reference names

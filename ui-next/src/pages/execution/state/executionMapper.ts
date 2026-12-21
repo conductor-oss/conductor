@@ -455,6 +455,63 @@ const updateStatusMapWithLatestRetryCount = (
   return updatedStatusMap;
 };
 
+/**
+ * A DO_WHILE whose tasks name it as their parent (`parentTaskReferenceName`) draws, in the
+ * iteration selected (the last one when none is), only the tasks that ran in that iteration: a
+ * pass of a loop of code runs what its code called, not a fixed body. A DO_WHILE whose tasks name
+ * no parent, as a definition's loops' do not, is drawn as it is defined.
+ */
+const drawnInParents = (
+  tasks: TaskDef[] = [],
+  executionTasks: ExecutionTask[] = [],
+  doWhileSelection: DoWhileSelection[] = [],
+): TaskDef[] => {
+  const byParent = new Map<string, Map<string, number>>();
+  executionTasks.forEach((task) => {
+    const parent = task.parentTaskReferenceName;
+    if (!parent || task.taskType === TaskType.DO_WHILE) return;
+    const members = byParent.get(parent) ?? new Map<string, number>();
+    members.set(task.referenceTaskName, task.iteration ?? 0);
+    byParent.set(parent, members);
+  });
+  if (byParent.size === 0) return tasks;
+  const draw = (list: TaskDef[] = []): TaskDef[] =>
+    list.map((entry) => {
+      const members =
+        entry.type === TaskType.DO_WHILE
+          ? byParent.get(entry.taskReferenceName)
+          : undefined;
+      const selected =
+        doWhileSelection.find(
+          (s) => s.doWhileTaskReferenceName === entry.taskReferenceName,
+        )?.selectedIteration ??
+        (members ? Math.max(...members.values()) : undefined);
+      const loopOver =
+        members && entry.loopOver
+          ? entry.loopOver.filter(
+              (e) => members.get(e.taskReferenceName) === selected,
+            )
+          : entry.loopOver;
+      return {
+        ...entry,
+        ...(entry.forkTasks ? { forkTasks: entry.forkTasks.map(draw) } : {}),
+        ...(entry.decisionCases
+          ? {
+              decisionCases: Object.fromEntries(
+                Object.entries(entry.decisionCases).map(([k, c]) => [
+                  k,
+                  draw(c as TaskDef[]),
+                ]),
+              ),
+            }
+          : {}),
+        ...(entry.defaultCase ? { defaultCase: draw(entry.defaultCase) } : {}),
+        ...(loopOver ? { loopOver: draw(loopOver) } : {}),
+      } as TaskDef;
+    });
+  return draw(tasks);
+};
+
 export const executionToWorkflowDef = (
   execution: Execution,
   expandDynamic = [],
@@ -481,7 +538,11 @@ export const executionToWorkflowDef = (
     {
       ...execution.workflowDefinition,
       tasks: taskStatusUpdater(
-        execution.workflowDefinition.tasks,
+        drawnInParents(
+          execution.workflowDefinition.tasks,
+          execution.tasks,
+          doWhileSelection,
+        ),
         taskExecutionMap,
         expandDynamic,
         detachedTasksByParent(execution.tasks, execution.workflowDefinition),

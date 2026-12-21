@@ -33,6 +33,7 @@ standing items the SDK reaches later. How the work was staged is in [05-plan.md]
 | `WorkflowMessageQueueResource.pushMessage` | none: it pushes the message and runs `WorkflowExecutor.decide(workflowId)`, which offers a native workflow's handler lane (`repairAndWake`) | S2 |
 | `MetadataServiceImpl.checkNativeWorkflow`, `WorkflowDef` task-list validation | an empty task list is allowed when `metadata.native` is present (the SDK now registers the graph it discovered from the code, with inline task definitions, so the list is normally not empty); native definitions refused when `conductor.app.nativeWorkflow.enabled=false` | B1 |
 | `NativeContinuationService.initialize` | clears the execution's own copy of the definition's `tasks` when the registered definition carries discovered entries, so the execution starts empty and holds only what the code calls | B1 |
+| `TaskMapperContext.createTaskModel`, `NativeContinuationService` (the `TERMINATE` mark) | a task of a native workflow made in a loop of the code gets the innermost loop (the last of its entry's `metadata.loops`, `NativeWorkflows.parentLoop`) as its `parentTaskReferenceName`, unless a mapper already set one; `iteration` is left at 0, since the engine reads `iteration > 0` as a task of a server `DO_WHILE` (rerun, `JOIN`, continuation routing) | B2 |
 
 ## B1. Engine state: `TaskContinuation`, `NativeState`, the skeleton
 
@@ -420,14 +421,23 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
 
 ### Change
 
-1. Drawn from the graph, with the standard diagram (`withNativeGraph` in
-   `ui-next/src/pages/execution/state/nativeGraph.ts`). When
-   `workflowDefinition.metadata.native.graph` has a value, the page uses it as the definition's
-   `tasks`, maps each task to the graph entry its `metadata.graphRef` names (inside a loop, as the
-   iteration its `metadata.passes` gives) and adds a `DO_WHILE` task for each loop the code ran.
-   From there no rendering decision asks whether the workflow is native: the diagram, statuses
-   and iterations are those of any workflow. A task with `graphRef: null` is listed among the
-   execution's tasks and not drawn. Without a graph, the definition's tasks are drawn as they are.
+1. Drawn from what ran, with the standard diagram (`withNativeGraph` in
+   `ui-next/src/pages/execution/state/nativeGraph.ts`). When `workflowDefinition.metadata.native`
+   is set, the page draws the execution's own definition, the run list (01 §1): the tasks in the
+   order the code called them. A plain Java `if`, `switch` or loop has no entry, so it draws
+   nothing. A loop of the code (02 §9: `doWhile`, a `forEach` whose body is code) has no task on
+   the server: each stretch of entries tagged with it (`metadata.loops`) becomes a `DO_WHILE` named
+   after it whose `loopOver` holds them, each of its tasks gets the iteration of the pass it ran in
+   (`metadata.passes`; an entry nested in a tagged one, such as a fork's lane, takes its pass), and
+   the loop gets a `DO_WHILE` task whose iterations are its passes (as many as
+   `metadata.loopItems` gives for a `forEach`, so a pass that called nothing is one). From there no
+   rendering decision asks whether the workflow is native: the diagram, statuses and iterations are
+   those of any workflow. `metadata.native.graph` is not read.
+   A `DO_WHILE` whose tasks name it as their `parentTaskReferenceName` draws, in the iteration
+   selected (the last one by default), only the entries whose task ran in it (`drawnInParents` in
+   `executionMapper.ts`), so an iteration shows what that pass called and nothing it skipped. The
+   rule is not native-specific: a JSON loop's tasks name no parent, and draw every iteration's
+   body as before.
 2. `TaskSummary.tsx`: when `taskResult.continuation` is set, a "Continuation" row with
    `lane #n — state` (`continuationOf` in `held.ts`: lane and number from the task's
    `workflowTask.metadata`, the state derived as in 02 §5: waiting, runnable, leased or applied),
@@ -510,7 +520,8 @@ over its result after its update removed the queue message. The
    the `TERMINATE` mark goes with everything else the continuation that threw drew (`undoThrow`:
    the entries whose `metadata.appendedBy` is that marker, with what they hold): the workflow
    failed in that same completion, so none of it has a task, and the code draws it again. (Should
-   one have a task, only the mark and its `previewAfter` previews go.) Then (the code threw, or
+   one have a task, only the mark and any previews after it, `metadata.previewAfter`, go; the java-sdk
+   draws none.) Then (the code threw, or
    diverged from its recording), `rearmLastMain`: the last main-lane marker (the highest `n` on a
    task, or the bootstrap) gets `endTime` 0 (not applied), `leased` false, `retryCount + 1` and
    `done` false; the workflow is `RUNNING` again with `reasonForIncompletion` and `failedTaskId` cleared;

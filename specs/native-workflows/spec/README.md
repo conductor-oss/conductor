@@ -25,7 +25,8 @@ offered again), and be slow past their lease; queue messages can be lost or deli
 deploy can change the code. A switch draws the cases it did not take as previews. When the main
 lane's code raises, the execution names where: the task whose
 failure it did not catch, or a mark entry where it threw, created failed and never scheduled,
-followed by previews of what the code would have called next. An operator may retry such a run: the
+which the model lets the SDK follow with previews of what the code would have called next. The
+java-sdk draws none (02 §9, `throw`); every promise holds either way, since previews never run. An operator may retry such a run: the
 mark and previews go and the code runs again, on whatever build runs then. Signals, updates and
 variables come later; task retries are in `Workflow.tla`.
 
@@ -85,8 +86,9 @@ all 720.
 
 `check_paths.py` checks, for any native execution, that the workflow it built matches the path its
 code took: every task that ran is drawn and every drawn entry ran (a failed run may stop short), no
-preview ran and each sits in an untaken arm or after the mark of the exception that ended the run,
-every switch took exactly the arm of its `selectedCase`, each lane's entries stay in one fork branch,
+preview ran and each sits in an untaken arm (or after the mark of the exception that ended the run,
+which the model allows and the java-sdk does not draw), every switch took exactly the arm of its
+`selectedCase`, each lane's entries stay in one fork branch,
 the tasks of a list ran in its order, loop tags nest, and a failed run names its failed task. On
 2026-11-11 it passed the 690 executions made under the current rules on the test server, and flagged
 the earlier ones: failed runs from before the mark existed, and one run a retry bug had corrupted.
@@ -99,8 +101,8 @@ are drawn too): on 2026-11-13 it passed the 1,105 native executions on the test 
 SDK, interprets the program against a recorded execution step by step. It proves that the
 recording is exactly the execution the code denotes for its input, given the values the code does
 not determine (external results, generated ids, when handler messages arrived): every step and
-input in every lane, task outputs, the arm every `if` and `switch` took and the arms and previews
-its SWITCH shows, order within lanes and at joins, the passes of the loops the server runs
+input in every lane, task outputs, the arm every `if` and `switch` took (plain ones leave no task;
+the kitchen sink's `switchOn` shows its arms and previews), order within lanes and at joins, the passes of the loops the server runs
 (`forEach`, `repeatUntil`) and the loop each `doWhile` pass is tagged with, attempts, the output and
 the variables, and each child `sub_flow_1`. On 2026-11-17 the odd, even and failure executions of a
 `kitchensink.Main` run and their 16 children passed (1,021, 980 and 1,012 checks), and
@@ -117,17 +119,22 @@ infrastructure failures decide is then part of what the code does not determine 
 attempts of a task whose worker died, when the per-process `check_status` counter reports done, a
 `charge` that fails because its worker died), and everything else is checked as before.
 
-On 2026-11-28, with the java-sdk at `909e00120` and this branch's server on SQLite:
+On 2026-12-20, with the java-sdk's plain-Java-is-code rule (branch `fix/native-graph-loops-and-joins`
+on `8fd6b926c`, uncommitted) and this branch's server on SQLite:
 
-- **`check.py`:** passed, run with `specs/workflow-semantics`.
-- **`check_drawing.py`:** the catalogue (14 programs, 84 executions) and seed 2 (74 programs, 296
-  executions) had no failing execution, and every execution replayed.
+- **`check.py`:** not run (no TLA+ tools on that machine); the model and its promises did not change.
+- **`check_drawing.py`:** 40 generated programs over 4 seeds and the catalogue: 54 programs, 216
+  executions, 2,019 calls (930 ifs and switches, 217 loops). Every run held exactly the program's
+  calls in order, with no SWITCH, DO_WHILE, preview or loop tag, and every execution replayed.
 - **`branches.Check`:** passed 126 of 126.
-- **`kitchensink_spec.py`:** proved the odd and failure executions of a `kitchensink.Main` run and
-  their 12 children. The even execution was a counterexample, the JOIN under "Found by this work,
-  open". `kitchensink_mutants.py` rejected 19 of 19.
-- **Over all 525 native executions on the server:** `check_paths.py` passed every one, and
-  `check_runs.py` reported only that JOIN.
+- **`kitchensink_spec.py`:** proved the odd, even and failure executions of a `kitchensink.Main` run
+  and their 16 children. `kitchensink_mutants.py` rejected 19 of 19.
+- **`check_paths.py`:** passed the kitchen sink, the examples `PlainJavaCode`, `DurableOperators`,
+  `TripBooking` and `NestedLoops`, and a run whose code threw between two tasks (the mark, and
+  nothing after it). `check_paths_mutants.py` rejected 21 of 21.
+- **`check_runs.py`:** no violation over the 377 native executions of these runs (369 completed, 8
+  failed), read after they ended. A pass while `check_drawing.py` was still running had reported
+  `NeverStuck` on one of its executions, read between two continuations; it completed.
 
 None of these checkers passes on no evidence: `check_runs.py` fails when it finds no native
 execution, `check_paths.py` when given none, and `check_drawing.py` when it ran no program or when
@@ -180,45 +187,27 @@ node, so "each lane gets its own results" cannot fail in the model. Generated pr
 (`enumerate.py`, in `workflow-semantics`) cover `Workflow.tla` only. Up to two faults and small programs
 are checked, so this is not a proof for programs of any size.
 
-## How plain Java control flow is drawn
+## Plain Java control flow is code
 
-`check_drawing.py` is the spec checker for how plain `if`, `switch` and loops are drawn. The rules
-are written once, as definitions on the control flow (the java-sdk's
-`design/native-workflows/README.md`, "Plain ifs and switches"): natural loops and their follow,
-decisions and their outcomes, an arm as what runs only because its outcome was taken, and when a
-decision is drawn. The SDK implements them on the bytecode; the checker computes the same
-definitions on its own graph of each program, never asking the SDK or the server. It generates
-workflows (loops nested in loops, if / else if / else, old-style and arrow switches over ints,
-strings and enums, `continue` and `break`, guard clauses, helpers, `return` and `throw`, a `while`
-whose condition calls a task, do-while, mixed and nested at random), interprets each to know every
-pass and arm taken, runs it on a server, and checks the execution: S (every SWITCH drawn is a
-decision the code made, with its arm; a task inside a case is in that arm's region), C (every
-decision the calls make known is drawn, and every task in an arm's region is drawn in its case),
-P (cases not taken preview the calls in their arm's region), L (loop tags), R (result), D (the
-execution replays against the code). When two calls cannot tell whether the code went round a
-loop to a decision again, the call is not drawn in it until a later call shows it for sure; the
-checker tracks the same certainty. A catalogue of shapes that once failed always runs.
+A plain Java `if`, `switch`, `for`, `while`, `break` or `continue` is code, not a step (02 §2, §9):
+it has no task, and the run holds the calls the code made, in the order it made them. The durable
+operators are explicit (`switchOn`, `doWhile`, `forEach`, `repeatUntil`, `async`/`join`, `fanOut`).
+
+`check_drawing.py` is the spec checker for that rule. It generates workflows (loops nested in
+loops, if / else if / else, old-style and arrow switches over ints, strings and enums, `continue`
+and `break`, guard clauses, helpers, `return` and `throw`, a `while` whose condition calls a task,
+do-while, mixed and nested at random), interprets each to know every call it makes, runs it on a
+server, and checks the execution: R (the result, or the failure where it throws), O (the run's
+entries are the program's calls, one for one, in order, each with its task and line; a throw ends
+them with the mark), F (no SWITCH, DO_WHILE, preview or loop tag), D (the execution replays
+against the code). A catalogue of shapes that are easy to get wrong always runs.
 
 The java-sdk's `harness` `branches.Check` runs every way of writing an if or a switch
 (else-if chains, `&&`/`||`, negation, ternaries, `instanceof` patterns, guard clauses with
 `return`/`continue`/`break`/`throw`, old and arrow switches, stacked and comma labels, fall-through,
 string, char, enum, boxed and task-valued switches, switch expressions with `yield`, exhaustive
-enum and sealed switches, guarded patterns, `case null`) and nested mixes of them (ifs in cases,
-switches in arms, switch expressions in else-ifs, pattern switches in loops, guards inside nested
-arms, loops inside arms inside loops), 126 executions, each checked for result, drawing, previews
-and replay.
+enum and sealed switches, guarded patterns, `case null`) and nested mixes of them, each checked for
+its result, its run (the calls of the arms taken, in order, with no SWITCH) and replay.
 
     python3 check_drawing.py --server http://localhost:8099/api --programs 0 --seeds 6       # the catalogue
     python3 check_drawing.py --server http://localhost:8099/api --programs 60 --seeds 4 --seed 2
-
-On 2026-11-12, after the SDK's reading was rebuilt on these definitions: the catalogue (14
-programs, 56 executions), seed 2 (60 programs, 240 executions, 1,679 calls, 745 switches), seed 13
-(100 programs, 400 executions, 4,225 calls, 1,641 switches) and `branches.Check` (126 executions)
-had no failing execution, and every execution replayed. Aligning the checker to the same
-definitions removed its exemptions for what javac "cannot tell apart"; the disagreements that
-remained were each a fault on one side, fixed there: in the SDK, `break` blocks javac lays after a
-loop's last jump, arms that are not one stretch of bytecode, a loop whose only other way out throws,
-a recursive call not counted as a step, a case falling into the next laid out last, an
-`else { break; }` taken for the loop's condition, and branches nested by line span instead of by
-their arms; in the checker, arms that ran into the next pass of a loop or past a helper's return,
-and an arm defined as what the other arms do not reach (rather than what runs only through it).

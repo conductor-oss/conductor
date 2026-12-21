@@ -14,6 +14,8 @@ package com.netflix.conductor.core.execution.mapper;
 
 import java.util.Map;
 
+import org.conductoross.conductor.core.execution.NativeWorkflows;
+
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
@@ -111,7 +113,10 @@ public class TaskMapperContext {
         taskModel.setTaskId(taskId);
         taskModel.setWorkflowTask(workflowTask);
         taskModel.setWorkflowPriority(workflowModel.getPriority());
-        taskModel.setParentTaskReferenceName(parentTaskReferenceName);
+        taskModel.setParentTaskReferenceName(
+                parentTaskReferenceName == null && NativeWorkflows.isNative(workflowModel)
+                        ? NativeWorkflows.parentLoop(workflowTask)
+                        : parentTaskReferenceName);
 
         // the following properties are overridden by some TaskMapper implementations
         taskModel.setTaskType(workflowTask.getType());
