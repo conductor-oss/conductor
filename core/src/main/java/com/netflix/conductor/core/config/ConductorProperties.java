@@ -171,7 +171,12 @@ public class ConductorProperties {
      */
     public static class NativeWorkflow {
 
-        /** Refuse to register native (code-first) workflow definitions when false. */
+        /**
+         * When false, refuse native (code-first) workflows from their beginning: registration, a
+         * start (of a registered or an inline definition), a restart and a full rerun. Runs already
+         * going finish: their continuations, task completions, retries and reruns from a task are
+         * not refused.
+         */
         private boolean enabled = true;
 
         /** Maximum serialized size of one fragment. */

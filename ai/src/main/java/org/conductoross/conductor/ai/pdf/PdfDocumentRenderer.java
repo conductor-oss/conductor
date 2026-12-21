@@ -753,23 +753,9 @@ public class PdfDocumentRenderer {
         }
     }
 
-    /**
-     * Sanitizes text for PDFBox rendering by replacing characters that are not encodable in the
-     * Standard 14 fonts (WinAnsiEncoding). Non-encodable characters are replaced with '?'.
-     */
+    /** The text with characters the font cannot encode replaced by '?'. */
     private String sanitizeText(String text, PDType1Font font) {
-        if (text == null || text.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder(text.length());
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            try {
-                font.encode(String.valueOf(c));
-                sb.append(c);
-            } catch (Exception e) {
-                sb.append('?');
-            }
-        }
-        return sb.toString();
+        return PdfRenderContext.encodable(text, font);
     }
 
     private void addLinkAnnotation(float x, float y, float width, float height, String url) {

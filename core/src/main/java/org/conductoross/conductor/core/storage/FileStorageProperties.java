@@ -20,6 +20,8 @@ import org.springframework.boot.convert.DurationUnit;
 import org.springframework.validation.annotation.Validated;
 
 import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Positive;
 
 /**
  * Configuration for the server-side file-storage feature. Bound to {@code
@@ -39,6 +41,19 @@ public class FileStorageProperties {
     /** Presigned URL TTL. Default: 60 seconds. */
     @DurationUnit(ChronoUnit.SECONDS)
     private Duration signedUrlExpiration = Duration.ofSeconds(60);
+
+    /**
+     * Largest content, in bytes, that one request streams through the server to S3, Azure Blob or
+     * GCS storage. The {@code conductor} backend uses its own {@code max-size}. Default: 100 MiB.
+     */
+    @Positive private long maxContentSize = 100L * 1024 * 1024;
+
+    /**
+     * Part size, in bytes, that S3 and Azure Blob backends buffer while streaming content of
+     * unknown length. S3 needs at least 5 MiB for every part but the last. Default: 8 MiB.
+     */
+    @Min(5 * 1024 * 1024)
+    private int streamPartSize = 8 * 1024 * 1024;
 
     public boolean isEnabled() {
         return enabled;
@@ -62,6 +77,22 @@ public class FileStorageProperties {
 
     public void setSignedUrlExpiration(Duration signedUrlExpiration) {
         this.signedUrlExpiration = signedUrlExpiration;
+    }
+
+    public long getMaxContentSize() {
+        return maxContentSize;
+    }
+
+    public void setMaxContentSize(long maxContentSize) {
+        this.maxContentSize = maxContentSize;
+    }
+
+    public int getStreamPartSize() {
+        return streamPartSize;
+    }
+
+    public void setStreamPartSize(int streamPartSize) {
+        this.streamPartSize = streamPartSize;
     }
 
     /** Rejects the removed local backend with a clear configuration binding error. */

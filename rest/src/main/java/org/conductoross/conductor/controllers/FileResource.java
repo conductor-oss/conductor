@@ -14,7 +14,9 @@ package org.conductoross.conductor.controllers;
 
 import java.io.IOException;
 
+import org.conductoross.conductor.core.exception.FileStorageException;
 import org.conductoross.conductor.core.storage.FileContent;
+import org.conductoross.conductor.core.storage.FileStorage;
 import org.conductoross.conductor.core.storage.FileStorageService;
 import org.conductoross.conductor.model.file.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -43,9 +45,11 @@ import static com.netflix.conductor.rest.config.RequestMappingConstants.FILES;
 public class FileResource {
 
     private final FileStorageService fileStorageService;
+    private final FileStorage fileStorage;
 
-    public FileResource(FileStorageService fileStorageService) {
+    public FileResource(FileStorageService fileStorageService, FileStorage fileStorage) {
         this.fileStorageService = fileStorageService;
+        this.fileStorage = fileStorage;
     }
 
     @PostMapping
@@ -83,6 +87,7 @@ public class FileResource {
             @PathVariable("fileId") String fileId,
             HttpServletRequest request)
             throws IOException {
+        requireClientStreaming();
         fileStorageService.uploadContent(workflowId, fileId, request.getInputStream());
     }
 
@@ -90,6 +95,7 @@ public class FileResource {
     @Operation(summary = "Stream raw file content from Conductor storage")
     public ResponseEntity<StreamingResponseBody> downloadFileContent(
             @PathVariable("workflowId") String workflowId, @PathVariable("fileId") String fileId) {
+        requireClientStreaming();
         FileContent content = fileStorageService.downloadContent(workflowId, fileId);
         StreamingResponseBody responseBody = outputStream -> copyAndClose(content, outputStream);
 
@@ -162,6 +168,18 @@ public class FileResource {
             throws IOException {
         try (content) {
             content.getInputStream().transferTo(outputStream);
+        }
+    }
+
+    /**
+     * Clients send and get raw content through Conductor only on the {@code conductor} backend.
+     * Object stores transfer bytes directly between the client and the provider through signed
+     * URLs.
+     */
+    private void requireClientStreaming() {
+        if (fileStorage.getStorageType() != StorageType.CONDUCTOR) {
+            throw new FileStorageException(
+                    "Configured file storage does not support content streaming");
         }
     }
 }

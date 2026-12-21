@@ -163,6 +163,14 @@ public class NativeContinuationService {
     // ------------------------------------------------------------------ lifecycle
 
     /**
+     * Refuses a native definition when native workflows are disabled. Read at each start, so
+     * turning the flag off stops new runs; runs already going are not checked and finish.
+     */
+    public void checkEnabled(WorkflowDef definition) {
+        NativeWorkflows.checkEnabled(definition, properties.getNativeWorkflow().isEnabled());
+    }
+
+    /**
      * Sets up a fresh execution: the engine state from the definition's {@code native} metadata,
      * the bootstrap continuation runnable, the handler lane idle. Used at start and restart.
      */

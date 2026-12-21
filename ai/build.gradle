@@ -68,6 +68,8 @@ dependencies {
     testImplementation "org.postgresql:postgresql:${revPostgres}"
     testImplementation "org.apache.commons:commons-compress:${revCommonsCompress}"
     testImplementation "com.h2database:h2:2.4.240"
+    testImplementation project(':conductor-file-storage')
+    testImplementation rootProject.project(':conductor-core').sourceSets.test.output
 
 }
 

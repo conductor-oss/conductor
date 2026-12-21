@@ -328,7 +328,7 @@ export default function ScheduleDefinitions() {
     }
 
     if (searchTerm) {
-      params.name = searchTerm;
+      params.freeText = searchTerm;
     }
 
     // Map active filter to paused parameter
