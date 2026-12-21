@@ -1,6 +1,7 @@
 import { WaitTaskDef } from "types";
 import {
   WAIT_INFO_LINE_HEIGHT,
+  readableDuration,
   waitTaskInfoExtraHeight,
   waitTaskInfoLineCount,
   waitTaskInfoText,
@@ -17,9 +18,38 @@ describe("waitTaskInfoText", () => {
       "Until: 2026-11-05 14:30",
     );
     expect(waitTaskInfoText(waitTask({ duration: "30 minutes" }))).toBe(
-      "Duration: 30 minutes",
+      "Duration: 30m",
+    );
+    expect(waitTaskInfoText(waitTask({ duration: "365580s" }))).toBe(
+      "Duration: 4d 5h 33m",
     );
     expect(waitTaskInfoText(waitTask({}))).toBeNull();
+  });
+});
+
+describe("readableDuration", () => {
+  it("reads seconds as days, hours, minutes and seconds", () => {
+    expect(readableDuration("604800s")).toBe("7d");
+    expect(readableDuration("365580s")).toBe("4d 5h 33m");
+    expect(readableDuration("93784s")).toBe("1d 2h 3m 4s");
+    expect(readableDuration("5400s")).toBe("1h 30m");
+    expect(readableDuration("45s")).toBe("45s");
+  });
+
+  it("reads every form the server accepts, carrying over into larger units", () => {
+    expect(readableDuration("1d 2h 3m 4s")).toBe("1d 2h 3m 4s");
+    expect(readableDuration("2 days 5 hours")).toBe("2d 5h");
+    expect(readableDuration("90 mins")).toBe("1h 30m");
+    expect(readableDuration("48h")).toBe("2d");
+    expect(readableDuration("0s")).toBe("0s");
+  });
+
+  it("shows anything else as written", () => {
+    expect(readableDuration("${workflow.input.wait}")).toBe(
+      "${workflow.input.wait}",
+    );
+    expect(readableDuration("10")).toBe("10");
+    expect(readableDuration("")).toBe("");
   });
 });
 
