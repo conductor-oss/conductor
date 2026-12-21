@@ -15,6 +15,7 @@ package com.netflix.conductor.test.config;
 import org.conductoross.conductor.azureblob.config.AzureBlobFileStorageProperties;
 import org.conductoross.conductor.azureblob.storage.AzureBlobFileStorage;
 import org.conductoross.conductor.core.storage.FileStorage;
+import org.conductoross.conductor.core.storage.FileStorageProperties;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -43,7 +44,9 @@ public class AzuriteFileStorageConfiguration {
     @Bean
     @Primary
     public FileStorage azuriteFileStorage(
-            IDGenerator idGenerator, AzureBlobFileStorageProperties properties) {
+            IDGenerator idGenerator,
+            AzureBlobFileStorageProperties properties,
+            FileStorageProperties fileStorageProperties) {
         if (connectionString != null) {
             properties.setConnectionString(connectionString);
         }
@@ -55,6 +58,7 @@ public class AzuriteFileStorageConfiguration {
         if (!containerClient.exists()) {
             containerClient.create();
         }
-        return new AzureBlobFileStorage(idGenerator, containerClient);
+        return new AzureBlobFileStorage(
+                idGenerator, containerClient, fileStorageProperties.getStreamPartSize());
     }
 }

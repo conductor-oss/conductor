@@ -46,7 +46,11 @@ export interface SchedulerSearchParams {
   size?: number;
   sort?: string;
   workflowName?: string;
-  name?: string;
+  /**
+   * Quick search. The backend matches it against the schedule name, the workflow
+   * name, the definition body and the schedule's tags.
+   */
+  freeText?: string;
   paused?: boolean;
 }
 
@@ -66,11 +70,20 @@ export const useGetSchedulerDefinitionsWithPagination = (
         ...(searchParams.workflowName && {
           workflowName: searchParams.workflowName,
         }),
-        // Send both param names: OSS backend uses "scheduleName", enterprise uses "name".
-        // Each backend picks the one it understands and ignores the other.
-        ...(searchParams.name && {
-          scheduleName: searchParams.name,
-          name: searchParams.name,
+        // Quick search. The two backends implement different halves of this, so
+        // each gets the parameter it understands and ignores the other's:
+        //
+        //  - enterprise binds "freeText" (name, workflow name, definition body
+        //    and tags) and "name" (name-only LIKE). Sending the text as "name"
+        //    is what stopped tags matching, and "name" must not ride along with
+        //    freeText either -- the DAO ANDs the two clauses, so a schedule
+        //    found only by its tag would be filtered out again by the name.
+        //  - OSS binds "scheduleName" (name-only LIKE) and accepts freeText but
+        //    ignores it in every DAO, so it must keep getting scheduleName or
+        //    quick search there stops filtering at all.
+        ...(searchParams.freeText && {
+          freeText: searchParams.freeText,
+          scheduleName: searchParams.freeText,
         }),
         ...(searchParams.paused !== undefined && {
           paused: searchParams.paused,
