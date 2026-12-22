@@ -2246,26 +2246,49 @@ public class ToolCompiler {
                 null);
         outGroups.add(group);
 
-        WorkflowTask ranSwitch = new WorkflowTask();
-        ranSwitch.setName("SWITCH");
-        ranSwitch.setType("SWITCH");
-        ranSwitch.setTaskReferenceName(blockRef + "_result_guard");
-        ranSwitch.setEvaluatorType("graaljs");
-        ranSwitch.setExpression(
+        return buildToolBlockSwitch(
+                blockRef + "_result_guard", "ran", toolCallsRef, tool.getName(), block);
+    }
+
+    /**
+     * Build the switch around the guardrail block of one tool (see {@link #guardOneTool} and {@link
+     * #checkOneToolResult}). The switch runs {@code block} only in a turn whose calls include the
+     * tool; in other turns it runs nothing.
+     *
+     * @param caseLabel the case that runs {@code block}; the other case is {@code "not_" +
+     *     caseLabel}
+     * @param toolCallsRef {@code ${...}} expression for the calls of the turn
+     */
+    private static WorkflowTask buildToolBlockSwitch(
+            String switchRef,
+            String caseLabel,
+            String toolCallsRef,
+            String toolName,
+            List<WorkflowTask> block) {
+        WorkflowTask toolSwitch = new WorkflowTask();
+        toolSwitch.setName("SWITCH");
+        toolSwitch.setType("SWITCH");
+        toolSwitch.setTaskReferenceName(switchRef);
+        toolSwitch.setEvaluatorType("graaljs");
+        toolSwitch.setExpression(
                 "(function() { var tcs = $.toolCalls || [];"
                         + " for (var i = 0; i < tcs.length; i++) {"
                         + " if (tcs[i] && tcs[i].name == "
-                        + JavaScriptBuilder.toJson(tool.getName())
-                        + ") return 'ran'; }"
-                        + " return 'not_ran'; })()");
-        Map<String, Object> ranInputs = new LinkedHashMap<>();
-        ranInputs.put("toolCalls", toolCallsRef);
-        ranSwitch.setInputParameters(ranInputs);
-        Map<String, List<WorkflowTask>> ranCases = new LinkedHashMap<>();
-        ranCases.put("ran", block);
-        ranSwitch.setDecisionCases(ranCases);
-        ranSwitch.setDefaultCase(new ArrayList<>());
-        return ranSwitch;
+                        + JavaScriptBuilder.toJson(toolName)
+                        + ") return '"
+                        + caseLabel
+                        + "'; }"
+                        + " return 'not_"
+                        + caseLabel
+                        + "'; })()");
+        Map<String, Object> switchInputs = new LinkedHashMap<>();
+        switchInputs.put("toolCalls", toolCallsRef);
+        toolSwitch.setInputParameters(switchInputs);
+        Map<String, List<WorkflowTask>> cases = new LinkedHashMap<>();
+        cases.put(caseLabel, block);
+        toolSwitch.setDecisionCases(cases);
+        toolSwitch.setDefaultCase(new ArrayList<>());
+        return toolSwitch;
     }
 
     /**
@@ -2403,26 +2426,8 @@ public class ToolCompiler {
         outGroups.add(group);
 
         // Run the block only in a turn that calls this tool
-        WorkflowTask calledSwitch = new WorkflowTask();
-        calledSwitch.setName("SWITCH");
-        calledSwitch.setType("SWITCH");
-        calledSwitch.setTaskReferenceName(blockRef + "_guard");
-        calledSwitch.setEvaluatorType("graaljs");
-        calledSwitch.setExpression(
-                "(function() { var tcs = $.toolCalls || [];"
-                        + " for (var i = 0; i < tcs.length; i++) {"
-                        + " if (tcs[i] && tcs[i].name == "
-                        + JavaScriptBuilder.toJson(tool.getName())
-                        + ") return 'called'; }"
-                        + " return 'not_called'; })()");
-        Map<String, Object> calledInputs = new LinkedHashMap<>();
-        calledInputs.put("toolCalls", toolCallsOf(llmRef));
-        calledSwitch.setInputParameters(calledInputs);
-        Map<String, List<WorkflowTask>> calledCases = new LinkedHashMap<>();
-        calledCases.put("called", block);
-        calledSwitch.setDecisionCases(calledCases);
-        calledSwitch.setDefaultCase(new ArrayList<>());
-        return calledSwitch;
+        return buildToolBlockSwitch(
+                blockRef + "_guard", "called", toolCallsOf(llmRef), tool.getName(), block);
     }
 
     /**

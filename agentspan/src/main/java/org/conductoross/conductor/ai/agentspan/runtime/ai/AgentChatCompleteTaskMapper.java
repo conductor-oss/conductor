@@ -442,7 +442,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
     }
 
     private static Map<String, Object> toStringKeyMap(Map<?, ?> map) {
-        Map<String, Object> copy = new java.util.LinkedHashMap<>();
+        Map<String, Object> copy = new LinkedHashMap<>();
         map.forEach((k, v) -> copy.put(String.valueOf(k), v));
         return copy;
     }
