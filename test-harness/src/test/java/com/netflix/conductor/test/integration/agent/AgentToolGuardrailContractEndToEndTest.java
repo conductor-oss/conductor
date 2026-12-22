@@ -45,12 +45,14 @@ import org.testcontainers.utility.DockerImageName;
 
 import com.netflix.conductor.ConductorTestApp;
 import com.netflix.conductor.common.metadata.tasks.Task;
+import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.tasks.TaskResult;
 import com.netflix.conductor.common.run.Workflow;
 import com.netflix.conductor.core.execution.AsyncSystemTaskExecutor;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
 import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
+import com.netflix.conductor.core.utils.ExternalPayloadStorageUtils;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.service.ExecutionService;
 
@@ -117,6 +119,7 @@ class AgentToolGuardrailContractEndToEndTest {
     @Autowired private ExecutionService executionService;
     @Autowired private QueueDAO queueDAO;
     @Autowired private AsyncSystemTaskExecutor asyncSystemTaskExecutor;
+    @Autowired private ExternalPayloadStorageUtils externalPayloadStorageUtils;
 
     @Autowired
     @Qualifier(SystemTaskRegistry.ASYNC_SYSTEM_TASKS_QUALIFIER)
@@ -512,6 +515,121 @@ class AgentToolGuardrailContractEndToEndTest {
                 "the next call must not send the rejected arguments again: " + messages);
     }
 
+    // ── T3: the guardrails of one tool check in order ──────────────────────────
+
+    /**
+     * T3: a call guardrail checks the call after a guardrail before it passed the call unchanged.
+     * The second guardrail must see the call, so a call that it rejects never runs. Checked with a
+     * regex guardrail first and with a custom guardrail first.
+     */
+    @Test
+    void callGuardrailAfterAPassingGuardrailStillChecksTheCall() {
+        for (boolean regexFirst : new boolean[] {true, false}) {
+            String order = regexFirst ? "regex, then custom" : "custom, then regex";
+            String tool = makeName("shell");
+            String custom = makeName("custom_check");
+            GuardrailConfig regex =
+                    buildRegexGuardrail(
+                            makeName("regex_check"),
+                            "input",
+                            regexFirst ? "NEVER_IN_THE_CALL" : "rm -rf",
+                            "retry");
+            GuardrailConfig customGuard = buildGuardrail(custom, "input", "retry");
+            Workers workers =
+                    new Workers()
+                            .add(tool, returnResult("ran"))
+                            .add(
+                                    custom,
+                                    regexFirst
+                                            ? rejectWhenContains("rm -rf", "destructive command")
+                                            : passAlways());
+            ToolConfig toolConfig =
+                    regexFirst
+                            ? buildWorkerTool(tool, regex, customGuard)
+                            : buildWorkerTool(tool, customGuard, regex);
+            String run = startAgent(List.of(toolConfig), "Tidy the disk");
+
+            completeScriptedLlm(
+                    runToNextLlmCall(run, workers),
+                    buildToolCallTurn(
+                            buildToolCall("call_1", tool, Map.of("command", "rm -rf /tmp/x"))));
+            Task next = runToNextLlmCall(run, workers);
+
+            assertNotNull(next, order + ": the model must get the blocked call: " + statusOf(run));
+            assertEquals(List.of(), workers.inputsOf(tool), order + ": the call must not run");
+            String messages = readMessages(next);
+            assertTrue(
+                    messages.contains("A guardrail blocked this call"),
+                    order + ": the model must learn that the call was blocked: " + messages);
+            if (regexFirst) {
+                assertTrue(
+                        workers.inputsOf(custom).stream()
+                                .map(AgentToolGuardrailContractEndToEndTest::readContent)
+                                .anyMatch(content -> content.contains("rm -rf")),
+                        order
+                                + ": the second guardrail must see the call: "
+                                + workers.inputsOf(custom));
+            }
+        }
+    }
+
+    /**
+     * T3: a result guardrail checks the result after a guardrail before it passed the result
+     * unchanged. The second guardrail must see the result, so a result that it rejects never
+     * reaches the model. Checked with a regex guardrail first and with a custom guardrail first.
+     */
+    @Test
+    void resultGuardrailAfterAPassingGuardrailStillChecksTheResult() {
+        for (boolean regexFirst : new boolean[] {true, false}) {
+            String order = regexFirst ? "regex, then custom" : "custom, then regex";
+            String lookup = makeName("lookup");
+            String custom = makeName("custom_check");
+            GuardrailConfig regex =
+                    buildRegexGuardrail(
+                            makeName("regex_check"),
+                            "output",
+                            regexFirst ? "NEVER_IN_THE_RESULT" : "123-45-6789",
+                            "retry");
+            GuardrailConfig customGuard = buildGuardrail(custom, "output", "retry");
+            Workers workers =
+                    new Workers()
+                            .add(lookup, returnResult("customer ssn 123-45-6789"))
+                            .add(
+                                    custom,
+                                    regexFirst
+                                            ? rejectWhenContains("123-45-6789", "contains an SSN")
+                                            : passAlways());
+            ToolConfig toolConfig =
+                    regexFirst
+                            ? buildWorkerTool(lookup, regex, customGuard)
+                            : buildWorkerTool(lookup, customGuard, regex);
+            String run = startAgent(List.of(toolConfig), "Look up the customer");
+
+            completeScriptedLlm(
+                    runToNextLlmCall(run, workers),
+                    buildToolCallTurn(buildToolCall("call_1", lookup, Map.of("id", "c1"))));
+            Task next = runToNextLlmCall(run, workers);
+
+            assertNotNull(next, order + ": the model must get a turn: " + statusOf(run));
+            String messages = readMessages(next);
+            assertFalse(
+                    messages.contains("123-45-6789"),
+                    order + ": the model saw the rejected result: " + messages);
+            assertTrue(
+                    messages.contains("was blocked by a guardrail"),
+                    order + ": the model must learn that the result was blocked: " + messages);
+            if (regexFirst) {
+                assertTrue(
+                        workers.inputsOf(custom).stream()
+                                .map(AgentToolGuardrailContractEndToEndTest::readContent)
+                                .anyMatch(content -> content.contains("123-45-6789")),
+                        order
+                                + ": the second guardrail must see the result: "
+                                + workers.inputsOf(custom));
+            }
+        }
+    }
+
     // ── T2: result checks ──────────────────────────────────────────────────────
 
     /**
@@ -633,6 +751,125 @@ class AgentToolGuardrailContractEndToEndTest {
                 messages.contains("alice@example.com"),
                 "the model saw the rejected result: " + messages);
         assertTrue(messages.contains(policy), "the model must learn the policy: " + messages);
+    }
+
+    /**
+     * T2: a tool result above the payload threshold is kept in external storage. The result
+     * guardrail still checks the whole result, and the model gets only the fixed text.
+     */
+    @Test
+    void resultInExternalStorageIsCheckedWholeAndOnlyItsFixedTextReachesTheModel() {
+        String lookup = makeName("lookup");
+        String redact = makeName("redact");
+        String result = "x".repeat(50 * 1024) + " customer ssn 123-45-6789 END-OF-RESULT";
+        Workers workers =
+                new Workers()
+                        .add(redact, fixByReplacing("123-45-6789", "[REDACTED]"))
+                        .add(lookup, returnResult(result));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(lookup, buildGuardrail(redact, "output", "fix"))),
+                        "Look up the customer");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", lookup, Map.of("id", "c1"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get the result: " + statusOf(run));
+        Task toolTask = findTasks(run, lookup).get(0);
+        assertNotNull(
+                toolTask.getExternalOutputPayloadStoragePath(),
+                "the test needs the result in external storage");
+        assertTrue(
+                workers.inputsOf(redact).stream()
+                        .map(AgentToolGuardrailContractEndToEndTest::readContent)
+                        .anyMatch(c -> c.contains("123-45-6789") && c.contains("END-OF-RESULT")),
+                "the guardrail must check the whole result");
+        String messages = String.valueOf(readInputData(next).get("messages"));
+        assertFalse(messages.contains("123-45-6789"), "the model saw the SSN");
+        assertTrue(
+                messages.contains("[REDACTED]") && messages.contains("END-OF-RESULT"),
+                "the model must get the whole fixed result");
+    }
+
+    /**
+     * T2: a result guardrail of a tool that needs approval checks the result after the approved
+     * call ran. Its fix replaces the result before the model sees it.
+     */
+    @Test
+    void resultOfAnApprovedCallIsFixedBeforeTheModelSeesIt() {
+        String lookup = makeName("lookup");
+        String redact = makeName("redact");
+        Workers workers =
+                new Workers()
+                        .add(redact, fixByReplacing("123-45-6789", "[REDACTED]"))
+                        .add(lookup, returnResult("customer ssn 123-45-6789"));
+        String run =
+                startAgent(
+                        List.of(approvalTool(lookup, buildGuardrail(redact, "output", "fix"))),
+                        "Look up the customer");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", lookup, Map.of("id", "c1"))));
+        Task approval = runToHumanReview(run, workers);
+        assertNotNull(approval, "the call waits for approval: " + statusOf(run));
+        answerHumanReview(approval, Map.of("approved", true));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get the result: " + statusOf(run));
+        assertEquals(1, workers.inputsOf(lookup).size(), "the approved call must run once");
+        String messages = readMessages(next);
+        assertFalse(messages.contains("123-45-6789"), "the model saw the SSN: " + messages);
+        assertTrue(messages.contains("[REDACTED]"), "the model must see the fix: " + messages);
+    }
+
+    /**
+     * T1: a call above the payload threshold is kept in external storage. The call guardrail still
+     * checks the whole call, so a call that it rejects never runs. Checked with a custom guardrail
+     * and with a regex guardrail.
+     */
+    @Test
+    void callInExternalStorageIsCheckedWhole() {
+        String content = "x".repeat(50 * 1024) + " api_key=SECRET-123 END-OF-CALL";
+        for (String type : List.of("custom", "regex")) {
+            String tool = makeName("write_file");
+            String check = makeName("no_secrets");
+            GuardrailConfig guard =
+                    "custom".equals(type)
+                            ? buildGuardrail(check, "input", "retry")
+                            : buildRegexGuardrail(check, "input", "SECRET-123", "retry");
+            Workers workers =
+                    new Workers()
+                            .add(tool, returnResult("written"))
+                            .add(check, rejectWhenContains("SECRET-123", "contains a secret"));
+            String run = startAgent(List.of(buildWorkerTool(tool, guard)), "Write the file");
+
+            Task first = runToNextLlmCall(run, workers);
+            completeScriptedLlm(
+                    first,
+                    buildToolCallTurn(
+                            buildToolCall(
+                                    "call_1", tool, Map.of("path", "a.txt", "content", content))));
+            Task next = runToNextLlmCall(run, workers);
+
+            assertNotNull(next, type + ": the model must get the blocked call: " + statusOf(run));
+            assertNotNull(
+                    executionService
+                            .getTask(first.getTaskId())
+                            .getExternalOutputPayloadStoragePath(),
+                    type + ": the test needs the call in external storage");
+            assertEquals(List.of(), workers.inputsOf(tool), type + ": the call must not run");
+            if ("custom".equals(type)) {
+                assertTrue(
+                        workers.inputsOf(check).stream()
+                                .map(AgentToolGuardrailContractEndToEndTest::readContent)
+                                .anyMatch(
+                                        c -> c.contains("SECRET-123") && c.contains("END-OF-CALL")),
+                        "the guardrail must check the whole call");
+            }
+        }
     }
 
     // ── T8: no stale verdicts ──────────────────────────────────────────────────
@@ -1205,6 +1442,165 @@ class AgentToolGuardrailContractEndToEndTest {
         assertFalse(results.contains(TOOL_FAILED), "no generic text for this tool: " + results);
     }
 
+    // ── What each check receives ───────────────────────────────────────────────
+
+    /** An LLM guardrail with position {@code output} gives its judge the result of the tool. */
+    @Test
+    void llmJudgeOfAResultSeesTheResult() {
+        String lookup = makeName("lookup");
+        Workers workers = new Workers().add(lookup, returnResult("User U-1: alice@example.com"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(lookup, buildLlmGuardrail("output"))),
+                        "Look up user U-1");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", lookup, Map.of("id", "U-1"))));
+        Task judgeCall = runToNextLlmCall(run, workers);
+
+        assertNotNull(judgeCall, "the guardrail's judge must run: " + statusOf(run));
+        assertTrue(
+                judgeCall.getReferenceTaskName().contains("llm_guardrail"),
+                "expected the judge's call, got " + judgeCall.getReferenceTaskName());
+        assertTrue(
+                readMessages(judgeCall).contains("User U-1: alice@example.com"),
+                "the judge must see the result: " + readMessages(judgeCall));
+    }
+
+    /** An LLM guardrail with position {@code input} gives its judge the call. */
+    @Test
+    void llmJudgeOfACallSeesTheCall() {
+        String tool = makeName("shell");
+        Workers workers = new Workers().add(tool, returnResult("ran"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildLlmGuardrail("input"))),
+                        "Tidy the disk");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("command", "rm -rf /"))));
+        Task judgeCall = runToNextLlmCall(run, workers);
+
+        assertNotNull(judgeCall, "the guardrail's judge must run: " + statusOf(run));
+        assertTrue(
+                judgeCall.getReferenceTaskName().contains("llm_guardrail"),
+                "expected the judge's call, got " + judgeCall.getReferenceTaskName());
+        assertTrue(
+                readMessages(judgeCall).contains("rm -rf /"),
+                "the judge must see the call: " + readMessages(judgeCall));
+    }
+
+    /**
+     * A custom or external guardrail of a tool gets the content under each input name that SDK
+     * workers read, and its retry count as {@code iteration}.
+     */
+    @Test
+    void toolGuardrailWorkerGetsTheContentUnderEachInputName() {
+        String tool = makeName("lookup");
+        String callCheck = makeName("call_check");
+        String externalCheck = makeName("external_check");
+        String resultCheck = makeName("result_check");
+        Workers workers =
+                new Workers()
+                        .add(tool, returnResult("result R-1"))
+                        .add(callCheck, passAlways())
+                        .add(externalCheck, passAlways())
+                        .add(resultCheck, passAlways());
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(
+                                        tool,
+                                        buildGuardrail(callCheck, "input", "retry"),
+                                        buildExternalGuardrail(externalCheck, "input", "retry"),
+                                        buildGuardrail(resultCheck, "output", "retry"))),
+                        "Look it up");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("id", "A-7"))));
+        assertNotNull(runToNextLlmCall(run, workers), "the model must get the result");
+
+        Map<String, String> expected =
+                Map.of(callCheck, "A-7", externalCheck, "A-7", resultCheck, "result R-1");
+        expected.forEach(
+                (worker, part) -> {
+                    assertEquals(1, workers.inputsOf(worker).size(), worker + " must run once");
+                    Map<String, Object> input = workers.inputsOf(worker).get(0);
+                    String content = readContent(input);
+                    assertTrue(content.contains(part), worker + " got the content " + content);
+                    for (String name :
+                            List.of(
+                                    "input",
+                                    "input_text",
+                                    "output",
+                                    "agentOutput",
+                                    "agent_output")) {
+                        assertEquals(
+                                content,
+                                String.valueOf(input.get(name)),
+                                worker + " must get the content as " + name);
+                    }
+                    assertEquals(
+                            0,
+                            ((Number) input.get("iteration")).intValue(),
+                            worker + " must get its retry count: " + input);
+                });
+    }
+
+    /**
+     * A custom or external guardrail of a tool runs as a worker task with the task definition that
+     * the server gives a worker task without a registered definition. So a failed attempt is
+     * retried after the default delay. Checked for both positions.
+     */
+    @Test
+    void toolGuardrailWorkerKeepsTheDefaultTaskDefinition() {
+        TaskDef defaults = new TaskDef();
+        for (String type : List.of("custom", "external")) {
+            for (String position : List.of("input", "output")) {
+                String what = type + " guardrail at " + position;
+                String tool = makeName("lookup");
+                String guard = makeName("check");
+                GuardrailConfig guardrail =
+                        "custom".equals(type)
+                                ? buildGuardrail(guard, position, "retry")
+                                : buildExternalGuardrail(guard, position, "retry");
+                Workers workers =
+                        new Workers()
+                                .add(tool, returnResult("ok"))
+                                .addRetryableFailure(guard, "the worker crashed");
+                String run = startAgent(List.of(buildWorkerTool(tool, guardrail)), "Look it up");
+
+                completeScriptedLlm(
+                        runToNextLlmCall(run, workers),
+                        buildToolCallTurn(buildToolCall("call_1", tool, Map.of("id", "1"))));
+                List<Task> attempts = runUntilRetried(run, workers, guard);
+
+                Task failed = attempts.get(0);
+                Task retry = attempts.get(1);
+                assertEquals(Task.Status.FAILED, failed.getStatus(), what);
+                assertEquals(1, retry.getRetryCount(), what + ": the retry");
+                assertEquals(
+                        defaults.getRetryDelaySeconds(),
+                        retry.getCallbackAfterSeconds(),
+                        what + ": the retry waits the default delay");
+                TaskDef definition =
+                        failed.getTaskDefinition()
+                                .orElseThrow(() -> new AssertionError(what + ": no definition"));
+                assertEquals(defaults.getRetryCount(), definition.getRetryCount(), what);
+                assertEquals(defaults.getRetryLogic(), definition.getRetryLogic(), what);
+                assertEquals(
+                        defaults.getRetryDelaySeconds(), definition.getRetryDelaySeconds(), what);
+                assertEquals(
+                        defaults.getResponseTimeoutSeconds(),
+                        definition.getResponseTimeoutSeconds(),
+                        what);
+            }
+        }
+    }
+
     // ── Scenarios ──────────────────────────────────────────────────────────────
 
     /**
@@ -1406,18 +1802,61 @@ class AgentToolGuardrailContractEndToEndTest {
         for (String taskType : workers.taskTypes()) {
             for (Task task : executionService.poll(taskType, WORKER_ID, 10, 0)) {
                 TaskResult result = new TaskResult(task);
+                Map<String, Object> input = readInputData(task);
                 String failure = workers.retryableFailure(taskType);
                 if (failure != null) {
-                    workers.record(taskType, task.getInputData());
+                    workers.record(taskType, input);
                     result.setStatus(TaskResult.Status.FAILED);
                     result.setReasonForIncompletion(failure);
                 } else {
                     result.setStatus(TaskResult.Status.COMPLETED);
-                    result.setOutputData(workers.execute(taskType, task.getInputData()));
+                    result.setOutputData(workers.execute(taskType, input));
                 }
                 workflowExecutor.updateTask(result);
             }
         }
+    }
+
+    /**
+     * The input of a task. An input above the payload threshold is in external storage: a worker
+     * reads it from there, as the SDK workers do.
+     */
+    private Map<String, Object> readInputData(Task task) {
+        String path = task.getExternalInputPayloadStoragePath();
+        if (path != null && (task.getInputData() == null || task.getInputData().isEmpty())) {
+            return externalPayloadStorageUtils.downloadPayload(path);
+        }
+        return task.getInputData();
+    }
+
+    /** The tasks of the run whose task definition is {@code taskName}, oldest first. */
+    private List<Task> findTasks(String workflowId, String taskName) {
+        return executionService.getExecutionStatus(workflowId, true).getTasks().stream()
+                .filter(t -> taskName.equals(t.getTaskDefName()))
+                .toList();
+    }
+
+    /**
+     * Runs the engine and serves the worker tasks until the worker task {@code taskName} has a
+     * second attempt. Returns the attempts, oldest first.
+     */
+    private List<Task> runUntilRetried(String workflowId, Workers workers, String taskName) {
+        AtomicReference<List<Task>> attempts = new AtomicReference<>(List.of());
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .until(
+                        () -> {
+                            drainAsyncSystemTasksExceptLlm();
+                            serveWorkerTasks(workers);
+                            workflowExecutor.decide(workflowId);
+                            attempts.set(findTasks(workflowId, taskName));
+                            return attempts.get().size() >= 2 || statusOf(workflowId).isTerminal();
+                        });
+        assertTrue(
+                attempts.get().size() >= 2,
+                "expected a retry of " + taskName + ", got " + attempts.get());
+        return attempts.get();
     }
 
     private Workflow.WorkflowStatus statusOf(String workflowId) {
@@ -1461,6 +1900,53 @@ class AgentToolGuardrailContractEndToEndTest {
                 .description("Test tool " + name)
                 .toolType("worker")
                 .approvalRequired(true)
+                .build();
+    }
+
+    /** A tool that needs approval, with these guardrails. */
+    private static ToolConfig approvalTool(String name, GuardrailConfig... guardrails) {
+        return ToolConfig.builder()
+                .name(name)
+                .description("Test tool " + name)
+                .toolType("worker")
+                .approvalRequired(true)
+                .guardrails(List.of(guardrails))
+                .build();
+    }
+
+    /** A regex guardrail that blocks content matching {@code pattern}. */
+    private static GuardrailConfig buildRegexGuardrail(
+            String name, String position, String pattern, String onFail) {
+        return GuardrailConfig.builder()
+                .name(name)
+                .guardrailType("regex")
+                .patterns(List.of(pattern))
+                .mode("block")
+                .position(position)
+                .onFail(onFail)
+                .build();
+    }
+
+    /** An external guardrail: a worker task named after the guardrail, served by the test. */
+    private static GuardrailConfig buildExternalGuardrail(
+            String name, String position, String onFail) {
+        return GuardrailConfig.builder()
+                .name(name)
+                .guardrailType("external")
+                .position(position)
+                .onFail(onFail)
+                .build();
+    }
+
+    /** An LLM guardrail at {@code position}; the test scripts its judge. */
+    private static GuardrailConfig buildLlmGuardrail(String position) {
+        return GuardrailConfig.builder()
+                .name(makeName("judge"))
+                .guardrailType("llm")
+                .model(MODEL)
+                .policy("Reject personal information and destructive commands.")
+                .position(position)
+                .onFail("retry")
                 .build();
     }
 
