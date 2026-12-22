@@ -69,9 +69,14 @@ public class S3FileStorage implements FileStorage {
     }
 
     @Override
-    public String generateDownloadUrl(String storagePath, Duration expiration) {
+    public String generateDownloadUrl(
+            String storagePath, Duration expiration, String contentDisposition) {
         GetObjectRequest getRequest =
-                GetObjectRequest.builder().bucket(bucketName).key(storagePath).build();
+                GetObjectRequest.builder()
+                        .bucket(bucketName)
+                        .key(storagePath)
+                        .responseContentDisposition(contentDisposition)
+                        .build();
         GetObjectPresignRequest presignRequest =
                 GetObjectPresignRequest.builder()
                         .signatureDuration(expiration)
