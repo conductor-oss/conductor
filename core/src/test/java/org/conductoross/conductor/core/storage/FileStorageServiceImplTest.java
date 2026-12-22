@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.conductoross.conductor.core.exception.FileStorageException;
 import org.conductoross.conductor.model.FileModel;
@@ -150,14 +151,15 @@ public class FileStorageServiceImplTest {
     }
 
     @Test
-    public void testStoreContentAcceptsContentAtTheLimit() {
+    public void testUploadContentForNewFileAcceptsContentAtTheLimit() {
         fileStorage.setStorageType(StorageType.S3);
         properties.setMaxContentSize(3);
 
         String handle =
-                service.storeContent(
-                        newRequest("report.pdf", "application/pdf"),
-                        new ByteArrayInputStream(new byte[] {1, 2, 3}));
+                service.uploadContent(
+                                newRequest("report.pdf", "application/pdf"),
+                                new ByteArrayInputStream(new byte[] {1, 2, 3}))
+                        .getFileHandleId();
 
         assertEquals(
                 3,
@@ -171,9 +173,10 @@ public class FileStorageServiceImplTest {
         fileStorage.setStorageType(StorageType.S3);
         String stored =
                 FileIdToFileHandleIdConverter.toFileId(
-                        service.storeContent(
-                                newRequest("chart.png", "image/png"),
-                                new ByteArrayInputStream(new byte[] {7})));
+                        service.uploadContent(
+                                        newRequest("chart.png", "image/png"),
+                                        new ByteArrayInputStream(new byte[] {7}))
+                                .getFileHandleId());
 
         try (FileContent content = service.downloadContent(WORKFLOW_ID, stored)) {
             assertArrayEquals(new byte[] {7}, content.getInputStream().readAllBytes());
@@ -196,57 +199,47 @@ public class FileStorageServiceImplTest {
     }
 
     @Test
-    public void testStoreContentLeavesAnUploadedFileWithoutTransferUrls() {
+    public void testUploadContentForNewFileLeavesAnUploadedFileWithoutTransferUrls() {
         FileUploadRequest request = newRequest("chart.png", "image/png");
         request.setTaskId("task-1");
 
-        String handle = service.storeContent(request, new ByteArrayInputStream(new byte[] {1, 2}));
+        FileHandle handle =
+                service.uploadContent(request, new ByteArrayInputStream(new byte[] {1, 2}));
 
+        assertEquals(FileUploadStatus.UPLOADED, handle.getUploadStatus());
+        assertEquals("task-1", handle.getTaskId());
+        assertEquals("chart.png", handle.getFileName());
+        assertEquals(2, handle.getFileSize());
         FileModel model =
-                fileMetadataDAO.getFileMetadata(FileIdToFileHandleIdConverter.toFileId(handle));
+                fileMetadataDAO.getFileMetadata(
+                        FileIdToFileHandleIdConverter.toFileId(handle.getFileHandleId()));
         assertEquals(FileUploadStatus.UPLOADED, model.getUploadStatus());
-        assertEquals("task-1", model.getTaskId());
-        assertEquals(2, model.getStorageContentSize());
         assertEquals(0, fileStorage.getGeneratedUploadUrlCount());
     }
 
     @Test
-    public void testStoreContentReturnsTheFileATaskAlreadyStoredUnderTheSameName() {
+    public void testUploadContentForNewFileStoresEachCallAsANewFile() {
         FileUploadRequest request = newRequest("report.pdf", "application/pdf");
         request.setTaskId("task-1");
 
-        String first = service.storeContent(request, new ByteArrayInputStream(new byte[] {1, 2}));
-        String again = service.storeContent(request, new ByteArrayInputStream(new byte[] {1, 2}));
+        FileHandle first =
+                service.uploadContent(request, new ByteArrayInputStream(new byte[] {1, 2}));
+        FileHandle again =
+                service.uploadContent(request, new ByteArrayInputStream(new byte[] {3, 4}));
 
-        assertEquals(first, again);
-        assertEquals(1, fileMetadataDAO.getFilesByWorkflowId(WORKFLOW_ID).size());
+        assertNotEquals(first.getFileHandleId(), again.getFileHandleId());
+        assertEquals(2, fileMetadataDAO.getFilesByWorkflowId(WORKFLOW_ID).size());
     }
 
     @Test
-    public void testStoreContentStoresAnotherNameOrTaskAsANewFile() {
-        FileUploadRequest first = newRequest("report.pdf", "application/pdf");
-        first.setTaskId("task-1");
-        FileUploadRequest otherName = newRequest("summary.pdf", "application/pdf");
-        otherName.setTaskId("task-1");
-        FileUploadRequest otherTask = newRequest("report.pdf", "application/pdf");
-        otherTask.setTaskId("task-2");
-
-        service.storeContent(first, new ByteArrayInputStream(new byte[] {1}));
-        service.storeContent(otherName, new ByteArrayInputStream(new byte[] {1}));
-        service.storeContent(otherTask, new ByteArrayInputStream(new byte[] {1}));
-
-        assertEquals(3, fileMetadataDAO.getFilesByWorkflowId(WORKFLOW_ID).size());
-    }
-
-    @Test
-    public void testStoreContentMarksTheRecordFailedWhenTheWriteFails() {
+    public void testUploadContentForNewFileMarksTheRecordFailedWhenTheWriteFails() {
         fileStorage.setStorageType(StorageType.S3);
         properties.setMaxContentSize(1);
         FileUploadRequest request = newRequest("clip.mp4", "video/mp4");
 
         assertThrows(
                 FileStorageException.class,
-                () -> service.storeContent(request, new ByteArrayInputStream(new byte[] {1, 2})));
+                () -> service.uploadContent(request, new ByteArrayInputStream(new byte[] {1, 2})));
 
         List<FileModel> records = fileMetadataDAO.getFilesByWorkflowId(WORKFLOW_ID);
         assertEquals(1, records.size());
@@ -255,7 +248,7 @@ public class FileStorageServiceImplTest {
     }
 
     @Test
-    public void testStoreContentKeepsTheWriteFailureWhenTheStatusUpdateAlsoFails() {
+    public void testUploadContentForNewFileKeepsTheWriteFailureWhenTheStatusUpdateAlsoFails() {
         fileStorage.setStorageType(StorageType.S3);
         properties.setMaxContentSize(1);
         IllegalStateException statusFailure = new IllegalStateException("metadata store down");
@@ -275,11 +268,53 @@ public class FileStorageServiceImplTest {
                 assertThrows(
                         FileStorageException.class,
                         () ->
-                                failingStatus.storeContent(
+                                failingStatus.uploadContent(
                                         newRequest("clip.mp4", "video/mp4"),
                                         new ByteArrayInputStream(new byte[] {1, 2})));
 
         assertArrayEquals(new Throwable[] {statusFailure}, error.getSuppressed());
+    }
+
+    @Test
+    public void testUploadContentForNewFileKeepsTheFileUploadedWhenTheReadBackFails() {
+        IllegalStateException readFailure = new IllegalStateException("metadata store down");
+        AtomicBoolean confirmed = new AtomicBoolean();
+        StubFileMetadataDAO dao =
+                new StubFileMetadataDAO() {
+                    @Override
+                    public void updateUploadComplete(
+                            String fileId,
+                            FileUploadStatus status,
+                            String contentHash,
+                            long contentSize) {
+                        super.updateUploadComplete(fileId, status, contentHash, contentSize);
+                        confirmed.set(true);
+                    }
+
+                    @Override
+                    public FileModel getFileMetadata(String fileId) {
+                        if (confirmed.get()) {
+                            throw readFailure;
+                        }
+                        return super.getFileMetadata(fileId);
+                    }
+                };
+        FileStorageServiceImpl failingRead =
+                new FileStorageServiceImpl(
+                        fileStorage, dao, properties, new StubWorkflowFamilyResolver());
+
+        IllegalStateException error =
+                assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                failingRead.uploadContent(
+                                        newRequest("chart.png", "image/png"),
+                                        new ByteArrayInputStream(new byte[] {1, 2})));
+
+        assertSame(readFailure, error);
+        List<FileModel> records = dao.getFilesByWorkflowId(WORKFLOW_ID);
+        assertEquals(1, records.size());
+        assertEquals(FileUploadStatus.UPLOADED, records.get(0).getUploadStatus());
     }
 
     @Test(expected = AccessForbiddenException.class)
