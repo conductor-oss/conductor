@@ -147,7 +147,8 @@ public class FileResourceTest {
                         new FileContent(
                                 new ByteArrayInputStream(expected),
                                 MediaType.TEXT_PLAIN_VALUE,
-                                expected.length));
+                                expected.length,
+                                "download.txt"));
 
         MvcResult result =
                 mockMvc.perform(MockMvcRequestBuilders.get(CONTENT_PATH))
@@ -158,6 +159,56 @@ public class FileResourceTest {
                 .andExpect(status().isOk())
                 .andExpect(content().contentType(MediaType.TEXT_PLAIN))
                 .andExpect(header().longValue("Content-Length", expected.length))
+                .andExpect(content().bytes(expected));
+    }
+
+    @Test
+    public void downloadNamesTheFileAndAllowsOtherOrigins() throws Exception {
+        byte[] expected = "%PDF".getBytes(StandardCharsets.UTF_8);
+        when(fileStorageService.downloadContent(WORKFLOW_ID, FILE_ID))
+                .thenReturn(
+                        new FileContent(
+                                new ByteArrayInputStream(expected),
+                                "application/pdf",
+                                expected.length,
+                                "report.pdf"));
+
+        MvcResult result =
+                mockMvc.perform(
+                                MockMvcRequestBuilders.get(CONTENT_PATH)
+                                        .header("Origin", "http://localhost:1234"))
+                        .andExpect(request().asyncStarted())
+                        .andReturn();
+
+        mockMvc.perform(asyncDispatch(result))
+                .andExpect(status().isOk())
+                .andExpect(
+                        header().string(
+                                        "Content-Disposition",
+                                        "attachment; filename=\"report.pdf\"; filename*=UTF-8''report.pdf"))
+                .andExpect(header().string("Access-Control-Allow-Origin", "*"))
+                .andExpect(content().bytes(expected));
+    }
+
+    @Test
+    public void downloadOfAFileWithoutANameSendsNoContentDisposition() throws Exception {
+        byte[] expected = "unnamed".getBytes(StandardCharsets.UTF_8);
+        when(fileStorageService.downloadContent(WORKFLOW_ID, FILE_ID))
+                .thenReturn(
+                        new FileContent(
+                                new ByteArrayInputStream(expected),
+                                MediaType.TEXT_PLAIN_VALUE,
+                                expected.length,
+                                null));
+
+        MvcResult result =
+                mockMvc.perform(MockMvcRequestBuilders.get(CONTENT_PATH))
+                        .andExpect(request().asyncStarted())
+                        .andReturn();
+
+        mockMvc.perform(asyncDispatch(result))
+                .andExpect(status().isOk())
+                .andExpect(header().doesNotExist("Content-Disposition"))
                 .andExpect(content().bytes(expected));
     }
 

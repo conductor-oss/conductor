@@ -36,8 +36,12 @@ public interface FileStorage {
      */
     String generateUploadUrl(String storagePath, Duration expiration);
 
-    /** Returns a fresh presigned download URL (or backend-equivalent) for {@code storagePath}. */
-    String generateDownloadUrl(String storagePath, Duration expiration);
+    /**
+     * Returns a fresh presigned download URL (or backend-equivalent) for {@code storagePath}. A
+     * non-null {@code contentDisposition} is signed into the URL, so the download response carries
+     * it and the browser saves the file under its name.
+     */
+    String generateDownloadUrl(String storagePath, Duration expiration, String contentDisposition);
 
     /**
      * Reads existence, content hash, and actual byte size from the storage backend in a single

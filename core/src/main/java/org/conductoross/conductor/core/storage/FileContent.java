@@ -22,11 +22,14 @@ public final class FileContent implements AutoCloseable {
     private final InputStream inputStream;
     private final String contentType;
     private final long contentLength;
+    private final String fileName;
 
-    public FileContent(InputStream inputStream, String contentType, long contentLength) {
+    public FileContent(
+            InputStream inputStream, String contentType, long contentLength, String fileName) {
         this.inputStream = Objects.requireNonNull(inputStream, "inputStream");
         this.contentType = contentType;
         this.contentLength = contentLength;
+        this.fileName = fileName;
     }
 
     public InputStream getInputStream() {
@@ -39,6 +42,11 @@ public final class FileContent implements AutoCloseable {
 
     public long getContentLength() {
         return contentLength;
+    }
+
+    /** The name the file was uploaded with, or null. */
+    public String getFileName() {
+        return fileName;
     }
 
     @Override

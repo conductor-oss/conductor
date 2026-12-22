@@ -74,8 +74,11 @@ public class ConductorFileStorage implements FileStorage {
         return contentUrl(storagePath, expiration, Operation.UPLOAD);
     }
 
+    // The content endpoint sends Content-Disposition from the file record, so the URL does not
+    // carry it.
     @Override
-    public String generateDownloadUrl(String storagePath, Duration expiration) {
+    public String generateDownloadUrl(
+            String storagePath, Duration expiration, String contentDisposition) {
         return contentUrl(storagePath, expiration, Operation.DOWNLOAD);
     }
 
