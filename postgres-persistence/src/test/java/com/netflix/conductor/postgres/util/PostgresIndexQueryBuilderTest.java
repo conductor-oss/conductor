@@ -489,7 +489,7 @@ public class PostgresIndexQueryBuilderTest {
                 new PostgresIndexQueryBuilder(
                         "table_name", "", freeText, 0, 15, Arrays.asList(query), properties);
         String expectedQuery =
-                "SELECT json_data::TEXT FROM table_name WHERE jsonb_to_tsvector('english', json_data, '[\"all\"]') @@ to_tsquery(?) LIMIT ? OFFSET ?";
+                "SELECT json_data::TEXT FROM table_name WHERE (jsonb_to_tsvector('english', json_data - 'input' - 'output' - 'reasonForIncompletion', '[\"all\"]') || to_tsvector('english', left(coalesce(json_data ->> 'input', ''), 4096)) || to_tsvector('english', left(coalesce(json_data ->> 'output', ''), 4096)) || to_tsvector('english', left(coalesce(json_data ->> 'reasonForIncompletion', ''), 4096))) @@ to_tsquery(?) LIMIT ? OFFSET ?";
         assertEquals(expectedQuery, builder.getQuery());
     }
 
@@ -501,7 +501,7 @@ public class PostgresIndexQueryBuilderTest {
                 new PostgresIndexQueryBuilder(
                         "table_name", "", freeText, 0, 15, Arrays.asList(query), properties);
         String expectedQuery =
-                "SELECT COUNT(json_data) FROM table_name WHERE jsonb_to_tsvector('english', json_data, '[\"all\"]') @@ to_tsquery(?)";
+                "SELECT COUNT(json_data) FROM table_name WHERE (jsonb_to_tsvector('english', json_data - 'input' - 'output' - 'reasonForIncompletion', '[\"all\"]') || to_tsvector('english', left(coalesce(json_data ->> 'input', ''), 4096)) || to_tsvector('english', left(coalesce(json_data ->> 'output', ''), 4096)) || to_tsvector('english', left(coalesce(json_data ->> 'reasonForIncompletion', ''), 4096))) @@ to_tsquery(?)";
         assertEquals(expectedQuery, builder.getCountQuery());
     }
 
