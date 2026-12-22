@@ -12,6 +12,7 @@
  */
 package com.netflix.conductor.test.integration.agent;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -216,6 +217,137 @@ class AgentToolGuardrailPayloadEndToEndTest {
                         + guarded);
     }
 
+    // ── On main too (CCOR-13900 part B) ────────────────────────────────────────
+
+    /**
+     * B1: a custom or external guardrail gets the text it checks once. Measured on an agent-level
+     * custom guardrail, an agent-level external guardrail and a custom call guardrail: the worker
+     * task of each guardrail must hold the text at most once.
+     */
+    @Test
+    void customAndExternalGuardrailWorkersGetTheCheckedTextOnce() {
+        Map<String, Integer> copies = new LinkedHashMap<>();
+
+        // Agent-level custom and external guardrails check the answer of the model.
+        for (String type : List.of("custom", "external")) {
+            String marker = makeName("ANSWER_MARKER");
+            String answer = marker + " " + "x".repeat(20 * 1024);
+            String guardName = makeName("check_answer");
+            GuardrailConfig.GuardrailConfigBuilder guard =
+                    GuardrailConfig.builder()
+                            .name(guardName)
+                            .guardrailType(type)
+                            .position("output")
+                            .onFail("retry");
+            if ("custom".equals(type)) {
+                guard.taskName(guardName);
+            }
+            Workers workers = new Workers().add(guardName, passAlways());
+            String run = startAgent(List.of(), List.of(guard.build()), 10, "Answer");
+            completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn(answer));
+            assertNull(runToNextLlmCall(run, workers), "the run must end after the answer");
+            copies.put("agent " + type, countCopiesInWorker(run, guardName, marker));
+        }
+
+        // A custom call guardrail checks the call of the model.
+        String marker = makeName("ARGUMENT_MARKER");
+        String argument = marker + " " + "x".repeat(20 * 1024);
+        String tool = makeName("lookup");
+        String guardName = makeName("check_call");
+        Workers workers =
+                new Workers()
+                        .add(tool, input -> Map.of("result", "ok"))
+                        .add(guardName, passAlways());
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(
+                                        tool,
+                                        GuardrailConfig.builder()
+                                                .name(guardName)
+                                                .guardrailType("custom")
+                                                .taskName(guardName)
+                                                .position("input")
+                                                .onFail("retry")
+                                                .build())),
+                        List.of(),
+                        10,
+                        "Look it up");
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("text", argument))));
+        Task answer = runToNextLlmCall(run, workers);
+        assertNotNull(answer, "the call must run");
+        completeScriptedLlm(answer, buildTextTurn("done"));
+        assertNull(runToNextLlmCall(run, workers), "the run must end after the answer");
+        copies.put("tool call custom", countCopiesInWorker(run, guardName, marker));
+
+        System.out.printf("[payload] B1 copies in the guardrail worker task input: %s%n", copies);
+        assertTrue(
+                copies.values().stream().allMatch(n -> n <= 1),
+                "a guardrail worker got the text more than once: " + copies);
+    }
+
+    /**
+     * B2: the agent loop does not keep the outputs of every turn. The model calls a tool in each
+     * turn; each result is 10% of the payload limit. After the third turn, the output of the loop
+     * task must not hold the result of the first turn. The test also records, for each turn, the
+     * size of the loop output and of the input of the LLM call, and how the run ends.
+     */
+    @Test
+    void agentLoopOutputDoesNotKeepEarlierTurns() {
+        String marker = makeName("RESULT_MARKER");
+        String filler = "x".repeat(PAYLOAD_LIMIT_KB * 1024 / 10);
+        String tool = makeName("lookup");
+        Workers workers =
+                new Workers()
+                        .add(
+                                tool,
+                                input ->
+                                        Map.of(
+                                                "result",
+                                                marker + "_T" + input.get("turn") + " " + filler));
+        String run = startAgent(List.of(buildWorkerTool(tool)), List.of(), 30, "Look it up");
+        String firstResult = marker + "_T1 ";
+
+        List<String> turns = new ArrayList<>();
+        int firstResultInLoopAfterTurn3 = -1;
+        for (int turn = 1; turn <= 12; turn++) {
+            Task llm = runToNextLlmCall(run, workers);
+            if (llm == null) {
+                break;
+            }
+            Workflow workflow = executionService.getExecutionStatus(run, true);
+            String loopOutput = String.valueOf(readLoopTask(workflow).getOutputData());
+            String llmInput = String.valueOf(llm.getInputData());
+            turns.add(
+                    String.format(
+                            "before LLM call %d: loop output %d KB (%d results), LLM input %d KB"
+                                    + " (%d results)",
+                            turn,
+                            loopOutput.length() / 1024,
+                            countOccurrences(loopOutput, marker + "_T"),
+                            llmInput.length() / 1024,
+                            countOccurrences(llmInput, marker + "_T")));
+            if (turn == 4) {
+                firstResultInLoopAfterTurn3 = countOccurrences(loopOutput, firstResult);
+            }
+            completeScriptedLlm(
+                    llm,
+                    buildToolCallTurn(buildToolCall("call_" + turn, tool, Map.of("turn", turn))));
+        }
+        String outcome = statusOf(run) + ": " + describeFailure(run);
+        System.out.printf("[payload] B2 turns: %s; outcome %s%n", turns, outcome);
+        assertTrue(firstResultInLoopAfterTurn3 >= 0, "the run must reach turn 4: " + outcome);
+        assertEquals(
+                0,
+                firstResultInLoopAfterTurn3,
+                "after 3 turns the loop output still holds the result of turn 1. Turns: "
+                        + turns
+                        + ". Outcome: "
+                        + outcome);
+    }
+
     // ── Scenario ───────────────────────────────────────────────────────────────
 
     /** The guardrail of the tool in {@link #runOneToolCall}: a regex that never matches. */
@@ -298,6 +430,27 @@ class AgentToolGuardrailPayloadEndToEndTest {
                 .replaceAll("check_result_[0-9a-f_]{36}", "<guard>");
     }
 
+    /** The copies of {@code marker} in the input of the worker task {@code taskName}. */
+    private int countCopiesInWorker(String workflowId, String taskName, String marker) {
+        Workflow workflow = executionService.getExecutionStatus(workflowId, true);
+        List<Task> workerTasks =
+                workflow.getTasks().stream()
+                        .filter(t -> taskName.equals(t.getTaskDefName()))
+                        .toList();
+        assertTrue(!workerTasks.isEmpty(), "the guardrail worker task must run: " + taskName);
+        return workerTasks.stream()
+                .mapToInt(t -> countOccurrences(String.valueOf(t.getInputData()), marker))
+                .sum();
+    }
+
+    /** The DO_WHILE task of the agent loop. */
+    private static Task readLoopTask(Workflow workflow) {
+        return workflow.getTasks().stream()
+                .filter(t -> "DO_WHILE".equals(t.getTaskType()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("no agent loop task"));
+    }
+
     private static int countOccurrences(String text, String needle) {
         int count = 0;
         for (int i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length())) {
@@ -328,6 +481,11 @@ class AgentToolGuardrailPayloadEndToEndTest {
     // ── Engine driver (as in AgentToolGuardrailContractEndToEndTest) ───────────
 
     private String startAgent(List<ToolConfig> tools, String prompt) {
+        return startAgent(tools, List.of(), 10, prompt);
+    }
+
+    private String startAgent(
+            List<ToolConfig> tools, List<GuardrailConfig> guardrails, int maxTurns, String prompt) {
         String name = makeName("agent");
         agentService.deploy(
                 AgentStartRequest.builder()
@@ -336,7 +494,8 @@ class AgentToolGuardrailPayloadEndToEndTest {
                                         .name(name)
                                         .model(MODEL)
                                         .tools(tools)
-                                        .maxTurns(10)
+                                        .guardrails(guardrails)
+                                        .maxTurns(maxTurns)
                                         .build())
                         .build());
         return agentService
@@ -465,7 +624,11 @@ class AgentToolGuardrailPayloadEndToEndTest {
         return Map.of("finishReason", "STOP", "result", text);
     }
 
-    /** The tool tasks the test serves. */
+    private static Function<Map<String, Object>, Map<String, Object>> passAlways() {
+        return input -> Map.of("passed", true);
+    }
+
+    /** The tool and guardrail tasks the test serves. */
     private static final class Workers {
 
         private final Map<String, Function<Map<String, Object>, Map<String, Object>>> handlers =
