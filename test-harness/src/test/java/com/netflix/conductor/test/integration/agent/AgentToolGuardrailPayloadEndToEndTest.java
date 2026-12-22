@@ -63,8 +63,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * task that gets the data as input or gives it as output stores one more copy, and the agent loop
  * keeps a copy of the output of each task of each turn.
  *
- * <p>Each test compares a run of a tool without guardrails with a run of the same tool with one
- * regex guardrail that passes. The difference is what the guardrail costs.
+ * <p>Each test of part A compares a run of a tool without guardrails with a run of the same tool
+ * with one guardrail: a regex guardrail that passes, or a custom guardrail that fixes the data. The
+ * difference is what the guardrail costs. The target (CCOR-13900): a guardrail that passes stores
+ * no extra copy, and a fix is stored once.
  *
  * <p>The payload thresholds are set so that no payload goes to external storage: the test reads
  * every copy from the task data, and a task whose input or output is larger than {@link
@@ -100,6 +102,15 @@ class AgentToolGuardrailPayloadEndToEndTest {
 
     private static final String MODEL = "openai/gpt-4o-mini";
     private static final String WORKER_ID = "tool-guardrail-payload-test";
+    private static final String TOOL_PREFIX = "lookup";
+    private static final String GUARD_PREFIX = "guard";
+
+    /**
+     * The text that the fixing guardrail of {@link #runOneToolCall} replaces with {@link #FIXED}.
+     */
+    private static final String SECRET = "123-45-6789";
+
+    private static final String FIXED = "FIXED_BY_THE_GUARDRAIL";
 
     @SuppressWarnings("resource")
     private static final GenericContainer<?> REDIS =
@@ -134,29 +145,29 @@ class AgentToolGuardrailPayloadEndToEndTest {
     @Qualifier(SystemTaskRegistry.ASYNC_SYSTEM_TASKS_QUALIFIER)
     private Set<WorkflowSystemTask> asyncSystemTasks;
 
+    // ── Tool guardrails (CCOR-13900 part A) ────────────────────────────────────
+
     /**
-     * A result guardrail that passes stores the result at most 5 more times: the input of the task
-     * that formats the result (the JOIN output), its output (the text) and the copy of that output
-     * in the loop, the input of the guardrail, and the input of the task that applies the verdicts
-     * (the JOIN output). The tasks after the guardrail pass the result on only when a guardrail
-     * changed it. The guardrail is a regex guardrail, which gets the content once.
+     * A result guardrail that passes stores no extra copy of the result: the run stores the result
+     * as often as the same run without a guardrail. A regex guardrail needs no copy of its own: it
+     * can read the result where the tool stored it, and store only its verdict.
      */
     @Test
-    void passingResultGuardrailStoresTheResultAtMostFiveMoreTimes() {
+    void passingResultGuardrailStoresNoExtraCopyOfTheResult() {
         String marker = makeName("RESULT_MARKER");
         String result = marker + " " + "x".repeat(20 * 1024);
 
         Map<String, Integer> unguarded =
                 countCopies(runOneToolCall("1", result, Guard.NONE), marker);
         Map<String, Integer> guarded =
-                countCopies(runOneToolCall("1", result, Guard.ON_RESULT), marker);
+                countCopies(runOneToolCall("1", result, Guard.PASS_RESULT), marker);
 
         int extra = total(guarded) - total(unguarded);
         System.out.printf(
                 "[payload] result copies: unguarded %d %s; guarded %d %s; extra %d%n",
                 total(unguarded), unguarded, total(guarded), guarded, extra);
         assertTrue(
-                extra <= 5,
+                extra <= 0,
                 "a passing result guardrail stored the result "
                         + extra
                         + " more times. Without a guardrail: "
@@ -181,7 +192,7 @@ class AgentToolGuardrailPayloadEndToEndTest {
                 statusOf(unguarded),
                 "without a guardrail the result must fit the limit: " + describeFailure(unguarded));
 
-        String guarded = runOneToolCall("1", result, Guard.ON_RESULT);
+        String guarded = runOneToolCall("1", result, Guard.PASS_RESULT);
         assertEquals(
                 Workflow.WorkflowStatus.COMPLETED,
                 statusOf(guarded),
@@ -189,32 +200,102 @@ class AgentToolGuardrailPayloadEndToEndTest {
     }
 
     /**
-     * A call guardrail that passes stores the arguments of the call at most 4 more times, as on
-     * {@code main}: the input of the task that formats the calls (the calls of the model), its
-     * output and the copy of that output in the loop, and the input of the guardrail.
+     * A call guardrail that passes stores no extra copy of the arguments: the run stores the
+     * arguments as often as the same run without a guardrail. A regex guardrail needs no copy of
+     * its own: it can read the arguments in the output of the model, and store only its verdict.
      */
     @Test
-    void passingCallGuardrailStoresTheArgumentsAtMostFourMoreTimes() {
+    void passingCallGuardrailStoresNoExtraCopyOfTheArguments() {
         String marker = makeName("ARGUMENT_MARKER");
         String argument = marker + " " + "x".repeat(20 * 1024);
 
         Map<String, Integer> unguarded =
                 countCopies(runOneToolCall(argument, "ok", Guard.NONE), marker);
         Map<String, Integer> guarded =
-                countCopies(runOneToolCall(argument, "ok", Guard.ON_CALL), marker);
+                countCopies(runOneToolCall(argument, "ok", Guard.PASS_CALL), marker);
 
         int extra = total(guarded) - total(unguarded);
         System.out.printf(
                 "[payload] argument copies: unguarded %d %s; guarded %d %s; extra %d%n",
                 total(unguarded), unguarded, total(guarded), guarded, extra);
         assertTrue(
-                extra <= 4,
+                extra <= 0,
                 "a passing call guardrail stored the arguments "
                         + extra
                         + " more times. Without a guardrail: "
                         + unguarded
                         + ". With a guardrail: "
                         + guarded);
+    }
+
+    /**
+     * A call guardrail that passes does not make a run fail on the payload limit. Without a
+     * guardrail, the largest task payload holds the arguments twice (the loop output and the next
+     * LLM call), so arguments of 30% of the limit fit. They must also fit with a passing call
+     * guardrail.
+     */
+    @Test
+    void passingCallGuardrailDoesNotPushATaskOverThePayloadLimit() {
+        int size = PAYLOAD_LIMIT_KB * 1024 * 3 / 10;
+        String argument = makeName("ARGUMENT_MARKER") + " " + "x".repeat(size);
+
+        String unguarded = runOneToolCall(argument, "ok", Guard.NONE);
+        assertEquals(
+                Workflow.WorkflowStatus.COMPLETED,
+                statusOf(unguarded),
+                "without a guardrail the arguments must fit the limit: "
+                        + describeFailure(unguarded));
+
+        String guarded = runOneToolCall(argument, "ok", Guard.PASS_CALL);
+        assertEquals(
+                Workflow.WorkflowStatus.COMPLETED,
+                statusOf(guarded),
+                "the guardrail made the run fail: " + describeFailure(guarded));
+    }
+
+    /**
+     * A fix of a result is stored once: in the output of the guardrail that made it. Each other
+     * task that holds the fixed result holds it instead of the result, not in addition to it. So,
+     * compared with the same run without a guardrail, the run stores more copies only in the
+     * guardrail task (the text it checks, and its fix) and in the copy of its output that the agent
+     * loop keeps (part B: the loop keeps the output of every task).
+     */
+    @Test
+    void resultFixIsStoredOnce() {
+        String marker = makeName("RESULT_MARKER");
+        String result = marker + " " + "x".repeat(20 * 1024) + " " + SECRET;
+
+        Map<String, Integer> unguarded =
+                countCopies(runOneToolCall("1", result, Guard.NONE), marker);
+        String run = runOneToolCall("1", result, Guard.FIX_RESULT);
+
+        String modelInput = String.valueOf(findLastLlmCall(run).getInputData());
+        assertTrue(
+                modelInput.contains(FIXED) && !modelInput.contains(SECRET),
+                "the model must get the fixed result: " + describeFailure(run));
+        assertFixIsStoredOnce("result", unguarded, run, marker);
+    }
+
+    /**
+     * A fix of a call is stored once: in the output of the guardrail that made it. The tool runs
+     * with the fixed arguments, and each other task that holds them holds them instead of the
+     * arguments of the model, not in addition to them. The output of the model keeps the call as
+     * the model sent it. Measured as in {@link #resultFixIsStoredOnce}.
+     */
+    @Test
+    void callFixIsStoredOnce() {
+        String marker = makeName("ARGUMENT_MARKER");
+        String argument = marker + " " + "x".repeat(20 * 1024) + " " + SECRET;
+
+        Map<String, Integer> unguarded =
+                countCopies(runOneToolCall(argument, "ok", Guard.NONE), marker);
+        String run = runOneToolCall(argument, "ok", Guard.FIX_CALL);
+
+        String toolInput = readToolInput(run);
+        assertTrue(
+                toolInput.contains(FIXED) && !toolInput.contains(SECRET),
+                "the tool must run with the fixed arguments: " + describeFailure(run));
+        assertFixIsStoredOnce("arguments", unguarded, run, marker);
     }
 
     // ── On main too (CCOR-13900 part B) ────────────────────────────────────────
@@ -350,31 +431,40 @@ class AgentToolGuardrailPayloadEndToEndTest {
 
     // ── Scenario ───────────────────────────────────────────────────────────────
 
-    /** The guardrail of the tool in {@link #runOneToolCall}: a regex that never matches. */
+    /** The guardrail of the tool in {@link #runOneToolCall}. */
     private enum Guard {
         /** No guardrail. */
         NONE,
-        /** Position {@code output}: checks the result after the tool runs. */
-        ON_RESULT,
-        /** Position {@code input}: checks the call before the tool runs. */
-        ON_CALL
+        /** A regex that never matches, at position {@code output}: passes the result. */
+        PASS_RESULT,
+        /** A regex that never matches, at position {@code input}: passes the call. */
+        PASS_CALL,
+        /** A custom guardrail at position {@code output}: fixes the result ({@link #fixSecret}). */
+        FIX_RESULT,
+        /** A custom guardrail at position {@code input}: fixes the call ({@link #fixSecret}). */
+        FIX_CALL
     }
 
     /**
      * Runs an agent whose model calls one tool once, with {@code argument}, and then answers. The
-     * tool returns {@code result} and has the guardrail {@code guard}, which passes. Returns the
-     * execution id after the run ended.
+     * tool returns {@code result} and has the guardrail {@code guard}. Returns the execution id
+     * after the run ended.
      */
     private String runOneToolCall(String argument, String result, Guard guard) {
-        String tool = makeName("lookup");
-        String guardName = makeName("check_result");
+        String tool = makeName(TOOL_PREFIX);
+        String guardName = makeName(GUARD_PREFIX);
         Workers workers = new Workers().add(tool, input -> Map.of("result", result));
+        if (guard == Guard.FIX_RESULT || guard == Guard.FIX_CALL) {
+            workers.add(guardName, fixSecret());
+        }
         ToolConfig toolConfig =
                 switch (guard) {
                     case NONE -> buildWorkerTool(tool);
-                    case ON_RESULT ->
+                    case PASS_RESULT ->
                             buildWorkerTool(tool, neverMatchingRegex(guardName, "output"));
-                    case ON_CALL -> buildWorkerTool(tool, neverMatchingRegex(guardName, "input"));
+                    case PASS_CALL -> buildWorkerTool(tool, neverMatchingRegex(guardName, "input"));
+                    case FIX_RESULT -> buildWorkerTool(tool, fixingGuardrail(guardName, "output"));
+                    case FIX_CALL -> buildWorkerTool(tool, fixingGuardrail(guardName, "input"));
                 };
         String run = startAgent(List.of(toolConfig), "Look it up");
 
@@ -426,8 +516,93 @@ class AgentToolGuardrailPayloadEndToEndTest {
      */
     private static String withoutRunNames(String ref) {
         return ref.replaceAll("agent_[0-9a-f_]{36}", "<agent>")
-                .replaceAll("lookup_[0-9a-f_]{36}", "<tool>")
-                .replaceAll("check_result_[0-9a-f_]{36}", "<guard>");
+                .replaceAll(TOOL_PREFIX + "_[0-9a-f_]{36}", "<tool>")
+                .replaceAll(GUARD_PREFIX + "_[0-9a-f_]{36}", "<guard>");
+    }
+
+    /** Whether {@code name} was made by {@link #makeName} from {@code prefix}. */
+    private static boolean isRunName(String name, String prefix) {
+        return name != null && name.matches(prefix + "_[0-9a-f_]{36}");
+    }
+
+    /**
+     * Asserts that a fix is stored once (see {@link #resultFixIsStoredOnce}). {@code marker} is in
+     * the data and in its fix, so its copies are the copies of both.
+     */
+    private void assertFixIsStoredOnce(
+            String data, Map<String, Integer> unguarded, String run, String marker) {
+        Map<String, Integer> fixed = countCopies(run, marker);
+        int inGuardrail = countCopiesInGuardrailWorker(run, marker);
+        // The agent loop keeps a copy of the output of the guardrail, so of the fix (part B).
+        int loopCopyOfTheFix = 1;
+        int extra = total(fixed) - total(unguarded) - inGuardrail - loopCopyOfTheFix;
+        Map<String, Integer> originals = countCopies(run, SECRET);
+        Map<String, Integer> fixes = countCopies(run, FIXED);
+        System.out.printf(
+                "[payload] %s fix: unguarded %d %s; fixed %d %s; in the guardrail task %d;"
+                        + " extra %d; the original %s; the fix %s%n",
+                data,
+                total(unguarded),
+                unguarded,
+                total(fixed),
+                fixed,
+                inGuardrail,
+                extra,
+                originals,
+                fixes);
+        assertTrue(
+                extra <= 0,
+                "a fix of the "
+                        + data
+                        + " was stored "
+                        + extra
+                        + " more times than once. Without a guardrail, the "
+                        + data
+                        + ": "
+                        + unguarded
+                        + ". With the fixing guardrail, the "
+                        + data
+                        + " or its fix: "
+                        + fixed
+                        + ", of which "
+                        + inGuardrail
+                        + " in the guardrail task. The original alone: "
+                        + originals
+                        + ". The fix alone: "
+                        + fixes);
+    }
+
+    /**
+     * The copies of {@code marker} in the guardrail worker task of {@link #runOneToolCall}: in the
+     * text it checks (its input) and in its fix (its output).
+     */
+    private int countCopiesInGuardrailWorker(String workflowId, String marker) {
+        List<Task> workerTasks =
+                executionService.getExecutionStatus(workflowId, true).getTasks().stream()
+                        .filter(t -> isRunName(t.getTaskDefName(), GUARD_PREFIX))
+                        .toList();
+        assertEquals(1, workerTasks.size(), "the guardrail worker must run once");
+        Task task = workerTasks.get(0);
+        return countOccurrences(String.valueOf(task.getInputData()), marker)
+                + countOccurrences(String.valueOf(task.getOutputData()), marker);
+    }
+
+    /** The input of the tool task of {@link #runOneToolCall}: the arguments the tool ran with. */
+    private String readToolInput(String workflowId) {
+        List<Task> toolTasks =
+                executionService.getExecutionStatus(workflowId, true).getTasks().stream()
+                        .filter(t -> isRunName(t.getTaskDefName(), TOOL_PREFIX))
+                        .toList();
+        assertEquals(1, toolTasks.size(), "the tool must run once: " + describeFailure(workflowId));
+        return String.valueOf(toolTasks.get(0).getInputData());
+    }
+
+    /** The last LLM call of the run. */
+    private Task findLastLlmCall(String workflowId) {
+        return executionService.getExecutionStatus(workflowId, true).getTasks().stream()
+                .filter(t -> "LLM_CHAT_COMPLETE".equals(t.getTaskType()))
+                .reduce((first, second) -> second)
+                .orElseThrow(() -> new AssertionError("the run has no LLM call"));
     }
 
     /** The copies of {@code marker} in the input of the worker task {@code taskName}. */
@@ -600,6 +775,33 @@ class AgentToolGuardrailPayloadEndToEndTest {
                 .position(position)
                 .onFail("retry")
                 .build();
+    }
+
+    /** A custom guardrail with on_fail=fix. Its worker is {@link #fixSecret}. */
+    private static GuardrailConfig fixingGuardrail(String name, String position) {
+        return GuardrailConfig.builder()
+                .name(name)
+                .guardrailType("custom")
+                .taskName(name)
+                .position(position)
+                .onFail("fix")
+                .build();
+    }
+
+    /** Fixes the content by replacing {@link #SECRET} with {@link #FIXED}. */
+    private static Function<Map<String, Object>, Map<String, Object>> fixSecret() {
+        return input -> {
+            String content = String.valueOf(input.get("content"));
+            return content.contains(SECRET)
+                    ? Map.of(
+                            "passed",
+                            false,
+                            "message",
+                            "fixed",
+                            "fixed_output",
+                            content.replace(SECRET, FIXED))
+                    : Map.of("passed", true);
+        };
     }
 
     @SafeVarargs
