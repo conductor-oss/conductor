@@ -235,4 +235,12 @@ public final class ToolGuardrailContent {
     private static String readText(Object value) {
         return value == null ? null : String.valueOf(value);
     }
+
+    /**
+     * Runs {@code script} on {@code input} as an INLINE task with the {@code graaljs} evaluator
+     * does: on a copy of the input, so that the script cannot change the stored data it reads.
+     */
+    static Object evaluate(String script, Map<String, Object> input) {
+        return EVALUATOR.evaluate(script, input);
+    }
 }

@@ -23,6 +23,7 @@ import java.util.Optional;
 
 import org.conductoross.conductor.ai.AIModel;
 import org.conductoross.conductor.ai.AIModelProvider;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.ChatMessage;
 import org.conductoross.conductor.ai.model.ToolCall;
@@ -1162,7 +1163,7 @@ class AgentChatCompleteTaskMapperTest {
 
         TaskModel resolve = new TaskModel();
         resolve.setWorkflowTask(workflowTask("agent_resolve_tool_calls"));
-        resolve.setTaskType("INLINE");
+        resolve.setTaskType(ToolCallDecisionTask.TASK_TYPE);
         resolve.setStatus(TaskModel.Status.COMPLETED);
         resolve.setIteration(1);
         resolve.setOutputData(
@@ -1313,7 +1314,7 @@ class AgentChatCompleteTaskMapperTest {
     private TaskModel resolveTurn(int iteration, Map<String, Object> blockedCalls) {
         TaskModel task = new TaskModel();
         task.setWorkflowTask(workflowTask("agent_resolve_tool_calls"));
-        task.setTaskType("INLINE");
+        task.setTaskType(ToolCallDecisionTask.TASK_TYPE);
         task.setStatus(TaskModel.Status.COMPLETED);
         task.setIteration(iteration);
         task.setOutputData(Map.of("result", Map.of("_blocked_calls", blockedCalls)));

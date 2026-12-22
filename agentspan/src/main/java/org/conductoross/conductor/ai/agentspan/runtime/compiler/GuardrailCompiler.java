@@ -691,7 +691,11 @@ public class GuardrailCompiler {
             retryInputs.put("evaluatorType", "graaljs");
             retryInputs.put("expression", JavaScriptBuilder.guardrailRetryScript());
             retryInputs.put("guardrail_message", "${" + outPath + ".message}");
-            retryInputs.put("llm_output", contentRef);
+            if (!toolGuardrail) {
+                // The script reads only the message. A tool guardrail does not copy the content
+                // it checked into this task (CCOR-13900).
+                retryInputs.put("llm_output", contentRef);
+            }
             retryTask.setInputParameters(retryInputs);
 
             // Count this retry for the budget (rule T5): the next check reads the count.

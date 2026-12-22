@@ -27,6 +27,7 @@ import java.util.Set;
 import org.conductoross.conductor.ai.AIModel;
 import org.conductoross.conductor.ai.AIModelProvider;
 import org.conductoross.conductor.ai.LLMHelper;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
 import org.conductoross.conductor.ai.agentspan.runtime.service.AgentStreamRegistry;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.ai.agentspan.runtime.util.ModelContextWindows;
@@ -387,7 +388,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
      * A map that the task resolving the tool calls of each turn records in its output (see {@link
      * JavaScriptBuilder#resolveToolCallsScript()}), by loop iteration and then by tool call
      * reference. A tool call reference is unique only within its turn, so the iteration is part of
-     * the key.
+     * the key. That task is a {@link ToolCallDecisionTask}.
      *
      * @param key {@link JavaScriptBuilder#TOOL_CALL_OVERRIDES}: the arguments of each call that a
      *     tool guardrail fixed; {@link JavaScriptBuilder#BLOCKED_CALLS}: the message for each call
@@ -397,7 +398,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
             WorkflowModel workflow, String key) {
         Map<Integer, Map<String, Object>> overrides = new HashMap<>();
         for (TaskModel task : workflow.getTasks()) {
-            if (!"INLINE".equals(task.getTaskType()) || task.getOutputData() == null) {
+            if (!ToolCallDecisionTask.TASK_TYPE.equals(task.getTaskType())
+                    || task.getOutputData() == null) {
                 continue;
             }
             if (task.getOutputData().get("result") instanceof Map<?, ?> result

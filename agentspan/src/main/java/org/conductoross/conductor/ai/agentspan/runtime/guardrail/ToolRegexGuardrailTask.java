@@ -19,14 +19,8 @@ import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailCo
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-import com.netflix.conductor.core.exception.TerminateWorkflowException;
-import com.netflix.conductor.core.execution.WorkflowExecutor;
-import com.netflix.conductor.core.execution.evaluators.GraalJSEvaluator;
-import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
@@ -38,7 +32,7 @@ import com.netflix.conductor.model.WorkflowModel;
  * task, so the routing and the tasks after it read the verdict as before.
  */
 @Component(ToolRegexGuardrailTask.TASK_TYPE)
-public class ToolRegexGuardrailTask extends WorkflowSystemTask {
+public class ToolRegexGuardrailTask extends InlineByReferenceTask {
 
     public static final String TASK_TYPE = "AGENT_TOOL_REGEX_GUARDRAIL";
 
@@ -69,44 +63,21 @@ public class ToolRegexGuardrailTask extends WorkflowSystemTask {
     /** Input: the number of retries that this guardrail caused in the run. */
     public static final String ITERATION = "iteration";
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(ToolRegexGuardrailTask.class);
-
-    private static final GraalJSEvaluator EVALUATOR = new GraalJSEvaluator();
-
     public ToolRegexGuardrailTask() {
         super(TASK_TYPE);
     }
 
     @Override
-    public boolean execute(
-            WorkflowModel workflow, TaskModel task, WorkflowExecutor workflowExecutor) {
+    protected Object computeResult(WorkflowModel workflow, TaskModel task) {
         Map<String, Object> input = task.getInputData();
-        try {
-            Pipeline pipeline = Pipeline.fromInput(input.get(PIPELINE));
-            Content content =
-                    ToolGuardrailContent.computeContentBefore(
-                            pipeline, pipeline.checks().size(), TurnOutputs.of(workflow, task));
-            Map<String, Object> checkInput = new HashMap<>();
-            checkInput.put("content", content.text());
-            checkInput.put("iteration", input.get(ITERATION));
-            task.addOutput("result", EVALUATOR.evaluate(buildScript(input), checkInput));
-            task.setStatus(TaskModel.Status.COMPLETED);
-        } catch (Exception e) {
-            // As the INLINE task: a script that fails gives the same error on a retry.
-            String errorMessage = e.getCause() != null ? e.getCause().getMessage() : e.getMessage();
-            LOGGER.error(
-                    "Regex guardrail task {} failed in workflow {}",
-                    task.getTaskId(),
-                    workflow.getWorkflowId(),
-                    e);
-            task.setStatus(
-                    e instanceof TerminateWorkflowException
-                            ? TaskModel.Status.FAILED_WITH_TERMINAL_ERROR
-                            : TaskModel.Status.FAILED);
-            task.setReasonForIncompletion(errorMessage);
-            task.addOutput("error", errorMessage);
-        }
-        return true;
+        Pipeline pipeline = Pipeline.fromInput(input.get(PIPELINE));
+        Content content =
+                ToolGuardrailContent.computeContentBefore(
+                        pipeline, pipeline.checks().size(), TurnOutputs.of(workflow, task));
+        Map<String, Object> checkInput = new HashMap<>();
+        checkInput.put("content", content.text());
+        checkInput.put("iteration", input.get(ITERATION));
+        return ToolGuardrailContent.evaluate(buildScript(input), checkInput);
     }
 
     private static String buildScript(Map<String, Object> input) {
