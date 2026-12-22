@@ -677,6 +677,40 @@ public class JavaScriptBuilder {
         return iife("  var r = Number($.retries);" + "  return (isNaN(r) ? 0 : r) + 1;");
     }
 
+    /**
+     * The dispatch branch of a workflow tool or a companion tool, shared by the static and the
+     * dynamic dispatch script. The agent tool config entry carries the task type and, for a
+     * workflow tool, the call inputs; only the LLM's own arguments reach a started workflow, under
+     * {@code workflowInput}.
+     */
+    private static String workflowToolDispatchBranch() {
+        return "    } else if (agentToolCfg[n] && agentToolCfg[n].taskType) {"
+                // The LLM layer adds the tool name as 'method'; it is not an LLM argument.
+                + "      var wc = agentToolCfg[n]; var wp = _plain(tc.inputParameters); var wa = {};"
+                + "      for (var wk in wp) { if (wk !== 'method') wa[wk] = wp[wk]; }"
+                + "      t.type = wc.taskType; t.name = wc.taskType.toLowerCase();"
+                + "      if (wc.taskType === 'AGENT_WORKFLOW_TOOL') {"
+                + "        t.inputParameters = {workflowInput: wa};"
+                + "        for (var ck in wc) { if (ck !== 'taskType') t.inputParameters[ck] = wc[ck]; }"
+                + "      } else {"
+                // The companion tasks read only their own keys from the LLM's arguments.
+                + "        t.inputParameters = wa;"
+                + "      }"
+                // A retry of the call task would start the workflow again.
+                + "      t.retryCount = 0;"
+                // Inline definition: the system task needs no registered task definition, as for
+                // the statically compiled token check.
+                + "      t.taskDefinition = {name: t.name, retryCount: 0};"
+                // The dynamic script sets no tool name for other tools; these set it in both
+                // scripts, so tool call events name the tool.
+                + "      t.inputParameters._agent_tool_name = n;";
+    }
+
+    /** The reminder of the workflow tool end-of-run check, as an LLM-style result. */
+    public static String workflowReminderScript() {
+        return iife("  return {result: $.message};");
+    }
+
     /** Build the guardrail fix pass-through JavaScript. */
     public static String guardrailFixScript() {
         return "(function() { return {result: $.fixed_output}; })()";
@@ -1194,6 +1228,7 @@ public class JavaScriptBuilder {
                         + "        method: n,"
                         + "        arguments: Object.keys(_plain(tc.inputParameters)).filter(function(k) { return k !== 'method'; }).reduce(function(a, k) { a[k] = _plain(tc.inputParameters)[k]; return a; }, {}),"
                         + "        headers: _sec(mcpCfg[n].headers)};"
+                        + workflowToolDispatchBranch()
                         + "    } else if (agentToolCfg[n]) {"
                         + "      t.type = 'SUB_WORKFLOW';"
                         + "      t.name = agentToolCfg[n].workflowName;"
@@ -2011,6 +2046,7 @@ public class JavaScriptBuilder {
                         + "          accept: 'application/json', contentType: 'application/json',"
                         + "          connectionTimeOut: 30000, readTimeOut: 30000}};"
                         + "      }"
+                        + workflowToolDispatchBranch()
                         + "    } else if (agentToolCfg[n]) {"
                         + "      t.type = 'SUB_WORKFLOW';"
                         + "      t.name = agentToolCfg[n].workflowName;"

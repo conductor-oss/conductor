@@ -29,6 +29,7 @@ import org.conductoross.conductor.ai.agentspan.runtime.normalizer.NormalizerRegi
 import org.conductoross.conductor.ai.agentspan.runtime.util.AgentExecutionTokenUsageAggregator;
 import org.conductoross.conductor.ai.agentspan.runtime.util.ExecutionLimits;
 import org.conductoross.conductor.ai.agentspan.runtime.util.WorkflowClassifiers;
+import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.WorkflowToolResolver;
 import org.conductoross.conductor.common.metadata.agent.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -83,6 +84,7 @@ public class AgentService {
     private final AgentStreamRegistry streamRegistry;
     private final SkillRegistryService skillRegistryService;
     private final MetadataService metadataService;
+    private final WorkflowToolResolver workflowToolResolver;
 
     /**
      * Compile an agent config into a WorkflowDef and return it. Supports both native AgentConfig
@@ -96,6 +98,7 @@ public class AgentService {
             config.setName("agent_plan");
         }
         log.info("Compiling agent: {}", config.getName());
+        resolveWorkflowTools(config);
         WorkflowDef def = agentCompiler.compile(config);
 
         // Stamp agentDef into the compiled WorkflowDef so it is persisted when
@@ -1174,6 +1177,8 @@ public class AgentService {
      */
     @SuppressWarnings("unchecked")
     private void registerAgentToolWorkflows(AgentConfig config, boolean underLimits) {
+        // Resolve and pin this agent's workflow tools before it is compiled.
+        workflowToolResolver.resolve(config);
         if (config.getTools() != null) {
             for (ToolConfig tool : config.getTools()) {
                 if (!"agent_tool".equals(tool.getToolType()) || tool.getConfig() == null) {
@@ -1230,6 +1235,18 @@ public class AgentService {
             for (AgentConfig sub : config.getAgents()) {
                 if (!sub.isExternal()) {
                     registerAgentToolWorkflows(sub, underLimits);
+                }
+            }
+        }
+    }
+
+    /** Resolves the workflow tools of an agent and its sub-agents, for a compile without a run. */
+    private void resolveWorkflowTools(AgentConfig config) {
+        workflowToolResolver.resolve(config);
+        if (config.getAgents() != null) {
+            for (AgentConfig sub : config.getAgents()) {
+                if (!sub.isExternal()) {
+                    resolveWorkflowTools(sub);
                 }
             }
         }

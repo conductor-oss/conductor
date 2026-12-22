@@ -1696,6 +1696,27 @@ public class MultiAgentCompiler {
         String notTransfer = String.format("($.%s.result.is_transfer != true)", checkTransferRef);
         String continueAfterToolCalls =
                 returnAfterToolResults ? "false" : "(" + hasToolCalls + " && " + notTransfer + ")";
+
+        // A workflow tool gets the same end-of-run check as in a standalone agent: the reminder
+        // keeps the loop going while a started workflow runs, and the wait after the loop holds
+        // the agent until its started workflows end.
+        boolean hasWorkflowTool = WorkflowToolEndCompiler.applies(agent);
+        WorkflowToolEndCompiler.EndCheck endCheck =
+                hasWorkflowTool
+                        ? WorkflowToolEndCompiler.buildCheck(agent.getName(), llmRef)
+                        : null;
+        if (endCheck != null) {
+            List<String[]> endCheckRefs =
+                    List.<String[]>of(new String[] {endCheck.checkRef(), "false"});
+            continueAfterToolCalls =
+                    continueAfterToolCalls
+                            + " || ("
+                            + agentCompiler.buildGuardrailContinue(endCheckRefs)
+                            + ")";
+            Map<String, Object> participants = new LinkedHashMap<>();
+            participants.put(endCheck.reminderRef(), "user");
+            llmTask.getInputParameters().put("participants", participants);
+        }
         String termCondition =
                 String.format(
                         "if ( $.%s['iteration'] < %d && ($.%s['finishReason'] == 'LENGTH' || $.%s['finishReason'] == 'MAX_TOKENS' || %s) ) { true; } else { false; }",
@@ -1713,12 +1734,15 @@ public class MultiAgentCompiler {
         loopInputs.put(loopRef, "${" + loopRef + "}");
         loopInputs.put(llmRef, "${" + llmRef + "}");
         loopInputs.put(checkTransferRef, "${" + checkTransferRef + "}");
+        List<WorkflowTask> loopTasks =
+                new ArrayList<>(List.of(ctxInject, llmTask, checkTransferTask));
+        if (endCheck != null) {
+            loopInputs.put(endCheck.checkRef(), "${" + endCheck.checkRef() + "}");
+            loopTasks.addAll(endCheck.tasks());
+        }
+        loopTasks.add(toolRouter);
         WorkflowTask loop =
-                agentCompiler.buildDoWhile(
-                        loopRef,
-                        termCondition,
-                        List.of(ctxInject, llmTask, checkTransferTask, toolRouter),
-                        loopInputs);
+                agentCompiler.buildDoWhile(loopRef, termCondition, loopTasks, loopInputs);
 
         // Initialize _agent_state for ToolContext.state from the caller-provided context
         // (the swarm parent passes ${workflow.variables._agent_state}) — null-coalesced so a
@@ -1769,7 +1793,12 @@ public class MultiAgentCompiler {
         WorkflowDef subWf = agentCompiler.createWorkflow(agent);
         subWf.setName(agent.getName() + "_swarm_wf");
         subWf.setDescription("Swarm agent: " + agent.getName());
-        subWf.setTasks(List.of(ctxResolve, initState, loop, transferMsg));
+        List<WorkflowTask> subWfTasks = new ArrayList<>(List.of(ctxResolve, initState, loop));
+        if (hasWorkflowTool) {
+            subWfTasks.add(WorkflowToolEndCompiler.buildWait(agent.getName(), loop));
+        }
+        subWfTasks.add(transferMsg);
+        subWf.setTasks(subWfTasks);
         Map<String, Object> swarmAgentOutputs = new LinkedHashMap<>();
         swarmAgentOutputs.put("result", ref(llmRef + ".output.result"));
         swarmAgentOutputs.put("finishReason", ref(llmRef + ".output.finishReason"));
@@ -1780,6 +1809,11 @@ public class MultiAgentCompiler {
         // swarm parent merges this back into its own _agent_state after each turn.
         swarmAgentOutputs.put("context", "${workflow.variables._agent_state}");
         swarmAgentOutputs.put("tool_results", "${workflow.variables._last_tool_results}");
+        if (hasWorkflowTool) {
+            swarmAgentOutputs.put(
+                    "startedWorkflows",
+                    WorkflowToolEndCompiler.startedWorkflowsOutput(agent.getName()));
+        }
         subWf.setOutputParameters(swarmAgentOutputs);
         // Backfill task.name on system tasks (SET_VARIABLE, DO_WHILE, INLINE)
         // so Conductor's WorkflowSweeper doesn't trip on "TaskDef name cannot
