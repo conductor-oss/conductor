@@ -57,6 +57,7 @@ import com.netflix.conductor.service.WorkflowService;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 @Component
@@ -188,6 +189,7 @@ public class AgentService {
      */
     public AgentStartResponse deploy(AgentStartRequest request) {
         AgentConfig config = resolveConfig(request);
+        preserveExistingToolsIfUnspecified(config);
         log.info("Deploying agent: {}", config.getName());
 
         // 0. Pre-register child workflows for agent_tool types
@@ -266,6 +268,7 @@ public class AgentService {
 
     private AgentStartResponse startInline(AgentStartRequest request) {
         AgentConfig config = resolveConfig(request);
+        preserveExistingToolsIfUnspecified(config);
 
         // Apply per-call timeout override from AgentStartRequest
         if (request.getTimeoutSeconds() != null && request.getTimeoutSeconds() > 0) {
@@ -322,6 +325,16 @@ public class AgentService {
     }
 
     private AgentConfig resolveStoredConfig(WorkflowDef def) {
+        // The normalized config is the canonical, framework-independent form stamped on every
+        // deploy/start. Prefer it: agentDef may be a framework raw config that omits tools the
+        // normalizer (or a preservation merge) resolved, which would resurface as "no tools".
+        Map<String, Object> metadata = def.getMetadata();
+        if (metadata != null
+                && metadata.get("normalizedAgentDef") instanceof Map<?, ?> normalized) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> normalizedMap = (Map<String, Object>) normalized;
+            return MAPPER.convertValue(normalizedMap, AgentConfig.class);
+        }
         Map<String, Object> agentDef = storedAgentDef(def);
         Object sdkValue = def.getMetadata().get("agent_sdk");
         String sdk = sdkValue instanceof String ? (String) sdkValue : "conductor";
@@ -918,16 +931,184 @@ public class AgentService {
     private void upsertWorkflowDef(WorkflowDef def) {
         Optional<WorkflowDef> existing =
                 metadataDAO.getWorkflowDef(def.getName(), def.getVersion());
-        if (existing.isPresent()) {
+        if (existing != null && existing.isPresent()) {
             // Older direct-DAO deployments have no create time; repair it on their next deploy.
             if (existing.get().getCreateTime() == 0) {
                 def.setCreateTime(System.currentTimeMillis());
             } else {
                 def.setCreateTime(existing.get().getCreateTime());
             }
+            preserveUnrelatedMetadataAndUnspecifiedTools(def, existing.get());
             metadataService.updateWorkflowDef(def);
         } else {
             metadataService.registerWorkflowDef(def);
+        }
+    }
+
+    /**
+     * Metadata keys the agent compile/deploy stamps authoritatively on every registration. They are
+     * never carried over from the stored definition, so an intentional change (for example dropping
+     * execution limits) is not resurrected by the preservation merge below.
+     */
+    private static final Set<String> AGENT_MANAGED_METADATA_KEYS =
+            Set.of(
+                    "classifier",
+                    "agent_capabilities",
+                    "agentDef",
+                    "normalizedAgentDef",
+                    "agent_sdk",
+                    ExecutionLimits.METADATA_KEY);
+
+    /**
+     * Carries tool configuration forward when a re-registration does not specify tools, without
+     * overriding an explicit tool list.
+     *
+     * <p>Semantics: a {@code null} tool list on the incoming config (field absent — the shape most
+     * framework normalizers produce when the raw config carries no tools) means "not specified", so
+     * the stored agent's tools are inherited before compilation; the compiled workflow then still
+     * dispatches those tools instead of silently losing them. A non-{@code null} list is
+     * authoritative: a non-empty list replaces the stored tools (additions, updates and removals of
+     * individual tools) and an empty list intentionally clears all tools.
+     *
+     * <p>Applied to the whole agent tree (sub-agents, planner and fallback), matched by agent name
+     * against the stored config. No stored definition, or a stored definition without tools, leaves
+     * the incoming config untouched.
+     */
+    private void preserveExistingToolsIfUnspecified(AgentConfig config) {
+        if (config == null || config.getName() == null || config.getName().isBlank()) {
+            return;
+        }
+        Optional<WorkflowDef> existing = findExistingAgentDef(config.getName());
+        if (existing.isEmpty()) {
+            return;
+        }
+        AgentConfig stored;
+        try {
+            stored = resolveStoredConfig(existing.get());
+        } catch (RuntimeException e) {
+            // A stored definition that is not a readable agent config (e.g. a plain workflow
+            // sharing the name) has no tools to preserve; never block registration on it.
+            log.warn(
+                    "Could not read stored agent config for '{}', skipping tool preservation: {}",
+                    config.getName(),
+                    e.getMessage());
+            return;
+        }
+        if (stored == null) {
+            return;
+        }
+        Map<String, AgentConfig> storedByName = new LinkedHashMap<>();
+        collectAgentConfigsByName(
+                stored, storedByName, Collections.newSetFromMap(new IdentityHashMap<>()));
+        applyPreservedTools(
+                config, storedByName, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    private Optional<WorkflowDef> findExistingAgentDef(String name) {
+        try {
+            // Compiled agents are always version 1 (see AgentCompiler.createWorkflow) and that is
+            // the definition upsertWorkflowDef overwrites; fall back to the latest version so an
+            // agent deployed at a higher version still preserves its tools.
+            Optional<WorkflowDef> sameVersion = metadataDAO.getWorkflowDef(name, 1);
+            if (sameVersion != null && sameVersion.isPresent()) {
+                return sameVersion;
+            }
+            Optional<WorkflowDef> latest = metadataDAO.getLatestWorkflowDef(name);
+            return latest != null ? latest : Optional.empty();
+        } catch (RuntimeException e) {
+            log.warn("Could not look up stored agent '{}': {}", name, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private static void collectAgentConfigsByName(
+            AgentConfig config, Map<String, AgentConfig> byName, Set<AgentConfig> visited) {
+        if (config == null || !visited.add(config)) {
+            return;
+        }
+        if (config.getName() != null && !config.getName().isBlank()) {
+            byName.putIfAbsent(config.getName(), config);
+        }
+        if (config.getAgents() != null) {
+            config.getAgents().forEach(sub -> collectAgentConfigsByName(sub, byName, visited));
+        }
+        collectAgentConfigsByName(config.getPlanner(), byName, visited);
+        collectAgentConfigsByName(config.getFallback(), byName, visited);
+    }
+
+    private void applyPreservedTools(
+            AgentConfig config, Map<String, AgentConfig> storedByName, Set<AgentConfig> visited) {
+        if (config == null || !visited.add(config)) {
+            return;
+        }
+        if (config.getTools() == null && config.getName() != null) {
+            AgentConfig stored = storedByName.get(config.getName());
+            if (stored != null && stored.getTools() != null && !stored.getTools().isEmpty()) {
+                List<ToolConfig> preserved =
+                        MAPPER.convertValue(
+                                stored.getTools(), new TypeReference<List<ToolConfig>>() {});
+                config.setTools(new ArrayList<>(preserved));
+                log.info(
+                        "Preserving {} stored tool(s) for agent '{}': incoming config did not specify tools",
+                        preserved.size(),
+                        config.getName());
+            }
+        }
+        if (config.getAgents() != null) {
+            config.getAgents().forEach(sub -> applyPreservedTools(sub, storedByName, visited));
+        }
+        applyPreservedTools(config.getPlanner(), storedByName, visited);
+        applyPreservedTools(config.getFallback(), storedByName, visited);
+    }
+
+    /**
+     * Merges a freshly compiled definition with the stored one at persistence time: unrelated
+     * metadata keys already on the stored definition survive a re-registration, and tool
+     * configuration the incoming definition leaves unspecified (no {@code tools} key in its stamped
+     * agent config maps) is restored from the stored definition. An explicit {@code tools} key —
+     * including an empty list — is authoritative and is never overridden. As a safety net behind
+     * {@link #preserveExistingToolsIfUnspecified(AgentConfig)} (which preserves tools before
+     * compilation, so the compiled tasks dispatch them), this keeps the persisted metadata
+     * consistent for any registration path that bypasses that merge.
+     */
+    private void preserveUnrelatedMetadataAndUnspecifiedTools(
+            WorkflowDef def, WorkflowDef existing) {
+        Map<String, Object> existingMetadata = existing.getMetadata();
+        if (existingMetadata == null || existingMetadata.isEmpty()) {
+            return;
+        }
+        Map<String, Object> merged =
+                def.getMetadata() != null
+                        ? new LinkedHashMap<>(def.getMetadata())
+                        : new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : existingMetadata.entrySet()) {
+            if (!merged.containsKey(entry.getKey())
+                    && !AGENT_MANAGED_METADATA_KEYS.contains(entry.getKey())) {
+                merged.put(entry.getKey(), entry.getValue());
+            }
+        }
+        restoreUnspecifiedTools(merged, existingMetadata);
+        def.setMetadata(merged);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void restoreUnspecifiedTools(
+            Map<String, Object> merged, Map<String, Object> existingMetadata) {
+        for (String key : List.of("normalizedAgentDef", "agentDef")) {
+            if (!(merged.get(key) instanceof Map<?, ?> incoming)
+                    || !(existingMetadata.get(key) instanceof Map<?, ?> stored)) {
+                continue;
+            }
+            if (incoming.containsKey("tools")) {
+                continue;
+            }
+            Object storedTools = stored.get("tools");
+            if (!(storedTools instanceof List<?> tools) || tools.isEmpty()) {
+                continue;
+            }
+            Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) incoming);
+            copy.put("tools", MAPPER.convertValue(tools, List.class));
+            merged.put(key, copy);
         }
     }
 
@@ -1208,6 +1389,7 @@ public class AgentService {
 
                 // Recursively register any nested agent_tool workflows
                 registerAgentToolWorkflows(childConfig, underLimits);
+                preserveExistingToolsIfUnspecified(childConfig);
 
                 // Compile and register the child agent workflow
                 WorkflowDef childDef = agentCompiler.compile(childConfig, underLimits);
