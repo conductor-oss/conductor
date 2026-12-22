@@ -12,6 +12,7 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.ai;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import org.conductoross.conductor.ai.AIModel;
 import org.conductoross.conductor.ai.AIModelProvider;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.ChatMessage;
@@ -39,6 +41,9 @@ import com.netflix.conductor.model.WorkflowModel;
 import okhttp3.OkHttpClient;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** Tests for AgentChatCompleteTaskMapper. */
 class AgentChatCompleteTaskMapperTest {
@@ -175,6 +180,109 @@ class AgentChatCompleteTaskMapperTest {
         ChatMessage result = completion.getMessages().get(1);
         assertThat(result.getRole()).isEqualTo(ChatMessage.Role.tool);
         assertThat(result.getMessage()).isEqualTo("Alice");
+    }
+
+    // ── Providers without assistant prefill (Anthropic) ─────────────
+
+    @Test
+    void providerWithoutPrefillKeepsTheTurnsThatCalledTools() throws Exception {
+        useProviderWithoutAssistantPrefill();
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(priorLlmTurnThatCalledATool(), completedLookupTool()));
+
+        ChatCompletion completion = new ChatCompletion();
+        completion.setLlmProvider("anthropic");
+        invokeGetHistory(workflow, currentLlmTurn(), completion);
+
+        assertThat(completion.getMessages()).hasSize(2);
+        assertThat(completion.getMessages().get(0).getRole()).isEqualTo(ChatMessage.Role.tool_call);
+        assertThat(completion.getMessages().get(0).getToolCalls())
+                .singleElement()
+                .satisfies(call -> assertThat(call.getName()).isEqualTo("lookup"));
+        ChatMessage result = completion.getMessages().get(1);
+        assertThat(result.getRole()).isEqualTo(ChatMessage.Role.tool);
+        assertThat(result.getMessage()).isEqualTo("42");
+    }
+
+    @Test
+    void providerWithoutPrefillStillDropsEarlierTextTurns() throws Exception {
+        useProviderWithoutAssistantPrefill();
+        TaskModel textTurn = priorLlmTurn(Map.of("result", "An earlier answer."));
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(textTurn));
+
+        ChatCompletion completion = new ChatCompletion();
+        completion.setLlmProvider("anthropic");
+        invokeGetHistory(workflow, currentLlmTurn(), completion);
+
+        assertThat(completion.getMessages()).isEmpty();
+    }
+
+    @Test
+    void chainedByPreviousResponseIdStillDropsTheTurnsThatCalledTools() throws Exception {
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(priorLlmTurnThatCalledATool(), completedLookupTool()));
+
+        ChatCompletion completion = new ChatCompletion();
+        completion.setPreviousResponseId("resp_123");
+        invokeGetHistory(workflow, currentLlmTurn(), completion);
+
+        assertThat(completion.getMessages()).isEmpty();
+    }
+
+    private void useProviderWithoutAssistantPrefill() throws Exception {
+        AIModel model = mock(AIModel.class);
+        when(model.supportsAssistantPrefill()).thenReturn(false);
+        AIModelProvider provider = mock(AIModelProvider.class);
+        when(provider.getModel(any())).thenReturn(model);
+        Field field = AgentChatCompleteTaskMapper.class.getDeclaredField("aiModelProvider");
+        field.setAccessible(true);
+        field.set(mapper, provider);
+    }
+
+    private TaskModel priorLlmTurnThatCalledATool() {
+        return priorLlmTurn(
+                Map.of(
+                        "toolCalls",
+                        List.of(
+                                Map.of(
+                                        "name",
+                                        "lookup",
+                                        "taskReferenceName",
+                                        "call_lookup",
+                                        "type",
+                                        "SIMPLE",
+                                        "inputParameters",
+                                        Map.of("key", "answer")))));
+    }
+
+    private TaskModel priorLlmTurn(Map<String, Object> output) {
+        TaskModel priorLlm = new TaskModel();
+        WorkflowTask task = workflowTask("agent_llm");
+        task.setType("LLM_CHAT_COMPLETE");
+        priorLlm.setWorkflowTask(task);
+        priorLlm.setTaskType("LLM_CHAT_COMPLETE");
+        priorLlm.setStatus(TaskModel.Status.COMPLETED);
+        priorLlm.setIteration(1);
+        priorLlm.setOutputData(output);
+        return priorLlm;
+    }
+
+    private TaskModel completedLookupTool() {
+        TaskModel tool = new TaskModel();
+        tool.setWorkflowTask(workflowTask("call_lookup"));
+        tool.setTaskType("SIMPLE");
+        tool.setTaskDefName("lookup");
+        tool.setStatus(TaskModel.Status.COMPLETED);
+        tool.setInputData(Map.of("key", "answer"));
+        tool.setOutputData(Map.of("result", "42"));
+        return tool;
+    }
+
+    private TaskModel currentLlmTurn() {
+        TaskModel currentLlm = new TaskModel();
+        currentLlm.setWorkflowTask(workflowTask("agent_llm"));
+        return currentLlm;
     }
 
     @Test
@@ -515,6 +623,40 @@ class AgentChatCompleteTaskMapperTest {
         tasks.add(prevTask);
 
         // Current task (being mapped, not yet terminal)
+        TaskModel currentTask = new TaskModel();
+        currentTask.setStatus(TaskModel.Status.SCHEDULED);
+        WorkflowTask currentWfTask = new WorkflowTask();
+        currentWfTask.setTaskReferenceName("llm_call");
+        currentTask.setWorkflowTask(currentWfTask);
+        tasks.add(currentTask);
+
+        workflow.setTasks(tasks);
+
+        assertThat(mapper.previousIterationHitTokenLimit(currentTask, workflow)).isTrue();
+    }
+
+    @Test
+    void testPreviousIterationHitTokenLimit_skipsAFailedAttempt() {
+        // On a retry, the failed attempt is the most recent task with the same reference.
+        WorkflowModel workflow = new WorkflowModel();
+        List<TaskModel> tasks = new ArrayList<>();
+
+        TaskModel prevTask = new TaskModel();
+        prevTask.setStatus(TaskModel.Status.COMPLETED);
+        prevTask.setOutputData(Map.of("finishReason", "LENGTH"));
+        WorkflowTask prevWfTask = new WorkflowTask();
+        prevWfTask.setTaskReferenceName("llm_call");
+        prevTask.setWorkflowTask(prevWfTask);
+        tasks.add(prevTask);
+
+        TaskModel failedAttempt = new TaskModel();
+        failedAttempt.setStatus(TaskModel.Status.FAILED);
+        failedAttempt.setOutputData(Map.of());
+        WorkflowTask failedWfTask = new WorkflowTask();
+        failedWfTask.setTaskReferenceName("llm_call");
+        failedAttempt.setWorkflowTask(failedWfTask);
+        tasks.add(failedAttempt);
+
         TaskModel currentTask = new TaskModel();
         currentTask.setStatus(TaskModel.Status.SCHEDULED);
         WorkflowTask currentWfTask = new WorkflowTask();
@@ -932,5 +1074,297 @@ class AgentChatCompleteTaskMapperTest {
                         "getHistory", WorkflowModel.class, TaskModel.class, ChatCompletion.class);
         method.setAccessible(true);
         method.invoke(mapper, workflow, currentLlm, completion);
+    }
+
+    /** A tool result that a tool result guardrail replaced reaches the model as the replacement. */
+    @Test
+    void replacedToolResultReachesTheModelInsteadOfTheToolOutput() throws Exception {
+        TaskModel priorLlm = new TaskModel();
+        WorkflowTask priorLlmTask = workflowTask("agent_llm");
+        priorLlmTask.setType("LLM_CHAT_COMPLETE");
+        priorLlm.setWorkflowTask(priorLlmTask);
+        priorLlm.setTaskType("LLM_CHAT_COMPLETE");
+        priorLlm.setStatus(TaskModel.Status.COMPLETED);
+        priorLlm.setIteration(1);
+        priorLlm.setOutputData(
+                Map.of(
+                        "toolCalls",
+                        List.of(
+                                Map.of(
+                                        "name",
+                                        "customers",
+                                        "taskReferenceName",
+                                        "toolu_abc",
+                                        "type",
+                                        "SIMPLE",
+                                        "inputParameters",
+                                        Map.of("id", "c1")))));
+
+        TaskModel tool = new TaskModel();
+        tool.setWorkflowTask(workflowTask("toolu_abc_0"));
+        tool.setReferenceTaskName("toolu_abc_0__1");
+        tool.setTaskType("SIMPLE");
+        tool.setTaskDefName("customers");
+        tool.setStatus(TaskModel.Status.COMPLETED);
+        tool.setOutputData(Map.of("result", "customer ssn 123-45-6789"));
+
+        TaskModel apply = new TaskModel();
+        apply.setWorkflowTask(workflowTask("agent_apply_tool_results"));
+        apply.setTaskType("INLINE");
+        apply.setStatus(TaskModel.Status.COMPLETED);
+        apply.setOutputData(
+                Map.of(
+                        "result",
+                        Map.of(
+                                "joinOutput",
+                                Map.of(),
+                                "_tool_result_overrides",
+                                Map.of("toolu_abc_0__1", "customer ssn [REDACTED]"))));
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(priorLlm, tool, apply));
+        TaskModel currentLlm = new TaskModel();
+        currentLlm.setWorkflowTask(workflowTask("agent_llm"));
+
+        ChatCompletion completion = new ChatCompletion();
+        invokeGetHistory(workflow, currentLlm, completion);
+
+        assertThat(completion.getMessages())
+                .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
+                .singleElement()
+                .satisfies(m -> assertThat(m.getMessage()).isEqualTo("customer ssn [REDACTED]"));
+        assertThat(String.valueOf(completion.getMessages())).doesNotContain("123-45-6789");
+    }
+
+    /** After a guardrail fixed a call, the model sees the arguments that ran, not its own. */
+    @Test
+    void fixedToolCallShowsTheArgumentsThatRan() throws Exception {
+        TaskModel priorLlm = new TaskModel();
+        WorkflowTask priorLlmTask = workflowTask("agent_llm");
+        priorLlmTask.setType("LLM_CHAT_COMPLETE");
+        priorLlm.setWorkflowTask(priorLlmTask);
+        priorLlm.setTaskType("LLM_CHAT_COMPLETE");
+        priorLlm.setStatus(TaskModel.Status.COMPLETED);
+        priorLlm.setIteration(1);
+        priorLlm.setOutputData(
+                Map.of(
+                        "toolCalls",
+                        List.of(
+                                Map.of(
+                                        "name",
+                                        "mailer",
+                                        "taskReferenceName",
+                                        "toolu_abc",
+                                        "type",
+                                        "SIMPLE",
+                                        "inputParameters",
+                                        Map.of("body", "ssn 123-45-6789")))));
+
+        TaskModel resolve = new TaskModel();
+        resolve.setWorkflowTask(workflowTask("agent_resolve_tool_calls"));
+        resolve.setTaskType("INLINE");
+        resolve.setStatus(TaskModel.Status.COMPLETED);
+        resolve.setIteration(1);
+        resolve.setOutputData(
+                Map.of(
+                        "result",
+                        Map.of(
+                                "run",
+                                true,
+                                "_tool_call_overrides",
+                                Map.of("toolu_abc", Map.of("body", "ssn [SSN]")))));
+
+        TaskModel tool = new TaskModel();
+        tool.setWorkflowTask(workflowTask("toolu_abc_0"));
+        tool.setReferenceTaskName("toolu_abc_0__1");
+        tool.setTaskType("SIMPLE");
+        tool.setTaskDefName("mailer");
+        tool.setStatus(TaskModel.Status.COMPLETED);
+        tool.setIteration(1);
+        tool.setInputData(Map.of("body", "ssn [SSN]"));
+        tool.setOutputData(Map.of("result", "sent"));
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(priorLlm, resolve, tool));
+        TaskModel currentLlm = new TaskModel();
+        currentLlm.setWorkflowTask(workflowTask("agent_llm"));
+
+        ChatCompletion completion = new ChatCompletion();
+        invokeGetHistory(workflow, currentLlm, completion);
+
+        ChatMessage call =
+                completion.getMessages().stream()
+                        .filter(m -> m.getRole() == ChatMessage.Role.tool_call)
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(call.getToolCalls())
+                .singleElement()
+                .satisfies(
+                        c -> assertThat(c.getInputParameters()).containsEntry("body", "ssn [SSN]"));
+        String noted = "[A guardrail changed the arguments of this call before it ran.]\nsent";
+        assertThat(completion.getMessages())
+                .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
+                .singleElement()
+                .satisfies(
+                        m -> {
+                            assertThat(m.getMessage()).isEqualTo(noted);
+                            // The provider gets the output of the tool call, not the message
+                            // text (LLMHelper), so the note must be in the output.
+                            assertThat(m.getToolCalls())
+                                    .singleElement()
+                                    .satisfies(
+                                            c ->
+                                                    assertThat(c.getOutput())
+                                                            .containsEntry("result", noted));
+                        });
+        assertThat(String.valueOf(completion.getMessages())).doesNotContain("123-45-6789");
+    }
+
+    /** A blocked call shows as a call without its arguments, with a result that says why. */
+    @Test
+    void blockedToolCallShowsAsAToolResultWithoutItsArguments() throws Exception {
+        String blockedText =
+                "[A guardrail blocked this call, so it did not run: no_sql: no destructive SQL."
+                        + " Call the tool again with arguments that comply, or answer without it.]";
+        TaskModel priorLlm =
+                llmTurn(
+                        1,
+                        toolCallOf("db", "toolu_db", Map.of("q", "DROP TABLE users")),
+                        toolCallOf("search", "toolu_search", Map.of("q", "news")));
+        TaskModel resolve = resolveTurn(1, Map.of("toolu_db", blockedText));
+        TaskModel search = toolTask("toolu_search", "search", 1, Map.of("q", "news"), "3 stories");
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(priorLlm, resolve, search));
+        TaskModel currentLlm = new TaskModel();
+        currentLlm.setWorkflowTask(workflowTask("agent_llm"));
+
+        ChatCompletion completion = new ChatCompletion();
+        invokeGetHistory(workflow, currentLlm, completion);
+
+        ChatMessage calls =
+                completion.getMessages().stream()
+                        .filter(m -> m.getRole() == ChatMessage.Role.tool_call)
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(calls.getToolCalls())
+                .extracting(ToolCall::getName)
+                .containsExactly("db", "search");
+        assertThat(calls.getToolCalls().get(0).getInputParameters()).isEmpty();
+        assertThat(completion.getMessages())
+                .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
+                .extracting(ChatMessage::getMessage)
+                .containsExactly(blockedText, "3 stories");
+        assertThat(completion.getMessages()).noneMatch(m -> m.getRole() == ChatMessage.Role.user);
+        assertThat(String.valueOf(completion.getMessages())).doesNotContain("DROP TABLE");
+    }
+
+    /**
+     * A blocked call is not answered by the task of an earlier call with the same reference: no
+     * task ran for it in its own turn.
+     */
+    @Test
+    void blockedToolCallIsNotAnsweredByATaskOfAnEarlierTurn() throws Exception {
+        String blockedText = "[A guardrail blocked this call, so it did not run: no_sql.]";
+        TaskModel firstTurn = llmTurn(1, toolCallOf("db", "call_1", Map.of("q", "SELECT 1")));
+        TaskModel firstRun = toolTask("call_1", "db", 1, Map.of("q", "SELECT 1"), "1 row");
+        TaskModel secondTurn =
+                llmTurn(2, toolCallOf("db", "call_1", Map.of("q", "DROP TABLE users")));
+        TaskModel secondResolve = resolveTurn(2, Map.of("call_1", blockedText));
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(firstTurn, firstRun, secondTurn, secondResolve));
+        TaskModel currentLlm = new TaskModel();
+        currentLlm.setWorkflowTask(workflowTask("agent_llm"));
+
+        ChatCompletion completion = new ChatCompletion();
+        invokeGetHistory(workflow, currentLlm, completion);
+
+        assertThat(completion.getMessages())
+                .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
+                .extracting(ChatMessage::getMessage)
+                .containsExactly("1 row", blockedText);
+    }
+
+    /** A completed turn of the agent's LLM task with these tool calls. */
+    @SafeVarargs
+    private TaskModel llmTurn(int iteration, Map<String, Object>... toolCalls) {
+        WorkflowTask llm = workflowTask("agent_llm");
+        llm.setType("LLM_CHAT_COMPLETE");
+        TaskModel task = new TaskModel();
+        task.setWorkflowTask(llm);
+        task.setTaskType("LLM_CHAT_COMPLETE");
+        task.setStatus(TaskModel.Status.COMPLETED);
+        task.setIteration(iteration);
+        task.setOutputData(Map.of("toolCalls", List.of(toolCalls)));
+        return task;
+    }
+
+    private static Map<String, Object> toolCallOf(
+            String name, String reference, Map<String, Object> arguments) {
+        return Map.of(
+                "name", name,
+                "taskReferenceName", reference,
+                "type", "SIMPLE",
+                "inputParameters", arguments);
+    }
+
+    /** The task that resolves the tool calls of a turn, with the calls a guardrail blocked. */
+    private TaskModel resolveTurn(int iteration, Map<String, Object> blockedCalls) {
+        TaskModel task = new TaskModel();
+        task.setWorkflowTask(workflowTask("agent_resolve_tool_calls"));
+        task.setTaskType("INLINE");
+        task.setStatus(TaskModel.Status.COMPLETED);
+        task.setIteration(iteration);
+        task.setOutputData(Map.of("result", Map.of("_blocked_calls", blockedCalls)));
+        return task;
+    }
+
+    /** The dynamic fork task of the call {@code reference} in loop iteration {@code iteration}. */
+    private TaskModel toolTask(
+            String reference,
+            String tool,
+            int iteration,
+            Map<String, Object> input,
+            String result) {
+        TaskModel task = new TaskModel();
+        task.setWorkflowTask(workflowTask(reference + "_0"));
+        task.setReferenceTaskName(reference + "_0__" + iteration);
+        task.setTaskType("SIMPLE");
+        task.setTaskDefName(tool);
+        task.setStatus(TaskModel.Status.COMPLETED);
+        task.setIteration(iteration);
+        task.setInputData(input);
+        task.setOutputData(Map.of("result", result));
+        return task;
+    }
+
+    @Test
+    void fixedCallNoteGoesInFrontOfATextResult() {
+        assertThat(AgentChatCompleteTaskMapper.withFixedCallNote(Map.of("result", "sent", "id", 7)))
+                .containsExactly(
+                        Map.entry("result", AgentChatCompleteTaskMapper.FIXED_CALL_NOTE + "sent"),
+                        Map.entry("id", 7));
+    }
+
+    @Test
+    void fixedCallNoteKeepsAResultThatIsNotText() {
+        assertThat(
+                        AgentChatCompleteTaskMapper.withFixedCallNote(
+                                Map.of("result", Map.of("rows", 2))))
+                .containsExactly(
+                        Map.entry(
+                                "guardrail_note",
+                                "[A guardrail changed the arguments of this call before it ran.]"),
+                        Map.entry("result", Map.of("rows", 2)));
+    }
+
+    @Test
+    void fixedCallNoteIsTheResultOfAnEmptyOutput() {
+        assertThat(AgentChatCompleteTaskMapper.withFixedCallNote(Map.of()))
+                .containsExactly(
+                        Map.entry(
+                                "result",
+                                "[A guardrail changed the arguments of this call before it ran.]"));
     }
 }
