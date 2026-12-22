@@ -29,6 +29,27 @@ import com.netflix.conductor.postgres.config.PostgresProperties;
 
 public class PostgresIndexQueryBuilder {
 
+    /**
+     * Full-text expression over {@code json_data}, shared verbatim by the GIN indexes created in
+     * migration V23 and by every free-text query built here, so the planner can always use the
+     * index for the query.
+     *
+     * <p>{@code input}, {@code output} and {@code reasonForIncompletion} hold unbounded serialized
+     * task/workflow payloads. Feeding them to {@code jsonb_to_tsvector} verbatim makes the
+     * resulting tsvector exceed Postgres' 1 MiB limit for large payloads ("string is too long for
+     * tsvector"), which fails the whole indexing insert. They are therefore removed from the JSON
+     * vector and re-added as plain vectors built from only their first 4096 characters: payloads up
+     * to that size stay fully searchable, larger payloads contribute their prefix, and the size of
+     * the combined vector stays bounded no matter how large the stored payload is. The stored
+     * {@code json_data} itself is untouched, so structured and JSON ({@code @>}) searches still see
+     * the complete payload.
+     */
+    static final String FULL_TEXT_SEARCH_EXPRESSION =
+            "(jsonb_to_tsvector('english', json_data - 'input' - 'output' - 'reasonForIncompletion', '[\"all\"]')"
+                    + " || to_tsvector('english', left(coalesce(json_data ->> 'input', ''), 4096))"
+                    + " || to_tsvector('english', left(coalesce(json_data ->> 'output', ''), 4096))"
+                    + " || to_tsvector('english', left(coalesce(json_data ->> 'reasonForIncompletion', ''), 4096)))";
+
     private final String table;
     private final String freeText;
     private final int start;
@@ -54,7 +75,7 @@ public class PostgresIndexQueryBuilder {
         "json_data",
         "parent_workflow_id",
         "classifier",
-        "jsonb_to_tsvector('english', json_data, '[\"all\"]')"
+        FULL_TEXT_SEARCH_EXPRESSION
     };
 
     private static final String[] VALID_SORT_ORDER = {"ASC", "DESC"};
@@ -253,7 +274,7 @@ public class PostgresIndexQueryBuilder {
                 conditions.add(cond);
             } else if (allowFullTextQueries) {
                 Condition cond = new Condition();
-                cond.setAttribute("jsonb_to_tsvector('english', json_data, '[\"all\"]')");
+                cond.setAttribute(FULL_TEXT_SEARCH_EXPRESSION);
                 cond.setOperator("@@");
                 String[] values = {freeText};
                 cond.setValues(Arrays.asList(values));
