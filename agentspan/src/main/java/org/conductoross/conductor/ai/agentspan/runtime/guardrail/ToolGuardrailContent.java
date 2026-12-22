@@ -237,6 +237,29 @@ public final class ToolGuardrailContent {
     }
 
     /**
+     * The group of a tool as the resolve and apply scripts read it: {@code tool}, {@code guards}
+     * and {@code humans} (the verdict and the human review of each guardrail; an empty value for a
+     * guardrail without human review, as the INLINE task got it), and {@code content} and {@code
+     * changed} (the content after the last guardrail).
+     */
+    static Map<String, Object> readGroup(Pipeline pipeline, TurnOutputs outputs) {
+        Content content = computeContentBefore(pipeline, pipeline.checks().size(), outputs);
+        List<Object> guards = new ArrayList<>();
+        List<Object> humans = new ArrayList<>();
+        for (Check check : pipeline.checks()) {
+            guards.add(readValue(check.verdict(), outputs));
+            humans.add(check.review() == null ? "" : readValue(check.review(), outputs));
+        }
+        Map<String, Object> group = new HashMap<>();
+        group.put("tool", pipeline.tool());
+        group.put("guards", guards);
+        group.put("humans", humans);
+        group.put("content", content.text());
+        group.put("changed", content.changed());
+        return group;
+    }
+
+    /**
      * Runs {@code script} on {@code input} as an INLINE task with the {@code graaljs} evaluator
      * does: on a copy of the input, so that the script cannot change the stored data it reads.
      */

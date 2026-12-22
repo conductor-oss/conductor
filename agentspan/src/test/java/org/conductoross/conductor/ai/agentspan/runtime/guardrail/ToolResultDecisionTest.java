@@ -1,0 +1,159 @@
+/*
+ * Copyright 2026 Conductor Authors.
+ * <p>
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ * <p>
+ * http://www.apache.org/licenses/LICENSE-2.0
+ * <p>
+ * Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+ * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations under the License.
+ */
+package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Check;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.CheckPoint;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecision.Input;
+import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
+import org.junit.jupiter.api.Test;
+
+import com.netflix.conductor.model.TaskModel;
+import com.netflix.conductor.model.WorkflowModel;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The results of a turn after the result guardrails, worked out from the data of the turn, and the
+ * tasks that read them: the decision task and the state merge. The rules of the apply script are
+ * tested with the script itself in {@code ToolGuardrailScriptTest}; these tests check what is read
+ * and what is stored.
+ */
+class ToolResultDecisionTest {
+
+    private static final Location CALLS = new Location("agent_llm", "toolCalls");
+    private static final Location RESULTS = new Location("agent_join", "");
+
+    private final WorkflowModel workflow = new WorkflowModel();
+
+    @Test
+    void passingGuardrailKeepsTheResult() {
+        turnWithResult("row 1", Map.of("passed", true));
+
+        Map<String, Object> applied = ToolResultDecision.apply(input(), this::outputOf);
+
+        assertThat(applied.get("joinOutput"))
+                .isEqualTo(Map.of("call_1_0", Map.of("result", "row 1")));
+        assertThat((Map<?, ?>) applied.get(JavaScriptBuilder.TOOL_RESULT_OVERRIDES)).isEmpty();
+    }
+
+    @Test
+    void fixReplacesTheResult() {
+        turnWithResult(
+                "ssn 123-45-6789",
+                Map.of("passed", false, "on_fail", "fix", "fixed_output", "ssn [REDACTED]"));
+
+        Map<String, Object> applied = ToolResultDecision.apply(input(), this::outputOf);
+
+        assertThat(applied.get("joinOutput"))
+                .isEqualTo(Map.of("call_1_0", Map.of("result", "ssn [REDACTED]")));
+        assertThat(applied.get(JavaScriptBuilder.TOOL_RESULT_OVERRIDES))
+                .isEqualTo(Map.of("call_1_0", "ssn [REDACTED]"));
+    }
+
+    // ── The tasks ──────────────────────────────────────────────────────────────
+
+    @Test
+    void decisionTaskKeepsOnlyTheReplacedResults() {
+        turnWithResult("row 1", Map.of("passed", true));
+        TaskModel task = buildTask("agent_apply_tool_results", Map.of());
+
+        new ToolResultDecisionTask().execute(workflow, task, null);
+
+        assertThat(task.getStatus()).isEqualTo(TaskModel.Status.COMPLETED);
+        Map<?, ?> result = (Map<?, ?>) task.getOutputData().get("result");
+        assertThat(result.containsKey("joinOutput")).isFalse();
+        assertThat(String.valueOf(task.getOutputData())).doesNotContain("row 1");
+    }
+
+    @Test
+    void stateMergeReadsTheResultsAfterTheGuardrails() {
+        turnWithResult(
+                "ssn 123-45-6789",
+                Map.of("passed", false, "on_fail", "fix", "fixed_output", "ssn [REDACTED]"));
+        TaskModel task =
+                buildTask(
+                        "agent_merge_state",
+                        Map.of(
+                                ToolStateMergeTask.EXPRESSION,
+                                JavaScriptBuilder.stateMergeScript(),
+                                "currentState",
+                                Map.of()));
+
+        new ToolStateMergeTask().execute(workflow, task, null);
+
+        assertThat(task.getStatus()).isEqualTo(TaskModel.Status.COMPLETED);
+        String result = String.valueOf(task.getOutputData().get("result"));
+        assertThat(result).contains("ssn [REDACTED]").doesNotContain("123-45-6789");
+    }
+
+    // ── Builders ───────────────────────────────────────────────────────────────
+
+    /** A turn whose model called db once, and whose result guardrail of db gave {@code verdict}. */
+    private void turnWithResult(String result, Map<String, Object> verdict) {
+        addTask(
+                "agent_llm",
+                Map.of(
+                        "toolCalls",
+                        List.of(
+                                Map.of(
+                                        "taskReferenceName",
+                                        "call_1",
+                                        "name",
+                                        "db",
+                                        "inputParameters",
+                                        Map.of("q", "SELECT 1")))));
+        addTask("agent_join", Map.of("call_1_0", Map.of("result", result)));
+        addTask("g0", Map.of("result", verdict));
+    }
+
+    private static Input input() {
+        return new Input(
+                CALLS,
+                RESULTS,
+                List.of(
+                        new Pipeline(
+                                CheckPoint.RESULTS,
+                                "db",
+                                CALLS,
+                                RESULTS,
+                                List.of(new Check(new Location("g0", "result"), null)))));
+    }
+
+    private TaskModel buildTask(String ref, Map<String, Object> inputs) {
+        Map<String, Object> input = new HashMap<>(inputs);
+        input.put(ToolResultDecisionTask.DECISION, input().toInput());
+        TaskModel task = new TaskModel();
+        task.setReferenceTaskName(ref);
+        task.setInputData(input);
+        return task;
+    }
+
+    private Map<String, Object> outputOf(String ref) {
+        TaskModel task = workflow.getTaskByRefName(ref);
+        return task == null ? null : task.getOutputData();
+    }
+
+    private void addTask(String ref, Map<String, Object> output) {
+        TaskModel task = new TaskModel();
+        task.setReferenceTaskName(ref);
+        task.setOutputData(new HashMap<>(output));
+        workflow.getTasks().add(task);
+    }
+}

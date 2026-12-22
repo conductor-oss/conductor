@@ -28,6 +28,7 @@ import org.conductoross.conductor.ai.AIModel;
 import org.conductoross.conductor.ai.AIModelProvider;
 import org.conductoross.conductor.ai.LLMHelper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecisionTask;
 import org.conductoross.conductor.ai.agentspan.runtime.service.AgentStreamRegistry;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.ai.agentspan.runtime.util.ModelContextWindows;
@@ -453,12 +454,13 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
      * The tool results that a tool result guardrail replaced, by tool task reference name. The task
      * that applies the result guardrails of each turn records them in its output (see {@link
      * JavaScriptBuilder#applyToolResultsScript()}). A reference name with its loop iteration is
-     * unique in the run.
+     * unique in the run. That task is a {@link ToolResultDecisionTask}.
      */
     private static Map<String, Object> collectToolResultOverrides(WorkflowModel workflow) {
         Map<String, Object> overrides = new HashMap<>();
         for (TaskModel task : workflow.getTasks()) {
-            if (!"INLINE".equals(task.getTaskType()) || task.getOutputData() == null) {
+            if (!ToolResultDecisionTask.TASK_TYPE.equals(task.getTaskType())
+                    || task.getOutputData() == null) {
                 continue;
             }
             if (task.getOutputData().get("result") instanceof Map<?, ?> result

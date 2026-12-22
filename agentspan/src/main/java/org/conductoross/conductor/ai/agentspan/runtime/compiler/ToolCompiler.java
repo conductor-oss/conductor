@@ -34,6 +34,9 @@ import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailCo
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.CheckPoint;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecision;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecisionTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolStateMergeTask;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.WorkflowToolInputs;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
@@ -2036,16 +2039,20 @@ public class ToolCompiler {
      */
     public List<WorkflowTask> buildStateMergeTasks(
             String agentName, String joinRef, String prefix) {
-        return buildStateMergeTasksFor(agentName, "${" + joinRef + ".output}", prefix);
+        return buildStateMergeTasksFor(agentName, "${" + joinRef + ".output}", null, prefix);
     }
 
     /**
      * Same as {@link #buildStateMergeTasks}, for the tool results at {@code joinOutputRef} (a
-     * {@code ${...}} expression for a JOIN output, or for the JOIN output after the result
-     * guardrails).
+     * {@code ${...}} expression for a JOIN output), or, with {@code decision}, for the results
+     * after the result guardrails, which the merge task works out by reference (see {@link
+     * ToolStateMergeTask}; CCOR-13900).
      */
     private List<WorkflowTask> buildStateMergeTasksFor(
-            String agentName, String joinOutputRef, String prefix) {
+            String agentName,
+            String joinOutputRef,
+            ToolResultDecision.Input decision,
+            String prefix) {
         agentName = AgentCompiler.toRef(agentName);
         String p = (prefix != null && !prefix.isEmpty()) ? prefix : "";
 
@@ -2063,6 +2070,13 @@ public class ToolCompiler {
         // _last_tool_results never see a result that a guardrail rejected or replaced.
         mergeInput.put("joinOutput", joinOutputRef);
         mergeInput.put("toolResultRules", "${workflow.variables._tool_result_rules}");
+        if (decision != null) {
+            mergeTask.setName(ToolStateMergeTask.TASK_TYPE);
+            mergeTask.setType(ToolStateMergeTask.TASK_TYPE);
+            mergeInput.remove("evaluatorType");
+            mergeInput.remove("joinOutput");
+            mergeInput.put(ToolStateMergeTask.DECISION, decision.toInput());
+        }
         mergeTask.setInputParameters(mergeInput);
 
         // 2. SET_VARIABLE to persist merged state
@@ -2087,19 +2101,14 @@ public class ToolCompiler {
      * task passes on the fixed or edited content, or the content unchanged (see {@link
      * JavaScriptBuilder#carryGuardrailContentScript()}).
      *
-     * <p>A carry task is there only for a reader of its content: a later guardrail that gets the
-     * content as input (see {@link #getsContentAsInput}), or the group of the tool. The other
-     * guardrails, and the decision task, read the content by reference (CCOR-13900).
-     *
-     * <p>Fills the group of the tool for the apply task, when there is one: {@code guards} and
-     * {@code humans} (the result and the human review of each guardrail), and {@code content} and
-     * {@code changed} (the output of the last carry task).
+     * <p>A carry task is there only for a later guardrail that gets the content as input (see
+     * {@link #getsContentAsInput}). The other guardrails, and the decision tasks, read the content
+     * by reference (CCOR-13900).
      *
      * @param firstContentRef {@code ${...}} expression for the content that the first guardrail
      *     checks, or null when no guardrail of the tool gets the content as input
      * @param source where the calls or the results of the tool are, for the guardrails that read
      *     their content from the data of the turn instead of getting a copy
-     * @param group the group of the tool for the apply task, or null
      * @param outGuardrailRefs mutable: {@code [refName, isInline]} of each guardrail is added; may
      *     be null
      * @return {@code source} with the verdict and the human review of each guardrail
@@ -2113,13 +2122,10 @@ public class ToolCompiler {
             String suffixBase,
             GuardrailCompiler gc,
             List<WorkflowTask> block,
-            Map<String, Object> group,
             List<String[]> outGuardrailRefs) {
         String contentRef = firstContentRef;
         Object changed = Boolean.FALSE;
         Pipeline pipeline = source;
-        List<String> verdicts = new ArrayList<>();
-        List<String> humanReviews = new ArrayList<>();
         int lastContentReader = -1;
         for (int idx = 0; idx < guardrails.size(); idx++) {
             if (getsContentAsInput(guardrails.get(idx))) {
@@ -2160,14 +2166,12 @@ public class ToolCompiler {
             }
             String verdict =
                     "${" + gr.getRefName() + (gr.isInline() ? ".output.result}" : ".output}");
-            // The resolve and carry scripts read a human review only when this turn's verdict is
+            // The decision and carry scripts read a human review only when this turn's verdict is
             // "human", that is, when the review ran in this turn.
             String human =
                     routing.getHumanOutputRef() != null
                             ? "${" + routing.getHumanOutputRef() + "}"
                             : "";
-            verdicts.add(verdict);
-            humanReviews.add(human);
             pipeline =
                     pipeline.withCheck(
                             new Check(
@@ -2176,8 +2180,8 @@ public class ToolCompiler {
                                             ? null
                                             : Location.parseOutputExpression(human)));
 
-            if (contentRef == null || (group == null && idx >= lastContentReader)) {
-                // No task after this guardrail gets the content as input.
+            if (contentRef == null || idx >= lastContentReader) {
+                // No guardrail after this one gets the content as input.
                 continue;
             }
             String carryRef = refPrefix + "_carry_" + idx;
@@ -2195,12 +2199,6 @@ public class ToolCompiler {
             block.add(carry);
             contentRef = "${" + carryRef + ".output.result.content}";
             changed = "${" + carryRef + ".output.result.changed}";
-        }
-        if (group != null) {
-            group.put("guards", verdicts);
-            group.put("humans", humanReviews);
-            group.put("content", contentRef);
-            group.put("changed", changed);
         }
         return pipeline;
     }
@@ -2257,10 +2255,11 @@ public class ToolCompiler {
      * state merge.
      *
      * <p>Each tool with result guardrails gets a block that runs only in a turn whose calls ran the
-     * tool. The block formats the results of that tool and runs its result guardrails. An apply
-     * task then replaces fixed or blocked results of those tools only (see {@link
-     * JavaScriptBuilder#applyToolResultsScript()}), before the state merge and the next LLM call
-     * read them (rule T2 of specs/agent-guardrails/tool-guardrails.md).
+     * tool, with its result guardrails. A decision task then applies their verdicts to the results
+     * of those tools only (see {@link ToolResultDecisionTask}), before the state merge and the next
+     * LLM call read them (rule T2 of specs/agent-guardrails/tool-guardrails.md). The decision task
+     * and the state merge read the results by reference; neither stores a copy of them
+     * (CCOR-13900).
      *
      * @param joinRef reference name of the JOIN task
      * @param prefix reference name prefix of the fork chain ({@code ""} or ending in {@code _})
@@ -2284,29 +2283,28 @@ public class ToolCompiler {
         String joinOutput = "${" + joinRef + ".output}";
 
         List<WorkflowTask> tasks = new ArrayList<>();
-        List<Map<String, Object>> groups = new ArrayList<>();
+        List<Pipeline> pipelines = new ArrayList<>();
         GuardrailCompiler gc = new GuardrailCompiler(retriesKeyWithoutPath(agentRef, p));
         for (ToolConfig tool : checkedTools) {
-            tasks.add(checkOneToolResult(agentRef, p, joinOutput, toolCallsRef, tool, gc, groups));
+            tasks.add(
+                    checkOneToolResult(agentRef, p, joinOutput, toolCallsRef, tool, gc, pipelines));
         }
 
-        String applyRef = agentRef + "_" + p + "apply_tool_results";
-        WorkflowTask applyTask = new WorkflowTask();
-        applyTask.setTaskReferenceName(applyRef);
-        applyTask.setType("INLINE");
-        Map<String, Object> applyInputs = new LinkedHashMap<>();
-        applyInputs.put("evaluatorType", "graaljs");
-        applyInputs.put("expression", JavaScriptBuilder.applyToolResultsScript());
-        applyInputs.put("joinOutput", joinOutput);
-        applyInputs.put("toolCalls", toolCallsRef);
-        applyInputs.put("groups", groups);
-        applyTask.setInputParameters(applyInputs);
-        tasks.add(applyTask);
+        ToolResultDecision.Input decision =
+                new ToolResultDecision.Input(
+                        Location.parseOutputExpression(toolCallsRef),
+                        Location.parseOutputExpression(joinOutput),
+                        pipelines);
+        WorkflowTask decisionTask = new WorkflowTask();
+        decisionTask.setName(ToolResultDecisionTask.TASK_TYPE);
+        decisionTask.setType(ToolResultDecisionTask.TASK_TYPE);
+        decisionTask.setTaskReferenceName(agentRef + "_" + p + "apply_tool_results");
+        decisionTask.setInputParameters(
+                new LinkedHashMap<>(Map.of(ToolResultDecisionTask.DECISION, decision.toInput())));
+        tasks.add(decisionTask);
 
         // The state merge (and so _last_tool_results) reads the results after the guardrails.
-        tasks.addAll(
-                buildStateMergeTasksFor(
-                        agentName, "${" + applyRef + ".output.result.joinOutput}", prefix));
+        tasks.addAll(buildStateMergeTasksFor(agentName, joinOutput, decision, prefix));
         return tasks;
     }
 
@@ -2328,9 +2326,12 @@ public class ToolCompiler {
 
     /**
      * Build the result guardrail block of one tool: a switch that runs only in a turn whose calls
-     * ran the tool, with the format task for the results of the tool, and each result guardrail
-     * with its routing. Adds the group of the tool ({@code tool}, {@code guards}, {@code humans})
-     * for the apply task.
+     * ran the tool, with each result guardrail of the tool and its routing. Adds the guardrail
+     * pipeline of the tool for the decision task.
+     *
+     * <p>When a guardrail of the tool gets its content as input, the block also formats the results
+     * of the tool, and passes the content on after each guardrail (see {@link #needsContentTasks}).
+     * Otherwise each guardrail reads it by reference (CCOR-13900).
      */
     private WorkflowTask checkOneToolResult(
             String agentRef,
@@ -2339,45 +2340,46 @@ public class ToolCompiler {
             String toolCallsRef,
             ToolConfig tool,
             GuardrailCompiler gc,
-            List<Map<String, Object>> outGroups) {
+            List<Pipeline> outPipelines) {
         String toolRef = AgentCompiler.toRef(tool.getName());
         String blockRef = agentRef + "_" + p + toolRef;
         List<WorkflowTask> block = new ArrayList<>();
 
-        String formatRef = blockRef + "_format_results";
-        WorkflowTask formatTask = new WorkflowTask();
-        formatTask.setTaskReferenceName(formatRef);
-        formatTask.setType("INLINE");
-        Map<String, Object> formatInputs = new LinkedHashMap<>();
-        formatInputs.put("evaluatorType", "graaljs");
-        formatInputs.put("expression", JavaScriptBuilder.formatToolResultsScript());
-        formatInputs.put("joinOutput", joinOutput);
-        formatInputs.put("toolCalls", toolCallsRef);
-        formatInputs.put("tool", tool.getName());
-        formatTask.setInputParameters(formatInputs);
-        block.add(formatTask);
+        String firstContentRef = null;
+        if (needsContentTasks(resultChecksOf(tool))) {
+            String formatRef = blockRef + "_format_results";
+            WorkflowTask formatTask = new WorkflowTask();
+            formatTask.setTaskReferenceName(formatRef);
+            formatTask.setType("INLINE");
+            Map<String, Object> formatInputs = new LinkedHashMap<>();
+            formatInputs.put("evaluatorType", "graaljs");
+            formatInputs.put("expression", JavaScriptBuilder.formatToolResultsScript());
+            formatInputs.put("joinOutput", joinOutput);
+            formatInputs.put("toolCalls", toolCallsRef);
+            formatInputs.put("tool", tool.getName());
+            formatTask.setInputParameters(formatInputs);
+            block.add(formatTask);
+            firstContentRef = "${" + formatRef + ".output.result.formatted}";
+        }
 
         // The result checks of this tool, as a pipeline. raise and a human reject end the run;
         // the tool already ran.
-        Map<String, Object> group = new LinkedHashMap<>();
-        group.put("tool", tool.getName());
-        addGuardrailPipeline(
-                agentRef,
-                resultChecksOf(tool),
-                "${" + formatRef + ".output.result.formatted}",
-                new Pipeline(
-                        CheckPoint.RESULTS,
-                        tool.getName(),
-                        Location.parseOutputExpression(toolCallsRef),
-                        Location.parseOutputExpression(joinOutput),
-                        List.of()),
-                blockRef + "_result",
-                "_tr_" + p + toolRef,
-                gc,
-                block,
-                group,
-                null);
-        outGroups.add(group);
+        outPipelines.add(
+                addGuardrailPipeline(
+                        agentRef,
+                        resultChecksOf(tool),
+                        firstContentRef,
+                        new Pipeline(
+                                CheckPoint.RESULTS,
+                                tool.getName(),
+                                Location.parseOutputExpression(toolCallsRef),
+                                Location.parseOutputExpression(joinOutput),
+                                List.of()),
+                        blockRef + "_result",
+                        "_tr_" + p + toolRef,
+                        gc,
+                        block,
+                        null));
 
         return buildToolBlockSwitch(
                 blockRef + "_result_guard", "ran", toolCallsRef, tool.getName(), block);
@@ -2611,7 +2613,6 @@ public class ToolCompiler {
                         "_tg_" + toolRef,
                         gc,
                         block,
-                        null,
                         outGuardrailRefs));
 
         // Run the block only in a turn that calls this tool

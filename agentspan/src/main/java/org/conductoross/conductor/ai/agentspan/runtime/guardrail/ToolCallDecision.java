@@ -17,8 +17,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Check;
-import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Content;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
@@ -78,26 +76,7 @@ public final class ToolCallDecision {
     public static Map<String, Object> decide(Input input, TurnOutputs outputs) {
         List<Map<String, Object>> groups = new ArrayList<>();
         for (Pipeline pipeline : input.pipelines()) {
-            Content content =
-                    ToolGuardrailContent.computeContentBefore(
-                            pipeline, pipeline.checks().size(), outputs);
-            List<Object> guards = new ArrayList<>();
-            List<Object> humans = new ArrayList<>();
-            for (Check check : pipeline.checks()) {
-                guards.add(ToolGuardrailContent.readValue(check.verdict(), outputs));
-                // As the INLINE task got it: an empty value for a guardrail without human review.
-                humans.add(
-                        check.review() == null
-                                ? ""
-                                : ToolGuardrailContent.readValue(check.review(), outputs));
-            }
-            Map<String, Object> group = new HashMap<>();
-            group.put("tool", pipeline.tool());
-            group.put("guards", guards);
-            group.put("humans", humans);
-            group.put("content", content.text());
-            group.put("changed", content.changed());
-            groups.add(group);
+            groups.add(ToolGuardrailContent.readGroup(pipeline, outputs));
         }
         Map<String, Object> scriptInput = new HashMap<>();
         scriptInput.put("toolCalls", ToolGuardrailContent.readValue(input.calls(), outputs));

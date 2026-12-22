@@ -24,6 +24,9 @@ import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailCo
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolRegexGuardrailTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecision;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecisionTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolStateMergeTask;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.junit.jupiter.api.Test;
@@ -1003,16 +1006,22 @@ class ToolCompilerTest {
         assertThat(format.getInputParameters())
                 .containsEntry("tool", "customers")
                 .containsEntry("joinOutput", "${" + join.getTaskReferenceName() + ".output}");
-        assertThat(findTaskByRef(toolCall, "agent_merge_state").getInputParameters())
+        // The decision and the state merge read the results after the guardrails by reference,
+        // from the same description; neither gets a copy of the results (CCOR-13900).
+        WorkflowTask decisionTask = findTaskByRef(toolCall, "agent_apply_tool_results");
+        assertThat(decisionTask.getType()).isEqualTo(ToolResultDecisionTask.TASK_TYPE);
+        WorkflowTask merge = findTaskByRef(toolCall, "agent_merge_state");
+        assertThat(merge.getType()).isEqualTo(ToolStateMergeTask.TASK_TYPE);
+        assertThat(merge.getInputParameters())
+                .doesNotContainKey("joinOutput")
                 .containsEntry(
-                        "joinOutput", "${agent_apply_tool_results.output.result.joinOutput}");
-        List<?> groups =
-                (List<?>)
-                        findTaskByRef(toolCall, "agent_apply_tool_results")
-                                .getInputParameters()
-                                .get("groups");
-        assertThat(groups).hasSize(1);
-        assertThat(((Map<?, ?>) groups.get(0)).get("tool")).isEqualTo("customers");
+                        ToolStateMergeTask.DECISION,
+                        decisionTask.getInputParameters().get(ToolResultDecisionTask.DECISION));
+        ToolResultDecision.Input decision =
+                ToolResultDecision.Input.fromInput(
+                        decisionTask.getInputParameters().get(ToolResultDecisionTask.DECISION));
+        assertThat(decision.results()).isEqualTo(new Location(join.getTaskReferenceName(), ""));
+        assertThat(decision.pipelines()).extracting(Pipeline::tool).containsExactly("customers");
     }
 
     @Test

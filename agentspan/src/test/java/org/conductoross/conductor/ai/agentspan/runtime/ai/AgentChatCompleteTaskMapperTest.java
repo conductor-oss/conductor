@@ -24,6 +24,7 @@ import java.util.Optional;
 import org.conductoross.conductor.ai.AIModel;
 import org.conductoross.conductor.ai.AIModelProvider;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecisionTask;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.ChatMessage;
 import org.conductoross.conductor.ai.model.ToolCall;
@@ -1111,7 +1112,7 @@ class AgentChatCompleteTaskMapperTest {
 
         TaskModel apply = new TaskModel();
         apply.setWorkflowTask(workflowTask("agent_apply_tool_results"));
-        apply.setTaskType("INLINE");
+        apply.setTaskType(ToolResultDecisionTask.TASK_TYPE);
         apply.setStatus(TaskModel.Status.COMPLETED);
         apply.setOutputData(
                 Map.of(
