@@ -1,0 +1,487 @@
+/*
+ * Copyright 2026 Conductor Authors.
+ * <p>
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ * <p>
+ * http://www.apache.org/licenses/LICENSE-2.0
+ * <p>
+ * Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+ * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations under the License.
+ */
+package com.netflix.conductor.test.integration.agent;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import org.awaitility.Awaitility;
+import org.conductoross.conductor.ai.agentspan.runtime.service.AgentService;
+import org.conductoross.conductor.common.metadata.agent.AgentConfig;
+import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
+import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
+import org.conductoross.conductor.common.metadata.agent.ToolConfig;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.utility.DockerImageName;
+
+import com.netflix.conductor.ConductorTestApp;
+import com.netflix.conductor.common.metadata.tasks.Task;
+import com.netflix.conductor.common.metadata.tasks.TaskResult;
+import com.netflix.conductor.common.run.Workflow;
+import com.netflix.conductor.core.execution.AsyncSystemTaskExecutor;
+import com.netflix.conductor.core.execution.WorkflowExecutor;
+import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
+import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
+import com.netflix.conductor.dao.QueueDAO;
+import com.netflix.conductor.service.ExecutionService;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * How many times a run stores the result of a tool, or the arguments of its call, when the tool has
+ * a guardrail, on the real engine. Conductor stores the input and the output of every task, so each
+ * task that gets the data as input or gives it as output stores one more copy, and the agent loop
+ * keeps a copy of the output of each task of each turn.
+ *
+ * <p>Each test compares a run of a tool without guardrails with a run of the same tool with one
+ * regex guardrail that passes. The difference is what the guardrail costs.
+ *
+ * <p>The payload thresholds are set so that no payload goes to external storage: the test reads
+ * every copy from the task data, and a task whose input or output is larger than {@link
+ * #PAYLOAD_LIMIT_KB} fails, as it does above the server's maximum payload size.
+ */
+@Tag("agentspan-deterministic-e2e")
+@SpringBootTest(classes = ConductorTestApp.class)
+@TestPropertySource(
+        locations = "classpath:application-integrationtest.properties",
+        properties = {
+            "conductor.db.type=redis_standalone",
+            "conductor.queue.type=redis_standalone",
+            "conductor.app.sweeperThreadCount=1",
+            "conductor.app.sweeper.sweepBatchSize=10",
+            "conductor.app.sweeper.queuePopTimeout=10",
+            "conductor.integrations.ai.enabled=true",
+            "conductor.app.task-input-payload-size-threshold="
+                    + AgentToolGuardrailPayloadEndToEndTest.PAYLOAD_LIMIT_KB
+                    + "KB",
+            "conductor.app.max-task-input-payload-size-threshold="
+                    + AgentToolGuardrailPayloadEndToEndTest.PAYLOAD_LIMIT_KB
+                    + "KB",
+            "conductor.app.task-output-payload-size-threshold="
+                    + AgentToolGuardrailPayloadEndToEndTest.PAYLOAD_LIMIT_KB
+                    + "KB",
+            "conductor.app.max-task-output-payload-size-threshold="
+                    + AgentToolGuardrailPayloadEndToEndTest.PAYLOAD_LIMIT_KB
+                    + "KB"
+        })
+class AgentToolGuardrailPayloadEndToEndTest {
+
+    static final int PAYLOAD_LIMIT_KB = 1024;
+
+    private static final String MODEL = "openai/gpt-4o-mini";
+    private static final String WORKER_ID = "tool-guardrail-payload-test";
+
+    @SuppressWarnings("resource")
+    private static final GenericContainer<?> REDIS =
+            new GenericContainer<>(DockerImageName.parse("redis:6.2-alpine"))
+                    .withExposedPorts(6379);
+
+    static {
+        REDIS.start();
+    }
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+        registry.add("conductor.redis.availability-zone", () -> "us-east-1c");
+        registry.add("conductor.redis.data-center-region", () -> "us-east-1");
+        registry.add("conductor.redis.workflow-namespace-prefix", () -> "tool-guardrail-payload");
+        registry.add("conductor.redis.queue-namespace-prefix", () -> "tool-guardrail-payload");
+        registry.add(
+                "conductor.redis.hosts",
+                () -> "localhost:" + REDIS.getFirstMappedPort() + ":us-east-1c");
+        registry.add(
+                "conductor.redis-lock.serverAddress",
+                () -> "redis://localhost:" + REDIS.getFirstMappedPort());
+    }
+
+    @Autowired private AgentService agentService;
+    @Autowired private WorkflowExecutor workflowExecutor;
+    @Autowired private ExecutionService executionService;
+    @Autowired private QueueDAO queueDAO;
+    @Autowired private AsyncSystemTaskExecutor asyncSystemTaskExecutor;
+
+    @Autowired
+    @Qualifier(SystemTaskRegistry.ASYNC_SYSTEM_TASKS_QUALIFIER)
+    private Set<WorkflowSystemTask> asyncSystemTasks;
+
+    /**
+     * A result guardrail that passes stores the result at most 5 more times: the input of the task
+     * that formats the result (the JOIN output), its output (the text) and the copy of that output
+     * in the loop, the input of the guardrail, and the input of the task that applies the verdicts
+     * (the JOIN output). The tasks after the guardrail pass the result on only when a guardrail
+     * changed it. The guardrail is a regex guardrail, which gets the content once.
+     */
+    @Test
+    void passingResultGuardrailStoresTheResultAtMostFiveMoreTimes() {
+        String marker = makeName("RESULT_MARKER");
+        String result = marker + " " + "x".repeat(20 * 1024);
+
+        Map<String, Integer> unguarded =
+                countCopies(runOneToolCall("1", result, Guard.NONE), marker);
+        Map<String, Integer> guarded =
+                countCopies(runOneToolCall("1", result, Guard.ON_RESULT), marker);
+
+        int extra = total(guarded) - total(unguarded);
+        System.out.printf(
+                "[payload] result copies: unguarded %d %s; guarded %d %s; extra %d%n",
+                total(unguarded), unguarded, total(guarded), guarded, extra);
+        assertTrue(
+                extra <= 5,
+                "a passing result guardrail stored the result "
+                        + extra
+                        + " more times. Without a guardrail: "
+                        + unguarded
+                        + ". With a guardrail: "
+                        + guarded);
+    }
+
+    /**
+     * A result guardrail that passes does not make a run fail on the payload limit. Without a
+     * guardrail, the largest task payload holds the result twice (the next LLM call), so a result
+     * of 30% of the limit fits. It must also fit with a passing result guardrail.
+     */
+    @Test
+    void passingResultGuardrailDoesNotPushATaskOverThePayloadLimit() {
+        int size = PAYLOAD_LIMIT_KB * 1024 * 3 / 10;
+        String result = makeName("RESULT_MARKER") + " " + "x".repeat(size);
+
+        String unguarded = runOneToolCall("1", result, Guard.NONE);
+        assertEquals(
+                Workflow.WorkflowStatus.COMPLETED,
+                statusOf(unguarded),
+                "without a guardrail the result must fit the limit: " + describeFailure(unguarded));
+
+        String guarded = runOneToolCall("1", result, Guard.ON_RESULT);
+        assertEquals(
+                Workflow.WorkflowStatus.COMPLETED,
+                statusOf(guarded),
+                "the guardrail made the run fail: " + describeFailure(guarded));
+    }
+
+    /**
+     * A call guardrail that passes stores the arguments of the call at most 4 more times, as on
+     * {@code main}: the input of the task that formats the calls (the calls of the model), its
+     * output and the copy of that output in the loop, and the input of the guardrail.
+     */
+    @Test
+    void passingCallGuardrailStoresTheArgumentsAtMostFourMoreTimes() {
+        String marker = makeName("ARGUMENT_MARKER");
+        String argument = marker + " " + "x".repeat(20 * 1024);
+
+        Map<String, Integer> unguarded =
+                countCopies(runOneToolCall(argument, "ok", Guard.NONE), marker);
+        Map<String, Integer> guarded =
+                countCopies(runOneToolCall(argument, "ok", Guard.ON_CALL), marker);
+
+        int extra = total(guarded) - total(unguarded);
+        System.out.printf(
+                "[payload] argument copies: unguarded %d %s; guarded %d %s; extra %d%n",
+                total(unguarded), unguarded, total(guarded), guarded, extra);
+        assertTrue(
+                extra <= 4,
+                "a passing call guardrail stored the arguments "
+                        + extra
+                        + " more times. Without a guardrail: "
+                        + unguarded
+                        + ". With a guardrail: "
+                        + guarded);
+    }
+
+    // ── Scenario ───────────────────────────────────────────────────────────────
+
+    /** The guardrail of the tool in {@link #runOneToolCall}: a regex that never matches. */
+    private enum Guard {
+        /** No guardrail. */
+        NONE,
+        /** Position {@code output}: checks the result after the tool runs. */
+        ON_RESULT,
+        /** Position {@code input}: checks the call before the tool runs. */
+        ON_CALL
+    }
+
+    /**
+     * Runs an agent whose model calls one tool once, with {@code argument}, and then answers. The
+     * tool returns {@code result} and has the guardrail {@code guard}, which passes. Returns the
+     * execution id after the run ended.
+     */
+    private String runOneToolCall(String argument, String result, Guard guard) {
+        String tool = makeName("lookup");
+        String guardName = makeName("check_result");
+        Workers workers = new Workers().add(tool, input -> Map.of("result", result));
+        ToolConfig toolConfig =
+                switch (guard) {
+                    case NONE -> buildWorkerTool(tool);
+                    case ON_RESULT ->
+                            buildWorkerTool(tool, neverMatchingRegex(guardName, "output"));
+                    case ON_CALL -> buildWorkerTool(tool, neverMatchingRegex(guardName, "input"));
+                };
+        String run = startAgent(List.of(toolConfig), "Look it up");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("text", argument))));
+        Task answer = runToNextLlmCall(run, workers);
+        if (answer != null) {
+            completeScriptedLlm(answer, buildTextTurn("done"));
+            Task more = runToNextLlmCall(run, workers);
+            assertNull(more, "the run must end after the answer");
+        }
+        return run;
+    }
+
+    // ── Measuring ──────────────────────────────────────────────────────────────
+
+    /**
+     * The number of copies of {@code marker} in the stored data of the run, for each task that
+     * holds one (its input and its output), and for the workflow (its variables and its output).
+     */
+    private Map<String, Integer> countCopies(String workflowId, String marker) {
+        assertEquals(
+                Workflow.WorkflowStatus.COMPLETED,
+                statusOf(workflowId),
+                "the run must complete: " + describeFailure(workflowId));
+        Workflow workflow = executionService.getExecutionStatus(workflowId, true);
+        Map<String, Integer> copies = new LinkedHashMap<>();
+        for (Task task : workflow.getTasks()) {
+            int n =
+                    countOccurrences(String.valueOf(task.getInputData()), marker)
+                            + countOccurrences(String.valueOf(task.getOutputData()), marker);
+            if (n > 0) {
+                copies.merge(withoutRunNames(task.getReferenceTaskName()), n, Integer::sum);
+            }
+        }
+        int inWorkflow =
+                countOccurrences(String.valueOf(workflow.getVariables()), marker)
+                        + countOccurrences(String.valueOf(workflow.getOutput()), marker);
+        if (inWorkflow > 0) {
+            copies.put("(workflow variables and output)", inWorkflow);
+        }
+        return copies;
+    }
+
+    /**
+     * The reference name of a task without the generated agent and tool names, so that two runs can
+     * be compared.
+     */
+    private static String withoutRunNames(String ref) {
+        return ref.replaceAll("agent_[0-9a-f_]{36}", "<agent>")
+                .replaceAll("lookup_[0-9a-f_]{36}", "<tool>")
+                .replaceAll("check_result_[0-9a-f_]{36}", "<guard>");
+    }
+
+    private static int countOccurrences(String text, String needle) {
+        int count = 0;
+        for (int i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length())) {
+            count++;
+        }
+        return count;
+    }
+
+    private static int total(Map<String, Integer> copies) {
+        return copies.values().stream().mapToInt(Integer::intValue).sum();
+    }
+
+    private String describeFailure(String workflowId) {
+        Workflow workflow = executionService.getExecutionStatus(workflowId, true);
+        String failedTasks =
+                workflow.getTasks().stream()
+                        .filter(t -> t.getStatus() != null && !t.getStatus().isSuccessful())
+                        .map(t -> t.getReferenceTaskName() + ": " + t.getReasonForIncompletion())
+                        .collect(Collectors.joining("; "));
+        return workflow.getStatus()
+                + " ("
+                + workflow.getReasonForIncompletion()
+                + ") failed tasks: ["
+                + failedTasks
+                + "]";
+    }
+
+    // ── Engine driver (as in AgentToolGuardrailContractEndToEndTest) ───────────
+
+    private String startAgent(List<ToolConfig> tools, String prompt) {
+        String name = makeName("agent");
+        agentService.deploy(
+                AgentStartRequest.builder()
+                        .agentConfig(
+                                AgentConfig.builder()
+                                        .name(name)
+                                        .model(MODEL)
+                                        .tools(tools)
+                                        .maxTurns(10)
+                                        .build())
+                        .build());
+        return agentService
+                .start(AgentStartRequest.builder().name(name).prompt(prompt).build())
+                .getExecutionId();
+    }
+
+    /**
+     * Runs the engine and serves the worker tasks until the agent schedules its next LLM call.
+     * Returns that task, or null when the run ends first.
+     */
+    private Task runToNextLlmCall(String workflowId, Workers workers) {
+        AtomicReference<Task> next = new AtomicReference<>();
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .until(
+                        () -> {
+                            drainAsyncSystemTasksExceptLlm();
+                            serveWorkerTasks(workers);
+                            workflowExecutor.decide(workflowId);
+                            Workflow workflow =
+                                    executionService.getExecutionStatus(workflowId, true);
+                            if (workflow == null || workflow.getTasks() == null) {
+                                return false;
+                            }
+                            Optional<Task> scheduled =
+                                    workflow.getTasks().stream()
+                                            .filter(
+                                                    t ->
+                                                            "LLM_CHAT_COMPLETE"
+                                                                    .equals(t.getTaskType()))
+                                            .filter(t -> t.getStatus() == Task.Status.SCHEDULED)
+                                            .reduce((first, second) -> second);
+                            if (scheduled.isPresent()) {
+                                next.set(scheduled.get());
+                                return true;
+                            }
+                            return workflow.getStatus().isTerminal();
+                        });
+        return next.get();
+    }
+
+    private void completeScriptedLlm(Task llm, Map<String, Object> output) {
+        assertNotNull(llm, "expected a scheduled LLM call");
+        TaskResult result = new TaskResult();
+        result.setTaskId(llm.getTaskId());
+        result.setWorkflowInstanceId(llm.getWorkflowInstanceId());
+        result.setStatus(TaskResult.Status.COMPLETED);
+        result.setOutputData(output);
+        workflowExecutor.updateTask(result);
+    }
+
+    /** Polls and completes the tool tasks, server side, as a worker would. */
+    private void serveWorkerTasks(Workers workers) {
+        for (String taskType : workers.taskTypes()) {
+            for (Task task : executionService.poll(taskType, WORKER_ID, 10, 0)) {
+                TaskResult result = new TaskResult(task);
+                result.setStatus(TaskResult.Status.COMPLETED);
+                result.setOutputData(workers.execute(taskType, task.getInputData()));
+                workflowExecutor.updateTask(result);
+            }
+        }
+    }
+
+    private Workflow.WorkflowStatus statusOf(String workflowId) {
+        return executionService.getExecutionStatus(workflowId, false).getStatus();
+    }
+
+    private void drainAsyncSystemTasksExceptLlm() {
+        for (WorkflowSystemTask task : asyncSystemTasks) {
+            if ("LLM_CHAT_COMPLETE".equals(task.getTaskType())) {
+                continue;
+            }
+            for (String taskId : queueDAO.pop(task.getTaskType(), 5, 0)) {
+                asyncSystemTaskExecutor.execute(task, taskId);
+            }
+        }
+    }
+
+    // ── Builders ───────────────────────────────────────────────────────────────
+
+    private static String makeName(String prefix) {
+        return prefix + "_" + UUID.randomUUID().toString().replace('-', '_');
+    }
+
+    private static ToolConfig buildWorkerTool(String name, GuardrailConfig... guardrails) {
+        return ToolConfig.builder()
+                .name(name)
+                .description("Test tool " + name)
+                .toolType("worker")
+                .guardrails(List.of(guardrails))
+                .build();
+    }
+
+    private static GuardrailConfig neverMatchingRegex(String name, String position) {
+        return GuardrailConfig.builder()
+                .name(name)
+                .guardrailType("regex")
+                .patterns(List.of("NEVER_IN_THE_DATA_[0-9]{40}"))
+                .mode("block")
+                .position(position)
+                .onFail("retry")
+                .build();
+    }
+
+    @SafeVarargs
+    private static Map<String, Object> buildToolCallTurn(Map<String, Object>... calls) {
+        return Map.of("finishReason", "TOOL_CALLS", "result", "", "toolCalls", List.of(calls));
+    }
+
+    private static Map<String, Object> buildToolCall(
+            String reference, String tool, Map<String, Object> arguments) {
+        return Map.of(
+                "taskReferenceName",
+                reference,
+                "name",
+                tool,
+                "type",
+                "SIMPLE",
+                "inputParameters",
+                arguments);
+    }
+
+    private static Map<String, Object> buildTextTurn(String text) {
+        return Map.of("finishReason", "STOP", "result", text);
+    }
+
+    /** The tool tasks the test serves. */
+    private static final class Workers {
+
+        private final Map<String, Function<Map<String, Object>, Map<String, Object>>> handlers =
+                new LinkedHashMap<>();
+
+        Workers add(String taskType, Function<Map<String, Object>, Map<String, Object>> handler) {
+            handlers.put(taskType, handler);
+            return this;
+        }
+
+        Set<String> taskTypes() {
+            return handlers.keySet();
+        }
+
+        Map<String, Object> execute(String taskType, Map<String, Object> input) {
+            return handlers.get(taskType).apply(input);
+        }
+    }
+}
