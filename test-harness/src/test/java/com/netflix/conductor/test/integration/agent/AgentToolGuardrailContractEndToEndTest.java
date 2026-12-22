@@ -794,6 +794,45 @@ class AgentToolGuardrailContractEndToEndTest {
     }
 
     /**
+     * T2: a regex result guardrail reads the results of the turn in the JOIN output, which is in
+     * external storage above the payload threshold. It still checks the whole result, so a result
+     * that it blocks never reaches the model.
+     */
+    @Test
+    void resultInExternalStorageIsCheckedWholeByARegexGuardrail() {
+        String lookup = makeName("lookup");
+        String check = makeName("no_secrets");
+        String result = "x".repeat(50 * 1024) + " api_key=SECRET-123 END-OF-RESULT";
+        Workers workers = new Workers().add(lookup, returnResult(result));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(
+                                        lookup,
+                                        buildRegexGuardrail(
+                                                check, "output", "SECRET-123", "retry"))),
+                        "Look up the key");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", lookup, Map.of("id", "k1"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get the blocked result: " + statusOf(run));
+        Task join =
+                executionService.getExecutionStatus(run, true).getTasks().stream()
+                        .filter(t -> "JOIN".equals(t.getTaskType()))
+                        .findFirst()
+                        .orElseThrow();
+        assertNotNull(
+                join.getExternalOutputPayloadStoragePath(),
+                "the test needs the results in external storage");
+        String messages = String.valueOf(readInputData(next).get("messages"));
+        assertFalse(messages.contains("SECRET-123"), "the model saw the secret");
+        assertFalse(messages.contains("END-OF-RESULT"), "the model saw the blocked result");
+    }
+
+    /**
      * T2: a result guardrail of a tool that needs approval checks the result after the approved
      * call ran. Its fix replaces the result before the model sees it.
      */

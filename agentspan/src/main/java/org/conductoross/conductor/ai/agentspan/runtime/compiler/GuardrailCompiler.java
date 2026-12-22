@@ -18,6 +18,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
 
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolRegexGuardrailTask;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.conductoross.conductor.common.metadata.agent.ModelParser;
@@ -34,7 +36,8 @@ import lombok.Data;
  * guardrail type compiles to a different task structure:
  *
  * <ul>
- *   <li><b>RegexGuardrail</b> - InlineTask (JavaScript regex, server-side)
+ *   <li><b>RegexGuardrail</b> - InlineTask (JavaScript regex, server-side); in the guardrail
+ *       pipeline of a tool, a {@link ToolRegexGuardrailTask}
  *   <li><b>LLMGuardrail</b> - LlmChatComplete + InlineTask (server-side LLM judge)
  *   <li><b>Custom guardrail</b> - SimpleTask (references worker task)
  *   <li><b>External guardrail</b> - SimpleTask (references remote worker)
@@ -256,15 +259,9 @@ public class GuardrailCompiler {
 
         String refName = agentName + "_regex_guardrail_" + guard.getName();
         String patternsJson = JavaScriptBuilder.toJson(guard.getPatterns());
-        String mode = guard.getMode() != null ? guard.getMode() : "block";
-        String onFail = guard.getOnFail() != null ? guard.getOnFail() : "retry";
-        String message = guard.getMessage();
-        if (message == null) {
-            message =
-                    "block".equals(mode)
-                            ? "Content matched a blocked pattern."
-                            : "Content did not match any allowed pattern.";
-        }
+        String mode = regexModeOf(guard);
+        String onFail = regexOnFailOf(guard);
+        String message = regexMessageOf(guard, mode);
         int maxRetries = guard.getMaxRetries();
         String guardrailName = guard.getName();
 
@@ -289,6 +286,55 @@ public class GuardrailCompiler {
         task.setInputParameters(inputs);
 
         return new GuardrailTaskResult(List.of(task), refName, true);
+    }
+
+    /**
+     * Compile a regex guardrail of a tool into one {@link ToolRegexGuardrailTask} (CCOR-13900). The
+     * task reads the content it checks from the data of the turn: {@code pipeline} tells where the
+     * calls or the results of the tool are, and which guardrails of the tool check them before this
+     * one. Its verdict is at {@code output.result}, as the verdict of the INLINE task of {@link
+     * #compileRegexGuardrail}.
+     */
+    public GuardrailTaskResult compileToolRegexGuardrail(
+            GuardrailConfig guard, String refPrefix, Pipeline pipeline) {
+        String refName = refPrefix + "_regex_guardrail_" + guard.getName();
+        String mode = regexModeOf(guard);
+
+        WorkflowTask task = new WorkflowTask();
+        task.setName(ToolRegexGuardrailTask.TASK_TYPE);
+        task.setType(ToolRegexGuardrailTask.TASK_TYPE);
+        task.setTaskReferenceName(refName);
+
+        Map<String, Object> inputs = new LinkedHashMap<>();
+        inputs.put(ToolRegexGuardrailTask.PIPELINE, pipeline.toInput());
+        inputs.put(ToolRegexGuardrailTask.PATTERNS, guard.getPatterns());
+        inputs.put(ToolRegexGuardrailTask.MODE, mode);
+        inputs.put(ToolRegexGuardrailTask.ON_FAIL, regexOnFailOf(guard));
+        inputs.put(ToolRegexGuardrailTask.MESSAGE, regexMessageOf(guard, mode));
+        inputs.put(ToolRegexGuardrailTask.MAX_RETRIES, guard.getMaxRetries());
+        inputs.put(ToolRegexGuardrailTask.GUARDRAIL_NAME, guard.getName());
+        // As in compileRegexGuardrail: the retries this guardrail caused in the run.
+        inputs.put(ToolRegexGuardrailTask.ITERATION, retriesRef(refName));
+        task.setInputParameters(inputs);
+
+        return new GuardrailTaskResult(List.of(task), refName, true);
+    }
+
+    private static String regexModeOf(GuardrailConfig guard) {
+        return guard.getMode() != null ? guard.getMode() : "block";
+    }
+
+    private static String regexOnFailOf(GuardrailConfig guard) {
+        return guard.getOnFail() != null ? guard.getOnFail() : "retry";
+    }
+
+    private static String regexMessageOf(GuardrailConfig guard, String mode) {
+        if (guard.getMessage() != null) {
+            return guard.getMessage();
+        }
+        return "block".equals(mode)
+                ? "Content matched a blocked pattern."
+                : "Content did not match any allowed pattern.";
     }
 
     /**

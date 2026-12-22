@@ -12,9 +12,12 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 
@@ -22,6 +25,9 @@ import com.netflix.conductor.common.utils.TaskUtils;
 import com.netflix.conductor.core.execution.evaluators.GraalJSEvaluator;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
+
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * The content that each tool guardrail checks, worked out from the data that the turn already
@@ -48,6 +54,11 @@ public final class ToolGuardrailContent {
     /** The evaluator of the INLINE tasks: it copies the input before the script runs. */
     private static final GraalJSEvaluator EVALUATOR = new GraalJSEvaluator();
 
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private static final Pattern OUTPUT_EXPRESSION =
+            Pattern.compile("\\$\\{([^.{}]+)\\.output(?:\\.([^{}]+))?}");
+
     private ToolGuardrailContent() {}
 
     /** Where the guardrails of a tool check its data. */
@@ -62,7 +73,23 @@ public final class ToolGuardrailContent {
      * Where a value is: in the output of the task with the reference name {@code task}, at {@code
      * path} ({@code a.b} for a nested value; empty for the whole output).
      */
-    public record Location(String task, String path) {}
+    public record Location(String task, String path) {
+
+        /**
+         * The location that a {@code ${task.output}} or {@code ${task.output.a.b}} expression
+         * points at.
+         *
+         * @throws IllegalArgumentException for any other expression
+         */
+        public static Location parseOutputExpression(String expression) {
+            Matcher matcher = OUTPUT_EXPRESSION.matcher(expression == null ? "" : expression);
+            if (!matcher.matches()) {
+                throw new IllegalArgumentException(
+                        "not an expression for a task output: " + expression);
+            }
+            return new Location(matcher.group(1), matcher.group(2) == null ? "" : matcher.group(2));
+        }
+    }
 
     /**
      * One guardrail of a pipeline: where its verdict is, and where its human review is ({@code
@@ -82,6 +109,26 @@ public final class ToolGuardrailContent {
 
         public Pipeline {
             checks = checks == null ? List.of() : List.copyOf(checks);
+        }
+
+        /** This pipeline with {@code check} after its guardrails. */
+        public Pipeline withCheck(Check check) {
+            List<Check> more = new ArrayList<>(checks);
+            more.add(check);
+            return new Pipeline(point, tool, calls, results, more);
+        }
+
+        /**
+         * This pipeline as the value of a task input: maps and lists of task names and paths. It
+         * holds no {@code ${...}} expression: Conductor would resolve one into a copy of the data.
+         */
+        public Map<String, Object> toInput() {
+            return MAPPER.convertValue(this, new TypeReference<Map<String, Object>>() {});
+        }
+
+        /** The pipeline in a task input value that {@link #toInput()} made. */
+        public static Pipeline fromInput(Object input) {
+            return MAPPER.convertValue(input, Pipeline.class);
         }
     }
 

@@ -16,6 +16,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Check;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.CheckPoint;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolRegexGuardrailTask;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.junit.jupiter.api.Test;
@@ -415,6 +420,73 @@ class ToolCompilerTest {
         WorkflowTask format = toolCallTasks.get(0).getDecisionCases().get("called").get(0);
         assertThat(format.getTaskReferenceName()).isEqualTo("agent_run_command_format_calls");
         assertThat(format.getType()).isEqualTo("INLINE");
+    }
+
+    /**
+     * CCOR-13900: a regex guardrail of a tool gets where the calls are and where the verdicts of
+     * the guardrails before it are, not a copy of the content. Its only expression is its retry
+     * count.
+     */
+    @Test
+    void regexToolGuardrailGetsReferencesInsteadOfTheContent() {
+        GuardrailConfig custom =
+                GuardrailConfig.builder()
+                        .name("pii")
+                        .guardrailType("custom")
+                        .taskName("pii")
+                        .position("input")
+                        .onFail("fix")
+                        .build();
+        GuardrailConfig regex =
+                GuardrailConfig.builder()
+                        .name("no_rm")
+                        .guardrailType("regex")
+                        .position("input")
+                        .onFail("raise")
+                        .patterns(List.of("rm\\s+-rf"))
+                        .mode("block")
+                        .build();
+        ToolConfig tool =
+                ToolConfig.builder()
+                        .name("run_command")
+                        .description("Run a CLI command")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .guardrails(List.of(custom, regex))
+                        .build();
+
+        List<WorkflowTask> toolCallTasks =
+                new ToolCompiler()
+                        .buildToolCallRoutingWithResult(
+                                "agent", "agent_llm", List.of(tool), false, "openai/gpt-4o")
+                        .getRouterTask()
+                        .getDecisionCases()
+                        .get("tool_call");
+
+        WorkflowTask regexTask =
+                findTaskByRef(toolCallTasks, "agent_run_command_tool_regex_guardrail_no_rm");
+        assertThat(regexTask.getType()).isEqualTo(ToolRegexGuardrailTask.TASK_TYPE);
+        Map<String, Object> input = regexTask.getInputParameters();
+        assertThat(input).doesNotContainKeys("content", "expression");
+        assertThat(input.get(ToolRegexGuardrailTask.ITERATION))
+                .isEqualTo(
+                        "${workflow.variables._guardrail_retries_agent_run_command_tool_regex_guardrail_no_rm}");
+        input.entrySet().stream()
+                .filter(e -> !ToolRegexGuardrailTask.ITERATION.equals(e.getKey()))
+                .forEach(e -> assertThat(String.valueOf(e.getValue())).doesNotContain("${"));
+        assertThat(Pipeline.fromInput(input.get(ToolRegexGuardrailTask.PIPELINE)))
+                .isEqualTo(
+                        new Pipeline(
+                                CheckPoint.CALLS,
+                                "run_command",
+                                new Location("agent_llm", "toolCalls"),
+                                null,
+                                List.of(
+                                        new Check(
+                                                new Location(
+                                                        "agent_run_command_tool_output_guardrail_pii",
+                                                        "result"),
+                                                null))));
     }
 
     @Test

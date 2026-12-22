@@ -191,6 +191,40 @@ class ToolGuardrailContentTest {
         assertThat(content).isEqualTo(new Content(SELECT_2_CALL, true));
     }
 
+    // ── The task input ─────────────────────────────────────────────────────────
+
+    @Test
+    void outputExpressionGivesTheTaskAndThePath() {
+        assertThat(Location.parseOutputExpression("${agent_llm.output.toolCalls}"))
+                .isEqualTo(new Location("agent_llm", "toolCalls"));
+        assertThat(Location.parseOutputExpression("${agent_resolve.output.result.toolCalls}"))
+                .isEqualTo(new Location("agent_resolve", "result.toolCalls"));
+        assertThat(Location.parseOutputExpression("${agent_join.output}"))
+                .isEqualTo(new Location("agent_join", ""));
+    }
+
+    @Test
+    void expressionThatIsNotATaskOutputIsRejected() {
+        assertThatThrownBy(() -> Location.parseOutputExpression("${workflow.variables.x}"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Location.parseOutputExpression("agent_llm.output.toolCalls"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void pipelineInATaskInputHasNoExpressionAndReadsBackTheSame() {
+        Pipeline pipeline =
+                resultPipeline(
+                        "db",
+                        check("g0"),
+                        new Check(new Location("g1", ""), new Location("g1_review", "result")));
+
+        Map<String, Object> input = pipeline.toInput();
+
+        assertThat(String.valueOf(input)).doesNotContain("${");
+        assertThat(Pipeline.fromInput(input)).isEqualTo(pipeline);
+    }
+
     // ── Builders ───────────────────────────────────────────────────────────────
 
     private static Pipeline callPipeline(String tool, Check... checks) {

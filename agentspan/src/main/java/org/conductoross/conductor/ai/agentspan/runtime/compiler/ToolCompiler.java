@@ -27,6 +27,10 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Check;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.CheckPoint;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.WorkflowToolInputs;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
@@ -2056,6 +2060,8 @@ public class ToolCompiler {
      *
      * @param firstContentRef {@code ${...}} expression for the content that the first guardrail
      *     checks
+     * @param source where the calls or the results of the tool are, for the guardrails that read
+     *     their content from the data of the turn instead of getting a copy (CCOR-13900)
      * @param outGuardrailRefs mutable: {@code [refName, isInline]} of each guardrail is added; may
      *     be null
      */
@@ -2063,6 +2069,7 @@ public class ToolCompiler {
             String agentRef,
             List<GuardrailConfig> guardrails,
             String firstContentRef,
+            Pipeline source,
             String refPrefix,
             String suffixBase,
             GuardrailCompiler gc,
@@ -2071,15 +2078,19 @@ public class ToolCompiler {
             List<String[]> outGuardrailRefs) {
         String contentRef = firstContentRef;
         Object changed = Boolean.FALSE;
+        Pipeline pipeline = source;
         List<String> verdicts = new ArrayList<>();
         List<String> humanReviews = new ArrayList<>();
         for (int idx = 0; idx < guardrails.size(); idx++) {
             GuardrailConfig guardrail = guardrails.get(idx);
             // Compile one guardrail at a time: each one checks its own content. A guardrail with
-            // no known type compiles to no task, so it does not run.
+            // no known type compiles to no task, so it does not run. A regex guardrail reads its
+            // content from the data of the turn; the other types still get it as input.
             List<GuardrailCompiler.GuardrailTaskResult> compiled =
-                    gc.compileToolGuardrailTasks(
-                            List.of(guardrail), agentRef, contentRef, refPrefix);
+                    "regex".equals(guardrail.getGuardrailType())
+                            ? List.of(gc.compileToolRegexGuardrail(guardrail, refPrefix, pipeline))
+                            : gc.compileToolGuardrailTasks(
+                                    List.of(guardrail), agentRef, contentRef, refPrefix);
             if (compiled.isEmpty()) {
                 logger.warn(
                         "Tool guardrail '{}' has no known type ({}); it does not run",
@@ -2112,6 +2123,13 @@ public class ToolCompiler {
                             : "";
             verdicts.add(verdict);
             humanReviews.add(human);
+            pipeline =
+                    pipeline.withCheck(
+                            new Check(
+                                    Location.parseOutputExpression(verdict),
+                                    human.isEmpty()
+                                            ? null
+                                            : Location.parseOutputExpression(human)));
 
             String carryRef = refPrefix + "_carry_" + idx;
             WorkflowTask carry = new WorkflowTask();
@@ -2277,6 +2295,12 @@ public class ToolCompiler {
                 agentRef,
                 resultChecksOf(tool),
                 "${" + formatRef + ".output.result.formatted}",
+                new Pipeline(
+                        CheckPoint.RESULTS,
+                        tool.getName(),
+                        Location.parseOutputExpression(toolCallsRef),
+                        Location.parseOutputExpression(joinOutput),
+                        List.of()),
                 blockRef + "_result",
                 "_tr_" + p + toolRef,
                 gc,
@@ -2456,6 +2480,12 @@ public class ToolCompiler {
                 agentName,
                 callChecksOf(tool),
                 "${" + formatRef + ".output.result.formatted}",
+                new Pipeline(
+                        CheckPoint.CALLS,
+                        tool.getName(),
+                        Location.parseOutputExpression(toolCallsOf(llmRef)),
+                        null,
+                        List.of()),
                 blockRef + "_tool",
                 "_tg_" + toolRef,
                 gc,
