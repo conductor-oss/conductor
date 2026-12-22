@@ -1,0 +1,191 @@
+/*
+ * Copyright 2026 Conductor Authors.
+ * <p>
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ * <p>
+ * http://www.apache.org/licenses/LICENSE-2.0
+ * <p>
+ * Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+ * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations under the License.
+ */
+package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
+
+import com.netflix.conductor.common.utils.TaskUtils;
+import com.netflix.conductor.core.execution.evaluators.GraalJSEvaluator;
+import com.netflix.conductor.model.TaskModel;
+import com.netflix.conductor.model.WorkflowModel;
+
+/**
+ * The content that each tool guardrail checks, worked out from the data that the turn already
+ * stored (CCOR-13900).
+ *
+ * <p>The guardrails of a tool run as a pipeline (rule T3 of
+ * specs/agent-guardrails/tool-guardrails.md): the first one checks the formatted calls or results
+ * of the tool, and each next one checks the content as the guardrails before it left it. The
+ * compiled workflow passes that content from task to task, and Conductor stores the input and the
+ * output of each task, so each of those tasks stores a copy of it.
+ *
+ * <p>This class reads the calls, the results and the verdicts in the outputs of the tasks that made
+ * them, and runs the scripts of the format and carry tasks in memory: {@link
+ * JavaScriptBuilder#formatToolCallsScript()}, {@link JavaScriptBuilder#formatToolResultsScript()}
+ * and {@link JavaScriptBuilder#carryGuardrailContentScript()}. So it gets the same content as those
+ * tasks, and no task stores it.
+ */
+public final class ToolGuardrailContent {
+
+    private static final String FORMAT_CALLS = JavaScriptBuilder.formatToolCallsScript();
+    private static final String FORMAT_RESULTS = JavaScriptBuilder.formatToolResultsScript();
+    private static final String CARRY = JavaScriptBuilder.carryGuardrailContentScript();
+
+    /** The evaluator of the INLINE tasks: it copies the input before the script runs. */
+    private static final GraalJSEvaluator EVALUATOR = new GraalJSEvaluator();
+
+    private ToolGuardrailContent() {}
+
+    /** Where the guardrails of a tool check its data. */
+    public enum CheckPoint {
+        /** Before the tool runs: the guardrails check the calls of the model. */
+        CALLS,
+        /** After the tool ran: the guardrails check its results. */
+        RESULTS
+    }
+
+    /**
+     * Where a value is: in the output of the task with the reference name {@code task}, at {@code
+     * path} ({@code a.b} for a nested value; empty for the whole output).
+     */
+    public record Location(String task, String path) {}
+
+    /**
+     * One guardrail of a pipeline: where its verdict is, and where its human review is ({@code
+     * null} when the guardrail has no human review).
+     */
+    public record Check(Location verdict, Location review) {}
+
+    /**
+     * The guardrails of one tool at one check point, in order.
+     *
+     * @param calls where the calls of the model are
+     * @param results where the results of the turn are (the JOIN output); {@code null} at {@link
+     *     CheckPoint#CALLS}
+     */
+    public record Pipeline(
+            CheckPoint point, String tool, Location calls, Location results, List<Check> checks) {
+
+        public Pipeline {
+            checks = checks == null ? List.of() : List.copyOf(checks);
+        }
+    }
+
+    /** The content that a guardrail checks, and whether a guardrail before it changed it. */
+    public record Content(String text, boolean changed) {}
+
+    /** The outputs of the tasks of one turn. */
+    @FunctionalInterface
+    public interface TurnOutputs {
+
+        /**
+         * The output of the task with the reference name {@code ref} in this turn, or {@code null}
+         * when it did not run in this turn.
+         */
+        Map<String, Object> outputOf(String ref);
+
+        /**
+         * The outputs of the turn of {@code task}. In the agent loop, a reference name finds the
+         * task of the same iteration only, never the task of an earlier turn.
+         */
+        static TurnOutputs of(WorkflowModel workflow, TaskModel task) {
+            int iteration = task.getIteration();
+            return ref -> {
+                TaskModel found =
+                        workflow.getTaskByRefName(
+                                iteration > 0 ? TaskUtils.appendIteration(ref, iteration) : ref);
+                return found == null ? null : found.getOutputData();
+            };
+        }
+    }
+
+    /**
+     * The content that guardrail {@code index} of {@code pipeline} checks. With {@code index} equal
+     * to the number of guardrails: the content after the last guardrail, which replaces the calls
+     * or the results when a guardrail changed it.
+     */
+    public static Content computeContentBefore(Pipeline pipeline, int index, TurnOutputs outputs) {
+        if (index < 0 || index > pipeline.checks().size()) {
+            throw new IllegalArgumentException(
+                    "guardrail "
+                            + index
+                            + " is not in the pipeline of "
+                            + pipeline.tool()
+                            + ", which has "
+                            + pipeline.checks().size());
+        }
+        Content content = new Content(formatContent(pipeline, outputs), false);
+        for (Check check : pipeline.checks().subList(0, index)) {
+            content =
+                    carryContent(
+                            content,
+                            readValue(check.verdict(), outputs),
+                            readValue(check.review(), outputs));
+        }
+        return content;
+    }
+
+    /** The value at {@code location} in the turn, or {@code null} when it is not there. */
+    static Object readValue(Location location, TurnOutputs outputs) {
+        if (location == null) {
+            return null;
+        }
+        Object value = outputs.outputOf(location.task());
+        if (location.path() == null || location.path().isEmpty()) {
+            return value;
+        }
+        for (String key : location.path().split("\\.")) {
+            if (!(value instanceof Map<?, ?> map)) {
+                return null;
+            }
+            value = map.get(key);
+        }
+        return value;
+    }
+
+    /** The formatted calls or results of the tool: the content that the first guardrail checks. */
+    private static String formatContent(Pipeline pipeline, TurnOutputs outputs) {
+        Map<String, Object> input = new HashMap<>();
+        input.put("tool", pipeline.tool());
+        Object formatted;
+        if (pipeline.point() == CheckPoint.CALLS) {
+            input.put("tool_calls", readValue(pipeline.calls(), outputs));
+            formatted = EVALUATOR.evaluate(FORMAT_CALLS, input);
+        } else {
+            input.put("joinOutput", readValue(pipeline.results(), outputs));
+            input.put("toolCalls", readValue(pipeline.calls(), outputs));
+            formatted = EVALUATOR.evaluate(FORMAT_RESULTS, input);
+        }
+        return readText(((Map<?, ?>) formatted).get("formatted"));
+    }
+
+    /** The content after one guardrail: its fix, its human edit, or the content unchanged. */
+    private static Content carryContent(Content content, Object verdict, Object review) {
+        Map<String, Object> input = new HashMap<>();
+        input.put("content", content.text());
+        input.put("changed", content.changed());
+        input.put("verdict", verdict);
+        input.put("human", review);
+        Map<?, ?> carried = (Map<?, ?>) EVALUATOR.evaluate(CARRY, input);
+        return new Content(
+                readText(carried.get("content")), Boolean.TRUE.equals(carried.get("changed")));
+    }
+
+    private static String readText(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+}
