@@ -50,6 +50,7 @@ public final class ToolGuardrailContent {
     private static final String FORMAT_CALLS = JavaScriptBuilder.formatToolCallsScript();
     private static final String FORMAT_RESULTS = JavaScriptBuilder.formatToolResultsScript();
     private static final String CARRY = JavaScriptBuilder.carryGuardrailContentScript();
+    static final String NORMALIZE = JavaScriptBuilder.customGuardrailNormalizeScript();
 
     /** The evaluator of the INLINE tasks: it copies the input before the script runs. */
     private static final GraalJSEvaluator EVALUATOR = new GraalJSEvaluator();
@@ -92,10 +93,21 @@ public final class ToolGuardrailContent {
     }
 
     /**
-     * One guardrail of a pipeline: where its verdict is, and where its human review is ({@code
-     * null} when the guardrail has no human review).
+     * One guardrail of a pipeline: where its verdict is, where its human review is ({@code null}
+     * when the guardrail has no human review), and where its fix is when the verdict does not hold
+     * it ({@code null} otherwise).
+     *
+     * @param fix the output of the worker of a custom guardrail. Its verdict task stores the
+     *     verdict without the fix, which stays in the worker output, its one copy. The fix is the
+     *     {@code fixed_output} that {@link JavaScriptBuilder#customGuardrailNormalizeScript()}
+     *     reads in that output (CCOR-13900).
      */
-    public record Check(Location verdict, Location review) {}
+    public record Check(Location verdict, Location review, Location fix) {
+
+        public Check(Location verdict, Location review) {
+            this(verdict, review, null);
+        }
+    }
 
     /**
      * The guardrails of one tool at one check point, in order.
@@ -150,7 +162,14 @@ public final class ToolGuardrailContent {
          * task of the same iteration only, never the task of an earlier turn.
          */
         static TurnOutputs of(WorkflowModel workflow, TaskModel task) {
-            int iteration = task.getIteration();
+            return of(workflow, task.getIteration());
+        }
+
+        /**
+         * The outputs of turn {@code iteration} of the agent loop (0: a workflow without a loop),
+         * for a task that has no iteration yet: one that a task mapper is building.
+         */
+        static TurnOutputs of(WorkflowModel workflow, int iteration) {
             return ref -> {
                 TaskModel found =
                         workflow.getTaskByRefName(
@@ -180,10 +199,28 @@ public final class ToolGuardrailContent {
             content =
                     carryContent(
                             content,
-                            readValue(check.verdict(), outputs),
+                            readVerdict(check, outputs),
                             readValue(check.review(), outputs));
         }
         return content;
+    }
+
+    /**
+     * The verdict of a guardrail, with its fix. When the verdict task does not store the fix, it is
+     * read in the output of the worker (see {@link Check#fix()}).
+     */
+    static Object readVerdict(Check check, TurnOutputs outputs) {
+        Object verdict = readValue(check.verdict(), outputs);
+        if (check.fix() == null || !(verdict instanceof Map<?, ?> stored)) {
+            return verdict;
+        }
+        Map<String, Object> input = new HashMap<>();
+        input.put("worker_output", readValue(check.fix(), outputs));
+        Map<?, ?> normalized = (Map<?, ?>) EVALUATOR.evaluate(NORMALIZE, input);
+        Map<String, Object> withFix = new HashMap<>();
+        stored.forEach((key, value) -> withFix.put(String.valueOf(key), value));
+        withFix.put("fixed_output", normalized.get("fixed_output"));
+        return withFix;
     }
 
     /** The value at {@code location} in the turn, or {@code null} when it is not there. */
@@ -247,7 +284,7 @@ public final class ToolGuardrailContent {
         List<Object> guards = new ArrayList<>();
         List<Object> humans = new ArrayList<>();
         for (Check check : pipeline.checks()) {
-            guards.add(readValue(check.verdict(), outputs));
+            guards.add(readVerdict(check, outputs));
             humans.add(check.review() == null ? "" : readValue(check.review(), outputs));
         }
         Map<String, Object> group = new HashMap<>();

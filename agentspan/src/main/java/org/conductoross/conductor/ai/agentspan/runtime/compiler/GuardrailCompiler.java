@@ -19,6 +19,8 @@ import java.util.Map;
 import java.util.function.UnaryOperator;
 
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailVerdictTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailWorkerTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolRegexGuardrailTask;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
@@ -81,6 +83,17 @@ public class GuardrailCompiler {
         private List<WorkflowTask> tasks;
         private String refName;
         private boolean isInline;
+
+        /**
+         * The reference name of the task whose output holds the fix, when the verdict does not: the
+         * worker of a custom guardrail of a tool (see {@link ToolGuardrailVerdictTask}). Null
+         * otherwise.
+         */
+        private String fixedOutputRef;
+
+        public GuardrailTaskResult(List<WorkflowTask> tasks, String refName, boolean isInline) {
+            this(tasks, refName, isInline, null);
+        }
     }
 
     /** Result of compiling guardrail routing (switch task + retry ref). */
@@ -318,6 +331,71 @@ public class GuardrailCompiler {
         task.setInputParameters(inputs);
 
         return new GuardrailTaskResult(List.of(task), refName, true);
+    }
+
+    /**
+     * Compile a custom guardrail of a tool (CCOR-13900): the retry count, the worker task, whose
+     * mapper builds the content input by reference (see {@link ToolGuardrailWorkerTaskMapper}), and
+     * a {@link ToolGuardrailVerdictTask} that normalizes the worker output by reference. The
+     * verdict is at {@code output.result} of that task, without the fix, which stays in the worker
+     * output ({@link GuardrailTaskResult#getFixedOutputRef()}).
+     */
+    public GuardrailTaskResult compileToolCustomGuardrail(
+            GuardrailConfig guard, String refPrefix, Pipeline pipeline) {
+        String refName = refPrefix + "_output_guardrail_" + guard.getName();
+        String workerRef = refName + "_worker";
+        WorkflowTask retries = buildRetriesTask(refName);
+        String iterationRef = "${" + retries.getTaskReferenceName() + ".output.result}";
+
+        WorkflowTask worker =
+                buildToolGuardrailWorker(guard.getTaskName(), workerRef, pipeline, iterationRef);
+
+        WorkflowTask verdict = new WorkflowTask();
+        verdict.setName(ToolGuardrailVerdictTask.TASK_TYPE);
+        verdict.setType(ToolGuardrailVerdictTask.TASK_TYPE);
+        verdict.setTaskReferenceName(refName);
+        Map<String, Object> verdictInputs = new LinkedHashMap<>();
+        verdictInputs.put(ToolGuardrailVerdictTask.WORKER, workerRef);
+        verdictInputs.put(ToolGuardrailVerdictTask.GUARDRAIL_NAME, guard.getName());
+        verdictInputs.put(ToolGuardrailVerdictTask.DEFAULT_ON_FAIL, guard.getOnFail());
+        verdictInputs.put(ToolGuardrailVerdictTask.ITERATION, iterationRef);
+        verdictInputs.put(ToolGuardrailVerdictTask.MAX_RETRIES, guard.getMaxRetries());
+        verdict.setInputParameters(verdictInputs);
+
+        return new GuardrailTaskResult(List.of(retries, worker, verdict), refName, true, workerRef);
+    }
+
+    /**
+     * Compile an external guardrail of a tool (CCOR-13900): the retry count and the worker task,
+     * whose mapper builds the content input by reference (see {@link
+     * ToolGuardrailWorkerTaskMapper}). The worker output is the verdict.
+     */
+    public GuardrailTaskResult compileToolExternalGuardrail(
+            GuardrailConfig guard, String refPrefix, Pipeline pipeline) {
+        String refName = refPrefix + "_ext_guardrail_" + guard.getName();
+        WorkflowTask retries = buildRetriesTask(refName);
+        String iterationRef = "${" + retries.getTaskReferenceName() + ".output.result}";
+        WorkflowTask worker =
+                buildToolGuardrailWorker(guard.getName(), refName, pipeline, iterationRef);
+        return new GuardrailTaskResult(List.of(retries, worker), refName, false);
+    }
+
+    /**
+     * The worker task of a guardrail of a tool. Its input parameters say where the content comes
+     * from instead of holding it; the mapper puts the content under each name that a guardrail
+     * worker reads ({@link ToolGuardrailWorkerTaskMapper#CONTENT_INPUTS}).
+     */
+    private static WorkflowTask buildToolGuardrailWorker(
+            String workerName, String ref, Pipeline pipeline, String iterationRef) {
+        WorkflowTask worker = new WorkflowTask();
+        worker.setName(workerName);
+        worker.setTaskReferenceName(ref);
+        worker.setType(ToolGuardrailWorkerTaskMapper.TASK_TYPE);
+        Map<String, Object> inputs = new LinkedHashMap<>();
+        inputs.put(ToolGuardrailWorkerTaskMapper.PIPELINE, pipeline.toInput());
+        inputs.put("iteration", iterationRef);
+        worker.setInputParameters(inputs);
+        return worker;
     }
 
     private static String regexModeOf(GuardrailConfig guard) {
@@ -756,8 +834,11 @@ public class GuardrailCompiler {
             }
             fixSetVar.setInputParameters(fixSetVarInputs);
 
+            // The fix of a tool guardrail needs no task here: the decision task of the turn applies
+            // it, and reads it where the guardrail stored it (CCOR-13900). The empty case keeps
+            // the run from taking the default (pass) case.
             decisionCases.put(
-                    "fix", toolGuardrail ? List.of(fixTask) : List.of(fixTask, fixSetVar));
+                    "fix", toolGuardrail ? new ArrayList<>() : List.of(fixTask, fixSetVar));
         }
 
         String humanOutputRef = null;

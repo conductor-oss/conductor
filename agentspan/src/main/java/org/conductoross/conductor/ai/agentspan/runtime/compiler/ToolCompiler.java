@@ -2135,13 +2135,27 @@ public class ToolCompiler {
         for (int idx = 0; idx < guardrails.size(); idx++) {
             GuardrailConfig guardrail = guardrails.get(idx);
             // Compile one guardrail at a time: each one checks its own content. A guardrail with
-            // no known type compiles to no task, so it does not run. A regex guardrail reads its
-            // content from the data of the turn; the other types still get it as input.
+            // no known type compiles to no task, so it does not run. A regex, custom or external
+            // guardrail reads its content from the data of the turn; an LLM guardrail still gets
+            // it as input.
             List<GuardrailCompiler.GuardrailTaskResult> compiled =
-                    "regex".equals(guardrail.getGuardrailType())
-                            ? List.of(gc.compileToolRegexGuardrail(guardrail, refPrefix, pipeline))
-                            : gc.compileToolGuardrailTasks(
-                                    List.of(guardrail), agentRef, contentRef, refPrefix);
+                    switch (String.valueOf(guardrail.getGuardrailType())) {
+                        case "regex" ->
+                                List.of(
+                                        gc.compileToolRegexGuardrail(
+                                                guardrail, refPrefix, pipeline));
+                        case "custom" ->
+                                List.of(
+                                        gc.compileToolCustomGuardrail(
+                                                guardrail, refPrefix, pipeline));
+                        case "external" ->
+                                List.of(
+                                        gc.compileToolExternalGuardrail(
+                                                guardrail, refPrefix, pipeline));
+                        default ->
+                                gc.compileToolGuardrailTasks(
+                                        List.of(guardrail), agentRef, contentRef, refPrefix);
+                    };
             if (compiled.isEmpty()) {
                 logger.warn(
                         "Tool guardrail '{}' has no known type ({}); it does not run",
@@ -2176,9 +2190,10 @@ public class ToolCompiler {
                     pipeline.withCheck(
                             new Check(
                                     Location.parseOutputExpression(verdict),
-                                    human.isEmpty()
+                                    human.isEmpty() ? null : Location.parseOutputExpression(human),
+                                    gr.getFixedOutputRef() == null
                                             ? null
-                                            : Location.parseOutputExpression(human)));
+                                            : new Location(gr.getFixedOutputRef(), "")));
 
             if (contentRef == null || idx >= lastContentReader) {
                 // No guardrail after this one gets the content as input.
@@ -2204,16 +2219,17 @@ public class ToolCompiler {
     }
 
     /**
-     * Whether a tool guardrail gets the content it checks as input: an LLM, custom or external
-     * guardrail does, and so does a guardrail with a human review, which shows the content to the
-     * reviewer. A regex guardrail reads it by reference (CCOR-13900).
+     * Whether a tool guardrail gets the content it checks as input: an LLM guardrail does, and so
+     * does a guardrail with a human review, which shows the content to the reviewer. A regex,
+     * custom or external guardrail reads it by reference (CCOR-13900).
      */
     private static boolean getsContentAsInput(GuardrailConfig guardrail) {
         String type = guardrail.getGuardrailType();
-        if ("llm".equals(type) || "custom".equals(type) || "external".equals(type)) {
+        if ("llm".equals(type)) {
             return true;
         }
-        return "regex".equals(type) && "human".equals(guardrail.getOnFail());
+        boolean known = "regex".equals(type) || "custom".equals(type) || "external".equals(type);
+        return known && "human".equals(guardrail.getOnFail());
     }
 
     /** Whether a guardrail of {@code guardrails} gets the content it checks as input. */
