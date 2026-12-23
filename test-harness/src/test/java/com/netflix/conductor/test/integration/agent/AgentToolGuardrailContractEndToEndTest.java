@@ -1264,7 +1264,9 @@ class AgentToolGuardrailContractEndToEndTest {
     /**
      * T4: a reviewer answers the review of a call in free text. The normalizer gets the answer and
      * turns it into an edit, and the tool runs once, with the edited arguments. The guardrail names
-     * the model of the normalizer: a tool guardrail does not get the model of the agent.
+     * the model of the normalizer: a tool guardrail does not get the model of the agent
+     * (CCOR-13880). When CCOR-13880 is fixed, remove {@code guardrail.setModel(MODEL)}: the test
+     * must still pass.
      */
     @Test
     void freeTextEditOfAToolCallRunsWithTheNormalizedEdit() {
