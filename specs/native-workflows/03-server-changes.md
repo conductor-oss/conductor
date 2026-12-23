@@ -33,7 +33,6 @@ standing items the SDK reaches later. How the work was staged is in [05-plan.md]
 | `WorkflowMessageQueueResource.pushMessage` | none: it pushes the message and runs `WorkflowExecutor.decide(workflowId)`, which offers a native workflow's handler lane (`repairAndWake`) | S2 |
 | `MetadataServiceImpl.checkNativeWorkflow`, `WorkflowDef` task-list validation | an empty task list is allowed when `metadata.native` is present (the SDK now registers the graph it discovered from the code, with inline task definitions, so the list is normally not empty); native definitions refused when `conductor.app.nativeWorkflow.enabled=false` | B1 |
 | `NativeContinuationService.initialize` | clears the execution's own copy of the definition's `tasks` when the registered definition carries discovered entries, so the execution starts empty and holds only what the code calls | B1 |
-| `TaskMapperContext.createTaskModel`, `NativeContinuationService` (the `TERMINATE` mark) | a task of a native workflow made in a loop of the code gets the innermost loop (the last of its entry's `metadata.loops`, `NativeWorkflows.parentLoop`) as its `parentTaskReferenceName`, unless a mapper already set one; `iteration` is left at 0, since the engine reads `iteration > 0` as a task of a server `DO_WHILE` (rerun, `JOIN`, continuation routing) | B2 |
 
 ## B1. Engine state: `TaskContinuation`, `NativeState`, the skeleton
 
@@ -426,18 +425,34 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
    is set, the page draws the execution's own definition, the run list (01 §1): the tasks in the
    order the code called them. A plain Java `if`, `switch` or loop has no entry, so it draws
    nothing. A loop of the code (02 §9: `doWhile`, a `forEach` whose body is code) has no task on
-   the server: each stretch of entries tagged with it (`metadata.loops`) becomes a `DO_WHILE` named
-   after it whose `loopOver` holds them, each of its tasks gets the iteration of the pass it ran in
-   (`metadata.passes`; an entry nested in a tagged one, such as a fork's lane, takes its pass), and
-   the loop gets a `DO_WHILE` task whose iterations are its passes (as many as
-   `metadata.loopItems` gives for a `forEach`, so a pass that called nothing is one). From there no
-   rendering decision asks whether the workflow is native: the diagram, statuses and iterations are
-   those of any workflow. `metadata.native.graph` is not read.
-   A `DO_WHILE` whose tasks name it as their `parentTaskReferenceName` draws, in the iteration
-   selected (the last one by default), only the entries whose task ran in it (`drawnInParents` in
-   `executionMapper.ts`), so an iteration shows what that pass called and nothing it skipped. The
-   rule is not native-specific: a JSON loop's tasks name no parent, and draw every iteration's
-   body as before.
+   the server. When the execution is fetched, the page reads each one from the entries tagged with
+   it (`metadata.loops`, `metadata.passes`):
+   - A run of the loop is a stretch of entries tagged with it. A new run starts where the pass of
+     a loop around it changes, or where its own pass goes back down. So a loop nested in another
+     has one run per pass of the outer loop. The first run of a loop is named after it, and the
+     next ones `name_2`, `name_3`, …, as repeated calls are.
+   - Each run becomes a `DO_WHILE` entry with that reference, whose `loopOver` holds the entries
+     the run made. It also gets a `DO_WHILE` task whose iterations are its passes (as many as
+     `metadata.loopItems` gives for a `forEach`, so a pass that called nothing is one). The
+     task of a nested run is a task of the outer run, in the outer pass it ran in.
+   - Each task made in a run, and each entry nested in one (such as a fork's lane), gets that run
+     as its `parentTaskReferenceName` and the pass it ran in as its `iteration`. It is not marked
+     `loopOverTask`: that marks a task the server runs once per iteration under one reference,
+     and a call of the code runs once, under a reference of its own.
+
+   The page sets these on the fetched tasks only. The server does not set
+   `parentTaskReferenceName` on a native task: the chat-completion mappers
+   (`ChatCompleteTaskMapper`, `AgentChatCompleteTaskMapper`) read the tasks sharing an LLM task's
+   parent as its conversation history, so a parent set by the server would add every earlier
+   task of the loop to the prompt of an `llm(...)` call made in it. From there no rendering
+   decision asks whether the workflow is native: the diagram, statuses and iterations are those
+   of any workflow. `metadata.native.graph` is not read.
+
+   A `DO_WHILE` whose `loopOver` entries are tasks that name it as their `parentTaskReferenceName`
+   draws, in the iteration selected (the last one by default), only the entries whose task ran in
+   it (`drawnInParents` in `executionMapper.ts`). So an iteration shows what that pass called and
+   nothing it skipped, nested loops included. The rule is not native-specific: a JSON loop's tasks
+   name no parent, and draw every iteration's body as before.
 2. `TaskSummary.tsx`: when `taskResult.continuation` is set, a "Continuation" row with
    `lane #n — state` (`continuationOf` in `held.ts`: lane and number from the task's
    `workflowTask.metadata`, the state derived as in 02 §5: waiting, runnable, leased or applied),

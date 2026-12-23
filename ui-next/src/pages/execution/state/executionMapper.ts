@@ -456,10 +456,12 @@ const updateStatusMapWithLatestRetryCount = (
 };
 
 /**
- * A DO_WHILE whose tasks name it as their parent (`parentTaskReferenceName`) draws, in the
- * iteration selected (the last one when none is), only the tasks that ran in that iteration: a
- * pass of a loop of code runs what its code called, not a fixed body. A DO_WHILE whose tasks name
- * no parent, as a definition's loops' do not, is drawn as it is defined.
+ * A DO_WHILE whose `loopOver` entries are tasks that name it as their parent
+ * (`parentTaskReferenceName`) draws, in the iteration selected (the last one when none is), only
+ * the entries whose task ran in that iteration: a pass of a loop of code runs what its code
+ * called, not a fixed body. A loop nested in it is such a task too, in the iteration it ran in,
+ * and draws its own iteration selected the same way. A DO_WHILE whose entries name no parent, as
+ * a definition's loops' do not, is drawn as it is defined.
  */
 const drawnInParents = (
   tasks: TaskDef[] = [],
@@ -469,7 +471,7 @@ const drawnInParents = (
   const byParent = new Map<string, Map<string, number>>();
   executionTasks.forEach((task) => {
     const parent = task.parentTaskReferenceName;
-    if (!parent || task.taskType === TaskType.DO_WHILE) return;
+    if (!parent) return;
     const members = byParent.get(parent) ?? new Map<string, number>();
     members.set(task.referenceTaskName, task.iteration ?? 0);
     byParent.set(parent, members);
@@ -477,10 +479,15 @@ const drawnInParents = (
   if (byParent.size === 0) return tasks;
   const draw = (list: TaskDef[] = []): TaskDef[] =>
     list.map((entry) => {
-      const members =
+      const named =
         entry.type === TaskType.DO_WHILE
           ? byParent.get(entry.taskReferenceName)
           : undefined;
+      const members = entry.loopOver?.some((e) =>
+        named?.has(e.taskReferenceName),
+      )
+        ? named
+        : undefined;
       const selected =
         doWhileSelection.find(
           (s) => s.doWhileTaskReferenceName === entry.taskReferenceName,

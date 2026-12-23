@@ -60,22 +60,6 @@ public final class NativeWorkflows {
     }
 
     /**
-     * The loop of the code an entry was made in, the innermost of its {@code metadata.loops}: the
-     * task's parent, as a task in a DO_WHILE has its loop. Null outside a loop. The pass it ran in
-     * stays in {@code metadata.passes}: the task's {@code iteration} is left alone, since the
-     * engine treats a task with one as a DO_WHILE's.
-     */
-    public static String parentLoop(WorkflowTask entry) {
-        if (entry == null
-                || !(entry.getMetadata().get("loops") instanceof List<?> loops)
-                || loops.isEmpty()) {
-            return null;
-        }
-        Object innermost = loops.get(loops.size() - 1);
-        return innermost == null ? null : innermost.toString();
-    }
-
-    /**
      * Refuses a native definition when native workflows are disabled.
      *
      * @throws IllegalArgumentException when {@code def} is native and {@code enabled} is false

@@ -7,7 +7,7 @@ final states and timestamps, so it cannot see a behaviour that left no trace.
 
     python3 check_runs.py --server http://localhost:8099/api --since <epoch-ms> [--limit 500]
 """
-import argparse, json, re, sys, collections, urllib.parse, urllib.request
+import argparse, json, re, sys, collections, urllib.error, urllib.parse, urllib.request
 
 TERMINAL = {'COMPLETED', 'COMPLETED_WITH_ERRORS', 'SKIPPED', 'FAILED', 'FAILED_WITH_TERMINAL_ERROR', 'TIMED_OUT', 'CANCELED'}
 ENDED = {'COMPLETED', 'FAILED', 'TIMED_OUT', 'TERMINATED'}
@@ -196,7 +196,12 @@ def main():
         start += 100
     counts, found, runs = collections.Counter(), [], 0
     for wid in ids[:a.limit]:
-        w = get(a.server, f'/workflow/{wid}?includeTasks=true')
+        try:
+            w = get(a.server, f'/workflow/{wid}?includeTasks=true')
+        except urllib.error.HTTPError as e:
+            if e.code == 404:  # removed since the search index listed it
+                continue
+            raise
         if not w.get('nativeState') or w['startTime'] < a.since:
             continue
         runs += 1

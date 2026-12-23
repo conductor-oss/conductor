@@ -874,7 +874,6 @@ public class NativeContinuationService {
         thrown.setCorrelationId(workflow.getCorrelationId());
         thrown.setWorkflowPriority(workflow.getPriority());
         thrown.setWorkflowTask(entry);
-        thrown.setParentTaskReferenceName(NativeWorkflows.parentLoop(entry));
         thrown.setInputData(new HashMap<>(entry.getInputParameters()));
         thrown.setSeq(workflow.getTasks().stream().mapToInt(TaskModel::getSeq).max().orElse(0) + 1);
         thrown.setScheduledTime(now);
