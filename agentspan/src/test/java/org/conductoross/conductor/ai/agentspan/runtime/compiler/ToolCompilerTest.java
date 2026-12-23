@@ -33,7 +33,13 @@ import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.junit.jupiter.api.Test;
 
+import com.netflix.conductor.common.config.ObjectMapperProvider;
+import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.execution.evaluators.GraalJSEvaluator;
+import com.netflix.conductor.core.utils.ParametersUtils;
+import com.netflix.conductor.model.TaskModel;
+import com.netflix.conductor.model.WorkflowModel;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -1022,7 +1028,7 @@ class ToolCompilerTest {
         WorkflowTask block = findTaskByRef(toolCall, "agent_customers_result_guard");
         assertThat(block.getExpression()).contains("\"customers\"");
         assertThat(block.getInputParameters())
-                .containsEntry("toolCalls", "${agent_llm.output.toolCalls}");
+                .containsEntry("toolNames", "${agent_llm.output.toolCalls[*].name}");
         // The guardrail worker reads the results of customers in this turn's JOIN output, by
         // reference (CCOR-13900).
         WorkflowTask worker =
@@ -1085,7 +1091,8 @@ class ToolCompilerTest {
         // The result checks read which calls ran, as the decision task names them: without their
         // arguments (CCOR-13900).
         assertThat(findTaskByRef(toolCall, "agent_db_result_guard").getInputParameters())
-                .containsEntry("toolCalls", "${agent_resolve_tool_calls.output.result.calls}");
+                .containsEntry(
+                        "toolNames", "${agent_resolve_tool_calls.output.result.calls[*].name}");
     }
 
     @Test
@@ -1363,6 +1370,65 @@ class ToolCompilerTest {
                 .isNotEmpty()
                 .allSatisfy(t -> assertThat(t.getDecisionCases().get("fix")).isEmpty());
         assertThat(all).noneMatch(t -> t.getTaskReferenceName().contains("format_calls"));
+    }
+
+    /**
+     * The switch of the guardrail block of a tool gets the tool names of the calls of the turn, not
+     * their arguments, and runs the block only in a turn that calls the tool. Checked with the
+     * parameter resolution and the script evaluation of the server, in turn 2 of the agent loop.
+     */
+    @Test
+    void toolBlockSwitchGetsTheToolNamesOfTheCallsOnly() {
+        WorkflowTask block =
+                new ToolCompiler()
+                        .buildToolCallRoutingWithResult(
+                                "agent",
+                                "agent_llm",
+                                List.of(workerTool("db", guardrailAt("no_sql", "input", "retry"))),
+                                false,
+                                "openai/gpt-4o")
+                        .getRouterTask()
+                        .getDecisionCases()
+                        .get("tool_call")
+                        .get(0);
+        assertThat(block.getInputParameters())
+                .containsOnlyKeys("toolNames")
+                .containsEntry("toolNames", "${agent_llm.output.toolCalls[*].name}");
+
+        Map<String, String> expected =
+                Map.of("db", "called", "mail", "not_called", "", "not_called");
+        expected.forEach(
+                (calledTool, choice) -> {
+                    Map<String, Object> output =
+                            calledTool.isEmpty()
+                                    ? Map.of("result", "no calls")
+                                    : Map.of(
+                                            "toolCalls",
+                                            List.of(
+                                                    Map.of(
+                                                            "name",
+                                                            calledTool,
+                                                            "taskReferenceName",
+                                                            "call_1",
+                                                            "inputParameters",
+                                                            Map.of("q", "SECRET-ARG"))));
+                    TaskModel llm = new TaskModel();
+                    llm.setReferenceTaskName("agent_llm__2");
+                    llm.setIteration(2);
+                    llm.setOutputData(output);
+                    WorkflowModel workflow = new WorkflowModel();
+                    workflow.setWorkflowDefinition(new WorkflowDef());
+                    workflow.getTasks().add(llm);
+
+                    Map<String, Object> input =
+                            new ParametersUtils(new ObjectMapperProvider().getObjectMapper())
+                                    .getTaskInput(block.getInputParameters(), workflow, null, "t1");
+
+                    assertThat(String.valueOf(input)).doesNotContain("SECRET-ARG");
+                    assertThat(new GraalJSEvaluator().evaluate(block.getExpression(), input))
+                            .as("a turn that calls '%s'", calledTool)
+                            .isEqualTo(choice);
+                });
     }
 
     /** Where the worker of a guardrail reads its content. */

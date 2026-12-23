@@ -2404,7 +2404,8 @@ public class ToolCompiler {
     /**
      * Build the switch around the guardrail block of one tool (see {@link #guardOneTool} and {@link
      * #checkOneToolResult}). The switch runs {@code block} only in a turn whose calls include the
-     * tool; in other turns it runs nothing.
+     * tool; in other turns it runs nothing. It gets the tool names of the calls only, not their
+     * arguments (CCOR-13900).
      *
      * @param caseLabel the case that runs {@code block}; the other case is {@code "not_" +
      *     caseLabel}
@@ -2422,9 +2423,9 @@ public class ToolCompiler {
         toolSwitch.setTaskReferenceName(switchRef);
         toolSwitch.setEvaluatorType("graaljs");
         toolSwitch.setExpression(
-                "(function() { var tcs = $.toolCalls || [];"
-                        + " for (var i = 0; i < tcs.length; i++) {"
-                        + " if (tcs[i] && tcs[i].name == "
+                "(function() { var names = $.toolNames || [];"
+                        + " for (var i = 0; i < names.length; i++) {"
+                        + " if (names[i] == "
                         + JavaScriptBuilder.toJson(toolName)
                         + ") return '"
                         + caseLabel
@@ -2433,13 +2434,24 @@ public class ToolCompiler {
                         + caseLabel
                         + "'; })()");
         Map<String, Object> switchInputs = new LinkedHashMap<>();
-        switchInputs.put("toolCalls", toolCallsRef);
+        switchInputs.put("toolNames", toolNamesOf(toolCallsRef));
         toolSwitch.setInputParameters(switchInputs);
         Map<String, List<WorkflowTask>> cases = new LinkedHashMap<>();
         cases.put(caseLabel, block);
         toolSwitch.setDecisionCases(cases);
         toolSwitch.setDefaultCase(new ArrayList<>());
         return toolSwitch;
+    }
+
+    /**
+     * A {@code ${...}} expression for the tool names of the calls at {@code toolCallsRef}: a
+     * JSONPath wildcard, so that Conductor resolves it into the names only.
+     */
+    static String toolNamesOf(String toolCallsRef) {
+        if (!toolCallsRef.startsWith("${") || !toolCallsRef.endsWith("}")) {
+            throw new IllegalArgumentException("not a ${...} expression: " + toolCallsRef);
+        }
+        return toolCallsRef.substring(0, toolCallsRef.length() - 1) + "[*].name}";
     }
 
     /**
