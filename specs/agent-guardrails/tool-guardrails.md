@@ -1,6 +1,6 @@
 # Tool guardrails: behavior contract
 
-Status: the behavior contract that #2049 implements. Proposed 2026-12-09; decisions D7-D11 added 2026-12-10; D1, D2 and D7 revised and D12 added 2026-12-11. Updated 2026-12-15: merged with `main` (#1930, #1981, #1995) and the E2 fix (#2054); M22, M23 and D13 added. Updated 2026-12-16: checked against the code of #2049; M24-M26 (fixed in #2049) and two gaps that #2049 does not close (see [Known issues](#known-issues-outside-this-split)) added. Updated 2026-12-17: the review of #2049 of 2026-12-16 (LingSen, issue comments with reproductions; "review item N" below is the numbering of that review): M27-M34, D14 and D15 added, D10 extended to LLM judges and tripwire outputs, T5, T6, T7, T9 and the known issues updated. Ticket: CCOR-13801; follow-up tickets CCOR-13878 to CCOR-13887, named next to each open issue below. Code references in [Behavior on `main` before #2049](#behavior-on-main-before-2049) are to `main` at `27989da47` unless a line names another repository. `main` has moved since (for example #1881 and #2017), so line numbers can differ on a newer `main`.
+Status: the behavior contract that #2049 implements. Proposed 2026-12-09; decisions D7-D11 added 2026-12-10; D1, D2 and D7 revised and D12 added 2026-12-11. Updated 2026-12-15: merged with `main` (#1930, #1981, #1995) and the E2 fix (#2054); M22, M23 and D13 added. Updated 2026-12-16: checked against the code of #2049; M24-M26 (fixed in #2049) and two gaps that #2049 does not close (see [Known issues](#known-issues-outside-this-split)) added. Updated 2026-12-17: the review of #2049 of 2026-12-16 (LingSen, issue comments with reproductions; "review item N" below is the numbering of that review): M27-M34, D14 and D15 added, D10 extended to LLM judges and tripwire outputs, T5, T6, T7, T9 and the known issues updated. Updated 2026-12-23: the storage change of CCOR-13900 ([Compiled shape](#compiled-shape), [Storage](#storage-ccor-13900), [Storage tests](#storage-tests-ccor-13900)); the six input names and agent `requiredTools` in the known issues. Ticket: CCOR-13801; follow-up tickets CCOR-13878 to CCOR-13887, named next to each open issue below. Code references in [Behavior on `main` before #2049](#behavior-on-main-before-2049) are to `main` at `27989da47` unless a line names another repository. `main` has moved since (for example #1881 and #2017), so line numbers can differ on a newer `main`.
 
 This note defines what a guardrail attached to a tool must guarantee in a Conductor agent. It replaces the approach of #1977. #2049 implements it: it combines the PRs in [Work split](#work-split).
 
@@ -158,33 +158,52 @@ T6 needs a tool result for each call, also for a blocked call. There are two can
 
 ## Compiled shape
 
-This is the shape that #2049 compiles. A `SWITCH` after the resolve step runs the approval step and the fork only when at least one call is left.
+This is the shape that #2049 compiles, with the storage change of CCOR-13900. A `SWITCH` after the decision runs the approval step and the fork only when at least one call is left.
 
 ```
 LLM_CHAT_COMPLETE
 SWITCH tool_call
   for each tool X with call checks:
-    SWITCH "X is called in this turn"
-      yes: format the calls of X -> G1 -> carry -> G2 -> carry ... -> verdict X
-  resolve: read the verdicts of X only when this turn calls X (T8);
-           build the effective calls: run, fixed or blocked
-  approval step (tools with approval_required), on the effective calls
-  enrich -> FORK_JOIN_DYNAMIC -> JOIN
+    SWITCH "X is called in this turn" (input: the tool names of the turn only)
+      yes: G1 -> G2 -> ... (each guardrail checks the calls of X as the guardrails
+           before it left them)
+  decision (AGENT_TOOL_CALL_DECISION): reads the verdicts of X only when this turn
+           calls X (T8); names the calls that run, fixed or not, and records why each
+           blocked call did not run
+  approval step (AGENT_TOOL_CALL_APPROVAL, tools with approval_required), on the calls
+           that run
+  fork input (AGENT_TOOL_FORK_INPUT) -> FORK_JOIN_DYNAMIC -> JOIN
   for each tool X with result checks:
     SWITCH "X ran in this turn"
-      yes: format the results of X -> R1 -> carry -> ... -> verdict X
-  apply: replace the fixed or blocked results of that tool only
-  state merge: _last_tool_results reads the applied results (metadata, and the text of
-               a result of at most 1 KB, M22); swarm handoff rules read its matches
+      yes: R1 -> R2 -> ... (each guardrail checks the results of X as the guardrails
+           before it left them)
+  result decision (AGENT_TOOL_RESULT_DECISION): names the fixed or blocked results of
+           that tool only
+  state merge (AGENT_TOOL_STATE_MERGE): _last_tool_results reads the results after the
+           guardrails (metadata, and the text of a result of at most 1 KB, M22); swarm
+           handoff rules read its matches
 ```
 
-A `carry` task is an `INLINE` task. It outputs the fixed content when the guardrail before it fixed, else the content that guardrail checked.
+A human review of a tool guardrail is `AGENT_TOOL_GUARDRAIL_REVIEW` (a `HUMAN` task), then `AGENT_TOOL_GUARDRAIL_REVIEW_VALIDATE`, the LLM normalizer when the answer is free text, and `AGENT_TOOL_GUARDRAIL_REVIEW_PROCESS`.
+
+### Storage (CCOR-13900)
+
+Conductor stores the input and the output of each task, so each task that gets the checked data as input stores one more copy of it. The tasks of a tool guardrail block read the data where the turn stored it, by reference (`ToolGuardrailContent`), and store only verdicts, names and pointers:
+
+- The data is stored once where it comes from: the calls in the output of the LLM task, the results in the output of the tool tasks (the `JOIN`).
+- A guardrail and its human review work out the content they check from that data and from the verdicts of the guardrails before them. A regex guardrail (`AGENT_TOOL_REGEX_GUARDRAIL`) reads it in the engine. A custom or external guardrail worker (`AGENT_TOOL_GUARDRAIL_WORKER`, a `SIMPLE` task) and an LLM judge get it from their task mappers; the worker gets it under six input names (see [Known issues](#known-issues-outside-this-split)).
+- A fix is stored once, in the output of the guardrail that made it (`AGENT_TOOL_GUARDRAIL_VERDICT` gives the verdict without the fix). A reviewer's edit is stored once, in the answer of the reviewer or in the output of the normalizer; the process step stores where it is, not the text.
+- The decision tasks name the calls and results; the approval step, the fork input, the state merge and the history mapper work out the calls and results after the guardrails from those names. Each reads the data of its own turn (`ref__N`).
+- An LLM call stores each tool result once: a tool message carries the result in the output of the tool call, not also as message text. The provider gets the output (`LLMHelper`).
+- Copies that every agent run still makes, with or without guardrails (the agent loop output, the state merge and the calls step of an unguarded tool, the call arguments in the tool message) are a follow-up of CCOR-13900.
+- `AgentToolGuardrailPayloadEndToEndTest` measures the copies of each task: with a guardrail, no task may store more copies than in the same run without one, except the guardrail task, the review and the agent loop's copy of their output.
 
 Rules for the implementation:
 
 - Build the execution chain with an explicit reference to the effective calls. Do not rewrite references after the chain is built (#1977 `replaceInputRef`).
 - Do not depend on the order of the tasks in the cases of another compiler's `SWITCH` (#1977 `computeIfPresent("fix", ...)`).
 - Pass verdict data between tasks as JSON objects. Parse text only for the `Arguments:` lines of a custom `fix`, which is the existing custom guardrail contract.
+- Do not give a task the checked data as a `${...}` input. Read it by reference ([Storage](#storage-ccor-13900)).
 
 ## Compatibility
 
@@ -251,7 +270,8 @@ The first two issues are gaps in the guardrail rules that #2049 does not close. 
   - Seen in the JavaScript SDK e2e suite 17, case #13, on `claude-haiku-5-5`: the model said that it "sent an empty `{}`" and that its call "included an extra `method` parameter that isn't in the tool's schema". The run did not fail because of it.
   - Proposed: part of [Proposal: send tool results the standard way](#proposal-send-tool-results-the-standard-way). Follow-up PR: #2063 (on top of #2049), ticket CCOR-13887.
 - **The `after_tool` callback gets the calls as the model sent them.** It runs only when at least one call ran. Its input `tool_calls` is the output of the LLM task, so it also has the blocked calls and the arguments from before a fix. The callback is developer code, not a tool or the model.
-- **A large tool result with a custom or external result guardrail.** A custom or external guardrail worker gets its content under six input names (`content`, `input`, `input_text`, `output`, `agentOutput`, `agent_output`), for the SDK workers. `main` does this for agent output; #2049 also checks tool results, so a result goes to the worker six times. With the default limits, a task input above 3 MB goes to external storage, and above 10 MB the task fails. So a tool result above about 1.7 MB with a custom result guardrail ends the run (closed, not open). Proposed: send the content once, after the SDKs agree on one name.
+- **A large tool result with a custom or external result guardrail.** A custom or external guardrail worker gets its content under six input names (`content`, `input`, `input_text`, `output`, `agentOutput`, `agent_output`), for the SDK workers. `main` does this for agent output; #2049 also checks tool results, so a result goes to the worker six times. With the default limits, a task input above 3 MB goes to external storage, and above 10 MB the task fails. So a tool result above about 1.7 MB with a custom result guardrail ends the run (closed, not open). After CCOR-13900 the other tasks of the block store no copy ([Storage](#storage-ccor-13900)), but the worker task still holds six. Every SDK's own guardrail worker reads only `content`. The other names serve guardrail functions of other frameworks (OpenAI Agents SDK, Google ADK) that the Python SDK runs with their own parameter names (`input_text`, `agent_output`), and external workers, for which the user guide names no input. Proposed: send the content once, under the name the worker reads; this needs a marker on the guardrail or an SDK change (CCOR-13879, section 7).
+- **Agent `requiredTools` fails.** Found during CCOR-13900, on `main` too. An agent that sets `requiredTools` fails with `StackOverflowError` or stops, also when it calls the tool: the wrapper is a `DO_WHILE` around the agent loop whose input refers to itself, and a nested `DO_WHILE` with such inputs breaks the decider (`ParametersUtils.substituteSecretsValue`). The check also reads a field that does not exist, never shows its reminder to the model, and counts a blocked call or a mention of the tool's name as a call. Not a guardrail; the user guide lists it as a control. Proposed: a separate bug for the agent check and one for the engine.
 - **State that a tool's code sets is not checked.** A tool can change the agent state (`ToolContext.state`, sent as `_state_updates`). Output guardrails check the tool result only. A replaced or blocked result keeps its `_state_updates`, and the state can reach the model through the context injection. The developer has to write the data into the state, so this is out of scope. Proposed: drop the pending state update when a guardrail blocks the result, and document the rule.
 - **A swarm ends after a tool result that matches no rule.** In a swarm with `on_tool_result` rules, a member returns to the swarm after each tool turn, and the swarm goes on only after a handoff. So a tool result that matches no rule ends the swarm with an empty answer. On `main` since July 2026 (3ea601884d). Not a guardrail change.
 - **The final step of a handoff team can delegate instead of answering.** Its system prompt is the coordinator's instructions, then "provide your final response to the user". A coordinator that says "never answer directly" makes a literal model write another delegation line as the final answer. Seen with `gpt-6.2-astra` in the JavaScript SDK e2e suite 15, on `main` and on #2049. Proposed: give the final step its own instruction, and keep the coordinator's instructions as background. #2055 does this, as a separate PR to `main` (ticket CCOR-13883). Not a guardrail change.
@@ -463,6 +483,12 @@ Unit tests. The first three are known-defect tests in #1978, for the PRs that ar
 | The check after the loop: its place (before `after_agent` and `resolve_output`), its cases, and no check without an output guardrail | — | `AgentCompilerTest` (3 tests) | D14 | review PR (item 4) |
 | The normalizer of a guardrail review, a tool approval and a graph node gets `_no_history` | — | `HumanTaskBuilderTest` (3 tests) | M33 | review PR (item 12) |
 | A JSON reply with text before the fence, or before and after it, parses; a JSON reply with a fence inside a string parses whole | — | `LLMHelperChatCompleteTest` (3 tests) | M34 | review PR (item 13) |
+
+### Storage tests (CCOR-13900)
+
+- `AgentToolGuardrailPayloadEndToEndTest` (engine): a passing call or result guardrail stores no extra copy, also for a tool that needs approval; a fix and a reviewer's edit, of a call and of a result, are stored once; a result at 30% of the payload limit passes a result guardrail; an LLM call holds a tool result once. Each test compares the copies task by task with the same run without a guardrail. The B1 test (six input names) and the B2 test (the agent loop keeps every turn) are disabled until their follow-ups.
+- `AgentToolGuardrailContractEndToEndTest` (engine): `reviewerApprovesTheFixedCallOfAToolThatNeedsApproval`, `freeTextEditOfAToolCallRunsWithTheNormalizedEdit`, `workflowToolStartsItsWorkflowWithTheFixedArguments`.
+- Unit: `ToolGuardrailContentTest`, `ToolGuardrailReviewTest`, the by-reference tests of `ToolCompilerTest`, and `LLMHelperTest.toolResultReachesTheProviderFromTheOutputOfTheCall` (`ai`).
 
 ## Proposal: live model checks in CI
 

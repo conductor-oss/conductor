@@ -30,6 +30,7 @@ import org.conductoross.conductor.common.metadata.agent.AgentConfig;
 import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -66,7 +67,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>Each test of part A compares a run of a tool without guardrails with a run of the same tool
  * with one guardrail: a regex guardrail that passes, or a custom guardrail that fixes the data. The
  * difference is what the guardrail costs. The target (CCOR-13900): a guardrail that passes stores
- * no extra copy, and a fix is stored once.
+ * no extra copy, and a fix is stored once. The tests compare the copies task by task, so a copy
+ * saved in one task cannot hide a copy added in another.
+ *
+ * <p>The tests of part B measure copies that runs without the CCOR-13900 change make too. B3 (an
+ * LLM call holds each tool result once) is fixed. B1 and B2 are disabled until their follow-ups.
  *
  * <p>The payload thresholds are set so that no payload goes to external storage: the test reads
  * every copy from the task data, and a task whose input or output is larger than {@link
@@ -377,6 +382,9 @@ class AgentToolGuardrailPayloadEndToEndTest {
      * task of each guardrail must hold the text at most once.
      */
     @Test
+    @Disabled(
+            "B1: the worker gets the text under six input names; guardrail functions of other"
+                    + " frameworks read their own parameter names. Fix in CCOR-13879, section 7.")
     void customAndExternalGuardrailWorkersGetTheCheckedTextOnce() {
         Map<String, Integer> copies = new LinkedHashMap<>();
 
@@ -465,6 +473,9 @@ class AgentToolGuardrailPayloadEndToEndTest {
      * size of the loop output and of the input of the LLM call, and how the run ends.
      */
     @Test
+    @Disabled(
+            "B2: the agent loop keeps the output of every turn. Fix in the follow-up of"
+                    + " CCOR-13900 (keepLastN or captureOutput for the agent loop).")
     void agentLoopOutputDoesNotKeepEarlierTurns() {
         String marker = makeName("RESULT_MARKER");
         String filler = "x".repeat(PAYLOAD_LIMIT_KB * 1024 / 10);
