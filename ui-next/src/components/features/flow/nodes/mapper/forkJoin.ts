@@ -1,6 +1,6 @@
 import _head from "lodash/head";
 import _isEmpty from "lodash/isEmpty";
-import { southPort } from "./ports";
+import { southPort, southPortIndexFromLeft } from "./ports";
 import {
   extractExecutionDataOrEmpty,
   edgeIdMapper,
@@ -65,7 +65,10 @@ export const forkJoinTaskToNode = <T extends ForkableTask>(
     id: taskReferenceName,
     text: name,
     ports: forkTasks.map((_, idx) =>
-      southPort({ id: `${taskReferenceName}_[key=${idx}]` }, idx),
+      southPort(
+        { id: `${taskReferenceName}_[key=${idx}]` },
+        southPortIndexFromLeft(idx, forkTasks.length),
+      ),
     ),
     data: {
       task,
