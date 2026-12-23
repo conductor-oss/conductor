@@ -78,7 +78,7 @@ present, which the test harness uses. Shown with the shape of the `DiscoveryTest
 
 **Discovery** (`Replayer.discover(spec)`): `CodeReader.read` reads the compiled workflow method
 with ASM and no workflow code runs, so no instance or input is needed. Every call becomes an entry
-as in a switch preview (§9), except: reference names are the plain ones an execution would allocate
+as in a switch preview (§8 obligation 8, §9), except: reference names are the plain ones an execution would allocate
 (`alloc`: `pick`, `pack`, `pack_2`, `fork`, `fork_join`, `sleep`, `region`, `ship`, `ship_2`), there
 is no `metadata.preview` and `optional` is kept. A `switchOn` emits the switch with
 `switchCaseValue: ""` and every case; `async` bodies become one `FORK_JOIN` + `JOIN` when the code
@@ -471,6 +471,27 @@ SDK obligations the server does not validate:
    a `FORK_JOIN_DYNAMIC` + `JOIN` for `fanOut`, a `DO_WHILE` with `loopCondition: "false"` for `repeatUntil` and `forEach`, or a
    nested `SWITCH` with `switchCaseValue: ""` whose every case is previewed. They are read from
    the compiled case body by `CodeReader`, so no code runs and input parameters are not known. The server validates them like every other entry and never schedules them.
+   A `child(ref, definition, …)` call's definition exists only when the code runs, so its
+   preview, like its entry in the discovered graph (§2), is a `SUB_WORKFLOW` `ref` with
+   `subWorkflowParam {name: ref, version: 1}` and no `workflowDefinition`, as a task name computed
+   at run time shows as `task`; `ref` shows as `child` when it is not a constant. With `version`
+   set the server looks nothing up (`populateVersionForSubWorkflow`), and the entry is never
+   scheduled.
+9. An inline `subWorkflowParam.workflowDefinition` is written as the code built it, `${` not
+   escaped: the parent never evaluates it (`SubWorkflowTaskMapper` adds a definition given as an
+   object after it resolves the other parameters), and its `${workflow.input.…}` expressions are
+   the child's own, evaluated when the child runs: its input and output mappings
+   (`${workflow.input.x}`, `${<ref>.output.y}`) are written plain. Data the code places in the
+   definition (a constant task input, an output value taken from the request) is evaluated by the
+   child too, so the code writes it with `Conductor.literal(value)`, which writes every `${` in it
+   as `$${` (a record or a map as its JSON, at any depth); the child's evaluation turns `$${` back
+   into `${` (`ParametersUtils.unescape`), so the data reaches the task as the text it was. The
+   SDK cannot tell a mapping from data in a definition, so it changes neither. The child's input,
+   in `inputParameters`, is escaped as obligation 5 says. `name` and `version` are always set beside the definition, so
+   the server never looks the child up by name (`MetadataMapperService.populateVersionForSubWorkflow`
+   asks for the latest registered version when `version` is missing). The definition counts toward
+   the fragment's `maxFragmentBytes`; its tasks do not count toward `maxDefinitionTasks`, since
+   they are the child's.
 
 ## 9. Lowering table
 
@@ -492,6 +513,8 @@ called nothing still counts. A Java loop is not one of them: its calls are entri
 | `join(p)` or `p.get()` on a lane already forked and still running | `JOIN` `join` (then `join_2`, …) with `joinOn: []` and `metadata.waitFor: [<lane ids>]`; pauses the calling lane. Nothing when the lane and everything it started have finished |
 | `fanOut(items, fn)` | a `FORK_JOIN` with one lane per item, as `async` |
 | `child(Sub::run, in)` | `SUB_WORKFLOW` `sub_flow_1` with `subWorkflowParam {name, version}`; pauses |
+| `child(name, version, input, R.class)` | `SUB_WORKFLOW` `name` (then `name_2`, …) with `subWorkflowParam {name, version}` of a registered definition, `inputParameters` the input, `optional: true`; pauses. The result is the child's output read as `R`, as a task's output is. Previewed and discovered with the name and version when they are constants, else as `child` version 1 |
+| `child(ref, definition, input, R.class)`, `definition` a `WorkflowDef` the code built | `SUB_WORKFLOW` `ref` (then `ref_2`, …) with `subWorkflowParam {name, version, workflowDefinition}`: `name` and `version` copied from the definition (`version` 1 when it sets none), the definition itself as a JSON object, written as built (obligation 9); `inputParameters` the input; `optional: true`; pauses. The server starts the child from that copy and registers nothing (`SubWorkflowTaskMapper`, `SubWorkflow.start`). `ref` names the entry, not the definition, so a definition whose name comes from data replays to the same reference. The result is the child's output read as `R`, as a task's output is; a child that fails, or that cannot start (a task of it with no task definition, say), is a `TaskFailure` on `ref`. The definition is read when the call is first made: a replay that builds a different one gets the result of the child that ran, as a replayed task call gets its recorded result whatever its input. Throws `IllegalArgumentException` at the call for a definition with no name, no tasks, or `metadata.native` (a native child is `child(Sub::run, in)`). Previewed and discovered without its definition (obligation 8) |
 | `childAsync` | same inside an `async` lane |
 | `startWorkflow(name, v, in)` / `startWorkflow(Other::method, in)` | `START_WORKFLOW`, `optional: true`; no pause; failure visible in the UI only |
 | `sleep(d)`, `sleepUntil(t)` | `WAIT` `sleep` (then `sleep_2`, …) with `duration` in `"1d 2h 3m 4s"` form, or `until`; pauses |
