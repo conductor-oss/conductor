@@ -1062,10 +1062,7 @@ class AgentGuardrailCompositionEndToEndTest {
         assertTrue(
                 messages.stream()
                         .filter(m -> "tool".equals(String.valueOf(m.get("role"))))
-                        .anyMatch(
-                                m ->
-                                        String.valueOf(m.get("message"))
-                                                .contains("no destructive SQL")),
+                        .anyMatch(m -> readToolResultText(m).contains("no destructive SQL")),
                 "the result of the blocked call must say why: " + messages);
         assertTrue(
                 messages.stream()
@@ -1917,6 +1914,20 @@ class AgentGuardrailCompositionEndToEndTest {
         return (List<Map<String, Object>>) llm.getInputData().get("messages");
     }
 
+    /**
+     * The text of a tool result as the provider gets it: the {@code result} of the output of the
+     * tool call ({@code LLMHelper} sends the output; a tool message has no text of its own).
+     */
+    @SuppressWarnings("unchecked")
+    private static String readToolResultText(Map<String, Object> toolMessage) {
+        List<Map<String, Object>> calls = readToolCalls(toolMessage);
+        if (calls.isEmpty() || !(calls.get(0).get("output") instanceof Map<?, ?> output)) {
+            return "";
+        }
+        Object result = ((Map<String, Object>) output).get("result");
+        return String.valueOf(result != null ? result : output);
+    }
+
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> readToolCalls(Map<String, Object> message) {
         Object calls = message.get("toolCalls");
@@ -1949,7 +1960,7 @@ class AgentGuardrailCompositionEndToEndTest {
     private static List<String> toolResultTexts(Task llm) {
         return readMessageList(llm).stream()
                 .filter(m -> "tool".equals(String.valueOf(m.get("role"))))
-                .map(m -> String.valueOf(m.get("message")))
+                .map(m -> readToolResultText(m))
                 .toList();
     }
 
@@ -1961,8 +1972,7 @@ class AgentGuardrailCompositionEndToEndTest {
                 continue;
             }
             for (Map<String, Object> call : readToolCalls(message)) {
-                byTool.put(
-                        String.valueOf(call.get("name")), String.valueOf(message.get("message")));
+                byTool.put(String.valueOf(call.get("name")), readToolResultText(message));
             }
         }
         return byTool;

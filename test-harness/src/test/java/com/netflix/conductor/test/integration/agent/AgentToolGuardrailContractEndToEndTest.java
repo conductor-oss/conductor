@@ -1125,10 +1125,7 @@ class AgentToolGuardrailContractEndToEndTest {
         assertTrue(
                 messages.stream()
                         .filter(m -> "tool".equals(String.valueOf(m.get("role"))))
-                        .anyMatch(
-                                m ->
-                                        String.valueOf(m.get("message"))
-                                                .contains("no destructive SQL")),
+                        .anyMatch(m -> readToolResultText(m).contains("no destructive SQL")),
                 "the result of the blocked call must say why: " + messages);
         List<String> userTexts =
                 messages.stream()
@@ -1170,10 +1167,7 @@ class AgentToolGuardrailContractEndToEndTest {
         assertTrue(
                 messages.stream()
                         .filter(m -> "tool".equals(String.valueOf(m.get("role"))))
-                        .anyMatch(
-                                m ->
-                                        String.valueOf(m.get("message"))
-                                                .contains("no destructive SQL")),
+                        .anyMatch(m -> readToolResultText(m).contains("no destructive SQL")),
                 "the history must have a tool result that says why the call was blocked: "
                         + messages);
         assertFalse(
@@ -2230,6 +2224,20 @@ class AgentToolGuardrailContractEndToEndTest {
     private static String withoutToolResultsBlock(String text) {
         String block = readToolResultsBlock(text);
         return block.isEmpty() ? text : text.replace(block, "");
+    }
+
+    /**
+     * The text of a tool result as the provider gets it: the {@code result} of the output of the
+     * tool call ({@code LLMHelper} sends the output; a tool message has no text of its own).
+     */
+    @SuppressWarnings("unchecked")
+    private static String readToolResultText(Map<String, Object> toolMessage) {
+        List<Map<String, Object>> calls = readToolCalls(toolMessage);
+        if (calls.isEmpty() || !(calls.get(0).get("output") instanceof Map<?, ?> output)) {
+            return "";
+        }
+        Object result = ((Map<String, Object>) output).get("result");
+        return String.valueOf(result != null ? result : output);
     }
 
     @SuppressWarnings("unchecked")

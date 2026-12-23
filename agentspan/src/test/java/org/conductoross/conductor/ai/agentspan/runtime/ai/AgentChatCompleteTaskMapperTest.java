@@ -187,7 +187,7 @@ class AgentChatCompleteTaskMapperTest {
                         });
         ChatMessage result = completion.getMessages().get(1);
         assertThat(result.getRole()).isEqualTo(ChatMessage.Role.tool);
-        assertThat(result.getMessage()).isEqualTo("Alice");
+        assertThat(readToolResult(result)).isEqualTo("Alice");
     }
 
     // ── Providers without assistant prefill (Anthropic) ─────────────
@@ -209,7 +209,7 @@ class AgentChatCompleteTaskMapperTest {
                 .satisfies(call -> assertThat(call.getName()).isEqualTo("lookup"));
         ChatMessage result = completion.getMessages().get(1);
         assertThat(result.getRole()).isEqualTo(ChatMessage.Role.tool);
-        assertThat(result.getMessage()).isEqualTo("42");
+        assertThat(readToolResult(result)).isEqualTo("42");
     }
 
     @Test
@@ -293,6 +293,16 @@ class AgentChatCompleteTaskMapperTest {
         return currentLlm;
     }
 
+    /**
+     * The text of a tool result as the provider gets it: the {@code result} of the output of the
+     * tool call ({@code LLMHelper} sends the output; a tool message has no text of its own).
+     */
+    static String readToolResult(ChatMessage message) {
+        Map<String, Object> output = message.getToolCalls().get(0).getOutput();
+        Object result = output.get("result");
+        return String.valueOf(result != null ? result : output);
+    }
+
     @Test
     void noPrefillProviderStillSeesPriorToolTurns() throws Exception {
         String llmRef = "agent_llm";
@@ -306,7 +316,7 @@ class AgentChatCompleteTaskMapperTest {
         assertThat(completion.getMessages())
                 .extracting(ChatMessage::getRole)
                 .containsExactly(ChatMessage.Role.tool_call, ChatMessage.Role.tool);
-        assertThat(completion.getMessages().get(1).getMessage()).isEqualTo("code-17");
+        assertThat(readToolResult(completion.getMessages().get(1))).isEqualTo("code-17");
     }
 
     @Test
@@ -348,8 +358,8 @@ class AgentChatCompleteTaskMapperTest {
                         ChatMessage.Role.tool,
                         ChatMessage.Role.tool_call,
                         ChatMessage.Role.tool);
-        assertThat(completion.getMessages().get(1).getMessage()).isEqualTo("revenue 10");
-        assertThat(completion.getMessages().get(3).getMessage()).isEqualTo("revenue 12");
+        assertThat(readToolResult(completion.getMessages().get(1))).isEqualTo("revenue 10");
+        assertThat(readToolResult(completion.getMessages().get(3))).isEqualTo("revenue 12");
     }
 
     @Test
@@ -1169,7 +1179,7 @@ class AgentChatCompleteTaskMapperTest {
         assertThat(completion.getMessages())
                 .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
                 .singleElement()
-                .satisfies(m -> assertThat(m.getMessage()).isEqualTo("customer ssn [REDACTED]"));
+                .satisfies(m -> assertThat(readToolResult(m)).isEqualTo("customer ssn [REDACTED]"));
         assertThat(String.valueOf(completion.getMessages())).doesNotContain("123-45-6789");
     }
 
@@ -1270,7 +1280,7 @@ class AgentChatCompleteTaskMapperTest {
                 .singleElement()
                 .satisfies(
                         m -> {
-                            assertThat(m.getMessage()).isEqualTo(noted);
+                            assertThat(readToolResult(m)).isEqualTo(noted);
                             // The provider gets the output of the tool call, not the message
                             // text (LLMHelper), so the note must be in the output.
                             assertThat(m.getToolCalls())
@@ -1316,7 +1326,7 @@ class AgentChatCompleteTaskMapperTest {
         assertThat(calls.getToolCalls().get(0).getInputParameters()).isEmpty();
         assertThat(completion.getMessages())
                 .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
-                .extracting(ChatMessage::getMessage)
+                .extracting(AgentChatCompleteTaskMapperTest::readToolResult)
                 .containsExactly(blockedText, "3 stories");
         assertThat(completion.getMessages()).noneMatch(m -> m.getRole() == ChatMessage.Role.user);
         assertThat(String.valueOf(completion.getMessages())).doesNotContain("DROP TABLE");
@@ -1345,7 +1355,7 @@ class AgentChatCompleteTaskMapperTest {
 
         assertThat(completion.getMessages())
                 .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
-                .extracting(ChatMessage::getMessage)
+                .extracting(AgentChatCompleteTaskMapperTest::readToolResult)
                 .containsExactly("1 row", blockedText);
     }
 

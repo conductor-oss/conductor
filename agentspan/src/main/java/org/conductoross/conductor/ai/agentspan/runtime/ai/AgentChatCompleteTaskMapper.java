@@ -345,7 +345,6 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
             for (ToolCall tc : msg.getToolCalls()) {
                 String name = tc.getName() != null ? tc.getName() : "";
                 if (WRITE_ONLY_TOOLS.stream().anyMatch(name::contains)) {
-                    msg.setMessage("[ok]");
                     if (tc.getOutput() != null) {
                         Map<String, Object> compactedOutput = new HashMap<>(tc.getOutput());
                         compactedOutput.put("result", "[ok]");
@@ -490,7 +489,6 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                 .type(toolCall.getType())
                                 .output(new HashMap<>(Map.of("result", message)))
                                 .build());
-        result.setMessage(message);
         toolResponses.add(result);
     }
 
@@ -753,17 +751,11 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                                             : toolOutput)
                                             .build();
 
-                            // Set the message field so LLM provider adapters can
-                            // read the tool result as content. Without this, the
-                            // ChatMessage has message=null and the LLM sees empty
-                            // tool responses, causing it to retry the same tool call
-                            // in an infinite loop.
-                            ChatMessage toolMsg =
-                                    new ChatMessage(ChatMessage.Role.tool, toolCallResult);
-                            toolMsg.setMessage(
-                                    (fixedArguments != null ? FIXED_CALL_NOTE : "")
-                                            + extractToolResultText(toolOutput));
-                            toolResponses.add(toolMsg);
+                            // A tool message carries the result in the output only. A copy as
+                            // message text would be stored in each later LLM call, and no
+                            // provider reads it (CCOR-13900 B3).
+                            toolResponses.add(
+                                    new ChatMessage(ChatMessage.Role.tool, toolCallResult));
                         } else {
                             // Failed tool — send error feedback to LLM
                             String reason = toolModel.getReasonForIncompletion();
@@ -788,10 +780,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                             .type(toolModel.getTaskType())
                                             .output(errorOutput)
                                             .build();
-                            ChatMessage errorMsg =
-                                    new ChatMessage(ChatMessage.Role.tool, toolCallResult);
-                            errorMsg.setMessage(reason);
-                            toolResponses.add(errorMsg);
+                            toolResponses.add(
+                                    new ChatMessage(ChatMessage.Role.tool, toolCallResult));
                         }
                     }
                 }
@@ -1312,33 +1302,5 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         clean.remove("_agent_state");
         clean.remove("method"); // internal dispatch method name
         return clean;
-    }
-
-    /**
-     * Extract a text representation of a tool's output for the message content.
-     *
-     * <p>The Conductor AI ChatMessage stores tool results in ToolCall.output (a Map), but LLM
-     * providers (Anthropic, OpenAI) expect the result as a string in the message's content/message
-     * field. Without this, tool response messages have message=null and the LLM sees empty results,
-     * causing infinite retry loops.
-     *
-     * @param toolOutput the tool's output map (typically contains a "result" key)
-     * @return string representation of the tool result
-     */
-    private String extractToolResultText(Map<String, Object> toolOutput) {
-        if (toolOutput == null || toolOutput.isEmpty()) {
-            return "";
-        }
-        // Prefer the "result" key if present (standard @tool output format)
-        Object result = toolOutput.get("result");
-        if (result != null) {
-            return result.toString();
-        }
-        // Fall back to JSON serialization of the full output
-        try {
-            return objectMapper.writeValueAsString(toolOutput);
-        } catch (Exception e) {
-            return toolOutput.toString();
-        }
     }
 }

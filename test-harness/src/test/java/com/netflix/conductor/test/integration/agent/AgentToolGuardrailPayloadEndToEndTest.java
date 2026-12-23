@@ -441,6 +441,24 @@ class AgentToolGuardrailPayloadEndToEndTest {
     }
 
     /**
+     * B3: an LLM call holds each tool result once. The provider gets a tool result from the output
+     * of the tool call ({@code LLMHelper}); the text of the tool message was a second copy that no
+     * provider reads.
+     */
+    @Test
+    void llmCallHoldsEachToolResultOnce() {
+        String marker = makeName("RESULT_MARKER");
+        String result = marker + " " + "x".repeat(20 * 1024);
+
+        String run = runOneToolCall("1", result, Guard.NONE);
+
+        Task next = findLastLlmCall(run);
+        int copies = countOccurrences(String.valueOf(next.getInputData()), marker);
+        System.out.printf("[payload] B3 copies of the result in the next LLM call: %d%n", copies);
+        assertEquals(1, copies, "the LLM call after the tool call must hold the result once");
+    }
+
+    /**
      * B2: the agent loop does not keep the outputs of every turn. The model calls a tool in each
      * turn; each result is 10% of the payload limit. After the third turn, the output of the loop
      * task must not hold the result of the first turn. The test also records, for each turn, the

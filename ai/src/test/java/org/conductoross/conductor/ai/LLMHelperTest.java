@@ -12,11 +12,14 @@
  */
 package org.conductoross.conductor.ai;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.conductoross.conductor.ai.model.ChatMessage;
+import org.conductoross.conductor.ai.model.ToolCall;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -446,5 +449,33 @@ public class LLMHelperTest {
         assertEquals(3, messages.size());
         assertInstanceOf(UserMessage.class, messages.getLast());
         assertTrue(messages.getLast().getText().contains("continuing from where I left off"));
+    }
+
+    /**
+     * The provider gets a tool result from the output of the tool call. A tool message has no text
+     * of its own: the agent history stores the result once, in the output (CCOR-13900 B3).
+     */
+    @Test
+    void toolResultReachesTheProviderFromTheOutputOfTheCall() throws Exception {
+        ToolCall call =
+                ToolCall.builder()
+                        .taskReferenceName("call_1")
+                        .name("fetch")
+                        .inputParameters(Map.of("id", 42))
+                        .output(Map.of("result", "ORDER-42"))
+                        .build();
+        ChatMessage toolMessage = new ChatMessage(ChatMessage.Role.tool, call);
+        Method constructMessage =
+                LLMHelper.class.getDeclaredMethod("constructMessage", ChatMessage.class);
+        constructMessage.setAccessible(true);
+
+        Message message = (Message) constructMessage.invoke(llm, toolMessage);
+
+        ToolResponseMessage toolResponse = assertInstanceOf(ToolResponseMessage.class, message);
+        assertEquals(1, toolResponse.getResponses().size());
+        ToolResponseMessage.ToolResponse response = toolResponse.getResponses().get(0);
+        assertEquals("call_1", response.id());
+        assertEquals("fetch", response.name());
+        assertEquals("{\"result\":\"ORDER-42\"}", response.responseData());
     }
 }
