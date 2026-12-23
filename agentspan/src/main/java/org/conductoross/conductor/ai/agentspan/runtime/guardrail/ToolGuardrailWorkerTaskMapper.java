@@ -16,11 +16,9 @@ import java.util.List;
 import java.util.Map;
 
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
-import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
 import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
-import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
 import com.netflix.conductor.core.execution.mapper.TaskMapper;
 import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
@@ -84,15 +82,9 @@ public class ToolGuardrailWorkerTaskMapper implements TaskMapper {
                         workflow,
                         taskDefinition,
                         context.getTaskId());
-        Pipeline pipeline = Pipeline.fromInput(input.remove(PIPELINE));
         String content =
-                ToolGuardrailContent.computeContentBefore(
-                                pipeline,
-                                pipeline.checks().size(),
-                                TurnOutputs.of(
-                                        workflow,
-                                        findTurn(workflow, workflowTask.getTaskReferenceName())))
-                        .text();
+                ToolGuardrailContent.computeContentForMappedTask(
+                        input.remove(PIPELINE), workflow, workflowTask.getTaskReferenceName());
         CONTENT_INPUTS.forEach(name -> input.put(name, content));
 
         // As SimpleTaskMapper.
@@ -127,21 +119,5 @@ public class ToolGuardrailWorkerTaskMapper implements TaskMapper {
         }
         workflowTask.setTaskDefinition(definition);
         return definition;
-    }
-
-    /**
-     * The current turn of the agent loop that runs the task {@code ref}, or 0 when no loop runs it.
-     * Conductor gives a task of a loop its iteration after the mapper built it.
-     */
-    static int findTurn(WorkflowModel workflow, String ref) {
-        int turn = 0;
-        for (TaskModel task : workflow.getTasks()) {
-            if (TaskType.TASK_TYPE_DO_WHILE.equals(task.getTaskType())
-                    && task.getWorkflowTask() != null
-                    && task.getWorkflowTask().has(ref)) {
-                turn = task.getIteration();
-            }
-        }
-        return turn;
     }
 }

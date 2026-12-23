@@ -28,6 +28,7 @@ import org.conductoross.conductor.ai.AIModel;
 import org.conductoross.conductor.ai.AIModelProvider;
 import org.conductoross.conductor.ai.LLMHelper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecisionTask;
 import org.conductoross.conductor.ai.agentspan.runtime.service.AgentStreamRegistry;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
@@ -161,6 +162,21 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
             }
             if (chatCompletion.getUserInput() != null && history.isEmpty()) {
                 history.add(new ChatMessage(ChatMessage.Role.user, chatCompletion.getUserInput()));
+            }
+            // The judge of a tool guardrail gets the content it judges by reference: no task
+            // before it stores a copy (CCOR-13900).
+            Object contentSource =
+                    taskModel.getInputData().get(ToolGuardrailContent.JUDGE_CONTENT_SOURCE);
+            if (contentSource != null) {
+                history.add(
+                        new ChatMessage(
+                                ChatMessage.Role.user,
+                                ToolGuardrailContent.computeContentForMappedTask(
+                                        contentSource,
+                                        workflowModel,
+                                        taskMapperContext
+                                                .getWorkflowTask()
+                                                .getTaskReferenceName())));
             }
             // A call marked NO_HISTORY (an LLM guardrail judge) gets only its own messages.
             if (!Boolean.TRUE.equals(taskModel.getInputData().get(JavaScriptBuilder.NO_HISTORY))) {

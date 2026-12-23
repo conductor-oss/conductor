@@ -21,6 +21,7 @@ import java.util.regex.Pattern;
 
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 
+import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.utils.TaskUtils;
 import com.netflix.conductor.core.execution.evaluators.GraalJSEvaluator;
 import com.netflix.conductor.model.TaskModel;
@@ -203,6 +204,44 @@ public final class ToolGuardrailContent {
                             readValue(check.review(), outputs));
         }
         return content;
+    }
+
+    /**
+     * Input key of the LLM call of a tool guardrail judge: where the content that it judges comes
+     * from ({@link Pipeline#toInput()}). The LLM task mapper adds that content as the user message,
+     * so no task before the judge stores a copy (CCOR-13900).
+     */
+    public static final String JUDGE_CONTENT_SOURCE = "_guardrail_content_source";
+
+    /**
+     * The content that the guardrail of a task that a mapper is building checks: the content after
+     * the guardrails of {@code contentSource} ({@link Pipeline#toInput()}), in the current turn of
+     * the agent loop that runs the task {@code taskRef}.
+     */
+    public static String computeContentForMappedTask(
+            Object contentSource, WorkflowModel workflow, String taskRef) {
+        Pipeline pipeline = Pipeline.fromInput(contentSource);
+        return computeContentBefore(
+                        pipeline,
+                        pipeline.checks().size(),
+                        TurnOutputs.of(workflow, findTurn(workflow, taskRef)))
+                .text();
+    }
+
+    /**
+     * The current turn of the agent loop that runs the task {@code ref}, or 0 when no loop runs it.
+     * Conductor gives a task of a loop its iteration only after the mapper built the task.
+     */
+    static int findTurn(WorkflowModel workflow, String ref) {
+        int turn = 0;
+        for (TaskModel task : workflow.getTasks()) {
+            if (TaskType.TASK_TYPE_DO_WHILE.equals(task.getTaskType())
+                    && task.getWorkflowTask() != null
+                    && task.getWorkflowTask().has(ref)) {
+                turn = task.getIteration();
+            }
+        }
+        return turn;
     }
 
     /**

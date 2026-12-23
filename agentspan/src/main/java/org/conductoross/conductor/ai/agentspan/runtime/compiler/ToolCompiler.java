@@ -2097,18 +2097,14 @@ public class ToolCompiler {
     /**
      * Add the guardrails of one tool to {@code block} as a pipeline: each guardrail checks the
      * content as the guardrails before it left it (rule T3 of
-     * specs/agent-guardrails/tool-guardrails.md). After each guardrail and its routing, a carry
-     * task passes on the fixed or edited content, or the content unchanged (see {@link
-     * JavaScriptBuilder#carryGuardrailContentScript()}).
+     * specs/agent-guardrails/tool-guardrails.md).
      *
-     * <p>A carry task is there only for a later guardrail that gets the content as input (see
-     * {@link #getsContentAsInput}). The other guardrails, and the decision tasks, read the content
-     * by reference (CCOR-13900).
+     * <p>No task passes the content on: each guardrail, its human review and the decision task work
+     * it out by reference, from {@code source} and the verdicts of the guardrails before them (see
+     * {@link org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent};
+     * CCOR-13900).
      *
-     * @param firstContentRef {@code ${...}} expression for the content that the first guardrail
-     *     checks, or null when no guardrail of the tool gets the content as input
-     * @param source where the calls or the results of the tool are, for the guardrails that read
-     *     their content from the data of the turn instead of getting a copy
+     * @param source where the calls or the results of the tool are
      * @param outGuardrailRefs mutable: {@code [refName, isInline]} of each guardrail is added; may
      *     be null
      * @return {@code source} with the verdict and the human review of each guardrail
@@ -2116,34 +2112,26 @@ public class ToolCompiler {
     private Pipeline addGuardrailPipeline(
             String agentRef,
             List<GuardrailConfig> guardrails,
-            String firstContentRef,
             Pipeline source,
             String refPrefix,
             String suffixBase,
             GuardrailCompiler gc,
             List<WorkflowTask> block,
             List<String[]> outGuardrailRefs) {
-        String contentRef = firstContentRef;
-        Object changed = Boolean.FALSE;
         Pipeline pipeline = source;
-        int lastContentReader = -1;
-        for (int idx = 0; idx < guardrails.size(); idx++) {
-            if (getsContentAsInput(guardrails.get(idx))) {
-                lastContentReader = idx;
-            }
-        }
         for (int idx = 0; idx < guardrails.size(); idx++) {
             GuardrailConfig guardrail = guardrails.get(idx);
-            // Compile one guardrail at a time: each one checks its own content. A guardrail with
-            // no known type compiles to no task, so it does not run. A regex, custom or external
-            // guardrail reads its content from the data of the turn; an LLM guardrail still gets
-            // it as input.
+            // Compile one guardrail at a time: each one checks the content that the guardrails
+            // before it left. A guardrail with no known type compiles to no task, so it does not
+            // run.
             List<GuardrailCompiler.GuardrailTaskResult> compiled =
                     switch (String.valueOf(guardrail.getGuardrailType())) {
                         case "regex" ->
                                 List.of(
                                         gc.compileToolRegexGuardrail(
                                                 guardrail, refPrefix, pipeline));
+                        case "llm" ->
+                                List.of(gc.compileToolLlmGuardrail(guardrail, refPrefix, pipeline));
                         case "custom" ->
                                 List.of(
                                         gc.compileToolCustomGuardrail(
@@ -2152,9 +2140,7 @@ public class ToolCompiler {
                                 List.of(
                                         gc.compileToolExternalGuardrail(
                                                 guardrail, refPrefix, pipeline));
-                        default ->
-                                gc.compileToolGuardrailTasks(
-                                        List.of(guardrail), agentRef, contentRef, refPrefix);
+                        default -> List.of();
                     };
             if (compiled.isEmpty()) {
                 logger.warn(
@@ -2167,12 +2153,7 @@ public class ToolCompiler {
             String suffix = suffixBase + (guardrails.size() > 1 ? "_" + idx : "");
             GuardrailCompiler.GuardrailRoutingResult routing =
                     gc.compileToolGuardrailRouting(
-                            guardrail,
-                            gr.getRefName(),
-                            contentRef,
-                            agentRef,
-                            suffix,
-                            gr.isInline());
+                            guardrail, gr.getRefName(), pipeline, agentRef, suffix, gr.isInline());
             block.addAll(gr.getTasks());
             block.add(routing.getSwitchTask());
             if (outGuardrailRefs != null) {
@@ -2194,47 +2175,8 @@ public class ToolCompiler {
                                     gr.getFixedOutputRef() == null
                                             ? null
                                             : new Location(gr.getFixedOutputRef(), "")));
-
-            if (contentRef == null || idx >= lastContentReader) {
-                // No guardrail after this one gets the content as input.
-                continue;
-            }
-            String carryRef = refPrefix + "_carry_" + idx;
-            WorkflowTask carry = new WorkflowTask();
-            carry.setTaskReferenceName(carryRef);
-            carry.setType("INLINE");
-            Map<String, Object> carryInputs = new LinkedHashMap<>();
-            carryInputs.put("evaluatorType", "graaljs");
-            carryInputs.put("expression", JavaScriptBuilder.carryGuardrailContentScript());
-            carryInputs.put("content", contentRef);
-            carryInputs.put("changed", changed);
-            carryInputs.put("verdict", verdict);
-            carryInputs.put("human", human);
-            carry.setInputParameters(carryInputs);
-            block.add(carry);
-            contentRef = "${" + carryRef + ".output.result.content}";
-            changed = "${" + carryRef + ".output.result.changed}";
         }
         return pipeline;
-    }
-
-    /**
-     * Whether a tool guardrail gets the content it checks as input: an LLM guardrail does, and so
-     * does a guardrail with a human review, which shows the content to the reviewer. A regex,
-     * custom or external guardrail reads it by reference (CCOR-13900).
-     */
-    private static boolean getsContentAsInput(GuardrailConfig guardrail) {
-        String type = guardrail.getGuardrailType();
-        if ("llm".equals(type)) {
-            return true;
-        }
-        boolean known = "regex".equals(type) || "custom".equals(type) || "external".equals(type);
-        return known && "human".equals(guardrail.getOnFail());
-    }
-
-    /** Whether a guardrail of {@code guardrails} gets the content it checks as input. */
-    private static boolean needsContentTasks(List<GuardrailConfig> guardrails) {
-        return guardrails.stream().anyMatch(ToolCompiler::getsContentAsInput);
     }
 
     /** A tool guardrail with position {@code output} checks the result of its tool. */
@@ -2343,11 +2285,8 @@ public class ToolCompiler {
     /**
      * Build the result guardrail block of one tool: a switch that runs only in a turn whose calls
      * ran the tool, with each result guardrail of the tool and its routing. Adds the guardrail
-     * pipeline of the tool for the decision task.
-     *
-     * <p>When a guardrail of the tool gets its content as input, the block also formats the results
-     * of the tool, and passes the content on after each guardrail (see {@link #needsContentTasks}).
-     * Otherwise each guardrail reads it by reference (CCOR-13900).
+     * pipeline of the tool for the decision task. Each guardrail reads the results by reference
+     * (CCOR-13900).
      */
     private WorkflowTask checkOneToolResult(
             String agentRef,
@@ -2361,30 +2300,12 @@ public class ToolCompiler {
         String blockRef = agentRef + "_" + p + toolRef;
         List<WorkflowTask> block = new ArrayList<>();
 
-        String firstContentRef = null;
-        if (needsContentTasks(resultChecksOf(tool))) {
-            String formatRef = blockRef + "_format_results";
-            WorkflowTask formatTask = new WorkflowTask();
-            formatTask.setTaskReferenceName(formatRef);
-            formatTask.setType("INLINE");
-            Map<String, Object> formatInputs = new LinkedHashMap<>();
-            formatInputs.put("evaluatorType", "graaljs");
-            formatInputs.put("expression", JavaScriptBuilder.formatToolResultsScript());
-            formatInputs.put("joinOutput", joinOutput);
-            formatInputs.put("toolCalls", toolCallsRef);
-            formatInputs.put("tool", tool.getName());
-            formatTask.setInputParameters(formatInputs);
-            block.add(formatTask);
-            firstContentRef = "${" + formatRef + ".output.result.formatted}";
-        }
-
         // The result checks of this tool, as a pipeline. raise and a human reject end the run;
         // the tool already ran.
         outPipelines.add(
                 addGuardrailPipeline(
                         agentRef,
                         resultChecksOf(tool),
-                        firstContentRef,
                         new Pipeline(
                                 CheckPoint.RESULTS,
                                 tool.getName(),
@@ -2591,11 +2512,7 @@ public class ToolCompiler {
     /**
      * Build the guardrail block of one tool: a switch that runs only in a turn that calls the tool,
      * with each guardrail of the tool and its routing. Adds the guardrail pipeline of the tool for
-     * the decision task.
-     *
-     * <p>When a guardrail of the tool gets its content as input, the block also formats the calls
-     * of the tool, and passes the content on after each guardrail (see {@link #needsContentTasks}).
-     * Otherwise each guardrail reads it by reference (CCOR-13900).
+     * the decision task. Each guardrail reads the calls by reference (CCOR-13900).
      */
     private WorkflowTask guardOneTool(
             String agentName,
@@ -2608,29 +2525,11 @@ public class ToolCompiler {
         String blockRef = agentName + "_" + toolRef;
         List<WorkflowTask> block = new ArrayList<>();
 
-        String firstContentRef = null;
-        if (needsContentTasks(callChecksOf(tool))) {
-            // Format the calls of this tool for its guardrails
-            String formatRef = blockRef + "_format_calls";
-            WorkflowTask formatTask = new WorkflowTask();
-            formatTask.setTaskReferenceName(formatRef);
-            formatTask.setType("INLINE");
-            Map<String, Object> formatInputs = new LinkedHashMap<>();
-            formatInputs.put("evaluatorType", "graaljs");
-            formatInputs.put("expression", JavaScriptBuilder.formatToolCallsScript());
-            formatInputs.put("tool_calls", toolCallsOf(llmRef));
-            formatInputs.put("tool", tool.getName());
-            formatTask.setInputParameters(formatInputs);
-            block.add(formatTask);
-            firstContentRef = "${" + formatRef + ".output.result.formatted}";
-        }
-
         // The call checks of this tool, as a pipeline. raise and a human reject end the run.
         outPipelines.add(
                 addGuardrailPipeline(
                         agentName,
                         callChecksOf(tool),
-                        firstContentRef,
                         new Pipeline(
                                 CheckPoint.CALLS,
                                 tool.getName(),

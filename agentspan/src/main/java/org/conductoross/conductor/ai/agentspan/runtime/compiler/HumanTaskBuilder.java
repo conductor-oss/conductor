@@ -223,6 +223,7 @@ public class HumanTaskBuilder {
     private String model;
     private String processContentRef;
     private Object processStateRef;
+    private String humanTaskType = "HUMAN";
 
     private HumanTaskBuilder(String refPrefix, String displayName) {
         this.refPrefix = refPrefix;
@@ -232,6 +233,15 @@ public class HumanTaskBuilder {
     /** Create a new builder. */
     public static HumanTaskBuilder create(String refPrefix, String displayName) {
         return new HumanTaskBuilder(refPrefix, displayName);
+    }
+
+    /**
+     * The type of the human task: {@code HUMAN}, or a type whose mapper maps it as a {@code HUMAN}
+     * task and builds part of its input (the review of a tool guardrail, CCOR-13900).
+     */
+    public HumanTaskBuilder humanTaskType(String type) {
+        this.humanTaskType = type;
+        return this;
     }
 
     /** Add a context input shown to the human. */
@@ -335,7 +345,7 @@ public class HumanTaskBuilder {
 
         // ── 1. HUMAN task ───────────────────────────────────────────────
         WorkflowTask humanTask = new WorkflowTask();
-        humanTask.setType("HUMAN");
+        humanTask.setType(humanTaskType);
         humanTask.setName(refPrefix);
         humanTask.setTaskReferenceName(refPrefix);
         Map<String, Object> inputs = new LinkedHashMap<>();

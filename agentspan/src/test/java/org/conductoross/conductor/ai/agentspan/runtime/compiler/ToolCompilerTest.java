@@ -19,10 +19,12 @@ import java.util.Map;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecision;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolForkInputTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Check;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.CheckPoint;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailVerdictTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailWorkerTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolRegexGuardrailTask;
@@ -1429,6 +1431,80 @@ class ToolCompilerTest {
                             .as("a turn that calls '%s'", calledTool)
                             .isEqualTo(choice);
                 });
+    }
+
+    /**
+     * An LLM guardrail judge and a human review of a tool get the content by reference: the judge's
+     * call names where it comes from, and the review is a task that its mapper maps as a HUMAN task
+     * with the content. So no tool guardrail needs a task that formats or passes on the content,
+     * and the review's process step gets no copy.
+     */
+    @Test
+    void llmJudgeAndHumanReviewOfAToolGetReferencesInsteadOfTheContent() {
+        GuardrailConfig judge =
+                GuardrailConfig.builder()
+                        .name("polite")
+                        .guardrailType("llm")
+                        .model("openai/gpt-4o-mini")
+                        .policy("Be polite.")
+                        .position("input")
+                        .onFail("retry")
+                        .build();
+        GuardrailConfig review =
+                GuardrailConfig.builder()
+                        .name("no_sql")
+                        .guardrailType("regex")
+                        .patterns(List.of("DROP"))
+                        .position("output")
+                        .onFail("human")
+                        .build();
+        List<WorkflowTask> all =
+                flatten(
+                        new ToolCompiler()
+                                .buildToolCallRoutingWithResult(
+                                        "agent",
+                                        "agent_llm",
+                                        List.of(workerTool("db", judge, review)),
+                                        false,
+                                        "openai/gpt-4o")
+                                .getRouterTask()
+                                .getDecisionCases()
+                                .get("tool_call"));
+
+        assertThat(all)
+                .extracting(WorkflowTask::getTaskReferenceName)
+                .noneMatch(ref -> ref.contains("_format_") || ref.contains("_carry_"));
+
+        WorkflowTask judgeCall = findTaskByRef(all, "agent_db_tool_llm_guardrail_polite_llm");
+        assertThat((List<?>) judgeCall.getInputParameters().get("messages")).hasSize(1);
+        assertThat(
+                        Pipeline.fromInput(
+                                        judgeCall
+                                                .getInputParameters()
+                                                .get(ToolGuardrailContent.JUDGE_CONTENT_SOURCE))
+                                .point())
+                .isEqualTo(CheckPoint.CALLS);
+
+        WorkflowTask reviewTask =
+                all.stream()
+                        .filter(t -> ToolGuardrailReviewTaskMapper.TASK_TYPE.equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(reviewTask.getInputParameters())
+                .doesNotContainKey(ToolGuardrailReviewTaskMapper.REVIEWED)
+                .containsKey(ToolGuardrailReviewTaskMapper.PIPELINE);
+        assertThat(
+                        Pipeline.fromInput(
+                                        reviewTask
+                                                .getInputParameters()
+                                                .get(ToolGuardrailReviewTaskMapper.PIPELINE))
+                                .point())
+                .isEqualTo(CheckPoint.RESULTS);
+        assertThat(findTaskByRef(all, reviewTask.getTaskReferenceName() + "_process"))
+                .satisfies(
+                        process ->
+                                assertThat(process.getInputParameters())
+                                        .doesNotContainKey("llm_output"));
     }
 
     /** Where the worker of a guardrail reads its content. */

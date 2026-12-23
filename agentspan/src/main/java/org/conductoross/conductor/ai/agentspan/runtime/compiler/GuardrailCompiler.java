@@ -18,7 +18,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
 
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailVerdictTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailWorkerTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolRegexGuardrailTask;
@@ -252,6 +254,7 @@ public class GuardrailCompiler {
                                         guard,
                                         prefix,
                                         contentRef,
+                                        null,
                                         toolCallsRef,
                                         onTool && "output".equals(guard.getPosition())));
                 case "custom" ->
@@ -425,11 +428,32 @@ public class GuardrailCompiler {
                 : "the result breaks this policy: " + policy.strip();
     }
 
-    /** Compile an LLMGuardrail into an LlmChatComplete task + InlineTask parser. */
+    /**
+     * Compile an LLM guardrail of a tool (CCOR-13900): the judge and its parser, as {@link
+     * #compileLlmGuardrail}, but the judge gets the content by reference. Its LLM call names where
+     * the content comes from ({@link ToolGuardrailContent#JUDGE_CONTENT_SOURCE}); the LLM task
+     * mapper adds the content as the user message.
+     */
+    public GuardrailTaskResult compileToolLlmGuardrail(
+            GuardrailConfig guard, String refPrefix, Pipeline pipeline) {
+        return compileLlmGuardrail(
+                guard,
+                refPrefix,
+                null,
+                pipeline,
+                null,
+                pipeline.point() == ToolGuardrailContent.CheckPoint.RESULTS);
+    }
+
+    /**
+     * Compile an LLMGuardrail into an LlmChatComplete task + InlineTask parser. The judge gets the
+     * content at {@code contentRef}, or, with {@code contentSource}, by reference.
+     */
     private GuardrailTaskResult compileLlmGuardrail(
             GuardrailConfig guard,
             String agentName,
             String contentRef,
+            Pipeline contentSource,
             String toolCallsRef,
             boolean checksToolResult) {
 
@@ -455,11 +479,16 @@ public class GuardrailCompiler {
         Map<String, Object> llmInputs = new LinkedHashMap<>();
         llmInputs.put("llmProvider", parsed.getProvider());
         llmInputs.put("model", parsed.getModel());
-        llmInputs.put(
-                "messages",
-                List.of(
-                        Map.of("role", "system", "message", policyPrompt),
-                        Map.of("role", "user", "message", contentRef)));
+        if (contentSource != null) {
+            llmInputs.put("messages", List.of(Map.of("role", "system", "message", policyPrompt)));
+            llmInputs.put(ToolGuardrailContent.JUDGE_CONTENT_SOURCE, contentSource.toInput());
+        } else {
+            llmInputs.put(
+                    "messages",
+                    List.of(
+                            Map.of("role", "system", "message", policyPrompt),
+                            Map.of("role", "user", "message", contentRef)));
+        }
         llmInputs.put("temperature", 0);
         llmInputs.put("maxTokens", guard.getMaxTokens() != null ? guard.getMaxTokens() : 256);
         llmInputs.put("jsonOutput", true);
@@ -624,6 +653,7 @@ public class GuardrailCompiler {
                 guard,
                 guardrailRef,
                 contentRef,
+                null,
                 agentName,
                 suffix,
                 isInline,
@@ -664,6 +694,7 @@ public class GuardrailCompiler {
                 guard,
                 guardrailRef,
                 contentRef,
+                null,
                 agentName,
                 suffix,
                 isInline,
@@ -692,6 +723,35 @@ public class GuardrailCompiler {
                 guard,
                 guardrailRef,
                 contentRef,
+                null,
+                agentName,
+                suffix,
+                isInline,
+                null,
+                true,
+                null,
+                0,
+                null);
+    }
+
+    /**
+     * Same as {@link #compileToolGuardrailRouting(GuardrailConfig, String, String, String, String,
+     * boolean)}, for a guardrail in the guardrail pipeline of a tool: its human review gets the
+     * content by reference (see {@link ToolGuardrailReviewTaskMapper}). {@code contentSource} holds
+     * the guardrails of the tool before this one (CCOR-13900).
+     */
+    public GuardrailRoutingResult compileToolGuardrailRouting(
+            GuardrailConfig guard,
+            String guardrailRef,
+            Pipeline contentSource,
+            String agentName,
+            String suffix,
+            boolean isInline) {
+        return compileRouting(
+                guard,
+                guardrailRef,
+                null,
+                contentSource,
                 agentName,
                 suffix,
                 isInline,
@@ -706,6 +766,7 @@ public class GuardrailCompiler {
             GuardrailConfig guard,
             String guardrailRef,
             String contentRef,
+            Pipeline contentSource,
             String agentName,
             String suffix,
             boolean isInline,
@@ -849,6 +910,7 @@ public class GuardrailCompiler {
                             guard,
                             agentName,
                             contentRef,
+                            contentSource,
                             outPath,
                             s,
                             agentModel,
@@ -888,6 +950,7 @@ public class GuardrailCompiler {
             GuardrailConfig guard,
             String agentName,
             String contentRef,
+            Pipeline contentSource,
             String outPath,
             String s,
             String agentModel,
@@ -897,15 +960,24 @@ public class GuardrailCompiler {
         String humanRef = agentName + "_guardrail_human" + s;
         String modelToUse = guard.getModel() != null ? guard.getModel() : agentModel;
 
-        HumanTaskBuilder.Pipeline pipeline =
+        HumanTaskBuilder builder =
                 HumanTaskBuilder.create(humanRef, agentName + " Guardrail Review")
                         .responseSchema(HumanTaskBuilder.guardrailResponseSchema())
                         .responseUiSchema(HumanTaskBuilder.guardrailResponseUiSchema())
                         .contextInput("guardrail_message", "${" + outPath + ".message}")
-                        .contextInput("guardrail_name", "${" + outPath + ".guardrail_name}")
-                        .contextInput("llm_output", contentRef)
-                        .guardrailValidation(modelToUse, contentRef)
-                        .build();
+                        .contextInput("guardrail_name", "${" + outPath + ".guardrail_name}");
+        if (contentSource != null) {
+            // The review gets the content by reference: its mapper shows it under llm_output. The
+            // process step gets no copy: an approval keeps the content, which the decision task
+            // reads by reference (CCOR-13900).
+            builder.humanTaskType(ToolGuardrailReviewTaskMapper.TASK_TYPE)
+                    .contextInput(ToolGuardrailReviewTaskMapper.PIPELINE, contentSource.toInput())
+                    .guardrailValidation(modelToUse, null);
+        } else {
+            builder.contextInput("llm_output", contentRef)
+                    .guardrailValidation(modelToUse, contentRef);
+        }
+        HumanTaskBuilder.Pipeline pipeline = builder.build();
 
         List<WorkflowTask> humanCaseTasks = new ArrayList<>(pipeline.getTasks());
         String outputRef = pipeline.getOutputRef();
