@@ -47,6 +47,8 @@ import com.netflix.conductor.ConductorTestApp;
 import com.netflix.conductor.common.metadata.tasks.Task;
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.tasks.TaskResult;
+import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
+import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
 import com.netflix.conductor.common.run.Workflow;
 import com.netflix.conductor.core.execution.AsyncSystemTaskExecutor;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
@@ -55,6 +57,7 @@ import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
 import com.netflix.conductor.core.utils.ExternalPayloadStorageUtils;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.service.ExecutionService;
+import com.netflix.conductor.service.MetadataService;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -120,6 +123,7 @@ class AgentToolGuardrailContractEndToEndTest {
     @Autowired private QueueDAO queueDAO;
     @Autowired private AsyncSystemTaskExecutor asyncSystemTaskExecutor;
     @Autowired private ExternalPayloadStorageUtils externalPayloadStorageUtils;
+    @Autowired private MetadataService metadataService;
 
     @Autowired
     @Qualifier(SystemTaskRegistry.ASYNC_SYSTEM_TASKS_QUALIFIER)
@@ -896,6 +900,45 @@ class AgentToolGuardrailContractEndToEndTest {
         assertNotNull(runToNextLlmCall(run, workers), "the model must get the result");
         assertEquals(1, workers.inputsOf(tool).size(), "the approved call must run once");
         assertEquals("ssn [SSN]", workers.inputsOf(tool).get(0).get("body"));
+    }
+
+    /**
+     * T2: a call guardrail of a workflow tool fixes the call. The tool starts its workflow once,
+     * with the fixed arguments as the workflow input. A workflow tool builds its call task in its
+     * own branch of the dispatch script, from the calls that the guardrails let run.
+     */
+    @Test
+    void workflowToolStartsItsWorkflowWithTheFixedArguments() {
+        String workflowName = registerOneStepWorkflow(makeName("open_case"));
+        String guard = makeName("pii");
+        Workers workers = new Workers().add(guard, fixByReplacing("123-45-6789", "[SSN]"));
+        ToolConfig tool =
+                ToolConfig.builder()
+                        .name(workflowName)
+                        .description("Opens a case")
+                        .toolType("workflow")
+                        .config(Map.of("workflowName", workflowName, "version", 1))
+                        .guardrails(List.of(buildGuardrail(guard, "input", "fix")))
+                        .build();
+        String run = startAgent(List.of(tool), "Open a case");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", workflowName, Map.of("note", "ssn 123-45-6789"))));
+        assertNotNull(
+                runToNextLlmCall(run, workers), "the model must get the result: " + statusOf(run));
+
+        List<Task> calls =
+                executionService.getExecutionStatus(run, true).getTasks().stream()
+                        .filter(t -> "AGENT_WORKFLOW_TOOL".equals(t.getTaskType()))
+                        .toList();
+        assertEquals(1, calls.size(), "the tool must start its workflow once: " + statusOf(run));
+        String started = (String) calls.get(0).getOutputData().get("workflowId");
+        assertNotNull(started, "the call returns the started workflow: " + calls.get(0));
+        Map<String, Object> workflowInput =
+                executionService.getExecutionStatus(started, false).getInput();
+        assertEquals("ssn [SSN]", workflowInput.get("note"), "workflow input: " + workflowInput);
     }
 
     /**
@@ -1997,6 +2040,24 @@ class AgentToolGuardrailContractEndToEndTest {
                 asyncSystemTaskExecutor.execute(task, taskId);
             }
         }
+    }
+
+    /** Registers a workflow of one INLINE step, for a workflow tool to start. */
+    private String registerOneStepWorkflow(String name) {
+        WorkflowTask step = new WorkflowTask();
+        step.setName("step");
+        step.setTaskReferenceName("step");
+        step.setType("INLINE");
+        step.setInputParameters(
+                Map.of("evaluatorType", "graaljs", "expression", "(function () { return 1; })()"));
+        WorkflowDef def = new WorkflowDef();
+        def.setName(name);
+        def.setVersion(1);
+        def.setSchemaVersion(2);
+        def.setOwnerEmail("test@conductoross.io");
+        def.setTasks(List.of(step));
+        metadataService.registerWorkflowDef(def);
+        return name;
     }
 
     // ── Builders ───────────────────────────────────────────────────────────────
