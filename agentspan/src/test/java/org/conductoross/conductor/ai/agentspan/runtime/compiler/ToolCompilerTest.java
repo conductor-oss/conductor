@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallApprovalTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecision;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolForkInputTask;
@@ -794,23 +795,35 @@ class ToolCompilerTest {
                                 null))) {
             List<WorkflowTask> all =
                     flatten(result.getRouterTask().getDecisionCases().get("tool_call"));
-            String resolved = "${agent_resolve_tool_calls.output.result.toolCalls}";
+            // CCOR-13900: the fork inputs and the approval read the calls that the resolve step
+            // decided by reference, from what it reads; the check reads the names it gives.
+            Object decision =
+                    findTaskByRef(all, "agent_resolve_tool_calls")
+                            .getInputParameters()
+                            .get(ToolCallDecisionTask.DECISION);
 
             List<WorkflowTask> enrich =
                     all.stream()
                             .filter(t -> t.getTaskReferenceName().endsWith("enrich_tools"))
                             .toList();
-            assertThat(enrich).isNotEmpty();
+            assertThat(enrich).hasSize(2);
             assertThat(enrich)
                     .allSatisfy(
-                            t ->
-                                    assertThat(t.getInputParameters())
-                                            .containsEntry("toolCalls", resolved));
+                            t -> {
+                                assertThat(t.getType()).isEqualTo(ToolForkInputTask.TASK_TYPE);
+                                assertThat(t.getInputParameters())
+                                        .doesNotContainKey("toolCalls")
+                                        .containsEntry(ToolForkInputTask.DECISION, decision);
+                            });
             assertThat(findTaskByRef(all, "agent_check_approval").getInputParameters())
-                    .containsEntry("tool_calls", resolved);
+                    .containsEntry("tool_calls", "${agent_resolve_tool_calls.output.result.calls}");
+            WorkflowTask approval = findTaskByRef(all, "agent_approval_human");
+            assertThat(approval.getType()).isEqualTo(ToolCallApprovalTaskMapper.TASK_TYPE);
+            assertThat(approval.getInputParameters())
+                    .doesNotContainKey(ToolCallApprovalTaskMapper.TOOL_CALLS)
+                    .containsEntry(ToolCallApprovalTaskMapper.DECISION, decision);
             assertThat(
                             all.stream()
-                                    .filter(t -> "HUMAN".equals(t.getType()))
                                     .filter(t -> t.getTaskReferenceName().contains("approval"))
                                     .map(t -> String.valueOf(t.getInputParameters())))
                     .allMatch(input -> !input.contains("agent_llm.output.toolCalls"));
@@ -1237,8 +1250,6 @@ class ToolCompilerTest {
 
             WorkflowTask decision = findTaskByRef(toolCall, "agent_resolve_tool_calls");
             assertThat(decision.getType()).isEqualTo(ToolCallDecisionTask.TASK_TYPE);
-            assertThat(decision.getInputParameters())
-                    .containsEntry(ToolCallDecisionTask.KEEP_CALLS, false);
             WorkflowTask forkInput = findTaskByRef(toolCall, "agent_enrich_tools");
             assertThat(forkInput.getType()).isEqualTo(ToolForkInputTask.TASK_TYPE);
             assertThat(forkInput.getInputParameters())
@@ -1248,34 +1259,6 @@ class ToolCompilerTest {
                             decision.getInputParameters().get(ToolCallDecisionTask.DECISION));
             assertThat(String.valueOf(decision.getInputParameters())).doesNotContain("${");
         }
-    }
-
-    /** With an approval gate, the decision task keeps the calls: the gate gets them as input. */
-    @Test
-    void approvalGateGetsTheDecidedCallsAsInput() {
-        ToolConfig tool =
-                ToolConfig.builder()
-                        .name("db")
-                        .description("Query")
-                        .inputSchema(Map.of("type", "object"))
-                        .toolType("worker")
-                        .approvalRequired(true)
-                        .guardrails(List.of(guardrailAt("no_sql", "input", "retry")))
-                        .build();
-        List<WorkflowTask> toolCall =
-                new ToolCompiler()
-                        .buildToolCallRoutingWithResult(
-                                "agent", "agent_llm", List.of(tool), true, "openai/gpt-4o")
-                        .getRouterTask()
-                        .getDecisionCases()
-                        .get("tool_call");
-
-        assertThat(findTaskByRef(toolCall, "agent_resolve_tool_calls").getInputParameters())
-                .containsEntry(ToolCallDecisionTask.KEEP_CALLS, true);
-        assertThat(flatten(toolCall))
-                .filteredOn(t -> t.getTaskReferenceName().endsWith("enrich_tools"))
-                .isNotEmpty()
-                .allSatisfy(t -> assertThat(t.getType()).isEqualTo("INLINE"));
     }
 
     /** The retry case of a tool guardrail gives the model the message only, so it gets no copy. */

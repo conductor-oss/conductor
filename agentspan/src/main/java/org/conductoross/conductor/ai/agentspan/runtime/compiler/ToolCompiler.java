@@ -27,6 +27,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallApprovalTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecision;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolForkInputTask;
@@ -399,11 +400,10 @@ public class ToolCompiler {
                         llmRef,
                         effectiveTools,
                         guardrailRefs,
-                        hasApproval,
                         calls ->
                                 hasApproval
                                         ? buildToolCallWithApproval(
-                                                agentRef, calls.expression(), model, effectiveTools)
+                                                agentRef, calls, model, effectiveTools)
                                         : buildForkChainForCalls(
                                                 agentRef, calls, effectiveTools, ""));
         Map<String, List<WorkflowTask>> decisionCases = new LinkedHashMap<>();
@@ -1629,12 +1629,11 @@ public class ToolCompiler {
                         llmRef,
                         tools,
                         guardrailRefs,
-                        hasApproval,
                         calls ->
                                 hasApproval
                                         ? buildToolCallWithApprovalDynamic(
                                                 agentRef,
-                                                calls.expression(),
+                                                calls,
                                                 model,
                                                 tools,
                                                 mcpConfigRef,
@@ -1889,11 +1888,14 @@ public class ToolCompiler {
     /** Build tool-call case with approval gate using dynamic MCP and API config. */
     private List<WorkflowTask> buildToolCallWithApprovalDynamic(
             String agentName,
-            String toolCallsRef,
+            ForkCalls calls,
             String model,
             List<ToolConfig> tools,
             String mcpConfigRef,
             String apiConfigRef) {
+        // The check reads the tool name of each call only: with call guardrails, the decision
+        // task names the calls without their arguments.
+        String toolCallsRef = calls.expression();
         // Reuse the same approval logic but with dynamic fork chains
         // (simplified: delegate to existing approval logic, replacing fork chain builders)
 
@@ -1943,13 +1945,13 @@ public class ToolCompiler {
         // needs_approval case: same as buildToolCallWithApproval but with dynamic fork chains
         List<WorkflowTask> approvalCaseTasks =
                 buildApprovalCaseTasksDynamic(
-                        agentName, toolCallsRef, model, tools, mcpConfigRef, apiConfigRef);
+                        agentName, calls, model, tools, mcpConfigRef, apiConfigRef);
         gateCases.put("needs_approval", approvalCaseTasks);
         approvalSwitch.setDecisionCases(gateCases);
 
         List<WorkflowTask> directChain =
                 buildForkChainDynamicForCalls(
-                        agentName, toolCallsRef, tools, "direct", mcpConfigRef, apiConfigRef);
+                        agentName, calls, tools, "direct", mcpConfigRef, apiConfigRef);
         approvalSwitch.setDefaultCase(directChain);
 
         return List.of(checkTask, approvalSwitch);
@@ -1961,15 +1963,16 @@ public class ToolCompiler {
      */
     private List<WorkflowTask> buildApprovalCaseTasksDynamic(
             String agentName,
-            String toolCallsRef,
+            ForkCalls calls,
             String model,
             List<ToolConfig> tools,
             String mcpConfigRef,
             String apiConfigRef) {
         String humanRef = agentName + "_approval_human";
         HumanTaskBuilder.Pipeline pipeline =
-                HumanTaskBuilder.create(humanRef, agentName + " Tool Approval")
-                        .contextInput("tool_calls", toolCallsRef)
+                withCallsToApprove(
+                                HumanTaskBuilder.create(humanRef, agentName + " Tool Approval"),
+                                calls)
                         .approvalValidation(model)
                         .build();
 
@@ -1986,7 +1989,7 @@ public class ToolCompiler {
 
         List<WorkflowTask> approvedChain =
                 buildForkChainDynamicForCalls(
-                        agentName, toolCallsRef, tools, "approved", mcpConfigRef, apiConfigRef);
+                        agentName, calls, tools, "approved", mcpConfigRef, apiConfigRef);
         approvalRoute.setDecisionCases(Map.of("approved", approvedChain));
 
         WorkflowTask setRejectionOutput = new WorkflowTask();
@@ -2425,11 +2428,9 @@ public class ToolCompiler {
      * as the result of the call (rule T6). A run switch runs the calls that are left.
      *
      * <p>The execution chain is built for the decided calls, so the approval gate and the fork only
-     * see calls that the guardrails let through. Without an approval gate, the task that builds the
-     * fork input reads them by reference; the decision task does not copy them (CCOR-13900).
+     * see calls that the guardrails let through. The approval task and the task that builds the
+     * fork input read them by reference; the decision task does not copy them (CCOR-13900).
      *
-     * @param keepCalls true when the execution chain has an approval gate: it gets the decided
-     *     calls as input, so the decision task gives them in its output
      * @param buildExecutionChain builds the approval gate and fork chain for the calls
      * @param outGuardrailRefs mutable: {@code [refName, isInline]} of each guardrail is added
      */
@@ -2438,7 +2439,6 @@ public class ToolCompiler {
             String llmRef,
             List<ToolConfig> tools,
             List<String[]> outGuardrailRefs,
-            boolean keepCalls,
             Function<ForkCalls, List<WorkflowTask>> buildExecutionChain) {
         List<ToolConfig> guardedTools =
                 tools == null
@@ -2471,21 +2471,14 @@ public class ToolCompiler {
         decisionTask.setTaskReferenceName(resolveRef);
         Map<String, Object> decisionInputs = new LinkedHashMap<>();
         decisionInputs.put(ToolCallDecisionTask.DECISION, decision.toInput());
-        decisionInputs.put(ToolCallDecisionTask.KEEP_CALLS, keepCalls);
         decisionTask.setInputParameters(decisionInputs);
         tasks.add(decisionTask);
 
         // 3. Run the calls that are left
         ForkCalls calls =
-                keepCalls
-                        ? new ForkCalls("${" + resolveRef + ".output.result.toolCalls}", null)
-                        : new ForkCalls(
-                                "${"
-                                        + resolveRef
-                                        + ".output.result."
-                                        + ToolCallDecisionTask.CALLS
-                                        + "}",
-                                decision);
+                new ForkCalls(
+                        "${" + resolveRef + ".output.result." + ToolCallDecisionTask.CALLS + "}",
+                        decision);
         List<WorkflowTask> executionTasks = new ArrayList<>(buildExecutionChain.apply(calls));
         WorkflowTask runSwitch = new WorkflowTask();
         runSwitch.setName("SWITCH");
@@ -2553,7 +2546,10 @@ public class ToolCompiler {
      * DynamicFork+Join
      */
     private List<WorkflowTask> buildToolCallWithApproval(
-            String agentName, String toolCallsRef, String model, List<ToolConfig> tools) {
+            String agentName, ForkCalls calls, String model, List<ToolConfig> tools) {
+        // The check reads the tool name of each call only: with call guardrails, the decision
+        // task names the calls without their arguments.
+        String toolCallsRef = calls.expression();
         // 1. check_approval INLINE task (server-side JS)
         StringBuilder approvalJson = new StringBuilder("{");
         boolean first = true;
@@ -2602,10 +2598,12 @@ public class ToolCompiler {
         // ── "needs_approval" case ──
         String humanRef = agentName + "_approval_human";
         HumanTaskBuilder.Pipeline pipeline =
-                HumanTaskBuilder.create(humanRef, agentName + " Tool Approval")
-                        .responseSchema(HumanTaskBuilder.approvalResponseSchema())
-                        .responseUiSchema(HumanTaskBuilder.approvalResponseUiSchema())
-                        .contextInput("tool_calls", toolCallsRef)
+                withCallsToApprove(
+                                HumanTaskBuilder.create(humanRef, agentName + " Tool Approval")
+                                        .responseSchema(HumanTaskBuilder.approvalResponseSchema())
+                                        .responseUiSchema(
+                                                HumanTaskBuilder.approvalResponseUiSchema()),
+                                calls)
                         .approvalValidation(model)
                         .build();
 
@@ -2643,7 +2641,7 @@ public class ToolCompiler {
                 Map.of("_human_feedback", "${" + formatFeedbackRef + ".output.result}"));
         approvedTasks.add(storeHumanFeedback);
 
-        approvedTasks.addAll(buildForkChainForCalls(agentName, toolCallsRef, tools, "approved"));
+        approvedTasks.addAll(buildForkChainForCalls(agentName, calls, tools, "approved"));
         Map<String, List<WorkflowTask>> routeCases = new LinkedHashMap<>();
         routeCases.put("approved", approvedTasks);
         approvalRoute.setDecisionCases(routeCases);
@@ -2674,10 +2672,22 @@ public class ToolCompiler {
         approvalSwitch.setDecisionCases(gateCases);
 
         // ── default (no approval needed) case: direct execution ──
-        List<WorkflowTask> directChain =
-                buildForkChainForCalls(agentName, toolCallsRef, tools, "direct");
+        List<WorkflowTask> directChain = buildForkChainForCalls(agentName, calls, tools, "direct");
         approvalSwitch.setDefaultCase(directChain);
 
         return List.of(checkTask, approvalSwitch);
+    }
+
+    /**
+     * Gives the approval task the calls to approve: the calls at {@code calls.expression()}, or,
+     * when the call guardrails decided which calls run, a task whose mapper works out those calls
+     * by reference (see {@link ToolCallApprovalTaskMapper}; CCOR-13900).
+     */
+    private static HumanTaskBuilder withCallsToApprove(HumanTaskBuilder builder, ForkCalls calls) {
+        if (calls.decision() == null) {
+            return builder.contextInput("tool_calls", calls.expression());
+        }
+        return builder.humanTaskType(ToolCallApprovalTaskMapper.TASK_TYPE)
+                .contextInput(ToolCallApprovalTaskMapper.DECISION, calls.decision().toInput());
     }
 }

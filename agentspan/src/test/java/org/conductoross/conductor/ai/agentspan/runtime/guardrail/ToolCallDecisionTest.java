@@ -24,6 +24,11 @@ import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailCo
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.junit.jupiter.api.Test;
 
+import com.netflix.conductor.common.config.ObjectMapperProvider;
+import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
+import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
+import com.netflix.conductor.core.utils.ParametersUtils;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
@@ -97,7 +102,7 @@ class ToolCallDecisionTest {
     void taskNamesTheCallsThatRunWithoutTheirArguments() {
         addTask(LLM, Map.of("toolCalls", List.of(dbCall("SELECT 1"), mailCall())));
         addTask("g0", Map.of("result", Map.of("passed", true)));
-        TaskModel task = buildDecisionTask(false);
+        TaskModel task = buildDecisionTask();
 
         new ToolCallDecisionTask().execute(workflow, task, null);
 
@@ -113,14 +118,49 @@ class ToolCallDecisionTest {
     }
 
     @Test
-    void taskKeepsTheCallsWhenAskedTo() {
-        addTask(LLM, Map.of("toolCalls", List.of(dbCall("SELECT 1"))));
-        addTask("g0", Map.of("result", Map.of("passed", true)));
-        TaskModel task = buildDecisionTask(true);
+    void approvalShowsTheCallsThatRunWithTheirFixedArguments() {
+        addTask(LLM, Map.of("toolCalls", List.of(dbCall("DROP TABLE users"), mailCall())));
+        addTask(
+                "g0",
+                Map.of(
+                        "result",
+                        Map.of(
+                                "passed",
+                                false,
+                                "on_fail",
+                                "fix",
+                                "fixed_output",
+                                "Tool: db\nArguments: {\"q\":\"SELECT 1\"}\n---")));
+        workflow.setWorkflowDefinition(new WorkflowDef());
+        Map<String, Object> inputs = new HashMap<>();
+        inputs.put(
+                ToolCallApprovalTaskMapper.DECISION,
+                new Input(CALLS, List.of(dbPipeline("g0"))).toInput());
+        WorkflowTask approval = new WorkflowTask();
+        approval.setName("agent_approval_human");
+        approval.setTaskReferenceName("agent_approval_human");
+        approval.setType(ToolCallApprovalTaskMapper.TASK_TYPE);
+        approval.setInputParameters(inputs);
 
-        new ToolCallDecisionTask().execute(workflow, task, null);
+        TaskModel task =
+                new ToolCallApprovalTaskMapper(
+                                new ParametersUtils(new ObjectMapperProvider().getObjectMapper()))
+                        .getMappedTasks(
+                                TaskMapperContext.newBuilder()
+                                        .withWorkflowModel(workflow)
+                                        .withWorkflowTask(approval)
+                                        .withTaskInput(new HashMap<>())
+                                        .withTaskId("task-1")
+                                        .build())
+                        .get(0);
 
-        assertThat(readResult(task).get("toolCalls")).isEqualTo(List.of(dbCall("SELECT 1")));
+        assertThat(task.getTaskType()).isEqualTo("HUMAN");
+        assertThat(task.getStatus()).isEqualTo(TaskModel.Status.IN_PROGRESS);
+        assertThat(task.getInputData())
+                .containsEntry(
+                        ToolCallApprovalTaskMapper.TOOL_CALLS,
+                        List.of(dbCall("SELECT 1"), mailCall()))
+                .doesNotContainKey(ToolCallApprovalTaskMapper.DECISION);
     }
 
     @Test
@@ -137,7 +177,7 @@ class ToolCallDecisionTest {
                                 "fix",
                                 "fixed_output",
                                 "Tool: db\nArguments: {\"q\":\"SELECT 1\"}\n---")));
-        TaskModel task = buildDecisionTask(false);
+        TaskModel task = buildDecisionTask();
 
         new ToolCallDecisionTask().execute(workflow, task, null);
 
@@ -162,12 +202,11 @@ class ToolCallDecisionTest {
         };
     }
 
-    private TaskModel buildDecisionTask(boolean keepCalls) {
+    private TaskModel buildDecisionTask() {
         Map<String, Object> input = new HashMap<>();
         input.put(
                 ToolCallDecisionTask.DECISION,
                 new Input(CALLS, List.of(dbPipeline("g0"))).toInput());
-        input.put(ToolCallDecisionTask.KEEP_CALLS, keepCalls);
         TaskModel task = new TaskModel();
         task.setReferenceTaskName("agent_resolve_tool_calls");
         task.setInputData(input);

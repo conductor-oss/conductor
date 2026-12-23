@@ -865,6 +865,40 @@ class AgentToolGuardrailContractEndToEndTest {
     }
 
     /**
+     * T2: a call guardrail of a tool that needs approval fixes the call. The reviewer approves the
+     * call with the fixed arguments, and the call runs with them.
+     */
+    @Test
+    void reviewerApprovesTheFixedCallOfAToolThatNeedsApproval() {
+        String tool = makeName("mailer");
+        String guard = makeName("pii");
+        Workers workers =
+                new Workers()
+                        .add(guard, fixByReplacing("123-45-6789", "[SSN]"))
+                        .add(tool, returnResult("sent"));
+        String run =
+                startAgent(
+                        List.of(approvalTool(tool, buildGuardrail(guard, "input", "fix"))),
+                        "Send the note");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", tool, Map.of("body", "ssn 123-45-6789"))));
+        Task approval = runToHumanReview(run, workers);
+        assertNotNull(approval, "the call waits for approval: " + statusOf(run));
+        String shown = String.valueOf(readInputData(approval).get("tool_calls"));
+        assertTrue(shown.contains("ssn [SSN]"), "the reviewer must see the fixed call: " + shown);
+        assertFalse(
+                shown.contains("123-45-6789"), "the reviewer saw the removed content: " + shown);
+        answerHumanReview(approval, Map.of("approved", true));
+
+        assertNotNull(runToNextLlmCall(run, workers), "the model must get the result");
+        assertEquals(1, workers.inputsOf(tool).size(), "the approved call must run once");
+        assertEquals("ssn [SSN]", workers.inputsOf(tool).get(0).get("body"));
+    }
+
+    /**
      * T1: a call above the payload threshold is kept in external storage. The call guardrail still
      * checks the whole call, so a call that it rejects never runs. Checked with a custom guardrail
      * and with a regex guardrail.

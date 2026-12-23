@@ -254,6 +254,33 @@ class AgentToolGuardrailPayloadEndToEndTest {
     }
 
     /**
+     * A call guardrail that passes stores no extra copy of the arguments also when its tool needs
+     * approval. The approval gate reads the calls that the guardrails let run by reference; only
+     * the approval task holds them, to show them to the reviewer, as without a guardrail.
+     */
+    @Test
+    void passingCallGuardrailOfAToolThatNeedsApprovalStoresNoExtraCopyOfTheArguments() {
+        String marker = makeName("ARGUMENT_MARKER");
+        String argument = marker + " " + "x".repeat(20 * 1024);
+
+        Map<String, Integer> unguarded = countCopies(runOneApprovedCall(argument, false), marker);
+        Map<String, Integer> guarded = countCopies(runOneApprovedCall(argument, true), marker);
+
+        int extra = total(guarded) - total(unguarded);
+        System.out.printf(
+                "[payload] approved argument copies: unguarded %d %s; guarded %d %s; extra %d%n",
+                total(unguarded), unguarded, total(guarded), guarded, extra);
+        assertTrue(
+                extra <= 0,
+                "a passing call guardrail of a tool that needs approval stored the arguments "
+                        + extra
+                        + " more times. Without a guardrail: "
+                        + unguarded
+                        + ". With a guardrail: "
+                        + guarded);
+    }
+
+    /**
      * A fix of a result is stored once: in the output of the guardrail that made it. Each other
      * task that holds the fixed result holds it instead of the result, not in addition to it. So,
      * compared with the same run without a guardrail, the run stores more copies only in the
@@ -712,6 +739,80 @@ class AgentToolGuardrailPayloadEndToEndTest {
                             return workflow.getStatus().isTerminal();
                         });
         return next.get();
+    }
+
+    /**
+     * Runs an agent whose model calls a tool that needs approval once, with {@code argument}. The
+     * reviewer approves the call, it runs, and the model answers. With {@code guarded}, the tool
+     * has a regex call guardrail that passes. Returns the execution id after the run ended.
+     */
+    private String runOneApprovedCall(String argument, boolean guarded) {
+        String tool = makeName(TOOL_PREFIX);
+        Workers workers = new Workers().add(tool, input -> Map.of("result", "ok"));
+        ToolConfig toolConfig =
+                ToolConfig.builder()
+                        .name(tool)
+                        .description("Test tool " + tool)
+                        .toolType("worker")
+                        .approvalRequired(true)
+                        .guardrails(
+                                guarded
+                                        ? List.of(
+                                                neverMatchingRegex(makeName(GUARD_PREFIX), "input"))
+                                        : List.of())
+                        .build();
+        String run = startAgent(List.of(toolConfig), "Look it up");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("text", argument))));
+        answerHumanTask(runToHumanTask(run, workers), Map.of("approved", true));
+        Task answer = runToNextLlmCall(run, workers);
+        assertNotNull(answer, "the approved call must run: " + describeFailure(run));
+        completeScriptedLlm(answer, buildTextTurn("done"));
+        assertNull(runToNextLlmCall(run, workers), "the run must end after the answer");
+        return run;
+    }
+
+    /**
+     * Runs the engine and serves the worker tasks until a human task waits for an answer. Returns
+     * that HUMAN task, or null when the run ends or schedules an LLM call first.
+     */
+    private Task runToHumanTask(String workflowId, Workers workers) {
+        AtomicReference<Task> human = new AtomicReference<>();
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .until(
+                        () -> {
+                            drainAsyncSystemTasksExceptLlm();
+                            serveWorkerTasks(workers);
+                            workflowExecutor.decide(workflowId);
+                            Workflow workflow =
+                                    executionService.getExecutionStatus(workflowId, true);
+                            if (workflow == null || workflow.getTasks() == null) {
+                                return false;
+                            }
+                            Optional<Task> waiting =
+                                    workflow.getTasks().stream()
+                                            .filter(t -> "HUMAN".equals(t.getTaskType()))
+                                            .filter(t -> t.getStatus() == Task.Status.IN_PROGRESS)
+                                            .findFirst();
+                            waiting.ifPresent(human::set);
+                            return waiting.isPresent() || workflow.getStatus().isTerminal();
+                        });
+        return human.get();
+    }
+
+    /** Completes a human task with the answer of the reviewer, as the task API does. */
+    private void answerHumanTask(Task human, Map<String, Object> answer) {
+        assertNotNull(human, "expected a human task");
+        TaskResult result = new TaskResult();
+        result.setTaskId(human.getTaskId());
+        result.setWorkflowInstanceId(human.getWorkflowInstanceId());
+        result.setStatus(TaskResult.Status.COMPLETED);
+        result.setOutputData(answer);
+        workflowExecutor.updateTask(result);
     }
 
     private void completeScriptedLlm(Task llm, Map<String, Object> output) {

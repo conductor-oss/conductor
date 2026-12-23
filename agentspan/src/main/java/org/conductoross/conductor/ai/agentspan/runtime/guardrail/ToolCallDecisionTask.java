@@ -36,10 +36,8 @@ import com.netflix.conductor.model.WorkflowModel;
  * <p>Its output has the keys of the output of that task, but it names the calls instead of copying
  * them: {@link #CALLS} gives the reference name and the tool name of each call that runs, and
  * {@link #FIXED_CALLS} the reference name of each call that a guardrail fixed. The task that builds
- * the fork input, and the history mapper, work out the arguments by reference (see {@link
- * ToolForkInputTask} and {@link #computeFixedCalls}). With {@link #KEEP_CALLS}, the output also has
- * {@code toolCalls}, the calls with their arguments, for the approval gate, which gets them as
- * input.
+ * the fork input, the approval task and the history mapper work out the arguments by reference (see
+ * {@link ToolForkInputTask}, {@link ToolCallApprovalTaskMapper} and {@link #computeFixedCalls}).
  */
 @Component(ToolCallDecisionTask.TASK_TYPE)
 public class ToolCallDecisionTask extends InlineByReferenceTask {
@@ -48,9 +46,6 @@ public class ToolCallDecisionTask extends InlineByReferenceTask {
 
     /** Input: what the decision reads (see {@link Input#toInput()}). */
     public static final String DECISION = "decision";
-
-    /** Input: true when the output keeps {@code toolCalls}, the calls that run with arguments. */
-    public static final String KEEP_CALLS = "keep_calls";
 
     /** Output key under {@code result}: the reference name and tool name of each call that runs. */
     public static final String CALLS = "calls";
@@ -66,18 +61,16 @@ public class ToolCallDecisionTask extends InlineByReferenceTask {
 
     @Override
     protected Object computeResult(WorkflowModel workflow, TaskModel task) {
-        Map<String, Object> input = task.getInputData();
         Map<String, Object> decision =
                 ToolCallDecision.decide(
-                        Input.fromInput(input.get(DECISION)), TurnOutputs.of(workflow, task));
+                        Input.fromInput(task.getInputData().get(DECISION)),
+                        TurnOutputs.of(workflow, task));
         Map<String, Object> result = new LinkedHashMap<>(decision);
-        result.put(CALLS, nameCalls(decision.get("toolCalls")));
-        // The fixed arguments stay where the guardrail stored them (CCOR-13900).
+        // The calls and the fixed arguments stay where the model and the guardrails stored them
+        // (CCOR-13900).
+        result.put(CALLS, nameCalls(result.remove("toolCalls")));
         Object fixed = result.remove(JavaScriptBuilder.TOOL_CALL_OVERRIDES);
         result.put(FIXED_CALLS, fixed instanceof Map<?, ?> map ? namesOf(map) : List.of());
-        if (!Boolean.TRUE.equals(input.get(KEEP_CALLS))) {
-            result.remove("toolCalls");
-        }
         return result;
     }
 
