@@ -148,9 +148,9 @@ class AgentToolGuardrailPayloadEndToEndTest {
     // ── Tool guardrails (CCOR-13900 part A) ────────────────────────────────────
 
     /**
-     * A result guardrail that passes stores no extra copy of the result: the run stores the result
-     * as often as the same run without a guardrail. A regex guardrail needs no copy of its own: it
-     * can read the result where the tool stored it, and store only its verdict.
+     * A result guardrail that passes stores no extra copy of the result: no task stores the result
+     * more often than in the same run without a guardrail. A regex guardrail needs no copy of its
+     * own: it can read the result where the tool stored it, and store only its verdict.
      */
     @Test
     void passingResultGuardrailStoresNoExtraCopyOfTheResult() {
@@ -162,15 +162,15 @@ class AgentToolGuardrailPayloadEndToEndTest {
         Map<String, Integer> guarded =
                 countCopies(runOneToolCall("1", result, Guard.PASS_RESULT), marker);
 
-        int extra = total(guarded) - total(unguarded);
+        Map<String, Integer> over = computeCopiesOverAllowance(unguarded, guarded, Map.of());
         System.out.printf(
-                "[payload] result copies: unguarded %d %s; guarded %d %s; extra %d%n",
-                total(unguarded), unguarded, total(guarded), guarded, extra);
+                "[payload] result copies: unguarded %d %s; guarded %d %s; over %s%n",
+                total(unguarded), unguarded, total(guarded), guarded, over);
         assertTrue(
-                extra <= 0,
-                "a passing result guardrail stored the result "
-                        + extra
-                        + " more times. Without a guardrail: "
+                over.isEmpty(),
+                "a passing result guardrail stored the result more times in "
+                        + over
+                        + ". Without a guardrail: "
                         + unguarded
                         + ". With a guardrail: "
                         + guarded);
@@ -200,9 +200,10 @@ class AgentToolGuardrailPayloadEndToEndTest {
     }
 
     /**
-     * A call guardrail that passes stores no extra copy of the arguments: the run stores the
-     * arguments as often as the same run without a guardrail. A regex guardrail needs no copy of
-     * its own: it can read the arguments in the output of the model, and store only its verdict.
+     * A call guardrail that passes stores no extra copy of the arguments: no task stores the
+     * arguments more often than in the same run without a guardrail. A regex guardrail needs no
+     * copy of its own: it can read the arguments in the output of the model, and store only its
+     * verdict.
      */
     @Test
     void passingCallGuardrailStoresNoExtraCopyOfTheArguments() {
@@ -214,15 +215,15 @@ class AgentToolGuardrailPayloadEndToEndTest {
         Map<String, Integer> guarded =
                 countCopies(runOneToolCall(argument, "ok", Guard.PASS_CALL), marker);
 
-        int extra = total(guarded) - total(unguarded);
+        Map<String, Integer> over = computeCopiesOverAllowance(unguarded, guarded, Map.of());
         System.out.printf(
-                "[payload] argument copies: unguarded %d %s; guarded %d %s; extra %d%n",
-                total(unguarded), unguarded, total(guarded), guarded, extra);
+                "[payload] argument copies: unguarded %d %s; guarded %d %s; over %s%n",
+                total(unguarded), unguarded, total(guarded), guarded, over);
         assertTrue(
-                extra <= 0,
-                "a passing call guardrail stored the arguments "
-                        + extra
-                        + " more times. Without a guardrail: "
+                over.isEmpty(),
+                "a passing call guardrail stored the arguments more times in "
+                        + over
+                        + ". Without a guardrail: "
                         + unguarded
                         + ". With a guardrail: "
                         + guarded);
@@ -266,15 +267,16 @@ class AgentToolGuardrailPayloadEndToEndTest {
         Map<String, Integer> unguarded = countCopies(runOneApprovedCall(argument, false), marker);
         Map<String, Integer> guarded = countCopies(runOneApprovedCall(argument, true), marker);
 
-        int extra = total(guarded) - total(unguarded);
+        Map<String, Integer> over = computeCopiesOverAllowance(unguarded, guarded, Map.of());
         System.out.printf(
-                "[payload] approved argument copies: unguarded %d %s; guarded %d %s; extra %d%n",
-                total(unguarded), unguarded, total(guarded), guarded, extra);
+                "[payload] approved argument copies: unguarded %d %s; guarded %d %s; over %s%n",
+                total(unguarded), unguarded, total(guarded), guarded, over);
         assertTrue(
-                extra <= 0,
-                "a passing call guardrail of a tool that needs approval stored the arguments "
-                        + extra
-                        + " more times. Without a guardrail: "
+                over.isEmpty(),
+                "a passing call guardrail of a tool that needs approval stored the arguments more"
+                        + " times in "
+                        + over
+                        + ". Without a guardrail: "
                         + unguarded
                         + ". With a guardrail: "
                         + guarded);
@@ -627,31 +629,33 @@ class AgentToolGuardrailPayloadEndToEndTest {
     private void assertFixIsStoredOnce(
             String data, Map<String, Integer> unguarded, String run, String marker) {
         Map<String, Integer> fixed = countCopies(run, marker);
-        int inGuardrail = countCopiesInGuardrailWorker(run, marker);
-        // The agent loop keeps a copy of the output of the guardrail, so of the fix (part B).
-        int loopCopyOfTheFix = 1;
-        int extra = total(fixed) - total(unguarded) - inGuardrail - loopCopyOfTheFix;
+        Map<String, Integer> allowed = new LinkedHashMap<>();
+        // The guardrail task holds the text it checks and its fix. The agent loop keeps a copy of
+        // the output of the guardrail, so of the fix (part B).
+        allowCopiesIn(allowed, findGuardrailWorker(run), marker);
+        allowed.put(nameInCopies(findLoopTask(run)), 1);
+        Map<String, Integer> over = computeCopiesOverAllowance(unguarded, fixed, allowed);
         Map<String, Integer> originals = countCopies(run, SECRET);
         Map<String, Integer> fixes = countCopies(run, FIXED);
         System.out.printf(
-                "[payload] %s fix: unguarded %d %s; fixed %d %s; in the guardrail task %d;"
-                        + " extra %d; the original %s; the fix %s%n",
+                "[payload] %s fix: unguarded %d %s; fixed %d %s; allowed in addition %s;"
+                        + " over %s; the original %s; the fix %s%n",
                 data,
                 total(unguarded),
                 unguarded,
                 total(fixed),
                 fixed,
-                inGuardrail,
-                extra,
+                allowed,
+                over,
                 originals,
                 fixes);
         assertTrue(
-                extra <= 0,
+                over.isEmpty(),
                 "a fix of the "
                         + data
-                        + " was stored "
-                        + extra
-                        + " more times than once. Without a guardrail, the "
+                        + " was stored more times than once, in "
+                        + over
+                        + ". Without a guardrail, the "
                         + data
                         + ": "
                         + unguarded
@@ -659,9 +663,9 @@ class AgentToolGuardrailPayloadEndToEndTest {
                         + data
                         + " or its fix: "
                         + fixed
-                        + ", of which "
-                        + inGuardrail
-                        + " in the guardrail task. The original alone: "
+                        + ". Allowed in addition: "
+                        + allowed
+                        + ". The original alone: "
                         + originals
                         + ". The fix alone: "
                         + fixes);
@@ -674,30 +678,32 @@ class AgentToolGuardrailPayloadEndToEndTest {
     private void assertEditIsStoredOnce(
             String data, Map<String, Integer> unguarded, String run, String marker) {
         Map<String, Integer> edited = countCopies(run, marker);
-        int inGuardrail = countCopiesInGuardrailWorker(run, marker);
-        int inReview = countCopiesInReview(run, marker);
-        // The agent loop keeps a copy of the output of the review, so of the answer (part B).
-        int loopCopyOfTheAnswer = 1;
-        int extra = total(edited) - total(unguarded) - inGuardrail - inReview - loopCopyOfTheAnswer;
+        Map<String, Integer> allowed = new LinkedHashMap<>();
+        // The guardrail task holds the text it checks; the review holds the text the reviewer sees
+        // and the answer. The agent loop keeps a copy of the output of the review, so of the
+        // answer (part B).
+        allowCopiesIn(allowed, findGuardrailWorker(run), marker);
+        allowCopiesIn(allowed, findReview(run), marker);
+        allowed.put(nameInCopies(findLoopTask(run)), 1);
+        Map<String, Integer> over = computeCopiesOverAllowance(unguarded, edited, allowed);
         System.out.printf(
-                "[payload] %s edit: unguarded %d %s; edited %d %s; in the guardrail task %d;"
-                        + " in the review %d; extra %d; the edit %s%n",
+                "[payload] %s edit: unguarded %d %s; edited %d %s; allowed in addition %s;"
+                        + " over %s; the edit %s%n",
                 data,
                 total(unguarded),
                 unguarded,
                 total(edited),
                 edited,
-                inGuardrail,
-                inReview,
-                extra,
+                allowed,
+                over,
                 countCopies(run, FIXED));
         assertTrue(
-                extra <= 0,
+                over.isEmpty(),
                 "a reviewer's edit of the "
                         + data
-                        + " was stored "
-                        + extra
-                        + " more times than once. Without a guardrail, the "
+                        + " was stored more times than once, in "
+                        + over
+                        + ". Without a guardrail, the "
                         + data
                         + ": "
                         + unguarded
@@ -705,42 +711,68 @@ class AgentToolGuardrailPayloadEndToEndTest {
                         + data
                         + " or its edit: "
                         + edited
-                        + ", of which "
-                        + inGuardrail
-                        + " in the guardrail task and "
-                        + inReview
-                        + " in the review. The edit alone: "
+                        + ". Allowed in addition: "
+                        + allowed
+                        + ". The edit alone: "
                         + countCopies(run, FIXED));
     }
 
     /**
-     * The copies of {@code marker} in the human review of {@link #runOneToolCall}: in the text the
-     * reviewer sees (its input) and in the answer (its output).
+     * The tasks of {@code guarded} that store more copies than in {@code unguarded} plus their
+     * allowance in {@code allowed}, with the number of copies over. Each task is compared on its
+     * own, so a copy saved in one task cannot hide a copy added in another.
      */
-    private int countCopiesInReview(String workflowId, String marker) {
+    private static Map<String, Integer> computeCopiesOverAllowance(
+            Map<String, Integer> unguarded,
+            Map<String, Integer> guarded,
+            Map<String, Integer> allowed) {
+        Map<String, Integer> over = new LinkedHashMap<>();
+        guarded.forEach(
+                (task, copies) -> {
+                    int limit = unguarded.getOrDefault(task, 0) + allowed.getOrDefault(task, 0);
+                    if (copies > limit) {
+                        over.put(task, copies - limit);
+                    }
+                });
+        return over;
+    }
+
+    /** Allows {@code task} the copies of {@code marker} that it holds, in its input and output. */
+    private static void allowCopiesIn(Map<String, Integer> allowed, Task task, String marker) {
+        allowed.put(
+                nameInCopies(task),
+                countOccurrences(String.valueOf(task.getInputData()), marker)
+                        + countOccurrences(String.valueOf(task.getOutputData()), marker));
+    }
+
+    /** The name of {@code task} in the copies of {@link #countCopies}. */
+    private static String nameInCopies(Task task) {
+        return withoutRunNames(task.getReferenceTaskName());
+    }
+
+    /** The human review of {@link #runOneToolCall}. */
+    private Task findReview(String workflowId) {
         List<Task> reviews =
                 executionService.getExecutionStatus(workflowId, true).getTasks().stream()
                         .filter(t -> "HUMAN".equals(t.getTaskType()))
                         .toList();
         assertEquals(1, reviews.size(), "the review must run once");
-        Task review = reviews.get(0);
-        return countOccurrences(String.valueOf(review.getInputData()), marker)
-                + countOccurrences(String.valueOf(review.getOutputData()), marker);
+        return reviews.get(0);
     }
 
-    /**
-     * The copies of {@code marker} in the guardrail worker task of {@link #runOneToolCall}: in the
-     * text it checks (its input) and in its fix (its output).
-     */
-    private int countCopiesInGuardrailWorker(String workflowId, String marker) {
+    /** The guardrail worker task of {@link #runOneToolCall}. */
+    private Task findGuardrailWorker(String workflowId) {
         List<Task> workerTasks =
                 executionService.getExecutionStatus(workflowId, true).getTasks().stream()
                         .filter(t -> isRunName(t.getTaskDefName(), GUARD_PREFIX))
                         .toList();
         assertEquals(1, workerTasks.size(), "the guardrail worker must run once");
-        Task task = workerTasks.get(0);
-        return countOccurrences(String.valueOf(task.getInputData()), marker)
-                + countOccurrences(String.valueOf(task.getOutputData()), marker);
+        return workerTasks.get(0);
+    }
+
+    /** The DO_WHILE task of the agent loop of the run. */
+    private Task findLoopTask(String workflowId) {
+        return readLoopTask(executionService.getExecutionStatus(workflowId, true));
     }
 
     /** The input of the tool task of {@link #runOneToolCall}: the arguments the tool ran with. */
