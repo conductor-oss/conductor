@@ -15,6 +15,11 @@ package org.conductoross.conductor.ai.agentspan.runtime.compiler;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallApprovalTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecision;
@@ -25,7 +30,10 @@ import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailCo
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.CheckPoint;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReview;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewProcessTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewTaskMapper;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewValidateTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailVerdictTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailWorkerTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolRegexGuardrailTask;
@@ -1488,6 +1496,89 @@ class ToolCompilerTest {
                         process ->
                                 assertThat(process.getInputParameters())
                                         .doesNotContainKey("llm_output"));
+    }
+
+    /**
+     * The steps after the human review of a tool guardrail get the reference names of the review
+     * and of the normalizer, not the answer: the validate and process steps read it by reference,
+     * and the LLM task mapper adds it to the call of the normalizer. So no step stores a copy of an
+     * edit.
+     */
+    @Test
+    void stepsAfterTheReviewOfAToolGetReferencesInsteadOfTheAnswer() {
+        GuardrailConfig review =
+                GuardrailConfig.builder()
+                        .name("no_sql")
+                        .guardrailType("regex")
+                        .patterns(List.of("DROP"))
+                        .position("input")
+                        .onFail("human")
+                        .model("openai/gpt-4o-mini")
+                        .build();
+        List<WorkflowTask> all =
+                flatten(
+                        new ToolCompiler()
+                                .buildToolCallRoutingWithResult(
+                                        "agent",
+                                        "agent_llm",
+                                        List.of(workerTool("db", review)),
+                                        false,
+                                        "openai/gpt-4o")
+                                .getRouterTask()
+                                .getDecisionCases()
+                                .get("tool_call"));
+        String reviewRef =
+                all.stream()
+                        .filter(t -> ToolGuardrailReviewTaskMapper.TASK_TYPE.equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow()
+                        .getTaskReferenceName();
+
+        assertThat(findTaskByRef(all, reviewRef + "_validate"))
+                .satisfies(
+                        validate -> {
+                            assertThat(validate.getType())
+                                    .isEqualTo(ToolGuardrailReviewValidateTask.TASK_TYPE);
+                            assertThat(validate.getInputParameters())
+                                    .isEqualTo(Map.of(ToolGuardrailReview.REVIEW, reviewRef));
+                        });
+        assertThat(findTaskByRef(all, reviewRef + "_normalizer"))
+                .satisfies(
+                        normalizer -> {
+                            assertThat(normalizer.getInputParameters())
+                                    .containsEntry(ToolGuardrailReview.ANSWER_SOURCE, reviewRef);
+                            assertThat((List<?>) normalizer.getInputParameters().get("messages"))
+                                    .hasSize(1);
+                        });
+        assertThat(findTaskByRef(all, reviewRef + "_process"))
+                .satisfies(
+                        process -> {
+                            assertThat(process.getType())
+                                    .isEqualTo(ToolGuardrailReviewProcessTask.TASK_TYPE);
+                            assertThat(process.getInputParameters())
+                                    .isEqualTo(
+                                            Map.of(
+                                                    ToolGuardrailReview.REVIEW,
+                                                    reviewRef,
+                                                    ToolGuardrailReview.NORMALIZER,
+                                                    reviewRef + "_normalizer"));
+                        });
+        Matcher reads =
+                Pattern.compile("\\$\\{(" + Pattern.quote(reviewRef) + "[^}]*)}")
+                        .matcher(
+                                all.stream()
+                                        .map(t -> String.valueOf(t.getInputParameters()))
+                                        .collect(Collectors.joining("\n")));
+        Set<String> expressions = new TreeSet<>();
+        while (reads.find()) {
+            expressions.add(reads.group(1));
+        }
+        assertThat(expressions)
+                .as("the steps after the review are read for the action only, not for the answer")
+                .containsExactlyInAnyOrder(
+                        reviewRef + "_validate.output.result.needs_normalize",
+                        reviewRef + "_process.output.result.action",
+                        reviewRef + "_process.output.result.reason");
     }
 
     /** Where the worker of a guardrail reads its content. */

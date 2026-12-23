@@ -1262,6 +1262,52 @@ class AgentToolGuardrailContractEndToEndTest {
     }
 
     /**
+     * T4: a reviewer answers the review of a call in free text. The normalizer gets the answer and
+     * turns it into an edit, and the tool runs once, with the edited arguments. The guardrail names
+     * the model of the normalizer: a tool guardrail does not get the model of the agent.
+     */
+    @Test
+    void freeTextEditOfAToolCallRunsWithTheNormalizedEdit() {
+        String tool = makeName("payments");
+        String guard = makeName("review");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("refund", "a refund needs review"))
+                        .add(tool, returnResult("paid"));
+        GuardrailConfig guardrail = buildGuardrail(guard, null, "human");
+        guardrail.setModel(MODEL);
+        String run = startAgent(List.of(buildWorkerTool(tool, guardrail)), "Refund the order");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("note", "refund 50"))));
+        Task humanReview = runToHumanReview(run, workers);
+        assertNotNull(humanReview, "a reviewer must check the call: " + statusOf(run));
+        String edited = readReviewedContent(humanReview).replace("refund 50", "refund 5");
+        answerHumanReview(humanReview, Map.of("result", "Make it a refund of 5, not 50"));
+        Task normalizer = runToNextLlmCall(run, workers);
+        assertNotNull(normalizer, "free text goes to the normalizer: " + statusOf(run));
+        assertTrue(
+                normalizer.getReferenceTaskName().contains("_normalizer"),
+                "expected the normalizer, got " + normalizer.getReferenceTaskName());
+        String messages = readMessages(normalizer);
+        assertTrue(
+                messages.contains("Make it a refund of 5, not 50"),
+                "the normalizer must get the answer: " + messages);
+        completeScriptedLlm(
+                normalizer,
+                Map.of(
+                        "finishReason",
+                        "STOP",
+                        "result",
+                        Map.of("approved", false, "edited_output", edited)));
+
+        assertNotNull(runToNextLlmCall(run, workers), "the model must get the result");
+        assertEquals(1, workers.inputsOf(tool).size(), "the edited call must run once");
+        assertEquals("refund 5", workers.inputsOf(tool).get(0).get("note"));
+    }
+
+    /**
      * T7: a reviewer's edit of a call changes the call, not the agent's final answer. The agent
      * also has an agent-level output guardrail: only then does the final answer read the edit
      * variable.

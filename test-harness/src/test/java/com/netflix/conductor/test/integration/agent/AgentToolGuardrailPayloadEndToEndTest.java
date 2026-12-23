@@ -325,6 +325,48 @@ class AgentToolGuardrailPayloadEndToEndTest {
         assertFixIsStoredOnce("arguments", unguarded, run, marker);
     }
 
+    /**
+     * A reviewer's edit of a result is stored once: in the answer of the reviewer. Compared with
+     * the same run without a guardrail, the run stores more copies only in the guardrail task (the
+     * text it checks), in the review (the text the reviewer sees, and the answer), and in the copy
+     * of the answer that the agent loop keeps (part B). The model sees the edit.
+     */
+    @Test
+    void resultEditIsStoredOnce() {
+        String marker = makeName("RESULT_MARKER");
+        String result = marker + " " + "x".repeat(20 * 1024) + " " + SECRET;
+
+        Map<String, Integer> unguarded =
+                countCopies(runOneToolCall("1", result, Guard.NONE), marker);
+        String run = runOneToolCall("1", result, Guard.EDIT_RESULT);
+
+        String modelInput = String.valueOf(findLastLlmCall(run).getInputData());
+        assertTrue(
+                modelInput.contains(FIXED) && !modelInput.contains(SECRET),
+                "the model must get the edited result: " + describeFailure(run));
+        assertEditIsStoredOnce("result", unguarded, run, marker);
+    }
+
+    /**
+     * A reviewer's edit of a call is stored once: in the answer of the reviewer. The tool runs with
+     * the edited arguments. Measured as in {@link #resultEditIsStoredOnce}.
+     */
+    @Test
+    void callEditIsStoredOnce() {
+        String marker = makeName("ARGUMENT_MARKER");
+        String argument = marker + " " + "x".repeat(20 * 1024) + " " + SECRET;
+
+        Map<String, Integer> unguarded =
+                countCopies(runOneToolCall(argument, "ok", Guard.NONE), marker);
+        String run = runOneToolCall(argument, "ok", Guard.EDIT_CALL);
+
+        String toolInput = readToolInput(run);
+        assertTrue(
+                toolInput.contains(FIXED) && !toolInput.contains(SECRET),
+                "the tool must run with the edited arguments: " + describeFailure(run));
+        assertEditIsStoredOnce("arguments", unguarded, run, marker);
+    }
+
     // ── On main too (CCOR-13900 part B) ────────────────────────────────────────
 
     /**
@@ -469,7 +511,17 @@ class AgentToolGuardrailPayloadEndToEndTest {
         /** A custom guardrail at position {@code output}: fixes the result ({@link #fixSecret}). */
         FIX_RESULT,
         /** A custom guardrail at position {@code input}: fixes the call ({@link #fixSecret}). */
-        FIX_CALL
+        FIX_CALL,
+        /**
+         * A custom guardrail at position {@code output} with a human review: a reviewer edits the
+         * result ({@link #reviewSecret}).
+         */
+        EDIT_RESULT,
+        /**
+         * A custom guardrail at position {@code input} with a human review: a reviewer edits the
+         * call ({@link #reviewSecret}).
+         */
+        EDIT_CALL
     }
 
     /**
@@ -484,6 +536,10 @@ class AgentToolGuardrailPayloadEndToEndTest {
         if (guard == Guard.FIX_RESULT || guard == Guard.FIX_CALL) {
             workers.add(guardName, fixSecret());
         }
+        boolean edit = guard == Guard.EDIT_RESULT || guard == Guard.EDIT_CALL;
+        if (edit) {
+            workers.add(guardName, reviewSecret());
+        }
         ToolConfig toolConfig =
                 switch (guard) {
                     case NONE -> buildWorkerTool(tool);
@@ -492,12 +548,24 @@ class AgentToolGuardrailPayloadEndToEndTest {
                     case PASS_CALL -> buildWorkerTool(tool, neverMatchingRegex(guardName, "input"));
                     case FIX_RESULT -> buildWorkerTool(tool, fixingGuardrail(guardName, "output"));
                     case FIX_CALL -> buildWorkerTool(tool, fixingGuardrail(guardName, "input"));
+                    case EDIT_RESULT ->
+                            buildWorkerTool(tool, reviewedGuardrail(guardName, "output"));
+                    case EDIT_CALL -> buildWorkerTool(tool, reviewedGuardrail(guardName, "input"));
                 };
         String run = startAgent(List.of(toolConfig), "Look it up");
 
         completeScriptedLlm(
                 runToNextLlmCall(run, workers),
                 buildToolCallTurn(buildToolCall("call_1", tool, Map.of("text", argument))));
+        if (edit) {
+            Task review = runToHumanTask(run, workers);
+            assertNotNull(review, "a reviewer must check the data: " + describeFailure(run));
+            String content = String.valueOf(review.getInputData().get("llm_output"));
+            assertTrue(content.contains(SECRET), "the reviewer must see the data: " + content);
+            answerHumanTask(
+                    review,
+                    Map.of("approved", false, "edited_output", content.replace(SECRET, FIXED)));
+        }
         Task answer = runToNextLlmCall(run, workers);
         if (answer != null) {
             completeScriptedLlm(answer, buildTextTurn("done"));
@@ -597,6 +665,67 @@ class AgentToolGuardrailPayloadEndToEndTest {
                         + originals
                         + ". The fix alone: "
                         + fixes);
+    }
+
+    /**
+     * Asserts that a reviewer's edit is stored once (see {@link #resultEditIsStoredOnce}). {@code
+     * marker} is in the data and in the edit, so its copies are the copies of both.
+     */
+    private void assertEditIsStoredOnce(
+            String data, Map<String, Integer> unguarded, String run, String marker) {
+        Map<String, Integer> edited = countCopies(run, marker);
+        int inGuardrail = countCopiesInGuardrailWorker(run, marker);
+        int inReview = countCopiesInReview(run, marker);
+        // The agent loop keeps a copy of the output of the review, so of the answer (part B).
+        int loopCopyOfTheAnswer = 1;
+        int extra = total(edited) - total(unguarded) - inGuardrail - inReview - loopCopyOfTheAnswer;
+        System.out.printf(
+                "[payload] %s edit: unguarded %d %s; edited %d %s; in the guardrail task %d;"
+                        + " in the review %d; extra %d; the edit %s%n",
+                data,
+                total(unguarded),
+                unguarded,
+                total(edited),
+                edited,
+                inGuardrail,
+                inReview,
+                extra,
+                countCopies(run, FIXED));
+        assertTrue(
+                extra <= 0,
+                "a reviewer's edit of the "
+                        + data
+                        + " was stored "
+                        + extra
+                        + " more times than once. Without a guardrail, the "
+                        + data
+                        + ": "
+                        + unguarded
+                        + ". With the reviewed guardrail, the "
+                        + data
+                        + " or its edit: "
+                        + edited
+                        + ", of which "
+                        + inGuardrail
+                        + " in the guardrail task and "
+                        + inReview
+                        + " in the review. The edit alone: "
+                        + countCopies(run, FIXED));
+    }
+
+    /**
+     * The copies of {@code marker} in the human review of {@link #runOneToolCall}: in the text the
+     * reviewer sees (its input) and in the answer (its output).
+     */
+    private int countCopiesInReview(String workflowId, String marker) {
+        List<Task> reviews =
+                executionService.getExecutionStatus(workflowId, true).getTasks().stream()
+                        .filter(t -> "HUMAN".equals(t.getTaskType()))
+                        .toList();
+        assertEquals(1, reviews.size(), "the review must run once");
+        Task review = reviews.get(0);
+        return countOccurrences(String.valueOf(review.getInputData()), marker)
+                + countOccurrences(String.valueOf(review.getOutputData()), marker);
     }
 
     /**
@@ -903,6 +1032,25 @@ class AgentToolGuardrailPayloadEndToEndTest {
                             content.replace(SECRET, FIXED))
                     : Map.of("passed", true);
         };
+    }
+
+    /** A custom guardrail with on_fail=human. Its worker is {@link #reviewSecret}. */
+    private static GuardrailConfig reviewedGuardrail(String name, String position) {
+        return GuardrailConfig.builder()
+                .name(name)
+                .guardrailType("custom")
+                .taskName(name)
+                .position(position)
+                .onFail("human")
+                .build();
+    }
+
+    /** Asks for a human review when the content holds {@link #SECRET}. */
+    private static Function<Map<String, Object>, Map<String, Object>> reviewSecret() {
+        return input ->
+                String.valueOf(input.get("content")).contains(SECRET)
+                        ? Map.of("passed", false, "message", "needs a review")
+                        : Map.of("passed", true);
     }
 
     @SafeVarargs

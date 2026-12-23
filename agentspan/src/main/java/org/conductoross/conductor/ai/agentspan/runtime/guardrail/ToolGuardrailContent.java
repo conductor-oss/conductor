@@ -201,7 +201,7 @@ public final class ToolGuardrailContent {
                     carryContent(
                             content,
                             readVerdict(check, outputs),
-                            readValue(check.review(), outputs));
+                            ToolGuardrailReview.readReview(check.review(), outputs));
         }
         return content;
     }
@@ -324,7 +324,10 @@ public final class ToolGuardrailContent {
         List<Object> humans = new ArrayList<>();
         for (Check check : pipeline.checks()) {
             guards.add(readVerdict(check, outputs));
-            humans.add(check.review() == null ? "" : readValue(check.review(), outputs));
+            humans.add(
+                    check.review() == null
+                            ? ""
+                            : ToolGuardrailReview.readReview(check.review(), outputs));
         }
         Map<String, Object> group = new HashMap<>();
         group.put("tool", pipeline.tool());

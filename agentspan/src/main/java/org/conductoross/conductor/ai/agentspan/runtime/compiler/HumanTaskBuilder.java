@@ -14,6 +14,9 @@ package org.conductoross.conductor.ai.agentspan.runtime.compiler;
 
 import java.util.*;
 
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReview;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewProcessTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewValidateTask;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.common.metadata.agent.ModelParser;
 
@@ -30,6 +33,9 @@ import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
  *   <li><b>SWITCH → LLM_CHAT_COMPLETE</b> — normalizes free-form text to structured JSON (optional)
  *   <li><b>INLINE process</b> — merges validated/normalized output into final form (optional)
  * </ol>
+ *
+ * <p>For the review of a tool guardrail ({@link #toolGuardrailValidation}), the validate and
+ * process steps are system tasks that read the answer by reference instead of INLINE tasks.
  *
  * <p>Action routing (approve/reject/edit SWITCH) is NOT part of this builder — callers add their
  * own routing using {@link Pipeline#getOutputRef()}.
@@ -224,6 +230,7 @@ public class HumanTaskBuilder {
     private String processContentRef;
     private Object processStateRef;
     private String humanTaskType = "HUMAN";
+    private boolean answerByReference;
 
     private HumanTaskBuilder(String refPrefix, String displayName) {
         this.refPrefix = refPrefix;
@@ -293,6 +300,20 @@ public class HumanTaskBuilder {
         this.normalizerPrompt = GUARDRAIL_NORMALIZER_PROMPT;
         this.model = model;
         this.processContentRef = contentRef;
+        return this;
+    }
+
+    /**
+     * Configure the guardrail validation pipeline of the review of a tool guardrail: as {@link
+     * #guardrailValidation} without a content reference, but the validate and process steps and the
+     * normalizer read the answer by reference, so that no step stores a copy of the edited text
+     * (see {@link ToolGuardrailReview}, CCOR-13900).
+     *
+     * @param model LLM model for normalization
+     */
+    public HumanTaskBuilder toolGuardrailValidation(String model) {
+        guardrailValidation(model, null);
+        this.answerByReference = true;
         return this;
     }
 
@@ -377,9 +398,15 @@ public class HumanTaskBuilder {
             validateTask.setName(validateRef);
             validateTask.setTaskReferenceName(validateRef);
             Map<String, Object> valInputs = new LinkedHashMap<>();
-            valInputs.put("evaluatorType", "graaljs");
-            valInputs.put("expression", validateScript);
-            valInputs.put("human_output", "${" + refPrefix + ".output}");
+            if (answerByReference) {
+                validateTask.setType(ToolGuardrailReviewValidateTask.TASK_TYPE);
+                validateTask.setName(ToolGuardrailReviewValidateTask.TASK_TYPE);
+                valInputs.put(ToolGuardrailReview.REVIEW, refPrefix);
+            } else {
+                valInputs.put("evaluatorType", "graaljs");
+                valInputs.put("expression", validateScript);
+                valInputs.put("human_output", "${" + refPrefix + ".output}");
+            }
             validateTask.setInputParameters(valInputs);
             tasks.add(validateTask);
 
@@ -407,15 +434,23 @@ public class HumanTaskBuilder {
                 ModelParser.ParsedModel parsed = ModelParser.parse(model);
                 normInputs.put("llmProvider", parsed.getProvider());
                 normInputs.put("model", parsed.getModel());
-                normInputs.put(
-                        "messages",
-                        List.of(
-                                Map.of("role", "system", "message", normalizerPrompt),
-                                Map.of(
-                                        "role",
-                                        "user",
-                                        "message",
-                                        "${" + validateRef + ".output.result.raw_text}")));
+                if (answerByReference) {
+                    // The LLM task mapper adds the answer as the user message.
+                    normInputs.put(
+                            "messages",
+                            List.of(Map.of("role", "system", "message", normalizerPrompt)));
+                    normInputs.put(ToolGuardrailReview.ANSWER_SOURCE, refPrefix);
+                } else {
+                    normInputs.put(
+                            "messages",
+                            List.of(
+                                    Map.of("role", "system", "message", normalizerPrompt),
+                                    Map.of(
+                                            "role",
+                                            "user",
+                                            "message",
+                                            "${" + validateRef + ".output.result.raw_text}")));
+                }
                 normInputs.put("temperature", 0);
                 normInputs.put("jsonOutput", true);
                 // The prompt and the reviewer's answer are the whole input. In an agent loop the
@@ -445,15 +480,22 @@ public class HumanTaskBuilder {
                 processTask.setName(processRef);
                 processTask.setTaskReferenceName(processRef);
                 Map<String, Object> procInputs = new LinkedHashMap<>();
-                procInputs.put("evaluatorType", "graaljs");
-                procInputs.put("expression", processScript);
-                procInputs.put("validated", "${" + validateRef + ".output.result}");
-                procInputs.put("normalized", "${" + normalizerRef + ".output.result}");
-                if (processContentRef != null) {
-                    procInputs.put("llm_output", processContentRef);
-                }
-                if (processStateRef != null) {
-                    procInputs.put("previousState", processStateRef);
+                if (answerByReference) {
+                    processTask.setType(ToolGuardrailReviewProcessTask.TASK_TYPE);
+                    processTask.setName(ToolGuardrailReviewProcessTask.TASK_TYPE);
+                    procInputs.put(ToolGuardrailReview.REVIEW, refPrefix);
+                    procInputs.put(ToolGuardrailReview.NORMALIZER, normalizerRef);
+                } else {
+                    procInputs.put("evaluatorType", "graaljs");
+                    procInputs.put("expression", processScript);
+                    procInputs.put("validated", "${" + validateRef + ".output.result}");
+                    procInputs.put("normalized", "${" + normalizerRef + ".output.result}");
+                    if (processContentRef != null) {
+                        procInputs.put("llm_output", processContentRef);
+                    }
+                    if (processStateRef != null) {
+                        procInputs.put("previousState", processStateRef);
+                    }
                 }
                 processTask.setInputParameters(procInputs);
                 tasks.add(processTask);

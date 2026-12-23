@@ -29,6 +29,7 @@ import org.conductoross.conductor.ai.AIModelProvider;
 import org.conductoross.conductor.ai.LLMHelper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReview;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecisionTask;
 import org.conductoross.conductor.ai.agentspan.runtime.service.AgentStreamRegistry;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
@@ -173,6 +174,20 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                 ChatMessage.Role.user,
                                 ToolGuardrailContent.computeContentForMappedTask(
                                         contentSource,
+                                        workflowModel,
+                                        taskMapperContext
+                                                .getWorkflowTask()
+                                                .getTaskReferenceName())));
+            }
+            // The normalizer of the review of a tool guardrail gets the answer of the reviewer by
+            // reference (CCOR-13900).
+            Object answerSource = taskModel.getInputData().get(ToolGuardrailReview.ANSWER_SOURCE);
+            if (answerSource != null) {
+                history.add(
+                        new ChatMessage(
+                                ChatMessage.Role.user,
+                                ToolGuardrailReview.computeAnswerTextForMappedTask(
+                                        answerSource,
                                         workflowModel,
                                         taskMapperContext
                                                 .getWorkflowTask()

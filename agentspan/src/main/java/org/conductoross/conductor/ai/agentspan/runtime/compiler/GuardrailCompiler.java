@@ -968,11 +968,12 @@ public class GuardrailCompiler {
                         .contextInput("guardrail_name", "${" + outPath + ".guardrail_name}");
         if (contentSource != null) {
             // The review gets the content by reference: its mapper shows it under llm_output. The
-            // process step gets no copy: an approval keeps the content, which the decision task
-            // reads by reference (CCOR-13900).
+            // steps after it read the answer by reference, and store no copy of an edit: the
+            // decision task reads it in the answer, or in the output of the normalizer
+            // (CCOR-13900).
             builder.humanTaskType(ToolGuardrailReviewTaskMapper.TASK_TYPE)
                     .contextInput(ToolGuardrailReviewTaskMapper.PIPELINE, contentSource.toInput())
-                    .guardrailValidation(modelToUse, null);
+                    .toolGuardrailValidation(modelToUse);
         } else {
             builder.contextInput("llm_output", contentRef)
                     .guardrailValidation(modelToUse, contentRef);
