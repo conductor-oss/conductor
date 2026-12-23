@@ -123,6 +123,32 @@ class ToolCallDecisionTest {
         assertThat(readResult(task).get("toolCalls")).isEqualTo(List.of(dbCall("SELECT 1")));
     }
 
+    @Test
+    void taskNamesAFixedCallAndTheArgumentsAreWorkedOutAgain() {
+        addTask(LLM, Map.of("toolCalls", List.of(dbCall("DROP TABLE users"))));
+        addTask(
+                "g0",
+                Map.of(
+                        "result",
+                        Map.of(
+                                "passed",
+                                false,
+                                "on_fail",
+                                "fix",
+                                "fixed_output",
+                                "Tool: db\nArguments: {\"q\":\"SELECT 1\"}\n---")));
+        TaskModel task = buildDecisionTask(false);
+
+        new ToolCallDecisionTask().execute(workflow, task, null);
+
+        Map<String, Object> result = readResult(task);
+        assertThat(result.get(ToolCallDecisionTask.FIXED_CALLS)).isEqualTo(List.of("call_1"));
+        assertThat(result).doesNotContainKey(JavaScriptBuilder.TOOL_CALL_OVERRIDES);
+        assertThat(String.valueOf(task.getOutputData())).doesNotContain("SELECT 1");
+        assertThat(ToolCallDecisionTask.computeFixedCalls(workflow, task))
+                .isEqualTo(Map.of("call_1", Map.of("q", "SELECT 1")));
+    }
+
     // ── Builders ───────────────────────────────────────────────────────────────
 
     private Map<String, Object> decide(Pipeline pipeline) {

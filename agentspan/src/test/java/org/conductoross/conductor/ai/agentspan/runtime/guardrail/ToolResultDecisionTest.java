@@ -103,6 +103,23 @@ class ToolResultDecisionTest {
         assertThat(result).contains("ssn [REDACTED]").doesNotContain("123-45-6789");
     }
 
+    @Test
+    void decisionTaskNamesAFixedResultAndItsTextIsWorkedOutAgain() {
+        turnWithResult(
+                "ssn 123-45-6789",
+                Map.of("passed", false, "on_fail", "fix", "fixed_output", "ssn [REDACTED]"));
+        TaskModel task = buildTask("agent_apply_tool_results", Map.of());
+
+        new ToolResultDecisionTask().execute(workflow, task, null);
+
+        Map<?, ?> result = (Map<?, ?>) task.getOutputData().get("result");
+        assertThat(result.get(ToolResultDecisionTask.REPLACED_RESULTS))
+                .isEqualTo(List.of("call_1_0"));
+        assertThat(String.valueOf(task.getOutputData())).doesNotContain("REDACTED");
+        assertThat(ToolResultDecisionTask.computeReplacedResults(workflow, task))
+                .isEqualTo(Map.of("call_1_0", "ssn [REDACTED]"));
+    }
+
     // ── Builders ───────────────────────────────────────────────────────────────
 
     /** A turn whose model called db once, and whose result guardrail of db gave {@code verdict}. */

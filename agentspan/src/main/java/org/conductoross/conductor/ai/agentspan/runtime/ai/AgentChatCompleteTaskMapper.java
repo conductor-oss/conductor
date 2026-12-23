@@ -391,9 +391,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
      * reference. A tool call reference is unique only within its turn, so the iteration is part of
      * the key. That task is a {@link ToolCallDecisionTask}.
      *
-     * @param key {@link JavaScriptBuilder#TOOL_CALL_OVERRIDES}: the arguments of each call that a
-     *     tool guardrail fixed; {@link JavaScriptBuilder#BLOCKED_CALLS}: the message for each call
-     *     that a tool guardrail blocked
+     * @param key {@link JavaScriptBuilder#BLOCKED_CALLS}: the message for each call that a tool
+     *     guardrail blocked
      */
     private static Map<Integer, Map<String, Object>> collectResolvedCalls(
             WorkflowModel workflow, String key) {
@@ -412,6 +411,26 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
             }
         }
         return overrides;
+    }
+
+    /**
+     * The arguments that each fixed tool call ran with, by loop iteration and then by tool call
+     * reference. The decision task of each turn names the fixed calls; their arguments are worked
+     * out by reference (see {@link ToolCallDecisionTask#computeFixedCalls}), so no task stores a
+     * copy of them (CCOR-13900).
+     */
+    private static Map<Integer, Map<String, Object>> collectFixedCalls(WorkflowModel workflow) {
+        Map<Integer, Map<String, Object>> fixed = new HashMap<>();
+        for (TaskModel task : workflow.getTasks()) {
+            if (ToolCallDecisionTask.TASK_TYPE.equals(task.getTaskType())
+                    && task.getStatus() == TaskModel.Status.COMPLETED) {
+                Map<String, Object> calls = ToolCallDecisionTask.computeFixedCalls(workflow, task);
+                if (!calls.isEmpty()) {
+                    fixed.computeIfAbsent(task.getIteration(), i -> new HashMap<>()).putAll(calls);
+                }
+            }
+        }
+        return fixed;
     }
 
     /**
@@ -451,22 +470,18 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
     }
 
     /**
-     * The tool results that a tool result guardrail replaced, by tool task reference name. The task
-     * that applies the result guardrails of each turn records them in its output (see {@link
-     * JavaScriptBuilder#applyToolResultsScript()}). A reference name with its loop iteration is
-     * unique in the run. That task is a {@link ToolResultDecisionTask}.
+     * The tool results that a tool result guardrail replaced, by tool task reference name, and the
+     * text that replaced each (see {@link JavaScriptBuilder#applyToolResultsScript()}). The
+     * decision task of each turn names the replaced results; the texts are worked out by reference
+     * (see {@link ToolResultDecisionTask#computeReplacedResults}), so no task stores a copy of a
+     * fix (CCOR-13900). A reference name with its loop iteration is unique in the run.
      */
     private static Map<String, Object> collectToolResultOverrides(WorkflowModel workflow) {
         Map<String, Object> overrides = new HashMap<>();
         for (TaskModel task : workflow.getTasks()) {
-            if (!ToolResultDecisionTask.TASK_TYPE.equals(task.getTaskType())
-                    || task.getOutputData() == null) {
-                continue;
-            }
-            if (task.getOutputData().get("result") instanceof Map<?, ?> result
-                    && result.get(JavaScriptBuilder.TOOL_RESULT_OVERRIDES)
-                            instanceof Map<?, ?> replaced) {
-                replaced.forEach((ref, text) -> overrides.put(String.valueOf(ref), text));
+            if (ToolResultDecisionTask.TASK_TYPE.equals(task.getTaskType())
+                    && task.getStatus() == TaskModel.Status.COMPLETED) {
+                overrides.putAll(ToolResultDecisionTask.computeReplacedResults(workflow, task));
             }
         }
         return overrides;
@@ -525,8 +540,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         // Tool results that a tool result guardrail replaced: the model sees the replacement.
         Map<String, Object> resultOverrides = collectToolResultOverrides(workflow);
         // Tool calls that a tool guardrail fixed: the model sees the arguments that ran.
-        Map<Integer, Map<String, Object>> callOverrides =
-                collectResolvedCalls(workflow, JavaScriptBuilder.TOOL_CALL_OVERRIDES);
+        Map<Integer, Map<String, Object>> callOverrides = collectFixedCalls(workflow);
         // Tool calls that a tool guardrail blocked: the model sees why, as the result of the call.
         Map<Integer, Map<String, Object>> blockedCalls =
                 collectResolvedCalls(workflow, JavaScriptBuilder.BLOCKED_CALLS);

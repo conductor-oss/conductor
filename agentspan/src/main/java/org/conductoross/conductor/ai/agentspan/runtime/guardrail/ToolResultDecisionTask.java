@@ -12,12 +12,16 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecision.Input;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.model.TaskModel;
@@ -28,9 +32,9 @@ import com.netflix.conductor.model.WorkflowModel;
  * JavaScriptBuilder#applyToolResultsScript()} did, from data that it reads by reference (see {@link
  * ToolResultDecision}).
  *
- * <p>Its output is that of the INLINE task without {@code joinOutput}: the map {@link
- * JavaScriptBuilder#TOOL_RESULT_OVERRIDES}, which the history mapper reads. The state merge works
- * out the results after the guardrails by reference (see {@link ToolStateMergeTask}).
+ * <p>Its output names the results that a guardrail replaced, instead of copying what replaced them
+ * ({@link #REPLACED_RESULTS}). The state merge and the history mapper work out the results after
+ * the guardrails by reference (see {@link ToolStateMergeTask} and {@link #computeReplacedResults}).
  */
 @Component(ToolResultDecisionTask.TASK_TYPE)
 public class ToolResultDecisionTask extends InlineByReferenceTask {
@@ -39,6 +43,20 @@ public class ToolResultDecisionTask extends InlineByReferenceTask {
 
     /** Input: what the decision reads (see {@link Input#toInput()}). */
     public static final String DECISION = "decision";
+
+    /**
+     * Output key under {@code result}: the key in the JOIN output of each result that a guardrail
+     * replaced, with its fix or with a message that it was blocked.
+     */
+    public static final String REPLACED_RESULTS = "replaced_results";
+
+    /**
+     * What the model sees in place of a replaced result when the replacement cannot be worked out:
+     * never the result itself, which a guardrail rejected or fixed.
+     */
+    static final String UNAVAILABLE = "[A guardrail replaced this result.]";
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(ToolResultDecisionTask.class);
 
     public ToolResultDecisionTask() {
         super(TASK_TYPE);
@@ -50,8 +68,47 @@ public class ToolResultDecisionTask extends InlineByReferenceTask {
                 ToolResultDecision.apply(
                         Input.fromInput(task.getInputData().get(DECISION)),
                         TurnOutputs.of(workflow, task));
-        Map<String, Object> result = new LinkedHashMap<>(applied);
-        result.remove("joinOutput");
+        Map<String, Object> result = new LinkedHashMap<>();
+        Object replaced = applied.get(JavaScriptBuilder.TOOL_RESULT_OVERRIDES);
+        result.put(
+                REPLACED_RESULTS,
+                replaced instanceof Map<?, ?> map
+                        ? map.keySet().stream().map(String::valueOf).toList()
+                        : List.of());
         return result;
+    }
+
+    /**
+     * The text that replaced each replaced result of the turn of {@code task}, by key in the JOIN
+     * output, worked out again by reference: the map {@link
+     * JavaScriptBuilder#TOOL_RESULT_OVERRIDES} that {@code task}, a completed decision task, did
+     * not store. When it cannot be worked out, each replaced result gets {@link #UNAVAILABLE}.
+     */
+    public static Map<String, Object> computeReplacedResults(
+            WorkflowModel workflow, TaskModel task) {
+        if (!(task.getOutputData().get("result") instanceof Map<?, ?> result)
+                || !(result.get(REPLACED_RESULTS) instanceof List<?> replaced)
+                || replaced.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> texts = new HashMap<>();
+        try {
+            Map<String, Object> applied =
+                    ToolResultDecision.apply(
+                            Input.fromInput(task.getInputData().get(DECISION)),
+                            TurnOutputs.of(workflow, task));
+            if (applied.get(JavaScriptBuilder.TOOL_RESULT_OVERRIDES) instanceof Map<?, ?> map) {
+                map.forEach((key, text) -> texts.put(String.valueOf(key), text));
+            }
+        } catch (RuntimeException e) {
+            LOGGER.error(
+                    "Cannot work out the replaced tool results of task {} in workflow {}",
+                    task.getTaskId(),
+                    workflow.getWorkflowId(),
+                    e);
+        }
+        // Fail closed: a result that the decision replaced never shows as it was.
+        replaced.forEach(key -> texts.putIfAbsent(String.valueOf(key), UNAVAILABLE));
+        return texts;
     }
 }
