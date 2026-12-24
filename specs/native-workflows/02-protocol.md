@@ -78,20 +78,27 @@ present, which the test harness uses. Shown with the shape of the `DiscoveryTest
 
 **Discovery** (`Replayer.discover(spec)`): `CodeReader.read` reads the compiled workflow method
 with ASM and no workflow code runs, so no instance or input is needed. Every call becomes an entry
-as in a switch preview (§9), except: reference names are the plain ones an execution would allocate
+as in a switch preview (§8 obligation 8, §9), except: reference names are the plain ones an execution would allocate
 (`alloc`: `pick`, `pack`, `pack_2`, `fork`, `fork_join`, `sleep`, `region`, `ship`, `ship_2`), there
 is no `metadata.preview` and `optional` is kept. A `switchOn` emits the switch with
 `switchCaseValue: ""` and every case; `async` bodies become one `FORK_JOIN` + `JOIN` when the code
 joins them next, or a `JOIN` with `metadata.detached` when it does not, and a later `join` or `get`
-becomes a `JOIN` `fork_wait` with `metadata.waitForFork`; `fanOut`
+becomes a `JOIN` `join` with `metadata.waitForFork`; `fanOut`
 becomes a `FORK_JOIN_DYNAMIC` + `JOIN`, since its items exist only at run time; `repeatUntil` and
-`forEach` become a `DO_WHILE` with `loopCondition: "false"`; `once`, `now` and `random` are not
-steps; an `if` or `switch` whose arms call the server becomes a `SWITCH` with every arm. Reading
-follows lambdas and methods of the workflow's own package, and sees every path: every arm, the body
-of a loop once, and a catch block after its try. Inputs are not read, apart from constant reference names, case keys, an HTTP
+a `forEach` whose body is one task call become a `DO_WHILE` with `loopCondition: "false"`; `once`,
+`now` and `random` are not steps. Plain Java `if`, `switch`, `for`, `while`, `break` and `continue`
+are code, not steps: no `SWITCH` and no `DO_WHILE` stands for them, and the calls inside them are
+entries in place, in the order the code has them. Reading follows lambdas and methods of the
+workflow's own package, and sees every path: every arm, the body of a loop once, and a catch block
+after its try. Inputs are not read, apart from constant reference names, case keys, an HTTP
 method and URI and an event sink; a task name computed at run time shows as `task`; a call through
 an interface or into another package is not followed; a case key that is not a constant shows as
 `unknown_<n>`.
+A `doWhile`, and a `forEach` whose body is code (anything but one task call), becomes a `DO_WHILE`
+named by the code whose `loopOver` is the body. Every entry has
+`inputParameters`, and an `INLINE` one `evaluatorType` and `expression`, as a hand-written
+definition's would. This list is the **graph**: the SDK stores it in `metadata.native.graph`, the
+server copies it into the execution at start, and it never changes after.
 `Conductor.definitions(Class)` returns this JSON without registering it; `Conductor.register(Class...)`
 registers it without starting workers; `Workers.start()` registers it too.
 
@@ -448,12 +455,10 @@ SDK obligations the server does not validate:
 4. The entry that carries a lane's marker is the last entry of that lane in the fragment.
 5. Data placed in task input has `${` written as `$${` (`Entries.escape`), because the server
    evaluates expressions.
-6. `metadata.after` is set only when the lane resumed inside a case (of a `switchOn`, or of a plain
-   `if` or `switch`) that has now ended; it names the switch (`Lane.anchorAfter`, consumed by the
-   next `emit`). It is usually the fragment's first entry; a plain `if` the code went past inside
-   the case before leaving it comes first, unanchored, and stays in the case. Within one
-   continuation's own branches nothing is anchored: their entries go straight into the case list,
-   and the entry after the body goes back to the list that holds the switch.
+6. `metadata.after` is set only when the lane resumed inside a `switchOn` case that has now ended;
+   it names the switch (`Lane.anchorAfter`, consumed by the next `emit`), on the fragment's first
+   entry. Within one continuation's own branches nothing is anchored: their entries go straight
+   into the case list, and the entry after the body goes back to the list that holds the switch.
 7. A `SWITCH` entry declares every case the code declared, plus a `defaultCase`, and fixes
    `inputParameters.switchCaseValue` to the key the code took, with `evaluatorType: native-code`
    (the server rejects any other evaluator on a native `SWITCH`), so the evaluation selects the case whose entries the code scheduled. The untaken cases (and
@@ -466,11 +471,36 @@ SDK obligations the server does not validate:
    a `FORK_JOIN_DYNAMIC` + `JOIN` for `fanOut`, a `DO_WHILE` with `loopCondition: "false"` for `repeatUntil` and `forEach`, or a
    nested `SWITCH` with `switchCaseValue: ""` whose every case is previewed. They are read from
    the compiled case body by `CodeReader`, so no code runs and input parameters are not known. The server validates them like every other entry and never schedules them.
+   A `child(ref, definition, …)` call's definition exists only when the code runs, so its
+   preview, like its entry in the discovered graph (§2), is a `SUB_WORKFLOW` `ref` with
+   `subWorkflowParam {name: ref, version: 1}` and no `workflowDefinition`, as a task name computed
+   at run time shows as `task`; `ref` shows as `child` when it is not a constant. With `version`
+   set the server looks nothing up (`populateVersionForSubWorkflow`), and the entry is never
+   scheduled.
+9. An inline `subWorkflowParam.workflowDefinition` is written as the code built it, `${` not
+   escaped: the parent never evaluates it (`SubWorkflowTaskMapper` adds a definition given as an
+   object after it resolves the other parameters), and its `${workflow.input.…}` expressions are
+   the child's own, evaluated when the child runs: its input and output mappings
+   (`${workflow.input.x}`, `${<ref>.output.y}`) are written plain. Data the code places in the
+   definition (a constant task input, an output value taken from the request) is evaluated by the
+   child too, so the code writes it with `Conductor.literal(value)`, which writes every `${` in it
+   as `$${` (a record or a map as its JSON, at any depth); the child's evaluation turns `$${` back
+   into `${` (`ParametersUtils.unescape`), so the data reaches the task as the text it was. The
+   SDK cannot tell a mapping from data in a definition, so it changes neither. The child's input,
+   in `inputParameters`, is escaped as obligation 5 says. `name` and `version` are always set beside the definition, so
+   the server never looks the child up by name (`MetadataMapperService.populateVersionForSubWorkflow`
+   asks for the latest registered version when `version` is missing). The definition counts toward
+   the fragment's `maxFragmentBytes`; its tasks do not count toward `maxDefinitionTasks`, since
+   they are the child's.
 
 ## 9. Lowering table
 
 What each SDK call emits (`Replayer`, `Entries`). "pauses" means the entry carries the lane's
-`metadata.continuation`. Every entry carries `metadata.lane` and `metadata.site`.
+`metadata.continuation`. Every entry carries `metadata.lane` and `metadata.site`. An entry made
+inside loops of the code (`doWhile`, a `forEach` whose body is code) carries them in
+`metadata.loops`, outermost first, and its pass of each, counted from 1, in `metadata.passes`; when
+one of them is a `forEach`, `metadata.loopItems` maps it to its number of items, so a pass that
+called nothing still counts. A Java loop is not one of them: its calls are entries like any other.
 
 | SDK call | Fragment entries |
 |---|---|
@@ -480,15 +510,18 @@ What each SDK call emits (`Replayer`, `Entries`). "pauses" means the entry carri
 | `async` ×2 then `join` | `FORK_JOIN` `fork` (then `fork_2`, …) with one branch per lane that paused, each branch the lane's entries ending in its marker; lanes that finished contribute their entries before the fork; `JOIN` `fork_join` with `joinOn: []`; the join pauses the lane that called it |
 | `async`, then a durable call, or the lane returns, with lanes still running | the same `FORK_JOIN`, with a `JOIN` carrying `metadata.detached: true`, which completes at once and does not pause |
 | `join(p)` or `p.get()` naming only some of the lanes just forked | the `FORK_JOIN` + `JOIN`, with `metadata.waitFor: [<lane ids>]` on the `JOIN` |
-| `join(p)` or `p.get()` on a lane already forked and still running | `JOIN` `<fork>_wait` with `joinOn: []` and `metadata.waitFor: [<lane ids>]`; pauses the calling lane. Nothing when the lane and everything it started have finished |
+| `join(p)` or `p.get()` on a lane already forked and still running | `JOIN` `join` (then `join_2`, …) with `joinOn: []` and `metadata.waitFor: [<lane ids>]`; pauses the calling lane. Nothing when the lane and everything it started have finished |
 | `fanOut(items, fn)` | a `FORK_JOIN` with one lane per item, as `async` |
 | `child(Sub::run, in)` | `SUB_WORKFLOW` `sub_flow_1` with `subWorkflowParam {name, version}`; pauses |
+| `child(name, version, input, R.class)` | `SUB_WORKFLOW` `name` (then `name_2`, …) with `subWorkflowParam {name, version}` of a registered definition, `inputParameters` the input, `optional: true`; pauses. The result is the child's output read as `R`, as a task's output is. Previewed and discovered with the name and version when they are constants, else as `child` version 1 |
+| `child(ref, definition, input, R.class)`, `definition` a `WorkflowDef` the code built | `SUB_WORKFLOW` `ref` (then `ref_2`, …) with `subWorkflowParam {name, version, workflowDefinition}`: `name` and `version` copied from the definition (`version` 1 when it sets none), the definition itself as a JSON object, written as built (obligation 9); `inputParameters` the input; `optional: true`; pauses. The server starts the child from that copy and registers nothing (`SubWorkflowTaskMapper`, `SubWorkflow.start`). `ref` names the entry, not the definition, so a definition whose name comes from data replays to the same reference. The result is the child's output read as `R`, as a task's output is; a child that fails, or that cannot start (a task of it with no task definition, say), is a `TaskFailure` on `ref`. The definition is read when the call is first made: a replay that builds a different one gets the result of the child that ran, as a replayed task call gets its recorded result whatever its input. Throws `IllegalArgumentException` at the call for a definition with no name, no tasks, or `metadata.native` (a native child is `child(Sub::run, in)`). Previewed and discovered without its definition (obligation 8) |
 | `childAsync` | same inside an `async` lane |
 | `startWorkflow(name, v, in)` / `startWorkflow(Other::method, in)` | `START_WORKFLOW`, `optional: true`; no pause; failure visible in the UI only |
 | `sleep(d)`, `sleepUntil(t)` | `WAIT` `sleep` (then `sleep_2`, …) with `duration` in `"1d 2h 3m 4s"` form, or `until`; pauses |
 | `repeatUntil(body, cond, backoff)` | `DO_WHILE` `poll` with `loopCondition` over the check task's output; `loopOver: [INLINE poll_backoff (next duration from the iteration, never zero), WAIT poll_wait duration=${poll_backoff.output.result}, SIMPLE poll_check]`, so the first check happens after one interval; the loop pauses |
-| `forEach(name, items, tasks::method)` on a task stub, or `forEach(name, items, Tasks::method)` | `DO_WHILE` with `inputParameters._items`, `loopCondition: "true"`, `loopOver: [the task]`; pauses |
-| `doWhile(name, body, cond)` | no task of its own: `body` runs as ordinary code, then again while `cond` holds, and every entry emitted from `body` or `cond` carries `name` in `metadata.loops`, inside the Java loops around the call, as a Java `do`-`while` read from the compiled code is tagged; the console draws those entries as one loop named `name`; pauses at each call inside |
+| `forEach(name, items, tasks::method)`, or a lambda whose body is one task call (`item -> tasks.method(item, a, "x")`) | `DO_WHILE` with `inputParameters._items`, `loopCondition: "true"`, `loopOver: [the task]`, the item's parameter `${<loop>.output.loopItem}` and every other parameter the value the lambda captured or the constant it passes; the task may return nothing; pauses |
+| `forEach(name, items, body)` with any other body (an `if`, a computed argument, several calls, a helper method) | no task of its own: a loop of the code, as `doWhile`: `body` runs once per item, in order, and every entry it emits carries `name` in `metadata.loops`, its pass (the item's index + 1) in `metadata.passes` and `{name: items.size()}` in `metadata.loopItems`; pauses at each call inside |
+| `doWhile(name, body, cond)` | no task of its own: `body` runs as ordinary code, then again while `cond` holds, and every entry emitted from `body` or `cond` carries `name` in `metadata.loops`, inside the `doWhile` and `forEach` loops around the call, with its pass in `metadata.passes`; the graph draws the body as a `DO_WHILE` named `name`; pauses at each call inside |
 | `external(ref).await(T.class, timeout)` | `WAIT` `ref` with `duration` = timeout; completed by `POST /api/tasks/{workflowId}/{ref}/COMPLETED`; pauses |
 | `awaitCondition(cond, timeout)` | `WAIT` `condition` (then `condition_2`, …) with `duration`; the handler lane's completion names it in `releases` when `cond` holds; pauses |
 | `human(ref)…await(T, timeout)` | `HUMAN` `ref` with assignment and form input, `optional: true`, inline `taskDefinition` (`timeoutSeconds` = timeout, `timeoutPolicy: RETRY`, `retryCount: 0`); `TIMED_OUT` becomes an empty `Optional`; pauses |
@@ -496,15 +529,15 @@ What each SDK call emits (`Replayer`, `Entries`). "pauses" means the entry carri
 | `event(ref).to(sink).send(p)` | `EVENT` `ref` with `sink`, `optional: true`; no pause |
 | `llm(ref)…`, `mcp(ref)…`, `agent(ref)…` | `LLM_CHAT_COMPLETE`, `LIST_MCP_TOOLS` / `CALL_MCP_TOOL`, `AGENT`; pauses |
 | `switchOn(name, value).when(key, body)…otherwise(body).get()` / `.run()` | `SWITCH` `name` with `evaluatorType: native-code`, `expression: switchCaseValue`, `inputParameters: {switchCaseValue: "<value as a string>"}`, `decisionCases` with one list per declared case, `defaultCase`, `metadata.lane`; no `optional`, no pause of its own. The taken body runs inline and its entries go inside that case's list; the lane's marker sits on whatever it paused on in there. Every untaken case, and `defaultCase` when a declared case was taken and `otherwise` exists, holds the preview of its body (rule 8 above): the entries it would have emitted, named `<base>_if_<key>`, with `metadata.preview: true`. When the lane resumes inside the case and the body returns, the next entry carries `metadata.after: "<name>"` and the server inserts it after the switch. The value is written with `${` escaped, so it is never evaluated. No match and no `otherwise`: the `SWITCH` is still emitted with every case previewed, then `WorkflowFailedException`, the lane ends with `error` |
-| an `if` or `switch` whose arms call the server | the same `SWITCH` as `switchOn`, named after what it decides on (`if_<name>`, `switch_<name>`, numbered when repeated). An `if` has the case `"true"` and its else as `defaultCase` (an `if` on a negated boolean, `if (!approved)`, has the case `"false"`: the key is the value of what it is named after); a `switch` has a case per arm keyed by its labels and `"default"`. `switchCaseValue` is the arm taken. Emitted when the first call inside an arm is made (the SDK knows the arm from the call's line), or, when the code went past without a call and only one arm can be passed that way, with that arm and nothing inside it |
+| a plain Java `if`, `switch`, `for`, `while`, `break`, `continue` | nothing of its own: it is code, which replay runs again. The calls the code makes inside it are entries as anywhere else, in the order made |
 | `return value` | empty fragment, `done: true`, `result` |
-| `throw` | `done: true`, `error`. For an uncaught `TaskFailure`, `error.ref` names the task, which the server puts back to the status it failed with (`outputData["conductor.failedStatus"]`) and makes the workflow's failed task (`failedTaskId` on the workflow returned by `GET /api/workflow/{workflowId}`; ui-next's "Jump to task" goes there). For any other exception, the fragment ends with a `TERMINATE` entry where the code threw (named after the exception, `metadata.site` the line it was thrown from, `metadata.loops` the Java and `doWhile` loops around that line) and `error.ref` names it: the server creates it as a `FAILED` task with the exception as its reason and makes it the failed task; it is never scheduled. The ifs and switches the code threw inside are drawn first, as at a call, so the entry lands in the arm it was in. After it come previews of what the code would have called had it not thrown (`<task>_if_no_error`, `metadata.preview`, `metadata.previewAfter: "<ref of the TERMINATE>"`), read from the compiled code: the rest of each arm in that arm's case, then the rest of each method up to the workflow method. A retry removes all the continuation that threw drew (that task, those previews, and any if, switch or lane it drew before throwing: the workflow failed in that same completion, so none of it ran) and runs the code again from that continuation |
+| `throw` | `done: true`, `error`. For an uncaught `TaskFailure`, `error.ref` names the task, which the server puts back to the status it failed with (`outputData["conductor.failedStatus"]`) and makes the workflow's failed task (`failedTaskId` on the workflow returned by `GET /api/workflow/{workflowId}`; ui-next's "Jump to task" goes there). For any other exception, the fragment ends with a `TERMINATE` entry where the code threw (named after the exception, `metadata.site` the line it was thrown from, `metadata.loops` and `metadata.passes` the code loops around that line) and `error.ref` names it: the server creates it as a `FAILED` task with the exception as its reason and makes it the failed task; it is never scheduled. Nothing comes after it: what the code would have called had it not thrown is not drawn. A retry removes all the continuation that threw drew (that task, and any switch or lane it drew before throwing: the workflow failed in that same completion, so none of it ran) and runs the code again from that continuation |
 
-The kitchensink's plain `switch (oddEven.oddEven())`, as recorded in `kitchensink-odd.json` (odd
-path, so case `"1"` was taken; the fork and the join of the two `async` blocks are inside it and
-the main lane paused on the join; case `"0"` holds the preview of `task_4` and of the dynamic fork
-and join its `fanOut` would run; the default arm throws before any call, so `defaultCase` is
-empty):
+The kitchensink's `switchOn("switch_oddEven", oddEven.oddEven())`, as recorded in
+`kitchensink-odd.json` (odd path, so case `"1"` was taken; the fork and the join of the two `async`
+blocks are inside it and the main lane paused on the join; case `"0"` holds the preview of `task_4`
+and of the dynamic fork and join its `fanOut` would run; `otherwise` throws before any call, so
+`defaultCase` is empty):
 
 ```json
 { "name": "switch_oddEven", "taskReferenceName": "switch_oddEven", "type": "SWITCH",

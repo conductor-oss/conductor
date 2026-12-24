@@ -24,7 +24,6 @@ import {
   TypeStatusMap,
 } from "./StatusMapTypes";
 import { heldReason } from "../held";
-import { codeLoopStatus, isCodeLoop } from "./codeLoops";
 import { detachedTasksByParent } from "./detachedTasks";
 import { TaskDefExecutionContext, WorkflowDefExecutionContext } from "./types";
 
@@ -232,12 +231,16 @@ export const taskStatusUpdater = (
         sideTasks,
         held,
       );
+      // the loop's count is the iterations it ran
+      const iterations =
+        executionTask?.outputData?.iteration ?? executionTask?.iteration;
       return {
         ...task,
         loopOver,
-        executionData: isCodeLoop(task)
-          ? { ...executionData, status: codeLoopStatus(loopOver) }
-          : executionData,
+        executionData:
+          typeof iterations === "number" && iterations > 0
+            ? { ...executionData, attempts: iterations }
+            : executionData,
       } as TaskDefExecutionContext;
     } else if (
       type === TaskType.FORK_JOIN_DYNAMIC &&
@@ -396,10 +399,17 @@ export const doWhileSelectionForStatusMap = (
 
               const loopOverForAssociatedTask = currentAssociatedTask?.loopOver;
               const maybeParentLoop = currentAssociatedTask?.parentLoop;
-              const taskForIterationNumber = loopOverForAssociatedTask?.find(
-                (task: Partial<TaskDef>) =>
-                  task.iteration === item?.selectedIteration,
-              );
+              // the task of this iteration; or, when the iteration's output names a task by its
+              // own reference (a loop of code's, whose `iteration` is its own count), that task
+              const taskForIterationNumber =
+                loopOverForAssociatedTask?.find(
+                  (task: Partial<TaskDef>) =>
+                    task.iteration === item?.selectedIteration,
+                ) ??
+                loopOverForAssociatedTask?.find(
+                  (task: Partial<ExecutionTask>) =>
+                    task.referenceTaskName === taskReferenceName,
+                );
 
               return {
                 ...acc,
@@ -458,6 +468,262 @@ const updateStatusMapWithLatestRetryCount = (
   return updatedStatusMap;
 };
 
+/** A DO_WHILE task's passes: the numbered entries of its output, each naming what ran in it. */
+const passesOf = (loopTask?: ExecutionTask): Map<number, string[]> => {
+  const passes = new Map<number, string[]>();
+  Object.entries(loopTask?.outputData ?? {}).forEach(([key, value]) => {
+    const pass = Number(key);
+    if (Number.isInteger(pass) && value != null && typeof value === "object") {
+      passes.set(pass, Object.keys(value));
+    }
+  });
+  return passes;
+};
+
+/** The tasks that name each DO_WHILE as their parent, by the DO_WHILE's reference. */
+const namedByParent = (executionTasks: ExecutionTask[] = []) => {
+  const byParent = new Map<string, Set<string>>();
+  executionTasks.forEach((task) => {
+    const parent = task.parentTaskReferenceName;
+    if (!parent) return;
+    const named = byParent.get(parent) ?? new Set<string>();
+    named.add(task.referenceTaskName);
+    byParent.set(parent, named);
+  });
+  return byParent;
+};
+
+const loopTaskOf = (executionTasks: ExecutionTask[] = [], ref: string) =>
+  executionTasks.find(
+    (t) => t.taskType === TaskType.DO_WHILE && t.referenceTaskName === ref,
+  );
+
+/** The iteration a DO_WHILE drawn by `drawnInParents` shows when none is selected: its last. */
+export const lastPassOf = (
+  executionTasks: ExecutionTask[] = [],
+  ref: string,
+): number | undefined => {
+  const passes = passesOf(loopTaskOf(executionTasks, ref));
+  return passes.size > 0 ? Math.max(...passes.keys()) : undefined;
+};
+
+/**
+ * A DO_WHILE whose `loopOver` entries are tasks that name it as their parent
+ * (`parentTaskReferenceName`) draws, in the iteration selected (the last one when none is), only
+ * the entries whose task ran in that iteration, as its task's output for the iteration names
+ * them: a pass of a loop of code runs what its code called, not a fixed body. A loop nested in it
+ * is such an entry too, in the iteration it ran in, and draws its own iteration selected the same
+ * way. A DO_WHILE whose entries name no parent, as a definition's loops' do not, is drawn as it is
+ * defined.
+ */
+const drawnInParents = (
+  tasks: TaskDef[] = [],
+  executionTasks: ExecutionTask[] = [],
+  doWhileSelection: DoWhileSelection[] = [],
+): TaskDef[] => {
+  const byParent = namedByParent(executionTasks);
+  if (byParent.size === 0) return tasks;
+  const draw = (list: TaskDef[] = []): TaskDef[] =>
+    list.map((entry) => {
+      const named =
+        entry.type === TaskType.DO_WHILE
+          ? byParent.get(entry.taskReferenceName)
+          : undefined;
+      const passes = entry.loopOver?.some((e) =>
+        named?.has(e.taskReferenceName),
+      )
+        ? passesOf(loopTaskOf(executionTasks, entry.taskReferenceName))
+        : undefined;
+      const selected =
+        doWhileSelection.find(
+          (s) => s.doWhileTaskReferenceName === entry.taskReferenceName,
+        )?.selectedIteration ??
+        (passes && passes.size > 0 ? Math.max(...passes.keys()) : undefined);
+      const ranInSelected = new Set(
+        selected === undefined ? [] : (passes?.get(selected) ?? []),
+      );
+      const loopOver =
+        passes && entry.loopOver
+          ? entry.loopOver.filter((e) => ranInSelected.has(e.taskReferenceName))
+          : entry.loopOver;
+      return {
+        ...entry,
+        ...(entry.forkTasks ? { forkTasks: entry.forkTasks.map(draw) } : {}),
+        ...(entry.decisionCases
+          ? {
+              decisionCases: Object.fromEntries(
+                Object.entries(entry.decisionCases).map(([k, c]) => [
+                  k,
+                  draw(c as TaskDef[]),
+                ]),
+              ),
+            }
+          : {}),
+        ...(entry.defaultCase ? { defaultCase: draw(entry.defaultCase) } : {}),
+        ...(loopOver ? { loopOver: draw(loopOver) } : {}),
+      } as TaskDef;
+    });
+  return draw(tasks);
+};
+
+/** The entries of a list, and of the forks and switches in it, but not of the loops in it. */
+const callsIn = (list: TaskDef[] = []): TaskDef[] =>
+  list.flatMap((entry) => [
+    entry,
+    ...(entry.type === TaskType.DO_WHILE
+      ? []
+      : [
+          ...(entry.forkTasks ?? []).flatMap(callsIn),
+          ...Object.values(entry.decisionCases ?? {}).flatMap((c) =>
+            callsIn(c as TaskDef[]),
+          ),
+          ...callsIn(entry.defaultCase ?? []),
+        ]),
+  ]);
+
+/**
+ * The count of each call in a DO_WHILE drawn by `drawnInParents`, by entry reference: the
+ * iterations of the loop it ran in, as a definition's task in a loop counts the iterations it ran
+ * in. Each entry there is one call, so a call of the code ran in an iteration when the loop's
+ * output for it names an entry made by the same call (the same `metadata.site`).
+ */
+const timesRanInLoops = (
+  tasks: TaskDef[] = [],
+  executionTasks: ExecutionTask[] = [],
+): Map<string, number> => {
+  const byParent = namedByParent(executionTasks);
+  const counts = new Map<string, number>();
+  if (byParent.size === 0) return counts;
+  // a call that has no task did not run (the call a case not taken would have made): no count
+  const ran = new Set(executionTasks.map((t) => t.referenceTaskName));
+  const visit = (list: TaskDef[] = []) =>
+    list.forEach((entry) => {
+      const named = byParent.get(entry.taskReferenceName);
+      if (
+        entry.type === TaskType.DO_WHILE &&
+        entry.loopOver?.some((e) => named?.has(e.taskReferenceName))
+      ) {
+        const passes = [
+          ...passesOf(
+            loopTaskOf(executionTasks, entry.taskReferenceName),
+          ).values(),
+        ];
+        const bySite = new Map<string, TaskDef[]>();
+        callsIn(entry.loopOver).forEach((e) => {
+          const site = (e as { metadata?: { site?: string } }).metadata?.site;
+          if (!site) return;
+          const key = `${e.type}@${site}`;
+          bySite.set(key, [...(bySite.get(key) ?? []), e]);
+        });
+        bySite.forEach((same) => {
+          const refs = new Set(same.map((e) => e.taskReferenceName));
+          const iterations = passes.filter((ran) =>
+            ran.some((ref) => refs.has(ref)),
+          ).length;
+          same
+            .filter((e) => ran.has(e.taskReferenceName))
+            .forEach((e) => counts.set(e.taskReferenceName, iterations));
+        });
+      }
+      [
+        ...(entry.forkTasks ?? []),
+        ...Object.values(entry.decisionCases ?? {}),
+        entry.defaultCase ?? [],
+        entry.loopOver ?? [],
+      ].forEach((l) => visit(l as TaskDef[]));
+    });
+  visit(tasks);
+  return counts;
+};
+
+/** `drawn` with each call's count from `timesRanInLoops` as its attempts. */
+const withTimesRan = (
+  drawn: TaskDefExecutionContext[],
+  counts: Map<string, number>,
+): TaskDefExecutionContext[] =>
+  counts.size === 0
+    ? drawn
+    : drawn.map((entry) => {
+        const times = counts.get(entry.taskReferenceName);
+        const each = (l: TaskDefExecutionContext[]) => withTimesRan(l, counts);
+        return {
+          ...entry,
+          ...(times != null && entry.executionData
+            ? { executionData: { ...entry.executionData, attempts: times } }
+            : {}),
+          ...(entry.forkTasks
+            ? {
+                forkTasks: (entry.forkTasks as TaskDefExecutionContext[][]).map(
+                  each,
+                ),
+              }
+            : {}),
+          ...(entry.decisionCases
+            ? {
+                decisionCases: Object.fromEntries(
+                  Object.entries(entry.decisionCases).map(([k, c]) => [
+                    k,
+                    each(c as TaskDefExecutionContext[]),
+                  ]),
+                ),
+              }
+            : {}),
+          ...(entry.defaultCase
+            ? {
+                defaultCase: each(
+                  entry.defaultCase as TaskDefExecutionContext[],
+                ),
+              }
+            : {}),
+          ...(entry.loopOver
+            ? { loopOver: each(entry.loopOver as TaskDefExecutionContext[]) }
+            : {}),
+        } as TaskDefExecutionContext;
+      });
+
+/**
+ * The iterations to select so that a task drawn by `drawnInParents` is on the diagram: for each
+ * DO_WHILE around it, outermost first, the iteration its output names the task (or the loop
+ * inside it holding the task) in. Empty for a task every iteration draws.
+ */
+export const iterationsHolding = (
+  executionTasks: ExecutionTask[] = [],
+  task?: ExecutionTask,
+): DoWhileSelection[] => {
+  const selection: DoWhileSelection[] = [];
+  const seen = new Set<string>();
+  let child = task;
+  while (child?.parentTaskReferenceName && !seen.has(child.referenceTaskName)) {
+    seen.add(child.referenceTaskName);
+    const parent = loopTaskOf(executionTasks, child.parentTaskReferenceName);
+    const ref = child.referenceTaskName;
+    const pass = [...passesOf(parent).entries()].find(([, ran]) =>
+      ran.includes(ref),
+    )?.[0];
+    if (parent == null || pass === undefined) break;
+    selection.unshift({
+      doWhileTaskReferenceName: parent.referenceTaskName,
+      selectedIteration: pass,
+    });
+    child = parent;
+  }
+  return selection;
+};
+
+/** `selection` with `update`'s iterations in place of its own for the same loops. */
+export const withIterations = (
+  selection: DoWhileSelection[] = [],
+  update: DoWhileSelection[],
+): DoWhileSelection[] => [
+  ...selection.filter(
+    (s) =>
+      !update.some(
+        (u) => u.doWhileTaskReferenceName === s.doWhileTaskReferenceName,
+      ),
+  ),
+  ...update,
+];
+
 export const executionToWorkflowDef = (
   execution: Execution,
   expandDynamic = [],
@@ -483,14 +749,21 @@ export const executionToWorkflowDef = (
   return [
     {
       ...execution.workflowDefinition,
-      tasks: taskStatusUpdater(
-        execution.workflowDefinition.tasks,
-        taskExecutionMap,
-        expandDynamic,
-        detachedTasksByParent(execution.tasks, execution.workflowDefinition),
-        heldReason(
-          execution as { status?: unknown; reasonForIncompletion?: string },
+      tasks: withTimesRan(
+        taskStatusUpdater(
+          drawnInParents(
+            execution.workflowDefinition.tasks,
+            execution.tasks,
+            doWhileSelection,
+          ),
+          taskExecutionMap,
+          expandDynamic,
+          detachedTasksByParent(execution.tasks, execution.workflowDefinition),
+          heldReason(
+            execution as { status?: unknown; reasonForIncompletion?: string },
+          ),
         ),
+        timesRanInLoops(execution.workflowDefinition.tasks, execution.tasks),
       ),
     },
     taskExecutionMap,

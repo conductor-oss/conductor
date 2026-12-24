@@ -420,8 +420,51 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
 
 ### Change
 
-1. Nothing to fold: an execution holds only the tasks the code called, so the diagram is the
-   definition's tasks, and lanes come from `metadata.lane` on each entry.
+1. Drawn from what ran, with the standard diagram (`withNativeGraph` in
+   `ui-next/src/pages/execution/state/nativeGraph.ts`). When `workflowDefinition.metadata.native`
+   is set, the page draws the execution's own definition, the run list (01 §1): the tasks in the
+   order the code called them. A plain Java `if`, `switch` or loop has no entry, so it draws
+   nothing. A loop of the code (02 §9: `doWhile`, a `forEach` whose body is code) has no task on
+   the server. When the execution is fetched, the page reads each one from the entries tagged with
+   it (`metadata.loops`, `metadata.passes`):
+   - A run of the loop is a stretch of entries tagged with it. A new run starts where the pass of
+     a loop around it changes, or where its own pass goes back down. So a loop nested in another
+     has one run per pass of the outer loop. The first run of a loop is named after it, and the
+     next ones `name_2`, `name_3`, …, as repeated calls are.
+   - Each run becomes a `DO_WHILE` entry with that reference, whose `loopOver` holds the entries
+     the run made. It also gets a `DO_WHILE` task whose iterations are its passes (as many as
+     `metadata.loopItems` gives for a `forEach`, so a pass that called nothing is one): its
+     `iteration` is that count, a nested run's too, and its output for each pass (`outputData[n]`)
+     names, by reference, what ran in it. The task of a nested run is a task of the outer run,
+     named in the outer run's output for the pass it ran in.
+   - Each task made in a run, and each entry nested in one (such as a fork's lane), gets that run
+     as its `parentTaskReferenceName` and the pass it ran in as its `iteration`. It is not marked
+     `loopOverTask`: that marks a task the server runs once per iteration under one reference,
+     and a call of the code runs once, under a reference of its own.
+
+   The page sets these on the fetched tasks only. The server does not set
+   `parentTaskReferenceName` on a native task: the chat-completion mappers
+   (`ChatCompleteTaskMapper`, `AgentChatCompleteTaskMapper`) read the tasks sharing an LLM task's
+   parent as its conversation history, so a parent set by the server would add every earlier
+   task of the loop to the prompt of an `llm(...)` call made in it. From there no rendering
+   decision asks whether the workflow is native: the diagram, statuses and iterations are those
+   of any workflow. `metadata.native.graph` is not read.
+
+   A `DO_WHILE` whose `loopOver` entries are tasks that name it as their `parentTaskReferenceName`
+   draws, in the iteration selected (the last one by default), only the entries its task's output
+   for that iteration names (`drawnInParents` in `executionMapper.ts`). So an iteration shows what
+   that pass called and nothing it skipped, nested loops included. A task opened by the page's
+   link (`taskId`, `taskReferenceName`) or selected outside the diagram (the task list, the
+   timeline) selects, in each such `DO_WHILE` around it, the iteration that draws it
+   (`iterationsHolding`), so the diagram shows it. The rule is not native-specific: a JSON loop's
+   tasks name no parent, and draw every iteration's body as before.
+
+   The count in a node's corner is iterations. A `DO_WHILE`'s is the iterations it ran, any
+   loop's. A call in such a loop counts the iterations of the loop it ran in: those whose output
+   names an entry made by the same call of the code (the same `metadata.site`), however many times
+   it was made in one, as a definition's task in a loop counts the iterations it ran in
+   (`timesRanInLoops` in `executionMapper.ts`). A call that has no task (the call a case not taken
+   would have made) ran in none, and has no count.
 2. `TaskSummary.tsx`: when `taskResult.continuation` is set, a "Continuation" row with
    `lane #n — state` (`continuationOf` in `held.ts`: lane and number from the task's
    `workflowTask.metadata`, the state derived as in 02 §5: waiting, runnable, leased or applied),
@@ -440,12 +483,7 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
    they render as the untaken branch of a JSON switch does: the nodes the branch would have run,
    without a status. Neither the server nor `ui-next` reads `metadata.preview`. The decision with
    all its cases, and what each would have done, is visible as it is for a JSON switch.
-5. A JOIN with `metadata.detached` is not drawn: the path goes on from its fork, and the branches
-   end there (`core.ts`). `join.ts` draws a JOIN with `metadata.waitFor` or `metadata.waitForFork`
-   with a dashed line from the last node of each lane or branch.
-6. Consecutive steps with the same `metadata.loops` entry are drawn as one loop (`codeLoops.ts`). The
-   server stores them as ordinary steps; only the diagram groups them.
-7. A held execution draws a pseudo step, type `HELD_STEP`, after the task the code paused on
+5. A held execution draws a pseudo step, type `HELD_STEP`, after the task the code paused on
    (`executionMapper.ts`, `HeldStep.jsx`): a dashed box reading "Waiting for compatible code".
    Clicking it opens `HeldStepPanel.tsx` in the right panel, which shows what the execution did
    against what the code calls now, why it is waiting, what that means, the current state and what
@@ -509,7 +547,8 @@ over its result after its update removed the queue message. The
    the `TERMINATE` mark goes with everything else the continuation that threw drew (`undoThrow`:
    the entries whose `metadata.appendedBy` is that marker, with what they hold): the workflow
    failed in that same completion, so none of it has a task, and the code draws it again. (Should
-   one have a task, only the mark and its `previewAfter` previews go.) Then (the code threw, or
+   one have a task, only the mark and any previews after it, `metadata.previewAfter`, go; the java-sdk
+   draws none.) Then (the code threw, or
    diverged from its recording), `rearmLastMain`: the last main-lane marker (the highest `n` on a
    task, or the bootstrap) gets `endTime` 0 (not applied), `leased` false, `retryCount + 1` and
    `done` false; the workflow is `RUNNING` again with `reasonForIncompletion` and `failedTaskId` cleared;

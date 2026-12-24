@@ -14,18 +14,18 @@ def task(w, ref, seq_last=True):
 def entry(w, ref):
     return next(t for t in spec.walk(w['workflowDefinition']['tasks']) if t['taskReferenceName'] == ref)
 
-def m_wrong_case(w):      task(w, 'if_big')['outputData']['selectedCase'] = 'false'
+def m_wrong_case(w):      task(w, 'switch_oddEven')['outputData']['selectedCase'] = '0'
 def m_wrong_input(w):     task(w, 'step_4')['inputData']['label'] = 'r1-later'
 def m_wrong_output(w):    task(w, 'label_item_2')['outputData']['result'] = 'LABEL[box-9]'
 def m_extra_task(w):
     t = copy.deepcopy(task(w, 'step_2')); t['referenceTaskName'] = 'step_99'; t['seq'] = 10_000; w['tasks'].append(t)
 def m_missing_task(w):    w['tasks'] = [t for t in w['tasks'] if t['referenceTaskName'] != 'step_16']
 def m_preview_ran(w):
-    p = entry(w, 'if_big')['defaultCase'][0]
+    p = entry(w, 'switch_oddEven')['decisionCases']['0'][0]
     t = copy.deepcopy(task(w, 'step')); t['referenceTaskName'] = p['taskReferenceName']; t['seq'] = 10_001
     t['workflowTask'] = p; w['tasks'].append(t)
-def m_missing_arm(w):     entry(w, 'if_pass')['decisionCases'].pop('true')
-def m_wrong_preview(w):   entry(w, 'if_inner')['defaultCase'][0]['name'] = 'label_item'
+def m_missing_arm(w):     entry(w, 'tier')['decisionCases'].pop('high')
+def m_wrong_preview(w):   entry(w, 'switch_oddEven')['decisionCases']['0'][0]['name'] = 'label_item'
 def m_early_start(w):
     a, b = task(w, 'label_item'), task(w, 'label_item_2'); b['scheduledTime'] = a['endTime'] - 50
 def m_join_too_soon(w):
@@ -39,7 +39,9 @@ def m_lost_note(w):       w['variables']['notes'].remove('cancelled: demo')
 def m_reordered_notes(w):
     n = w['variables']['notes']; n[-1], n[-2] = n[-2], n[-1]
 def m_status(w):          w['status'] = 'FAILED'
-def m_loop_tag(w):        entry(w, 'if_inner_3')['metadata']['loops'] = ['KitchenSinkWorkflow_loop_440']
+def m_loop_tag(w):
+    t = next(t for t in w['tasks'] if 'label_rounds' in ((t.get('workflowTask') or {}).get('metadata') or {}).get('loops', []))
+    t['workflowTask']['metadata']['loops'] = []
 def m_swapped_lanes(w):
     a, b = task(w, 'step_4'), task(w, 'step_5')
     a['workflowTask']['metadata']['lane'], b['workflowTask']['metadata']['lane'] = b['workflowTask']['metadata']['lane'], a['workflowTask']['metadata']['lane']

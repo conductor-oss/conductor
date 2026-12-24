@@ -1,0 +1,270 @@
+import { TaskStatus, TaskType } from "types";
+
+/**
+ * A workflow generated from code (an SDK's native workflow) is drawn as what it ran: the
+ * execution's own definition, the tasks in the order the code called them. Plain Java (an if, a
+ * switch, a for loop) is code and has no task. A loop of the code (`doWhile`, or a `forEach` whose
+ * body is code) has no task on the server either, so it is read here from the entries tagged with
+ * it (`metadata.loops`, `metadata.passes`; 03-server-changes.md, UI):
+ *
+ * - a run of the loop is a stretch of entries tagged with it; a new run starts where the pass of a
+ *   loop around it changes or its own pass goes back down, so a nested loop has one run per pass
+ *   of the outer one. The first run is named after the loop, the next ones `name_2`, `name_3`, ...
+ * - each run is a DO_WHILE entry holding the entries it made, and a DO_WHILE task whose
+ *   iterations are its passes, and whose output for each pass names what ran in it; a nested
+ *   run's task is a task of the outer run, named in the outer run's output for its outer pass.
+ * - each task made in a run, and each entry nested in one (a fork's lane), gets the run as its
+ *   `parentTaskReferenceName` and its pass as its `iteration`. It is not a `loopOverTask`: that
+ *   marks a task the server ran once per iteration under one reference, and a call of the code
+ *   runs once, under a reference of its own.
+ *
+ * The diagram then draws, in the iteration selected, only the tasks that ran in it
+ * (`executionMapper`, `drawnInParents`). This is done once, when the execution is fetched; from
+ * then on the execution is drawn as any other is.
+ */
+
+const SHOWN = "nativeGraphShown";
+
+const loopsOf = (entry: any): string[] =>
+  Array.isArray(entry?.metadata?.loops) ? entry.metadata.loops : [];
+
+const passAt = (entry: any, depth: number): number => {
+  const pass = entry?.metadata?.passes?.[depth];
+  return typeof pass === "number" ? pass : 1;
+};
+
+const childLists = (entry: any): any[][] => [
+  ...(entry?.forkTasks ?? []),
+  ...Object.values(entry?.decisionCases ?? {}),
+  entry?.defaultCase ?? [],
+  entry?.loopOver ?? [],
+];
+
+/** One run of a loop of the code. */
+type Run = {
+  ref: string;
+  loop: string;
+  /** The run of the loop around it, and the pass of that run it is in. */
+  outer?: Run;
+  outerPass?: number;
+  lastPass: number;
+};
+
+/** Where an entry ran: the runs around it, outermost first, and its pass of each. */
+type Place = { run: Run; pass: number };
+
+/**
+ * The runs of the loops of the code, in the order they started, and each entry's place in them,
+ * by reference name. An entry nested in another (the lanes of a fork) is in the runs of the one
+ * around it, and in the runs of any loop of its own inside them.
+ */
+const readRuns = (tasks: any[]) => {
+  const runs: Run[] = [];
+  const placeOf = new Map<string, Place[]>();
+  const named = new Map<string, number>();
+
+  const scan = (list: any[], around: Place[]) => {
+    const open: Run[] = [];
+    for (const entry of list ?? []) {
+      const loops = loopsOf(entry);
+      const places = [...around];
+      for (let depth = around.length; depth < loops.length; depth++) {
+        const outer = places[depth - 1];
+        const pass = passAt(entry, depth);
+        let run = open[depth];
+        if (
+          !run ||
+          run.loop !== loops[depth] ||
+          run.outer !== outer?.run ||
+          run.outerPass !== outer?.pass ||
+          pass < run.lastPass
+        ) {
+          const n = (named.get(loops[depth]) ?? 0) + 1;
+          named.set(loops[depth], n);
+          run = {
+            ref: n === 1 ? loops[depth] : `${loops[depth]}_${n}`,
+            loop: loops[depth],
+            outer: outer?.run,
+            outerPass: outer?.pass,
+            lastPass: pass,
+          };
+          runs.push(run);
+          open[depth] = run;
+        }
+        run.lastPass = pass;
+        places.push({ run, pass });
+      }
+      // a run ends where an entry outside it comes
+      open.length = places.length;
+      placeOf.set(entry.taskReferenceName, places);
+      childLists(entry).forEach((l) => scan(l, places));
+    }
+  };
+  scan(tasks, []);
+  return { runs, placeOf };
+};
+
+/** A run of a loop of the code as a definition's DO_WHILE: its body is every entry it made. */
+const loopEntry = (run: Run, body: any[]) => ({
+  name: run.loop,
+  taskReferenceName: run.ref,
+  type: TaskType.DO_WHILE,
+  inputParameters: {},
+  loopCondition: "",
+  loopOver: body,
+  metadata: { loop: run.loop },
+});
+
+const statusOf = (statuses: TaskStatus[]): TaskStatus => {
+  if (
+    statuses.some(
+      (s) => s === TaskStatus.IN_PROGRESS || s === TaskStatus.SCHEDULED,
+    )
+  ) {
+    return TaskStatus.IN_PROGRESS;
+  }
+  for (const failed of [
+    TaskStatus.FAILED,
+    TaskStatus.TIMED_OUT,
+    TaskStatus.CANCELED,
+  ]) {
+    if (statuses.includes(failed)) return failed;
+  }
+  return TaskStatus.COMPLETED;
+};
+
+export const withNativeGraph = <
+  E extends { tasks?: any[]; workflowDefinition?: any },
+>(
+  execution: E,
+): E => {
+  const definition = execution?.workflowDefinition;
+  if (definition?.metadata?.native == null || (execution as any)[SHOWN]) {
+    return execution;
+  }
+  const { runs, placeOf } = readRuns(definition.tasks ?? []);
+  const places = (ref: string): Place[] => placeOf.get(ref) ?? [];
+
+  /** The run list, each stretch of a run as that run's DO_WHILE. */
+  const asRun = (list: any[], depth: number): any[] => {
+    const out: any[] = [];
+    let open: { run: Run; body: any[] } | undefined;
+    for (const entry of list ?? []) {
+      const run = places(entry.taskReferenceName)[depth]?.run;
+      if (run) {
+        if (open?.run !== run) {
+          open = { run, body: [] };
+          out.push(open);
+        }
+        open.body.push(entry);
+        continue;
+      }
+      open = undefined;
+      const inner = (l: any[]) =>
+        asRun(l, places(entry.taskReferenceName).length);
+      out.push({
+        ...entry,
+        ...(entry.forkTasks ? { forkTasks: entry.forkTasks.map(inner) } : {}),
+        ...(entry.decisionCases
+          ? {
+              decisionCases: Object.fromEntries(
+                Object.entries(entry.decisionCases).map(
+                  ([k, c]: [string, any]) => [k, inner(c)],
+                ),
+              ),
+            }
+          : {}),
+        ...(entry.defaultCase ? { defaultCase: inner(entry.defaultCase) } : {}),
+      });
+    }
+    return out.map((e) =>
+      e.run && e.body ? loopEntry(e.run, asRun(e.body, depth + 1)) : e,
+    );
+  };
+
+  // each task made in a run, in the iteration of the pass it ran in
+  const tasks: any[] = (execution.tasks ?? []).map((task) => {
+    const at = places(task.referenceTaskName).at(-1);
+    return at
+      ? {
+          ...task,
+          parentTaskReferenceName: at.run.ref,
+          iteration: at.pass,
+        }
+      : task;
+  });
+
+  // a DO_WHILE task for each run, before the first task it ran
+  const before = new Map<number, any[]>();
+  runs.forEach((run) => {
+    const indexes: number[] = [];
+    const passes: number[] = [];
+    tasks.forEach((task, index) => {
+      const place = places(task.referenceTaskName).find((p) => p.run === run);
+      if (place) {
+        indexes.push(index);
+        passes.push(place.pass);
+      }
+    });
+    if (indexes.length === 0) return;
+    const members = indexes.map((i) => tasks[i]);
+
+    // each iteration's output: the tasks of the run and the runs nested in it, by reference
+    const output: Record<string, any> = {};
+    const add = (pass: number, ref: string, value: any) => {
+      output[pass] = { ...(output[pass] ?? {}), [ref]: value };
+    };
+    members
+      .filter((t) => t.parentTaskReferenceName === run.ref)
+      .forEach((t) =>
+        add(t.iteration, t.referenceTaskName, t.outputData ?? {}),
+      );
+    runs
+      .filter((inner) => inner.outer === run && inner.outerPass !== undefined)
+      .forEach((inner) => add(inner.outerPass!, inner.ref, {}));
+
+    // a forEach knows its passes beforehand: one per item, also those that called nothing
+    const items = members
+      .map((t) => t.workflowTask?.metadata?.loopItems?.[run.loop])
+      .filter((n) => typeof n === "number");
+    const count = Math.max(...passes, ...items);
+    // a step retried after a failure is as its latest attempt
+    const latest = new Map<string, any>();
+    members.forEach((t) => latest.set(t.referenceTaskName, t));
+    const status = statusOf([...latest.values()].map((t) => t.status));
+    const first = Math.min(...indexes);
+    const starts = members.map((t) => t.startTime).filter((x) => x > 0);
+    const synthetic = {
+      taskId: `native-loop:${run.ref}`,
+      taskType: TaskType.DO_WHILE,
+      taskDefName: run.loop,
+      referenceTaskName: run.ref,
+      status,
+      // its iterations are its own passes; where it ran in the outer run is in that run's
+      // output (`drawnInParents`, `iterationsHolding`)
+      iteration: count,
+      ...(run.outer ? { parentTaskReferenceName: run.outer.ref } : {}),
+      inputData: {},
+      outputData: { iteration: count, ...output },
+      workflowTask: loopEntry(run, []),
+      seq: tasks[first].seq,
+      scheduledTime: tasks[first].scheduledTime,
+      startTime: starts.length > 0 ? Math.min(...starts) : 0,
+      endTime:
+        status === TaskStatus.IN_PROGRESS
+          ? 0
+          : Math.max(...members.map((t) => t.endTime ?? 0)),
+    };
+    before.set(first, [...(before.get(first) ?? []), synthetic]);
+  });
+
+  return {
+    ...execution,
+    [SHOWN]: true,
+    workflowDefinition: {
+      ...definition,
+      tasks: asRun(definition.tasks ?? [], 0),
+    },
+    tasks: tasks.flatMap((task, i) => [...(before.get(i) ?? []), task]),
+  };
+};
