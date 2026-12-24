@@ -399,7 +399,7 @@ See the [Examples Guide](https://github.com/conductor-oss/javascript-sdk/blob/ma
 | [test-workflows.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/test-workflows.ts) | Unit testing with mock outputs (no workers) | `npx ts-node examples/test-workflows.ts` |
 | [metrics.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/metrics.ts) | Prometheus metrics + HTTP server on :9090 | `npx ts-node examples/metrics.ts` |
 | [express-worker-service.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/express-worker-service.ts) | Express.js + workers in one process | `npx ts-node examples/express-worker-service.ts` |
-| [function-calling.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/agentic-workflows/function-calling.ts) | LLM dynamically picks which worker to call | `npx ts-node examples/agentic-workflows/function-calling.ts` |
+| [02-tools.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/agents/02-tools.ts) | Durable agent: LLM dynamically picks which tool to call | `npx tsx examples/agents/02-tools.ts` |
 | [fork-join.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/advanced/fork-join.ts) | Parallel branches with join synchronization | `npx ts-node examples/advanced/fork-join.ts` |
 | [sub-workflows.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/advanced/sub-workflows.ts) | Workflow composition with sub-workflows | `npx ts-node examples/advanced/sub-workflows.ts` |
 | [human-tasks.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/advanced/human-tasks.ts) | Human-in-the-loop: claim, update, complete | `npx ts-node examples/advanced/human-tasks.ts` |
@@ -460,16 +460,17 @@ console.log(run.output?.answer);
 
 **Agentic Workflows**
 
-Build AI agents where LLMs dynamically select and call TypeScript workers as tools.
-See [examples/agentic-workflows/](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/agentic-workflows/) for all examples.
+Build AI agents where LLMs dynamically select and call tools.
+All agent examples live in [examples/agents/](https://github.com/conductor-oss/javascript-sdk/tree/main/examples/agents); highlights:
 
 | Example | Description |
 |---------|-------------|
-| [llm-chat.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/agentic-workflows/llm-chat.ts) | Automated multi-turn conversation between two LLMs |
-| [llm-chat-human-in-loop.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/agentic-workflows/llm-chat-human-in-loop.ts) | Interactive chat with WAIT tasks for human input |
-| [function-calling.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/agentic-workflows/function-calling.ts) | LLM dynamically picks which worker function to call |
-| [mcp-weather-agent.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/agentic-workflows/mcp-weather-agent.ts) | MCP tool discovery and invocation for real-time data |
-| [multiagent-chat.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/agentic-workflows/multiagent-chat.ts) | Multi-agent debate: optimist vs skeptic with moderator |
+| [01-basic-agent.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/agents/01-basic-agent.ts) | Simplest possible agent: define, run, print result |
+| [02-tools.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/agents/02-tools.ts) | LLM dynamically picks which tool to call, incl. approval-required tools |
+| [03-multi-agent.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/agents/03-multi-agent.ts) | Multi-agent orchestration: sequential, parallel, handoffs |
+| [04-mcp-weather.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/agents/04-mcp-weather.ts) | MCP tool discovery and invocation for real-time data |
+| [09-human-in-the-loop.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/agents/09-human-in-the-loop.ts) | Agent pauses for human approval mid-run |
+| [15-agent-discussion.ts](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/agents/15-agent-discussion.ts) | Multi-turn debate between agents with opposing viewpoints |
 
 **RAG and Vector DB Workflows**
 
@@ -514,7 +515,7 @@ Browse all examples on GitHub: [conductor-oss/javascript-sdk/examples](https://g
 |---|---|
 | [Readme](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/README.md) | file |
 | [Advanced](https://github.com/conductor-oss/javascript-sdk/tree/main/examples/advanced) | directory |
-| [Agentic Workflows](https://github.com/conductor-oss/javascript-sdk/tree/main/examples/agentic-workflows) | directory |
+| [Agents](https://github.com/conductor-oss/javascript-sdk/tree/main/examples/agents) | directory |
 | [Api Journeys](https://github.com/conductor-oss/javascript-sdk/tree/main/examples/api-journeys) | directory |
 | [Dynamic Workflow](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/dynamic-workflow.ts) | file |
 | [Event Listeners](https://github.com/conductor-oss/javascript-sdk/blob/main/examples/event-listeners.ts) | file |
