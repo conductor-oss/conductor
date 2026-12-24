@@ -164,7 +164,10 @@ class FileStorageIntegrationTest extends AbstractFileStorageIntegrationTest {
         FileUploadRequest request = newRequest("small.bin", "application/octet-stream");
         request.setWorkflowId("wf-conductor-limit-" + UUID.randomUUID());
 
-        String handle = limitedService.storeContent(request, new ByteArrayInputStream(new byte[3]));
+        String handle =
+                limitedService
+                        .uploadContent(request, new ByteArrayInputStream(new byte[3]))
+                        .getFileHandleId();
 
         FileHandle stored =
                 limitedService.getFileMetadata(

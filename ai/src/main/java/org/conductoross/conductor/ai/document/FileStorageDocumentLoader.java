@@ -123,7 +123,7 @@ public class FileStorageDocumentLoader implements DocumentLoader {
         request.setTaskId(task.getTaskId());
         request.setFileName(fileName);
         request.setContentType(concreteContentType(contentType, fileName));
-        return fileStorageService.getObject().storeContent(request, data);
+        return fileStorageService.getObject().uploadContent(request, data).getFileHandleId();
     }
 
     /** A handle names one file, never a directory, so it lists only itself. */

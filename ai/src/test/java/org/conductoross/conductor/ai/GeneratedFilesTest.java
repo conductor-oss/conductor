@@ -154,19 +154,19 @@ class GeneratedFilesTest {
     }
 
     @Test
-    void mediaStoredAgainBySameTaskReusesTheStoredFiles() {
+    void mediaStoredAgainBySameTaskIsStoredAsNewFiles() {
         Media first = Media.builder().data(new byte[] {1}).mimeType("image/png").build();
-        Media again = Media.builder().data(new byte[] {1}).mimeType("image/png").build();
+        Media again = Media.builder().data(new byte[] {2}).mimeType("image/png").build();
 
         helper.storeMedia(baseLocation, List.of(first));
         helper.storeMedia(baseLocation, List.of(again));
 
-        assertEquals(first.getLocation(), again.getLocation());
-        assertEquals(1, storage.service.searchFiles("wf-1", 0, 10).getResults().size());
+        assertNotEquals(first.getLocation(), again.getLocation());
+        assertEquals(2, storage.service.searchFiles("wf-1", 0, 10).getResults().size());
     }
 
     @Test
-    void aPdfGeneratedAgainBySameTaskReusesTheStoredFile() {
+    void aPdfGeneratedAgainBySameTaskIsStoredAsANewFile() {
         DocumentGenWorkers workers =
                 new DocumentGenWorkers(
                         new MarkdownToPdfConverter(new PdfImageResolver(List.of(storage.loader))),
@@ -178,10 +178,10 @@ class GeneratedFilesTest {
         LLMResponse first = workers.generatePdf(request);
         LLMResponse again = workers.generatePdf(request);
 
-        assertEquals(
+        assertNotEquals(
                 ((Map<?, ?>) first.getResult()).get("location"),
                 ((Map<?, ?>) again.getResult()).get("location"));
-        assertEquals(1, storage.service.searchFiles("wf-1", 0, 10).getResults().size());
+        assertEquals(2, storage.service.searchFiles("wf-1", 0, 10).getResults().size());
     }
 
     @Test

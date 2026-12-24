@@ -12,10 +12,19 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.service;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
 import org.conductoross.conductor.ai.agentspan.runtime.compiler.AgentCompiler;
 import org.conductoross.conductor.ai.agentspan.runtime.normalizer.NormalizerRegistry;
 import org.conductoross.conductor.ai.agentspan.runtime.util.AgentExecutionTokenUsageAggregator;
+import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.WorkflowToolResolver;
+import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.WorkflowToolResolvers;
+import org.conductoross.conductor.common.metadata.agent.AgentConfig;
 import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
+import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -29,10 +38,13 @@ import com.netflix.conductor.service.TaskService;
 import com.netflix.conductor.service.WorkflowService;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -61,7 +73,8 @@ class AgentServiceErrorHandlingTest {
                         mock(WorkflowExecutor.class),
                         mock(AgentStreamRegistry.class),
                         mock(SkillRegistryService.class),
-                        mock(MetadataService.class));
+                        mock(MetadataService.class),
+                        mock(WorkflowToolResolver.class));
     }
 
     // ── stop / signal with unknown execution ID ──────────────────────
@@ -112,5 +125,48 @@ class AgentServiceErrorHandlingTest {
 
         assertThatThrownBy(() -> agentService.resumeAgent("completed-id"))
                 .isInstanceOf(ConflictException.class);
+    }
+
+    // ── workflow tool for a workflow that is not registered ──────────
+
+    @Test
+    void startWithAnUnknownWorkflowToolFailsAndCreatesNoExecution() {
+        MetadataService metadataService = mock(MetadataService.class);
+        when(metadataService.getWorkflowDef("no_such_workflow", null))
+                .thenThrow(new NotFoundException("No such workflow"));
+        WorkflowExecutor engine = mock(WorkflowExecutor.class);
+        AgentService service =
+                new AgentService(
+                        mock(AgentCompiler.class),
+                        mock(NormalizerRegistry.class),
+                        executionDAO,
+                        mock(MetadataDAO.class),
+                        workflowService,
+                        new AgentExecutionTokenUsageAggregator(workflowService),
+                        mock(TaskService.class),
+                        engine,
+                        mock(AgentStreamRegistry.class),
+                        mock(SkillRegistryService.class),
+                        metadataService,
+                        WorkflowToolResolvers.withoutSchemas(metadataService));
+        AgentConfig config = new AgentConfig();
+        config.setName("sre");
+        config.setTools(
+                new ArrayList<>(
+                        List.of(
+                                ToolConfig.builder()
+                                        .toolType("workflow")
+                                        .config(
+                                                new HashMap<>(
+                                                        Map.of("workflowName", "no_such_workflow")))
+                                        .build())));
+        AgentStartRequest request = new AgentStartRequest();
+        request.setAgentConfig(config);
+        request.setPrompt("start a server");
+
+        assertThatThrownBy(() -> service.start(request))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("no_such_workflow");
+        verify(engine, never()).startAgentExecution(any(), any(), any(), any());
     }
 }

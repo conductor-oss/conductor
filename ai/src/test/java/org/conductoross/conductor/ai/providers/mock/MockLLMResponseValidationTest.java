@@ -15,7 +15,17 @@ package org.conductoross.conductor.ai.providers.mock;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Configurator;
+import org.apache.logging.log4j.core.config.LoggerConfig;
+import org.apache.logging.log4j.core.config.Property;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.recording.LLMRecording;
 import org.conductoross.conductor.ai.recording.RecordedRequestNormalizer;
@@ -29,6 +39,7 @@ import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 
 import com.netflix.conductor.common.config.ObjectMapperProvider;
+import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -91,6 +102,49 @@ class MockLLMResponseValidationTest {
         writeRecording("valid.json", RecordedResponseJson.write(response));
 
         assertDoesNotThrow(() -> new MockLLM(directory, objectMapper));
+    }
+
+    @Test
+    void logsTheRequestThatHasNoRecording() throws Exception {
+        MockLLM mock = new MockLLM(directory, objectMapper);
+        // The test logging config may drop WARN; give the mock's logger its own level.
+        Configurator.setLevel(MockLLM.class.getName(), Level.WARN);
+        LoggerContext context = (LoggerContext) LogManager.getContext(false);
+        LoggerConfig loggerConfig =
+                context.getConfiguration().getLoggerConfig(MockLLM.class.getName());
+        CapturingAppender appender = new CapturingAppender();
+        appender.start();
+        loggerConfig.addAppender(appender, null, null);
+        context.updateLoggers();
+        try {
+            assertThrows(
+                    NonRetryableException.class,
+                    () ->
+                            mock.getChatModel(new ChatCompletion())
+                                    .call(new Prompt("a request without a recording")));
+        } finally {
+            loggerConfig.removeAppender(appender.getName());
+            context.updateLoggers();
+        }
+
+        assertTrue(
+                appender.messages.stream()
+                        .anyMatch(message -> message.contains("a request without a recording")),
+                "the log must show the request that has no recording: " + appender.messages);
+    }
+
+    /** Keeps the formatted messages of the log events it receives. */
+    private static final class CapturingAppender extends AbstractAppender {
+        private final List<String> messages = new CopyOnWriteArrayList<>();
+
+        CapturingAppender() {
+            super("capture-" + UUID.randomUUID(), null, null, true, Property.EMPTY_ARRAY);
+        }
+
+        @Override
+        public void append(LogEvent event) {
+            messages.add(event.getMessage().getFormattedMessage());
+        }
     }
 
     private void assertInvalidRecording(String filename, String reason) {
