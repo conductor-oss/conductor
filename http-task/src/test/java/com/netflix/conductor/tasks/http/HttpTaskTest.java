@@ -47,6 +47,7 @@ import com.netflix.conductor.dao.MetadataDAO;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
+import com.netflix.conductor.tasks.http.config.HttpTaskProperties;
 import com.netflix.conductor.tasks.http.providers.DefaultRestTemplateProvider;
 
 import tools.jackson.core.JacksonException;
@@ -122,7 +123,7 @@ public class HttpTaskTest {
         workflowExecutor = mock(WorkflowExecutor.class);
         DefaultRestTemplateProvider defaultRestTemplateProvider =
                 new DefaultRestTemplateProvider(Duration.ofMillis(150), Duration.ofMillis(100));
-        httpTask = new HttpTask(defaultRestTemplateProvider, objectMapper);
+        httpTask = new HttpTask(defaultRestTemplateProvider, objectMapper, mock(HttpTaskProperties.class));
     }
 
     @Test
