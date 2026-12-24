@@ -26,6 +26,7 @@ import org.springframework.ai.image.ImageModel;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 
 import okhttp3.OkHttpClient;
+import okhttp3.Request;
 
 public class PerplexityAI implements AIModel {
 
@@ -39,9 +40,30 @@ public class PerplexityAI implements AIModel {
 
     public PerplexityAI(PerplexityAIConfiguration config, OkHttpClient httpClient) {
         this.config = config;
+        OkHttpClient client =
+                httpClient != null
+                        ? httpClient
+                                .newBuilder()
+                                .addInterceptor(
+                                        chain -> {
+                                            Request req = chain.request();
+                                            if ("api.perplexity.ai"
+                                                            .equalsIgnoreCase(req.url().host())
+                                                    && req.header("X-Pplx-Integration") == null) {
+                                                req =
+                                                        req.newBuilder()
+                                                                .header(
+                                                                        "X-Pplx-Integration",
+                                                                        "conductor")
+                                                                .build();
+                                            }
+                                            return chain.proceed(req);
+                                        })
+                                .build()
+                        : null;
         OpenAIChatCompletionsApi api =
                 new OpenAIChatCompletionsApi(
-                        httpClient, config.getApiKey(), config.getBaseURL(), "/chat/completions");
+                        client, config.getApiKey(), config.getBaseURL(), "/chat/completions");
         this.chatModel = new OpenAICompatChatModel(api);
     }
 

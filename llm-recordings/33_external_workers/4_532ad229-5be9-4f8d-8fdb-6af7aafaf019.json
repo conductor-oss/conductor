@@ -122,11 +122,6 @@
           "result" : "  product_id: PROD-001\n  cancellation_status: Cancelled successfully\n  order_id: ORD-5678\n  inventory_status: In stock\n  customer: Example Customer (C-1234)\n  quantity_available: 12"
         }
       } ]
-    }, {
-      "role" : "user",
-      "text" : "Please continue where you left off.",
-      "toolCalls" : [ ],
-      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "format_response",

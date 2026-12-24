@@ -19,6 +19,7 @@ import java.util.Map;
 import org.conductoross.conductor.ai.agentspan.runtime.compiler.AgentCompiler;
 import org.conductoross.conductor.ai.agentspan.runtime.normalizer.NormalizerRegistry;
 import org.conductoross.conductor.ai.agentspan.runtime.util.AgentExecutionTokenUsageAggregator;
+import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.WorkflowToolResolver;
 import org.conductoross.conductor.common.metadata.agent.AgentSummary;
 import org.junit.jupiter.api.Test;
 
@@ -51,7 +52,8 @@ class AgentServiceListAgentsTest {
                     mock(WorkflowExecutor.class),
                     mock(AgentStreamRegistry.class),
                     mock(SkillRegistryService.class),
-                    mock(MetadataService.class));
+                    mock(MetadataService.class),
+                    mock(WorkflowToolResolver.class));
 
     private static WorkflowDef agent(String name, int version, String introduction) {
         Map<String, Object> agentDef = new HashMap<>();

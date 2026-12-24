@@ -44,4 +44,32 @@ class ContextInjectionScriptTest {
                     .doesNotContain("[TOOL RESULTS]", "LAP-001");
         }
     }
+
+    @Test
+    void noResultsAndNoBlockedCallsGiveNoPrefix() {
+        assertThat(render(List.of(), List.of())).isEmpty();
+    }
+
+    private static Map<String, Object> blockedResult(String tool) {
+        return Map.of(
+                "name",
+                tool,
+                "output",
+                Map.of(
+                        "result",
+                        "[A guardrail blocked this call, so it did not run: no_sql: no SQL.]"));
+    }
+
+    private static String render(List<?> toolResults, List<?> blockedToolResults) {
+        try (Context context = Context.newBuilder("js").allowAllAccess(true).build()) {
+            context.getBindings("js").putMember("javaToolResults", toolResults);
+            context.getBindings("js").putMember("javaBlocked", blockedToolResults);
+            return context.eval(
+                            "js",
+                            "var $={state:{},signals:'',toolResults:javaToolResults,"
+                                    + "blockedToolResults:javaBlocked};"
+                                    + JavaScriptBuilder.contextInjectionScript())
+                    .asString();
+        }
+    }
 }
