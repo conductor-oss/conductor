@@ -69,12 +69,6 @@ export interface BasicSearchProps {
   setFromDisplayTime: (val: string) => void;
   toDisplayTime: string;
   setToDisplayTime: (val: string) => void;
-  openDateSelect: boolean;
-  setOpenDateSelect: (val: boolean) => void;
-  openStartDatePicker: boolean;
-  setStartOpenDatePicker: (val: boolean) => void;
-  openEndDatePicker: boolean;
-  setEndOpenDatePicker: (val: boolean) => void;
   recentSearches: { start: string; end: string };
 }
 
@@ -102,12 +96,6 @@ export default function BasicSearch({
   setFromDisplayTime,
   toDisplayTime,
   setToDisplayTime,
-  openDateSelect,
-  setOpenDateSelect,
-  openStartDatePicker,
-  setStartOpenDatePicker,
-  openEndDatePicker,
-  setEndOpenDatePicker,
   recentSearches,
 }: BasicSearchProps) {
   const [page, setPage] = useQueryState("page", 1);
@@ -595,12 +583,6 @@ export default function BasicSearch({
                 setFromDisplayTime={setFromDisplayTime}
                 toDisplayTime={toDisplayTime}
                 setToDisplayTime={setToDisplayTime}
-                openDateSelect={openDateSelect}
-                setOpenDateSelect={setOpenDateSelect}
-                openStartDatePicker={openStartDatePicker}
-                setStartOpenDatePicker={setStartOpenDatePicker}
-                openEndDatePicker={openEndDatePicker}
-                setEndOpenDatePicker={setEndOpenDatePicker}
                 recentSearches={recentSearches}
                 startDialogTitle="Execution Start Time"
                 startDialogHelpText="Select a date range within which the Execution has started."

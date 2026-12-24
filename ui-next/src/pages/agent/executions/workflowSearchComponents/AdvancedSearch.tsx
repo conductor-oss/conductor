@@ -74,12 +74,6 @@ export interface AdvancedSearchProps {
   setFromDisplayTime: (val: string) => void;
   toDisplayTime: string;
   setToDisplayTime: (val: string) => void;
-  openDateSelect: boolean;
-  setOpenDateSelect: (val: boolean) => void;
-  openStartDatePicker: boolean;
-  setStartOpenDatePicker: (val: boolean) => void;
-  openEndDatePicker: boolean;
-  setEndOpenDatePicker: (val: boolean) => void;
   recentSearches: { start: string; end: string };
 }
 
@@ -107,12 +101,6 @@ export default function AdvancedSearch({
   setFromDisplayTime,
   toDisplayTime,
   setToDisplayTime,
-  openDateSelect,
-  setOpenDateSelect,
-  openStartDatePicker,
-  setStartOpenDatePicker,
-  openEndDatePicker,
-  setEndOpenDatePicker,
   recentSearches,
 }: AdvancedSearchProps) {
   const disposeRef = useRef<null | (() => void)>(null);
@@ -463,12 +451,6 @@ export default function AdvancedSearch({
                 setFromDisplayTime={setFromDisplayTime}
                 toDisplayTime={toDisplayTime}
                 setToDisplayTime={setToDisplayTime}
-                openDateSelect={openDateSelect}
-                setOpenDateSelect={setOpenDateSelect}
-                openStartDatePicker={openStartDatePicker}
-                setStartOpenDatePicker={setStartOpenDatePicker}
-                openEndDatePicker={openEndDatePicker}
-                setEndOpenDatePicker={setEndOpenDatePicker}
                 disabled={
                   queryText.includes("startTime") ||
                   queryText.includes("endTime")
