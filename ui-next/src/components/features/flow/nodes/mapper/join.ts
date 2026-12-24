@@ -180,22 +180,23 @@ export const joinTasksToNodesEdges = (
     }
 
     for (const [idx, tasks] of forkTasks.entries()) {
-      const invertedIndex = forkTasks.length - 1 - idx;
+      // ELK orders the join's top ports clockwise, left to right: branch idx is the idx-th from the left
+      const portIndex = idx;
       if (_isEmpty(tasks)) {
         result = {
           joinOn: result.joinOn,
           northPorts: result.northPorts.concat(
             northPort(
-              { id: `${joinNode.id}-direct-${invertedIndex}` },
-              invertedIndex,
+              { id: `${joinNode.id}-direct-${portIndex}` },
+              portIndex,
               true,
             ),
           ),
           directPaths: result.directPaths.concat({
-            id: `edge_dp_${forkTaskReferenceName}_${joinTask.taskReferenceName}_${invertedIndex}`,
+            id: `edge_dp_${forkTaskReferenceName}_${joinTask.taskReferenceName}_${portIndex}`,
             from: forkTaskReferenceName,
             fromPort: `${forkTaskReferenceName}_[key=${idx}]-south-port`,
-            toPort: `${joinTask.taskReferenceName}-direct-${invertedIndex}-north-port`,
+            toPort: `${joinTask.taskReferenceName}-direct-${portIndex}-north-port`,
             to: joinTask.taskReferenceName,
             ...maybeEdgeData(joinTask, previousTask),
           }),
@@ -205,7 +206,7 @@ export const joinTasksToNodesEdges = (
         if (isSwitchTask(maybeLastTask)) {
           const innerSwitchEdges = joinEdgeForSwitch(
             maybeLastTask,
-            invertedIndex,
+            portIndex,
             joinTask,
           );
 
@@ -225,7 +226,7 @@ export const joinTasksToNodesEdges = (
                 id: `edge_jj_${lt.taskReferenceName}-${joinTask.taskReferenceName}`,
                 from: lt.taskReferenceName,
                 fromPort: `${lt.taskReferenceName}-south-port`,
-                toPort: `${joinTask.taskReferenceName}-joinOnTask-${invertedIndex}-north-port`,
+                toPort: `${joinTask.taskReferenceName}-joinOnTask-${portIndex}-north-port`,
                 to: joinTask.taskReferenceName,
                 ...maybeEdgeData(
                   joinTask,
@@ -237,8 +238,8 @@ export const joinTasksToNodesEdges = (
             ),
             northPorts: result.northPorts.concat(
               northPort(
-                { id: `${joinNode.id}-joinOnTask-${invertedIndex}` },
-                invertedIndex,
+                { id: `${joinNode.id}-joinOnTask-${portIndex}` },
+                portIndex,
                 true,
               ),
             ),
