@@ -11,7 +11,8 @@ import { TaskStatus, TaskType } from "types";
  *   loop around it changes or its own pass goes back down, so a nested loop has one run per pass
  *   of the outer one. The first run is named after the loop, the next ones `name_2`, `name_3`, ...
  * - each run is a DO_WHILE entry holding the entries it made, and a DO_WHILE task whose
- *   iterations are its passes; a nested run's task is a task of the outer run, in its outer pass.
+ *   iterations are its passes, and whose output for each pass names what ran in it; a nested
+ *   run's task is a task of the outer run, named in the outer run's output for its outer pass.
  * - each task made in a run, and each entry nested in one (a fork's lane), gets the run as its
  *   `parentTaskReferenceName` and its pass as its `iteration`. It is not a `loopOverTask`: that
  *   marks a task the server ran once per iteration under one reference, and a call of the code
@@ -239,7 +240,9 @@ export const withNativeGraph = <
       taskDefName: run.loop,
       referenceTaskName: run.ref,
       status,
-      iteration: run.outerPass ?? count,
+      // its iterations are its own passes; where it ran in the outer run is in that run's
+      // output (`drawnInParents`, `iterationsHolding`)
+      iteration: count,
       ...(run.outer ? { parentTaskReferenceName: run.outer.ref } : {}),
       inputData: {},
       outputData: { iteration: count, ...output },

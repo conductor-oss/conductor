@@ -433,8 +433,10 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      next ones `name_2`, `name_3`, …, as repeated calls are.
    - Each run becomes a `DO_WHILE` entry with that reference, whose `loopOver` holds the entries
      the run made. It also gets a `DO_WHILE` task whose iterations are its passes (as many as
-     `metadata.loopItems` gives for a `forEach`, so a pass that called nothing is one). The
-     task of a nested run is a task of the outer run, in the outer pass it ran in.
+     `metadata.loopItems` gives for a `forEach`, so a pass that called nothing is one): its
+     `iteration` is that count, a nested run's too, and its output for each pass (`outputData[n]`)
+     names, by reference, what ran in it. The task of a nested run is a task of the outer run,
+     named in the outer run's output for the pass it ran in.
    - Each task made in a run, and each entry nested in one (such as a fork's lane), gets that run
      as its `parentTaskReferenceName` and the pass it ran in as its `iteration`. It is not marked
      `loopOverTask`: that marks a task the server runs once per iteration under one reference,
@@ -449,10 +451,20 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
    of any workflow. `metadata.native.graph` is not read.
 
    A `DO_WHILE` whose `loopOver` entries are tasks that name it as their `parentTaskReferenceName`
-   draws, in the iteration selected (the last one by default), only the entries whose task ran in
-   it (`drawnInParents` in `executionMapper.ts`). So an iteration shows what that pass called and
-   nothing it skipped, nested loops included. The rule is not native-specific: a JSON loop's tasks
-   name no parent, and draw every iteration's body as before.
+   draws, in the iteration selected (the last one by default), only the entries its task's output
+   for that iteration names (`drawnInParents` in `executionMapper.ts`). So an iteration shows what
+   that pass called and nothing it skipped, nested loops included. A task opened by the page's
+   link (`taskId`, `taskReferenceName`) or selected outside the diagram (the task list, the
+   timeline) selects, in each such `DO_WHILE` around it, the iteration that draws it
+   (`iterationsHolding`), so the diagram shows it. The rule is not native-specific: a JSON loop's
+   tasks name no parent, and draw every iteration's body as before.
+
+   The count in a node's corner is iterations. A `DO_WHILE`'s is the iterations it ran, any
+   loop's. A call in such a loop counts the iterations of the loop it ran in: those whose output
+   names an entry made by the same call of the code (the same `metadata.site`), however many times
+   it was made in one, as a definition's task in a loop counts the iterations it ran in
+   (`timesRanInLoops` in `executionMapper.ts`). A call that has no task (the call a case not taken
+   would have made) ran in none, and has no count.
 2. `TaskSummary.tsx`: when `taskResult.continuation` is set, a "Continuation" row with
    `lane #n — state` (`continuationOf` in `held.ts`: lane and number from the task's
    `workflowTask.metadata`, the state derived as in 02 §5: waiting, runnable, leased or applied),

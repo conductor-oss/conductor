@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TaskStatus, TaskType } from "types";
-import { executionToWorkflowDef } from "./executionMapper";
+import { executionToWorkflowDef, iterationsHolding } from "./executionMapper";
 import { withNativeGraph } from "./nativeGraph";
 
 /**
@@ -221,13 +221,14 @@ describe("nested loops of the code", () => {
     ]);
   });
 
-  it("make each run's DO_WHILE task a task of the outer run, in its outer pass", () => {
+  it("make each run's DO_WHILE task a task of the outer run, named in its outer pass", () => {
     const byRef = Object.fromEntries(
       shown.tasks.map((t: any) => [t.referenceTaskName, t]),
     );
     expect(byRef.regions.outputData.iteration).toBe(3);
     expect(byRef.pages_3.parentTaskReferenceName).toBe("regions");
-    expect(byRef.pages_3.iteration).toBe(3);
+    // its iterations are its own passes, not the outer pass it ran in
+    expect(byRef.pages_3.iteration).toBe(2);
     expect(byRef.pages_3.outputData.iteration).toBe(2);
     expect(byRef.customers_6.parentTaskReferenceName).toBe("pages_3");
     expect(byRef.customers_6.iteration).toBe(2);
@@ -270,6 +271,237 @@ describe("nested loops of the code", () => {
     const tasks = twice.workflowDefinition.tasks;
     expect(refs(tasks)).toEqual(["batch", "batch_2"]);
     expect(refs(tasks[1].loopOver)).toEqual(["step_3"]);
+  });
+});
+
+// conductor#2085 review: an outer doWhile of 5 passes, each calling `other` and then an inner
+// doWhile of 2 passes calling `step`
+const outerInnerTasks = (() => {
+  const out: any[] = [];
+  let step = 0;
+  const ord = (name: string, n: number) => (n === 1 ? name : `${name}_${n}`);
+  for (let o = 1; o <= 5; o++) {
+    out.push(entry(ord("other", o), { loops: ["outer"], passes: [o] }));
+    for (let i = 1; i <= 2; i++) {
+      step++;
+      out.push(
+        entry(ord("step", step), {
+          loops: ["outer", "inner"],
+          passes: [o, i],
+        }),
+      );
+    }
+  }
+  return out;
+})();
+
+describe("an inner loop that makes fewer passes than the outer one", () => {
+  const shown: any = withNativeGraph(nativeOf(outerInnerTasks));
+  const byRef = Object.fromEntries(
+    shown.tasks.map((t: any) => [t.referenceTaskName, t]),
+  );
+  const drawn = (selection: Record<string, number> = {}) => {
+    const [def] = executionToWorkflowDef(
+      shown as any,
+      [],
+      Object.entries(selection).map(([ref, selectedIteration]) => ({
+        doWhileTaskReferenceName: ref,
+        selectedIteration,
+      })),
+    );
+    return (ref: string) => refs(find((def as any).tasks, ref)?.loopOver);
+  };
+
+  it("gives each run of the inner loop its own two iterations", () => {
+    for (const ref of ["inner", "inner_2", "inner_3", "inner_4", "inner_5"]) {
+      expect(byRef[ref].iteration).toBe(2);
+      expect(byRef[ref].outputData.iteration).toBe(2);
+      expect(
+        Object.keys(byRef[ref].outputData).filter((k) => k !== "iteration"),
+      ).toEqual(["1", "2"]);
+    }
+  });
+
+  it("draws each outer iteration with its own call and its own run of the inner loop", () => {
+    expect(drawn()("outer")).toEqual(["other_5", "inner_5"]);
+    expect(drawn({ outer: 2 })("outer")).toEqual(["other_2", "inner_2"]);
+    expect(drawn({ outer: 3, inner_3: 1 })("inner_3")).toEqual(["step_5"]);
+    expect(drawn({ outer: 3 })("inner_3")).toEqual(["step_6"]);
+  });
+
+  it("shows each run of the inner loop with its status in the outer iteration selected", () => {
+    for (const outer of [1, 3, 5]) {
+      const ref = outer === 1 ? "inner" : `inner_${outer}`;
+      const [def] = executionToWorkflowDef(
+        shown as any,
+        [],
+        [{ doWhileTaskReferenceName: "outer", selectedIteration: outer }],
+      );
+      expect(find((def as any).tasks, ref).executionData.status).toBe(
+        TaskStatus.COMPLETED,
+      );
+    }
+  });
+
+  it("selects the iterations that draw a task: the outer pass, then the inner one", () => {
+    expect(iterationsHolding(shown.tasks, byRef.other_2)).toEqual([
+      { doWhileTaskReferenceName: "outer", selectedIteration: 2 },
+    ]);
+    expect(iterationsHolding(shown.tasks, byRef.step_5)).toEqual([
+      { doWhileTaskReferenceName: "outer", selectedIteration: 3 },
+      { doWhileTaskReferenceName: "inner_3", selectedIteration: 1 },
+    ]);
+    expect(iterationsHolding(shown.tasks, byRef.inner_4)).toEqual([
+      { doWhileTaskReferenceName: "outer", selectedIteration: 4 },
+    ]);
+    // and the selection draws it
+    expect(drawn({ outer: 3, inner_3: 1 })("inner_3")).toContain("step_5");
+  });
+});
+
+// the inner loop runs as many times as the outer pass it is in, as the SDK tags its calls (each
+// call names its call site)
+const growingTasks = (() => {
+  const out: any[] = [];
+  let step = 0;
+  const ord = (name: string, n: number) => (n === 1 ? name : `${name}_${n}`);
+  for (let o = 1; o <= 5; o++) {
+    out.push(
+      entry(ord("other", o), { loops: ["outer"], passes: [o], site: "W:34" }),
+    );
+    for (let i = 1; i <= o; i++) {
+      step++;
+      out.push(
+        entry(ord("step", step), {
+          loops: ["outer", "inner"],
+          passes: [o, i],
+          site: "W:36",
+        }),
+      );
+    }
+  }
+  return out;
+})();
+
+describe("the count of times a loop and a call in it ran", () => {
+  const shown: any = withNativeGraph(nativeOf(growingTasks));
+  const drawn = (selection: Record<string, number> = {}) => {
+    const [def] = executionToWorkflowDef(
+      shown as any,
+      [],
+      Object.entries(selection).map(([ref, selectedIteration]) => ({
+        doWhileTaskReferenceName: ref,
+        selectedIteration,
+      })),
+    );
+    return (ref: string) => find((def as any).tasks, ref)?.executionData;
+  };
+
+  it("counts a loop's iterations on its box", () => {
+    expect(drawn()("outer").attempts).toBe(5);
+    expect(drawn()("inner_5").attempts).toBe(5);
+    expect(drawn({ outer: 4 })("inner_4").attempts).toBe(4);
+    expect(drawn({ outer: 2 })("inner_2").attempts).toBe(2);
+  });
+
+  it("counts, on a call, the iterations of its loop's run it ran in", () => {
+    expect(drawn()("other_5").attempts).toBe(5);
+    expect(drawn({ outer: 2 })("other_2").attempts).toBe(5);
+    expect(drawn({ outer: 4 })("step_10").attempts).toBe(4);
+    expect(drawn({ outer: 4, inner_4: 3 })("step_9").attempts).toBe(4);
+    expect(drawn({ outer: 1 })("step").attempts).toBe(1);
+  });
+});
+
+describe("the count of a call made several times in one iteration", () => {
+  // inner pass i calls `step` i times, from one line of the code
+  const tasks = (() => {
+    const out: any[] = [];
+    let step = 0;
+    const ord = (name: string, n: number) => (n === 1 ? name : `${name}_${n}`);
+    for (let i = 1; i <= 4; i++) {
+      for (let k = 1; k <= i; k++) {
+        step++;
+        out.push(
+          entry(ord("step", step), {
+            loops: ["inner"],
+            passes: [i],
+            site: "W:39",
+          }),
+        );
+      }
+    }
+    return out;
+  })();
+  const shown: any = withNativeGraph(nativeOf(tasks));
+
+  it("is the iterations it ran in, not the calls", () => {
+    for (const [selectedIteration, ref] of [
+      [3, "step_5"],
+      [4, "step_10"],
+      [1, "step"],
+    ] as const) {
+      const [def] = executionToWorkflowDef(
+        shown as any,
+        [],
+        [{ doWhileTaskReferenceName: "inner", selectedIteration }],
+      );
+      expect(find((def as any).tasks, ref).executionData.attempts).toBe(4);
+    }
+  });
+});
+
+describe("the count of a call in a case of a switch", () => {
+  // each pass runs a SWITCH whose taken case calls `step`; the case not taken shows the call it
+  // would have made, which has no task
+  const entries: any[] = [];
+  for (let pass = 1; pass <= 4; pass++) {
+    const odd = pass % 2 === 1;
+    const call = (ref: string) =>
+      entry(ref, {
+        loops: ["inner"],
+        passes: [pass],
+        site: odd ? "W:44" : "W:43",
+      });
+    entries.push({
+      ...entry(`parity_${pass}`, {
+        loops: ["inner"],
+        passes: [pass],
+        site: "W:42",
+      }),
+      type: TaskType.SWITCH,
+      decisionCases: {
+        odd: [odd ? call(`step_${pass}`) : call(`step_if_odd_${pass}`)],
+        even: [odd ? call(`step_if_even_${pass}`) : call(`step_${pass}`)],
+      },
+    });
+  }
+  const execution = nativeOf(entries);
+  execution.tasks = entries.flatMap((e, i) => [
+    { ...ran(e, i * 2 + 1), taskType: TaskType.SWITCH },
+    ran(
+      Object.values(e.decisionCases as Record<string, any[]>)
+        .flat()
+        .find((c: any) => !c.taskReferenceName.includes("_if_")),
+      i * 2 + 2,
+    ),
+  ]);
+  const shown: any = withNativeGraph(execution);
+
+  it("counts the iterations the taken case's call ran in, and nothing on the call not made", () => {
+    const [def] = executionToWorkflowDef(
+      shown as any,
+      [],
+      [{ doWhileTaskReferenceName: "inner", selectedIteration: 3 }],
+    );
+    const tasks = (def as any).tasks;
+    expect(
+      find(tasks, "inner").loopOver.map((e: any) => e.taskReferenceName),
+    ).toEqual(["parity_3"]);
+    const parity = find(tasks, "inner").loopOver[0];
+    expect(parity.executionData.attempts).toBe(4);
+    expect(parity.decisionCases.odd[0].executionData.attempts).toBe(2);
+    expect(parity.decisionCases.even[0].executionData.attempts).toBe(0);
   });
 });
 
@@ -322,6 +554,20 @@ describe("a JSON execution", () => {
       [{ doWhileTaskReferenceName: "loop", selectedIteration: 1 }],
     );
     expect(refs((def as any).tasks[0].loopOver)).toEqual(["step"]);
+  });
+
+  it("selects no iteration for a task of its loop", () => {
+    const named = execution.tasks.map((t: any) =>
+      t.taskType === TaskType.DO_WHILE
+        ? t
+        : { ...t, parentTaskReferenceName: "loop" },
+    );
+    expect(iterationsHolding(named, named[1])).toEqual([]);
+  });
+
+  it("counts its loop's iterations on its box", () => {
+    const [def] = executionToWorkflowDef(execution as any, [], []);
+    expect((def as any).tasks[0].executionData.attempts).toBe(2);
   });
 
   it("draws its DO_WHILE as defined in every iteration", () => {

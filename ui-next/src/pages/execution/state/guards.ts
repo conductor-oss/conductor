@@ -7,6 +7,8 @@ import {
 import { HttpStatusCode } from "utils/constants/httpStatusCode";
 import { DoneInvokeEvent } from "xstate";
 import { isAgentWorkflowExecution as isAgentWorkflowExecutionHelper } from "../helpers";
+import { SetSelectedTaskEvent } from "../RightPanel";
+import { iterationsHolding, lastPassOf } from "./executionMapper";
 
 const WOKFLOW_TERMINATED_STATUS = [
   "COMPLETED",
@@ -76,3 +78,28 @@ export const isNotFound = (
     errorDetails: { message: string };
   }>,
 ) => event?.data?.originalError?.status === HttpStatusCode.NotFound;
+
+/** The iterations that draw a task selected outside the diagram (the task list, the timeline). */
+export const iterationsToSelect = (
+  context: ExecutionMachineContext,
+  event: SetSelectedTaskEvent,
+) =>
+  iterationsHolding(
+    context.execution?.tasks,
+    // the page's own copy of the task: the task list's rows are fetched from the server apart
+    context.execution?.tasks?.find(
+      (t) => t.taskId === event.selectedTask?.taskId,
+    ) ?? event.selectedTask,
+  ).filter(
+    (s) =>
+      s.selectedIteration !==
+      (context.doWhileSelection?.find(
+        (c) => c.doWhileTaskReferenceName === s.doWhileTaskReferenceName,
+      )?.selectedIteration ??
+        lastPassOf(context.execution?.tasks, s.doWhileTaskReferenceName)),
+  );
+
+export const isSelectedTaskInOtherIterations = (
+  context: ExecutionMachineContext,
+  event: SetSelectedTaskEvent,
+) => iterationsToSelect(context, event).length > 0;
