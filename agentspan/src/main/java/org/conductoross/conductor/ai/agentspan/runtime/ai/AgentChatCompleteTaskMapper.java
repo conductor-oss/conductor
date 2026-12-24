@@ -559,8 +559,10 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                     // Keep the tool call history: it is the only place the model sees its earlier
                     // tool calls and results. A tool turn ends with its results, so the provider
                     // accepts it. Drop text-only turns, which could end the request as prefill.
+                    // Keep a turn cut off at the output limit: it becomes a user message that
+                    // tells the model what happened.
                     response = toLlmResponse(task);
-                    skipTask = !hasToolCalls(response);
+                    skipTask = !hasToolCalls(response) && !hitOutputLimit(response);
                 } else {
                     skipTask = false;
                 }
@@ -756,33 +758,18 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                     history.addAll(toolResponses);
                 }
 
+            } else if (hitOutputLimit(response)) {
+                // A prior LLM turn reached the output limit. Its partial text would become an
+                // assistant message, which Claude rejects as prefill, and the server did not run
+                // its tool calls. Tell the model in a user message so it can continue.
+                history.add(
+                        new ChatMessage(
+                                ChatMessage.Role.user,
+                                continuationAfterOutputLimit(resultText(response))));
             } else {
                 // Other tasks — assistant messages, etc.
                 if (response.getResult() != null) {
-                    Object resultObj = response.getResult();
-                    if (resultObj instanceof Map<?, ?>) {
-                        if (((Map<?, ?>) resultObj).containsKey("response")) {
-                            resultObj = ((Map<?, ?>) resultObj).get("response");
-                        }
-                    }
-                    String text = String.valueOf(resultObj);
-
-                    // When a prior LLM turn hit MAX_TOKENS, its partial text would
-                    // become an assistant message. Claude rejects conversations ending
-                    // with assistant messages ("assistant message prefill"). Convert
-                    // the partial assistant text to a user continuation message instead.
-                    String finishReason = response.getFinishReason();
-                    boolean hitTokenLimit =
-                            "MAX_TOKENS".equals(finishReason) || "LENGTH".equals(finishReason);
-                    ChatMessage.Role msgRole = hitTokenLimit ? ChatMessage.Role.user : role;
-                    String msgText =
-                            hitTokenLimit && text != null && !text.isBlank()
-                                    ? "You were saying:\n\n"
-                                            + text
-                                            + "\n\nPlease continue where you left off."
-                                    : text;
-
-                    var msg = new ChatMessage(msgRole, msgText);
+                    var msg = new ChatMessage(role, resultText(response));
                     if (response.getMedia() != null) {
                         msg.setMedia(response.getMedia().stream().map(Media::getLocation).toList());
                     }
@@ -807,6 +794,33 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
             log.debug("Conversion failure for task {}", task.getTaskId(), e);
             return LLMResponse.builder().result(task.getOutputData()).build();
         }
+    }
+
+    private static boolean hitOutputLimit(LLMResponse response) {
+        if (response == null) {
+            return false;
+        }
+        String finishReason = response.getFinishReason();
+        return "MAX_TOKENS".equals(finishReason) || "LENGTH".equals(finishReason);
+    }
+
+    private static String resultText(LLMResponse response) {
+        Object resultObj = response.getResult();
+        if (resultObj instanceof Map<?, ?> map && map.containsKey("response")) {
+            resultObj = map.get("response");
+        }
+        return resultObj == null ? null : String.valueOf(resultObj);
+    }
+
+    static String continuationAfterOutputLimit(String partialText) {
+        String note =
+                "Your previous response reached the output token limit and was cut off. Any tool"
+                        + " call in it was not run. Continue where you left off. Split long"
+                        + " content, such as a large file, into several smaller tool calls.";
+        if (partialText == null || partialText.isBlank()) {
+            return note;
+        }
+        return "You were saying:\n\n" + partialText + "\n\n" + note;
     }
 
     private static boolean hasToolCalls(LLMResponse response) {
