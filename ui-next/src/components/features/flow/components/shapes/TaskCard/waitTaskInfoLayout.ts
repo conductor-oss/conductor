@@ -23,11 +23,42 @@ const TEXT_WIDTH = 258 - 6;
 // Deliberately wide, so the estimate errs toward an extra line.
 const FALLBACK_CHAR_WIDTH = FONT_SIZE * 0.55;
 
+// The server's WAIT duration grammar (DateTimeUtils.parseDuration): days, hours,
+// minutes and seconds, each optional, in that order, e.g. "604800s", "1d 2h", "90 mins".
+const DURATION =
+  /^\s*(?:(\d+)\s*(?:days?|d))?\s*(?:(\d+)\s*(?:hours?|hrs?|h))?\s*(?:(\d+)\s*(?:minutes?|mins?|m))?\s*(?:(\d+)\s*(?:seconds?|secs?|s))?\s*$/i;
+
+/**
+ * A WAIT duration as people read it: "604800s" is "7d", "365580s" is "4d 5h 33m".
+ * Anything the server would not read as a duration (an expression such as
+ * "${workflow.input.wait}", say) is shown as written.
+ */
+export const readableDuration = (duration: string): string => {
+  const m = DURATION.exec(duration);
+  if (!m || !m.slice(1).some((part) => part !== undefined)) return duration;
+  const [days, hours, minutes, seconds] = m
+    .slice(1)
+    .map((part) => (part === undefined ? 0 : Number(part)));
+  let total = ((days * 24 + hours) * 60 + minutes) * 60 + seconds;
+  const parts: string[] = [];
+  for (const [unit, size] of [
+    ["d", 86400],
+    ["h", 3600],
+    ["m", 60],
+    ["s", 1],
+  ] as const) {
+    const n = Math.floor(total / size);
+    total -= n * size;
+    if (n > 0) parts.push(`${n}${unit}`);
+  }
+  return parts.length > 0 ? parts.join(" ") : "0s";
+};
+
 export const waitTaskInfoText = (task?: WaitTaskDef): string | null => {
   const duration = task?.inputParameters?.duration;
   const until = task?.inputParameters?.until;
   if (until) return `Until: ${until}`;
-  if (duration) return `Duration: ${duration}`;
+  if (duration) return `Duration: ${readableDuration(String(duration))}`;
   return null;
 };
 
