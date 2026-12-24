@@ -28,6 +28,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.env.Environment;
 
+import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -59,7 +61,9 @@ class AIModelProviderTest {
         ChatCompletion input = new ChatCompletion();
         input.setLlmProvider(null);
 
-        RuntimeException ex = assertThrows(RuntimeException.class, () -> provider.getModel(input));
+        // a retry cannot fix it: the task fails terminally
+        NonRetryableException ex =
+                assertThrows(NonRetryableException.class, () -> provider.getModel(input));
         assertEquals("llmProvider not specified: null", ex.getMessage());
     }
 
@@ -69,7 +73,9 @@ class AIModelProviderTest {
         ChatCompletion input = new ChatCompletion();
         input.setLlmProvider("unknown_provider");
 
-        RuntimeException ex = assertThrows(RuntimeException.class, () -> provider.getModel(input));
+        // a retry cannot fix it: the task fails terminally
+        NonRetryableException ex =
+                assertThrows(NonRetryableException.class, () -> provider.getModel(input));
         assertEquals("no configuration found for: unknown_provider", ex.getMessage());
     }
 

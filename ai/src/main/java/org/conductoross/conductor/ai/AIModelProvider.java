@@ -24,6 +24,8 @@ import org.conductoross.conductor.model.file.FileIdToFileHandleIdConverter;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
+import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
+
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
@@ -62,14 +64,19 @@ public class AIModelProvider {
         }
     }
 
+    /**
+     * The model of the input's provider. A missing or unknown provider fails the task with {@link
+     * NonRetryableException}: the input is wrong or the server is not configured for it, and no
+     * retry changes either.
+     */
     public AIModel getModel(LLMWorkerInput input) {
         String name = input.getLlmProvider();
         if (name == null) {
-            throw new RuntimeException("llmProvider not specified: " + name);
+            throw new NonRetryableException("llmProvider not specified: " + name);
         }
         AIModel model = providerToLLM.get(name);
         if (model == null) {
-            throw new RuntimeException("no configuration found for: " + name);
+            throw new NonRetryableException("no configuration found for: " + name);
         }
         return model;
     }
