@@ -91,6 +91,8 @@ public class LLMWorkers implements AnnotatedSystemTaskWorker {
         result.getOutputData().putAll(objectMapper.convertValue(response, Map.class));
         if ("COMPLETED".equals(response.getFinishReason())) {
             result.setStatus(TaskResult.Status.COMPLETED);
+            // A result that asks for a callback is kept IN_PROGRESS, whatever its status says.
+            result.setCallbackAfterSeconds(0);
         } else if ("FAILED".equals(response.getFinishReason())) {
             result.setStatus(TaskResult.Status.FAILED);
         }

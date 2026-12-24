@@ -12,6 +12,7 @@
  */
 package org.conductoross.conductor.ai.tasks.worker;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -24,14 +25,18 @@ import org.conductoross.conductor.ai.model.ImageGenRequest;
 import org.conductoross.conductor.ai.model.LLMResponse;
 import org.conductoross.conductor.ai.model.TextCompletion;
 import org.conductoross.conductor.ai.model.VideoGenRequest;
+import org.conductoross.conductor.core.execution.tasks.annotated.AnnotatedWorkflowSystemTask;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.netflix.conductor.common.metadata.tasks.Task;
 import com.netflix.conductor.common.metadata.tasks.TaskResult;
+import com.netflix.conductor.model.TaskModel;
+import com.netflix.conductor.model.WorkflowModel;
 import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
 import com.netflix.conductor.sdk.workflow.executor.task.TaskContext;
+import com.netflix.conductor.sdk.workflow.task.WorkerTask;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -268,6 +273,27 @@ public class LLMWorkersTest {
         TaskResult result = workers.generateVideo(req);
 
         assertEquals(TaskResult.Status.COMPLETED, result.getStatus());
+    }
+
+    @Test
+    void generateVideo_statusCompleted_completesTheSystemTask() throws Exception {
+        // Through the adapter that runs the worker on a server. It keeps a result that asks for a
+        // callback IN_PROGRESS, so a finished video must not ask for one.
+        llms.stagedVideoStatusResponse =
+                LLMResponse.builder().jobId("job-1").finishReason("COMPLETED").build();
+        TaskModel polled = new TaskModel();
+        polled.setTaskType("GENERATE_VIDEO");
+        polled.setStatus(TaskModel.Status.IN_PROGRESS);
+        polled.setCallbackAfterSeconds(5);
+        polled.getOutputData().put("jobId", "job-1");
+
+        Method method = LLMWorkers.class.getMethod("generateVideo", VideoGenRequest.class);
+        new AnnotatedWorkflowSystemTask(
+                        "GENERATE_VIDEO", method, workers, method.getAnnotation(WorkerTask.class))
+                .execute(new WorkflowModel(), polled, null);
+
+        assertEquals(TaskModel.Status.COMPLETED, polled.getStatus());
+        assertEquals(0, polled.getCallbackAfterSeconds());
     }
 
     @Test
