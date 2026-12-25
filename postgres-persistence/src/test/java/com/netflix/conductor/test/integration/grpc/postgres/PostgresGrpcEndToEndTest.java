@@ -34,9 +34,10 @@ import com.netflix.conductor.test.integration.grpc.AbstractGrpcEndToEndTest;
             "conductor.elasticsearch.version=7",
             "conductor.grpc-server.port=8098",
             "conductor.indexing.type=elasticsearch",
-            "spring.datasource.url=jdbc:tc:postgresql:11.15-alpine:///conductor", // "tc" prefix
-            // starts the
-            // Postgres container
+            // Own database: experimentalQueueNotify adds the migration_postgres_notify Flyway
+            // location (V10.1), so this context's schema history diverges from standard postgres
+            // tests.
+            "spring.datasource.url=jdbc:tc:postgresql:11.15-alpine:///conductor_grpc",
             "spring.datasource.username=postgres",
             "spring.datasource.password=postgres",
             "spring.datasource.hikari.maximum-pool-size=8",

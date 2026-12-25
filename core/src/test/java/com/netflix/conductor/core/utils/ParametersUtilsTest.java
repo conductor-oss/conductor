@@ -539,6 +539,85 @@ public class ParametersUtilsTest {
         assertSame(input, out);
     }
 
+    @Test(timeout = 10_000)
+    public void testSubstituteSecretsWholeStringObjectResolution() {
+        EnvironmentDAO env = mock(EnvironmentDAO.class);
+        SecretsDAO secrets = mock(SecretsDAO.class);
+        when(secrets.getSecret("OBJ")).thenReturn("{\"k\":1}");
+        when(secrets.getSecret("API_TOKEN")).thenReturn("s3cr3t");
+        ParametersUtils pu = new ParametersUtils(objectMapper, env, secrets);
+
+        Map<String, Object> input = new HashMap<>();
+        input.put("auth", "Bearer ${workflow.secrets.API_TOKEN}");
+        input.put("raw", "${workflow.secrets.OBJ.$}");
+
+        Map<String, Object> out = pu.substituteSecrets(input);
+        assertEquals("Bearer s3cr3t", out.get("auth"));
+        assertTrue(out.get("raw") instanceof Map);
+        assertEquals(1, ((Map<?, ?>) out.get("raw")).get("k"));
+    }
+
+    @Test(timeout = 2_000)
+    public void testSubstituteSecretsLinearTimeOnRepeatedUnclosedPrefix() {
+        EnvironmentDAO env = mock(EnvironmentDAO.class);
+        SecretsDAO secrets = mock(SecretsDAO.class);
+        ParametersUtils pu = new ParametersUtils(objectMapper, env, secrets);
+
+        String malicious = "${workflow.secrets.".repeat(25_000);
+        Map<String, Object> input = Map.of("key", malicious);
+
+        long start = System.currentTimeMillis();
+        Map<String, Object> out = pu.substituteSecrets(input);
+        long elapsed = System.currentTimeMillis() - start;
+
+        assertTrue("Linear-time completion expected, took " + elapsed + " ms", elapsed < 1000);
+        assertEquals(malicious, out.get("key"));
+    }
+
+    @Test(timeout = 2_000)
+    public void testSubstituteSecretsMultipleAndEdgeCases() {
+        EnvironmentDAO env = mock(EnvironmentDAO.class);
+        SecretsDAO secrets = mock(SecretsDAO.class);
+        when(secrets.getSecret("SEC_A")).thenReturn("valA");
+        when(secrets.getSecret("SEC_B")).thenReturn("valB");
+        ParametersUtils pu = new ParametersUtils(objectMapper, env, secrets);
+
+        Map<String, Object> input = new HashMap<>();
+        input.put(
+                "multi",
+                "Prefix_${workflow.secrets.SEC_A}_Middle_${workflow.secrets.SEC_B}_Suffix");
+        input.put("emptyRef", "${workflow.secrets.}");
+        input.put("unclosedWithSuffix", "start ${workflow.secrets.SEC_A and no closing brace");
+        input.put("notFound", "${workflow.secrets.MISSING}");
+        input.put("inlineNotFound", "prefix_${workflow.secrets.MISSING}_suffix");
+
+        Map<String, Object> out = pu.substituteSecrets(input);
+        assertEquals("Prefix_valA_Middle_valB_Suffix", out.get("multi"));
+        assertEquals("${workflow.secrets.}", out.get("emptyRef"));
+        assertEquals(
+                "start ${workflow.secrets.SEC_A and no closing brace",
+                out.get("unclosedWithSuffix"));
+        assertNull(out.get("notFound"));
+        assertEquals("prefix__suffix", out.get("inlineNotFound"));
+    }
+
+    @Test(timeout = 2_000)
+    public void testSubstituteSecretsLargeUnclosedPayload() {
+        EnvironmentDAO env = mock(EnvironmentDAO.class);
+        SecretsDAO secrets = mock(SecretsDAO.class);
+        ParametersUtils pu = new ParametersUtils(objectMapper, env, secrets);
+
+        String largePayload = "${workflow.secrets." + "a".repeat(100_000);
+        Map<String, Object> input = Map.of("large", largePayload);
+
+        long start = System.currentTimeMillis();
+        Map<String, Object> out = pu.substituteSecrets(input);
+        long elapsed = System.currentTimeMillis() - start;
+
+        assertTrue("Expected fast processing, took " + elapsed + " ms", elapsed < 1000);
+        assertEquals(largePayload, out.get("large"));
+    }
+
     @Test
     public void testFindExpressions() {
         assertEquals("", expressions("no expressions here"));

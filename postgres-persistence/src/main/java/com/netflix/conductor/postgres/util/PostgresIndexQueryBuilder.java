@@ -18,8 +18,6 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.apache.commons.lang3.StringUtils;
@@ -60,9 +58,6 @@ public class PostgresIndexQueryBuilder {
     private static final String[] VALID_SORT_ORDER = {"ASC", "DESC"};
 
     private static class Condition {
-        private static final Pattern CONDITION_PATTERN =
-                Pattern.compile("^([a-zA-Z]++)\\s*(=|>|<|IN)\\s*(.*)$");
-
         private String attribute;
         private String operator;
         private List<String> values;
@@ -70,18 +65,89 @@ public class PostgresIndexQueryBuilder {
         public Condition() {}
 
         public Condition(String query) {
-            Matcher conditionMatcher = CONDITION_PATTERN.matcher(query);
-            if (conditionMatcher.find()) {
-                String[] valueArr = conditionMatcher.group(3).replaceAll("[\"'()]", "").split(",");
-                ArrayList<String> values = new ArrayList<>(Arrays.asList(valueArr));
-                this.attribute = camelToSnake(conditionMatcher.group(1));
-                this.values = values;
-                this.operator = getOperator(conditionMatcher.group(2));
-                if (this.attribute.endsWith("_time")) {
-                    values.set(0, millisToUtc(values.get(0)));
+            if (query == null || query.isEmpty()) {
+                throw new IllegalArgumentException("Incorrectly formatted query string: " + query);
+            }
+            int len = query.length();
+            for (int i = 0; i < len; i++) {
+                char ch = query.charAt(i);
+                if (ch == '\r' || ch == '\n') {
+                    throw new IllegalArgumentException(
+                            "Incorrectly formatted query string: " + query);
                 }
+            }
+
+            // Read 1+ leading ASCII letters [a-zA-Z] for attribute name
+            int idx = 0;
+            while (idx < len) {
+                char ch = query.charAt(idx);
+                if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+                    idx++;
+                } else {
+                    break;
+                }
+            }
+            if (idx == 0) {
+                throw new IllegalArgumentException("Incorrectly formatted query string: " + query);
+            }
+            String rawAttribute = query.substring(0, idx);
+
+            // Skip whitespace before operator
+            while (idx < len && Character.isWhitespace(query.charAt(idx))) {
+                idx++;
+            }
+            if (idx == len) {
+                throw new IllegalArgumentException("Incorrectly formatted query string: " + query);
+            }
+
+            // Match operator: "=", ">", "<", or "IN"
+            String op;
+            if (query.charAt(idx) == '=') {
+                op = "=";
+                idx++;
+            } else if (query.charAt(idx) == '>') {
+                op = ">";
+                idx++;
+            } else if (query.charAt(idx) == '<') {
+                op = "<";
+                idx++;
+            } else if (idx + 1 < len && query.charAt(idx) == 'I' && query.charAt(idx + 1) == 'N') {
+                op = "IN";
+                idx += 2;
             } else {
                 throw new IllegalArgumentException("Incorrectly formatted query string: " + query);
+            }
+
+            // Skip whitespace after operator
+            while (idx < len && Character.isWhitespace(query.charAt(idx))) {
+                idx++;
+            }
+
+            // Strip quotes and parentheses in one pass
+            StringBuilder valueBuilder = new StringBuilder(len - idx);
+            for (int i = idx; i < len; i++) {
+                char ch = query.charAt(i);
+                if (ch != '"' && ch != '\'' && ch != '(' && ch != ')') {
+                    valueBuilder.append(ch);
+                }
+            }
+            String strippedValues = valueBuilder.toString();
+
+            // Split on comma and trim whitespace around values
+            ArrayList<String> valuesList = new ArrayList<>();
+            int start = 0;
+            for (int i = 0; i <= strippedValues.length(); i++) {
+                if (i == strippedValues.length() || strippedValues.charAt(i) == ',') {
+                    valuesList.add(strippedValues.substring(start, i).trim());
+                    start = i + 1;
+                }
+            }
+
+            this.attribute = camelToSnake(rawAttribute);
+            this.values = valuesList;
+            this.operator = getOperator(op);
+            if (this.attribute.endsWith("_time")) {
+                values.set(0, millisToUtc(values.get(0)));
             }
         }
 
@@ -335,6 +401,21 @@ public class PostgresIndexQueryBuilder {
     }
 
     private static String camelToSnake(String camel) {
-        return camel.replaceAll("\\B([A-Z])", "_$1").toLowerCase();
+        if (camel == null || camel.isEmpty()) {
+            return camel;
+        }
+        StringBuilder sb = new StringBuilder(camel.length() + 8);
+        for (int i = 0; i < camel.length(); i++) {
+            char c = camel.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                if (i > 0) {
+                    sb.append('_');
+                }
+                sb.append(Character.toLowerCase(c));
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 }

@@ -39,7 +39,11 @@ import tools.jackson.databind.ObjectMapper;
             PostgresConfiguration.class,
             FlywayAutoConfiguration.class
         })
-@SpringBootTest(properties = "spring.flyway.clean-disabled=true")
+@SpringBootTest(
+        properties = {
+            "spring.flyway.clean-disabled=true",
+            "spring.datasource.url=jdbc:tc:postgresql:11.15-alpine:///conductor_schema"
+        })
 public class PostgresSchemaDAOTest extends SchemaDAOTest {
 
     @Autowired private SchemaDAO schemaDAO;

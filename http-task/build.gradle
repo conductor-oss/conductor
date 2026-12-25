@@ -13,9 +13,9 @@
 dependencies {
     implementation project(':conductor-common')
     implementation project(':conductor-core')
-    compileOnly 'org.springframework.boot:spring-boot-starter'
-    compileOnly 'org.springframework.boot:spring-boot-starter-web'
-    compileOnly 'org.springframework.boot:spring-boot-restclient'
+    api 'org.springframework.boot:spring-boot-starter'
+    api 'org.springframework.boot:spring-boot-starter-web'
+    api 'org.springframework.boot:spring-boot-restclient'
 
     implementation("org.apache.httpcomponents.client5:httpclient5")
 

@@ -23,7 +23,9 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.http.*;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClientException;
@@ -63,20 +65,57 @@ public class HttpTask extends WorkflowSystemTask {
     private final TypeReference<List<Object>> listOfObj = new TypeReference<List<Object>>() {};
     protected ObjectMapper objectMapper;
     protected RestTemplateProvider restTemplateProvider;
+    protected HttpTaskUrlValidator urlValidator;
     private final String requestParameter;
 
     @Autowired
+    public HttpTask(
+            RestTemplateProvider restTemplateProvider,
+            ObjectMapper objectMapper,
+            @Nullable Environment environment) {
+        this(
+                TASK_TYPE_HTTP,
+                restTemplateProvider,
+                objectMapper,
+                HttpTaskUrlValidator.fromEnvironment(environment));
+    }
+
     public HttpTask(RestTemplateProvider restTemplateProvider, ObjectMapper objectMapper) {
-        this(TASK_TYPE_HTTP, restTemplateProvider, objectMapper);
+        this(
+                TASK_TYPE_HTTP,
+                restTemplateProvider,
+                objectMapper,
+                HttpTaskUrlValidator.defaultPolicy());
+    }
+
+    public HttpTask(
+            RestTemplateProvider restTemplateProvider,
+            ObjectMapper objectMapper,
+            HttpTaskUrlValidator urlValidator) {
+        this(TASK_TYPE_HTTP, restTemplateProvider, objectMapper, urlValidator);
     }
 
     public HttpTask(
             String name, RestTemplateProvider restTemplateProvider, ObjectMapper objectMapper) {
+        this(name, restTemplateProvider, objectMapper, HttpTaskUrlValidator.defaultPolicy());
+    }
+
+    public HttpTask(
+            String name,
+            RestTemplateProvider restTemplateProvider,
+            ObjectMapper objectMapper,
+            HttpTaskUrlValidator urlValidator) {
         super(name);
         this.restTemplateProvider = restTemplateProvider;
         this.objectMapper = objectMapper;
+        this.urlValidator =
+                urlValidator != null ? urlValidator : HttpTaskUrlValidator.defaultPolicy();
         this.requestParameter = REQUEST_PARAMETER_NAME;
         LOGGER.info("{} initialized...", getTaskType());
+    }
+
+    public HttpTaskUrlValidator getUrlValidator() {
+        return urlValidator;
     }
 
     @Override
@@ -139,10 +178,26 @@ public class HttpTask extends WorkflowSystemTask {
                     task.getWorkflowInstanceId(),
                     e);
             task.setStatus(TaskModel.Status.FAILED);
-            task.setReasonForIncompletion(
-                    "Failed to invoke " + getTaskType() + " task due to: " + e);
+            String ssrfReason = findSsrfReason(e);
+            if (ssrfReason != null) {
+                task.setReasonForIncompletion(ssrfReason);
+            } else {
+                task.setReasonForIncompletion(
+                        "Failed to invoke " + getTaskType() + " task due to: " + e);
+            }
             task.addOutput("response", e.toString());
         }
+    }
+
+    private static String findSsrfReason(Throwable t) {
+        Throwable curr = t;
+        while (curr != null) {
+            if (curr.getMessage() != null && curr.getMessage().contains("Blocked SSRF target")) {
+                return curr.getMessage();
+            }
+            curr = curr.getCause();
+        }
+        return null;
     }
 
     /**
@@ -171,10 +226,22 @@ public class HttpTask extends WorkflowSystemTask {
         HttpEntity<Object> request = new HttpEntity<>(input.getBody(), headers);
 
         HttpResponse response = new HttpResponse();
+        URI targetUri;
         try {
+            targetUri = urlValidator.validateAndSanitize(toUri(input.getUri()));
+        } catch (IllegalArgumentException ex) {
+            if (ex.getMessage() != null && ex.getMessage().contains("Blocked SSRF target")) {
+                throw ex;
+            }
+            throw new IllegalArgumentException(
+                    "Blocked SSRF target: invalid URI: " + ex.getMessage(), ex);
+        }
+        try (HttpTaskUrlValidator.OriginScope ignored =
+                urlValidator.openOriginScope(
+                        targetUri.getScheme(), targetUri.getHost(), targetUri.getPort())) {
             ResponseEntity<String> responseEntity =
                     restTemplate.exchange(
-                            toUri(input.getUri()),
+                            targetUri,
                             HttpMethod.valueOf(input.getMethod()),
                             request,
                             String.class);
@@ -193,9 +260,14 @@ public class HttpTask extends WorkflowSystemTask {
                             "Got unexpected http response - uri: %s, vipAddress: %s",
                             input.getUri(), input.getVipAddress()),
                     ex);
+            String ssrfReason = findSsrfReason(ex);
+            if (ssrfReason != null) {
+                LOGGER.error(ssrfReason, ex);
+                throw new Exception(ssrfReason, ex);
+            }
             String reason = ex.getLocalizedMessage();
             LOGGER.error(reason, ex);
-            throw new Exception(reason);
+            throw new Exception(reason, ex);
         }
     }
 
@@ -210,7 +282,11 @@ public class HttpTask extends WorkflowSystemTask {
         try {
             return UriComponentsBuilder.fromUriString(uri).build(true).toUri();
         } catch (IllegalArgumentException notEncoded) {
-            return UriComponentsBuilder.fromUriString(uri).build().encode().toUri();
+            try {
+                return UriComponentsBuilder.fromUriString(uri).build().encode().toUri();
+            } catch (IllegalArgumentException badAuthority) {
+                return URI.create(uri);
+            }
         }
     }
 

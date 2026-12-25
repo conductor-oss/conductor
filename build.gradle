@@ -67,16 +67,21 @@ allprojects {
             exclude group: 'org.apache.logging.log4j', module: 'log4j-to-slf4j'
             exclude group: 'org.slf4j', module: 'slf4j-log4j12'
 
+            resolutionStrategy.dependencySubstitution {
+                substitute module('org.lz4:lz4-java') using module('at.yawk.lz4:lz4-java:1.11.4')
+                substitute module('at.yawk.lz4:lz4-java') using module('at.yawk.lz4:lz4-java:1.11.4')
+            }
+
             resolutionStrategy.eachDependency { details ->
                 // Security: lz4-java is not managed by the Spring Boot BOM. Kafka 4.x pulls the
-                // maintained at.yawk.lz4 fork; 1.11.4 clears CVE-2026-106451. The frozen org.lz4
-                // coordinate (last released 1.8.1) still gets its CVE-2025-12183 floor in case
-                // anything pulls it directly.
+                // maintained at.yawk.lz4 fork; 1.11.4 clears CVE-2026-106451, CVE-2025-66566,
+                // CVE-2026-106450, CVE-2026-106452, CVE-2026-106453, and CVE-2026-59949.
+                // Substitute org.lz4:lz4-java completely with at.yawk.lz4:lz4-java:1.11.4.
                 if (details.requested.group == 'at.yawk.lz4' && details.requested.name == 'lz4-java') {
                     details.useVersion '1.11.4'
                 }
                 if (details.requested.group == 'org.lz4' && details.requested.name == 'lz4-java') {
-                    details.useVersion '1.8.1'
+                    details.useTarget group: 'at.yawk.lz4', name: 'lz4-java', version: '1.11.4'
                 }
             }
             // Security: at.yawk.lz4:lz4-java and org.lz4:lz4-java both declare the Gradle capability

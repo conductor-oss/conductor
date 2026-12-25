@@ -53,8 +53,13 @@ public class HttpTaskTimeoutTest {
     public static void setup() {
         // Server defaults, so a task without its own timeout would fail after 150 ms.
         DefaultRestTemplateProvider provider =
-                new DefaultRestTemplateProvider(Duration.ofMillis(150), Duration.ofMillis(100));
-        httpTask = new HttpTask(provider, new ObjectMapper());
+                new DefaultRestTemplateProvider(
+                        Duration.ofMillis(150),
+                        Duration.ofMillis(100),
+                        HttpTaskUrlValidator.allowPrivateNetworks());
+        httpTask =
+                new HttpTask(
+                        provider, new ObjectMapper(), HttpTaskUrlValidator.allowPrivateNetworks());
     }
 
     @Test

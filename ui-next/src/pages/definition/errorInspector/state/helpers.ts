@@ -178,23 +178,23 @@ export const getVariablesForEachTasks = (
 export const jakatraPathToPropertyPath = (path?: string): string => {
   if (!path) return "";
 
-  // Extract everything after 'tasks' including the tasks part
-  const tasksAndAfter = path.split("tasks").pop();
-  if (!tasksAndAfter) return "";
+  const tasksIndex = path.indexOf("tasks");
+  if (tasksIndex === -1) return "";
 
-  return (
-    tasksAndAfter
-      // Remove any prefix like update.workflowDefs[0]
-      .replace(/^.*?tasks/, "tasks")
-      // Remove <list element> markers
-      .replace(/<list element>/g, "")
-      // Remove <map value> markers
-      .replace(/<map value>/g, "")
-      // Remove any dots that appear right before a bracket
-      // (adjacent brackets like "[0][1]" are valid lodash nested access
-      // and are intentionally left as-is)
-      .replace(/\.\[/g, "[")
-  );
+  const afterTasks = path.slice(tasksIndex + "tasks".length);
+  if (!afterTasks) return "";
+
+  return afterTasks
+    // Remove <list element> markers
+    .replace(/<list element>/g, "")
+    // Remove <map value> markers
+    .replace(/<map value>/g, "")
+    // Remove any dots that appear right before a bracket
+    // (adjacent brackets like "[0][1]" are valid lodash nested access
+    // and are intentionally left as-is)
+    .replace(/\.\[/g, "[")
+    // Collapse any consecutive dots created by marker removal
+    .replace(/\.{2,}/g, ".");
 };
 
 export const serverValidationErrorToIndexTask = (

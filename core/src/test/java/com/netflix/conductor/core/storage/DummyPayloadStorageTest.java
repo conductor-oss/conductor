@@ -17,7 +17,11 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UnsupportedEncodingException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 
 import org.apache.commons.io.IOUtils;
@@ -37,6 +41,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class DummyPayloadStorageTest {
 
@@ -131,6 +136,71 @@ public class DummyPayloadStorageTest {
         try (InputStream inputStream = dummyPayloadStorage.download(nestedPath)) {
             assertNotNull("A nested path within payloadDir should be readable", inputStream);
             assertEquals(MOCK_PAYLOAD, IOUtils.toString(inputStream, StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    public void testPathTraversalVariationsAreBlocked() {
+        String[] badPaths = {
+            "../escape.json", "sub/../../escape.json", "/etc/passwd", "", ".", "bad\0name.json"
+        };
+        byte[] payloadBytes = MOCK_PAYLOAD.getBytes(StandardCharsets.UTF_8);
+        for (String badPath : badPaths) {
+            dummyPayloadStorage.upload(
+                    badPath, new ByteArrayInputStream(payloadBytes), payloadBytes.length);
+            assertNull(
+                    "Path traversal attempt should return null on download: " + badPath,
+                    dummyPayloadStorage.download(badPath));
+        }
+    }
+
+    @Test
+    public void testValidateAndResolvePathThrowsSecurityException() throws Exception {
+        Method method =
+                DummyPayloadStorage.class.getDeclaredMethod("validateAndResolvePath", String.class);
+        method.setAccessible(true);
+        String[] badPaths = {
+            "../escape.json", "sub/../../escape.json", "/etc/passwd", "", ".", "bad\0name.json"
+        };
+        for (String badPath : badPaths) {
+            try {
+                method.invoke(dummyPayloadStorage, badPath);
+                fail("Expected SecurityException for: " + badPath);
+            } catch (InvocationTargetException ite) {
+                assertTrue(
+                        "Expected SecurityException cause for " + badPath,
+                        ite.getCause() instanceof SecurityException);
+            }
+        }
+    }
+
+    @Test
+    public void testSymlinkEscapeIsBlocked() throws Exception {
+        Path outsideFile = Files.createTempFile("outside-dummy-payload-", ".json");
+        Path symlink = dummyPayloadStorage.getPayloadDir().toPath().resolve("symlink-escape.json");
+        try {
+            Files.writeString(outsideFile, MOCK_PAYLOAD, StandardCharsets.UTF_8);
+            Files.createSymbolicLink(symlink, outsideFile);
+
+            assertNull(
+                    "Symlink escape should be blocked on download",
+                    dummyPayloadStorage.download("symlink-escape.json"));
+
+            Method method =
+                    DummyPayloadStorage.class.getDeclaredMethod(
+                            "validateAndResolvePath", String.class);
+            method.setAccessible(true);
+            try {
+                method.invoke(dummyPayloadStorage, "symlink-escape.json");
+                fail("Expected SecurityException for symlink escape");
+            } catch (InvocationTargetException ite) {
+                assertTrue(
+                        "Expected SecurityException cause for symlink escape",
+                        ite.getCause() instanceof SecurityException);
+            }
+        } finally {
+            Files.deleteIfExists(symlink);
+            Files.deleteIfExists(outsideFile);
         }
     }
 }

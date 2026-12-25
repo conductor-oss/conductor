@@ -13,7 +13,7 @@ if (
   typeof localStorage.getItem !== "function"
 ) {
   const store = new Map<string, string>();
-  vi.stubGlobal("localStorage", {
+  const mockStorage = {
     getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
     setItem: (key: string, value: string) => store.set(key, String(value)),
     removeItem: (key: string) => store.delete(key),
@@ -22,7 +22,16 @@ if (
     get length() {
       return store.size;
     },
-  });
+  };
+  if (typeof Storage !== "undefined") {
+    Object.defineProperties(
+      Storage.prototype,
+      Object.getOwnPropertyDescriptors(mockStorage),
+    );
+    vi.stubGlobal("localStorage", Object.create(Storage.prototype));
+  } else {
+    vi.stubGlobal("localStorage", mockStorage);
+  }
 }
 
 // Monaco Editor calls document.queryCommandSupported during module init,

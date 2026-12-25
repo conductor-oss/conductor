@@ -25,6 +25,7 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestTemplate;
 
 import com.netflix.conductor.tasks.http.HttpTask;
+import com.netflix.conductor.tasks.http.HttpTaskUrlValidator;
 
 import com.sun.net.httpserver.HttpServer;
 
@@ -39,7 +40,10 @@ public class DefaultRestTemplateProviderTest {
     private static String url;
 
     private final DefaultRestTemplateProvider provider =
-            new DefaultRestTemplateProvider(Duration.ofMillis(150), Duration.ofMillis(100));
+            new DefaultRestTemplateProvider(
+                    Duration.ofMillis(150),
+                    Duration.ofMillis(100),
+                    HttpTaskUrlValidator.allowPrivateNetworks());
 
     @BeforeClass
     public static void startServer() throws Exception {

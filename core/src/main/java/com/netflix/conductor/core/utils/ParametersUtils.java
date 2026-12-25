@@ -21,8 +21,6 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.function.Function;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.StringUtils;
 import org.conductoross.conductor.dao.SecretsDAO;
@@ -53,8 +51,6 @@ import tools.jackson.databind.ObjectMapper;
 public class ParametersUtils {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ParametersUtils.class);
-    private static final Pattern SECRET_PATTERN =
-            Pattern.compile("\\$\\{workflow\\.secrets\\.([^}]+)\\}");
     private static final String SECRETS_PREFIX = "workflow.secrets.";
     private static final String ENV_PREFIX = "workflow.env.";
     private static final int MAX_EXPRESSION_DEPTH = 32;
@@ -481,20 +477,53 @@ public class ParametersUtils {
     }
 
     private Object resolveSecretString(String str) {
-        if (str.indexOf("${workflow.secrets.") < 0) {
-            return str; // no secret reference — return the same instance, no regex, no allocation
+        final String prefix = "${workflow.secrets.";
+        final int prefixLen = prefix.length();
+
+        int firstIdx = str.indexOf(prefix);
+        if (firstIdx < 0) {
+            return str; // no secret reference — return the same instance, no allocation
         }
-        Matcher whole = SECRET_PATTERN.matcher(str);
-        if (whole.matches()) {
-            return resolveSecretRef(whole.group(1));
+
+        // Whole-string single secret reference "${workflow.secrets.<ref>}" (with <ref> non-empty
+        // and containing no '}')
+        if (firstIdx == 0 && str.endsWith("}")) {
+            int closing = str.indexOf('}', prefixLen);
+            if (closing == str.length() - 1 && closing > prefixLen) {
+                return resolveSecretRef(str.substring(prefixLen, closing));
+            }
         }
-        Matcher m = SECRET_PATTERN.matcher(str);
-        StringBuilder sb = new StringBuilder();
-        while (m.find()) {
-            Object resolved = resolveSecretRef(m.group(1));
-            m.appendReplacement(sb, Matcher.quoteReplacement(Objects.toString(resolved, "")));
+
+        StringBuilder sb = new StringBuilder(str.length());
+        int cursor = 0;
+        while (cursor < str.length()) {
+            int prefixIdx = str.indexOf(prefix, cursor);
+            if (prefixIdx < 0) {
+                sb.append(str, cursor, str.length());
+                break;
+            }
+            int refStart = prefixIdx + prefixLen;
+            int refEnd = str.indexOf('}', refStart);
+            if (refEnd < 0) {
+                // When str.indexOf('}', refStart) < 0, no closing brace exists anywhere in the
+                // remainder of str;
+                // append str.substring(cursor) and break immediately without re-scanning subsequent
+                // prefixes.
+                sb.append(str, cursor, str.length());
+                break;
+            }
+            if (refEnd == refStart) {
+                // Empty ref "${workflow.secrets.}"
+                sb.append(str, cursor, refEnd + 1);
+                cursor = refEnd + 1;
+                continue;
+            }
+            sb.append(str, cursor, prefixIdx);
+            String ref = str.substring(refStart, refEnd);
+            Object resolved = resolveSecretRef(ref);
+            sb.append(Objects.toString(resolved, ""));
+            cursor = refEnd + 1;
         }
-        m.appendTail(sb);
         return sb.toString();
     }
 

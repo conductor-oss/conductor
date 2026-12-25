@@ -15,7 +15,11 @@ package com.netflix.conductor.test.utils;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -24,6 +28,8 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class MockExternalPayloadStorageTest {
 
@@ -103,5 +109,73 @@ public class MockExternalPayloadStorageTest {
 
         InputStream downloaded = storage.download(validPath);
         assertNotNull("Files with dots in filename should work", downloaded);
+    }
+
+    @Test
+    public void testPathTraversalVariationsAreBlocked() {
+        String[] badPaths = {
+            "../escape.json", "sub/../../escape.json", "/etc/passwd", "", ".", "bad\0name.json"
+        };
+        String content = "content";
+        for (String badPath : badPaths) {
+            storage.upload(
+                    badPath,
+                    new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8)),
+                    content.length());
+            assertNull(
+                    "Path traversal attack should be blocked for: " + badPath,
+                    storage.download(badPath));
+        }
+    }
+
+    @Test
+    public void testValidateAndResolvePathThrowsSecurityException() throws Exception {
+        Method method =
+                MockExternalPayloadStorage.class.getDeclaredMethod(
+                        "validateAndResolvePath", String.class);
+        method.setAccessible(true);
+        String[] badPaths = {
+            "../escape.json", "sub/../../escape.json", "/etc/passwd", "", ".", "bad\0name.json"
+        };
+        for (String badPath : badPaths) {
+            try {
+                method.invoke(storage, badPath);
+                fail("Expected SecurityException for: " + badPath);
+            } catch (InvocationTargetException ite) {
+                assertTrue(
+                        "Expected SecurityException cause for " + badPath,
+                        ite.getCause() instanceof SecurityException);
+            }
+        }
+    }
+
+    @Test
+    public void testSymlinkEscapeIsBlocked() throws Exception {
+        Path outsideFile = Files.createTempFile("outside-mock-payload-", ".json");
+        Path symlink = storage.getPayloadDir().toPath().resolve("symlink-escape.json");
+        try {
+            Files.writeString(outsideFile, "{\"secret\":true}", StandardCharsets.UTF_8);
+            Files.createSymbolicLink(symlink, outsideFile);
+
+            assertNull(
+                    "Symlink escape should be blocked on download",
+                    storage.download("symlink-escape.json"));
+
+            Method method =
+                    MockExternalPayloadStorage.class.getDeclaredMethod(
+                            "validateAndResolvePath", String.class);
+            method.setAccessible(true);
+            try {
+                method.invoke(storage, "symlink-escape.json");
+                fail("Expected SecurityException for symlink escape");
+            } catch (InvocationTargetException ite) {
+                assertTrue(
+                        "Expected SecurityException cause for symlink escape",
+                        ite.getCause() instanceof SecurityException);
+            }
+        } finally {
+            Files.deleteIfExists(symlink);
+            Files.deleteIfExists(outsideFile);
+        }
     }
 }

@@ -121,8 +121,15 @@ public class HttpTaskTest {
     public void setup() {
         workflowExecutor = mock(WorkflowExecutor.class);
         DefaultRestTemplateProvider defaultRestTemplateProvider =
-                new DefaultRestTemplateProvider(Duration.ofMillis(150), Duration.ofMillis(100));
-        httpTask = new HttpTask(defaultRestTemplateProvider, objectMapper);
+                new DefaultRestTemplateProvider(
+                        Duration.ofMillis(150),
+                        Duration.ofMillis(100),
+                        HttpTaskUrlValidator.allowPrivateNetworks());
+        httpTask =
+                new HttpTask(
+                        defaultRestTemplateProvider,
+                        objectMapper,
+                        HttpTaskUrlValidator.allowPrivateNetworks());
     }
 
     @Test

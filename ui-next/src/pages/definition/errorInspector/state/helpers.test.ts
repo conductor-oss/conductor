@@ -677,6 +677,26 @@ describe("jakatraPathToPropertyPath", () => {
     expect(result).toEqual("[1].decisionCases[switch_case][0]");
   });
 
+  it("Should return the property path starting with [0] for createWorkflowDef path", () => {
+    const result = jakatraPathToPropertyPath(
+      "createWorkflowDef.WorkflowDef.tasks[0].<list element>.name",
+    );
+    expect(result).toEqual("[0].name");
+  });
+
+  it("Should return the property path starting with [1] preserving branch containing tasks in name", () => {
+    const result = jakatraPathToPropertyPath(
+      "updateWorkflowDef.list<WorkflowDef>[0].<list element>.tasks[1].<list element>.decisionCases[my_tasks_branch][0].<list element>.inputParameters",
+    );
+    expect(result).toEqual(
+      "[1].decisionCases[my_tasks_branch][0].inputParameters",
+    );
+  });
+
+  it("Should return an empty string for a non-task path", () => {
+    expect(jakatraPathToPropertyPath("createWorkflowDef.WorkflowDef.name")).toEqual("");
+  });
+
   it("Should return an empty string for an empty path", () => {
     expect(jakatraPathToPropertyPath("")).toEqual("");
     expect(jakatraPathToPropertyPath(undefined)).toEqual("");

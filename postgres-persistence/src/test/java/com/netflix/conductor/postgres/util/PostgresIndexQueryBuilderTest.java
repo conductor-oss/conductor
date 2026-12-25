@@ -796,4 +796,55 @@ public class PostgresIndexQueryBuilderTest {
                 "SELECT json_data::TEXT FROM table_name WHERE status = ANY(?) AND workflow_id = ? LIMIT ? OFFSET ?",
                 generatedQuery);
     }
+
+    @Test
+    void shouldRejectAdversarialReDoSInputsFast() {
+        String inputWithNewlines = "status = " + " ".repeat(100_000) + "\nx";
+        long start = System.currentTimeMillis();
+        try {
+            new PostgresIndexQueryBuilder(
+                    "workflow_index", inputWithNewlines, "", 0, 15, new ArrayList<>(), properties);
+            fail("should have failed with IllegalArgumentException");
+        } catch (IllegalArgumentException e) {
+            assertTrue(System.currentTimeMillis() - start < 1000);
+        }
+
+        String inputWithoutOperator = "a".repeat(100_000) + "!";
+        start = System.currentTimeMillis();
+        try {
+            new PostgresIndexQueryBuilder(
+                    "workflow_index",
+                    inputWithoutOperator,
+                    "",
+                    0,
+                    15,
+                    new ArrayList<>(),
+                    properties);
+            fail("should have failed with IllegalArgumentException");
+        } catch (IllegalArgumentException e) {
+            assertTrue(System.currentTimeMillis() - start < 1000);
+        }
+    }
+
+    @Test
+    void shouldGenerateQueryForValidQueryWithInOperatorAndComparison() throws SQLException {
+        String inputQuery =
+                "workflowType = \"order_flow\" AND startTime > 1675701498000 AND status IN (RUNNING, PAUSED)";
+        PostgresIndexQueryBuilder builder =
+                new PostgresIndexQueryBuilder(
+                        "table_name", inputQuery, "", 0, 15, new ArrayList<>(), properties);
+        String generatedQuery = builder.getQuery();
+        assertEquals(
+                "SELECT json_data::TEXT FROM table_name WHERE start_time > ?::TIMESTAMPTZ AND status = ANY(?) AND workflow_type = ? LIMIT ? OFFSET ?",
+                generatedQuery);
+
+        Query mockQuery = mock(Query.class);
+        builder.addParameters(mockQuery);
+
+        InOrder inOrder = Mockito.inOrder(mockQuery);
+        inOrder.verify(mockQuery).addParameter("2023-02-06T16:38:18Z");
+        inOrder.verify(mockQuery).addParameter(Arrays.asList("RUNNING", "PAUSED"));
+        inOrder.verify(mockQuery).addParameter("order_flow");
+        verifyNoMoreInteractions(mockQuery);
+    }
 }

@@ -64,8 +64,11 @@ public class HttpTaskUriTest {
         httpTask =
                 new HttpTask(
                         new DefaultRestTemplateProvider(
-                                Duration.ofSeconds(5), Duration.ofSeconds(5)),
-                        new ObjectMapper());
+                                Duration.ofSeconds(5),
+                                Duration.ofSeconds(5),
+                                HttpTaskUrlValidator.allowPrivateNetworks()),
+                        new ObjectMapper(),
+                        HttpTaskUrlValidator.allowPrivateNetworks());
     }
 
     @After

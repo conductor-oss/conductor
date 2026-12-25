@@ -9,6 +9,16 @@
       "name": "conductor.tasks.http.connectTimeout",
       "type": "java.lang.Integer",
       "description": "The connection timeout of the underlying HttpClient used by the HTTP task."
+    },
+    {
+      "name": "conductor.tasks.http.allow-private-networks",
+      "type": "java.lang.Boolean",
+      "description": "Whether HTTP tasks are permitted to make requests to private/loopback/link-local network addresses."
+    },
+    {
+      "name": "conductor.tasks.http.allowed-hosts",
+      "type": "java.lang.String",
+      "description": "Comma-separated list or collection of allowed hosts or wildcard host patterns permitted when private network requests are otherwise blocked."
     }
   ]
 }

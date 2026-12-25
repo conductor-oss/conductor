@@ -13,13 +13,12 @@
 package com.netflix.conductor.core.storage;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.UUID;
 
 import org.apache.commons.io.IOUtils;
@@ -74,31 +73,50 @@ public class DummyPayloadStorage implements ExternalPayloadStorage {
      * Validates and resolves a file path to prevent directory traversal attacks.
      *
      * @param path the user-provided path
-     * @return a validated File object
+     * @return a validated Path object
      * @throws SecurityException if the path attempts directory traversal
+     * @throws IOException if an I/O error occurs
      */
-    private File validateAndResolvePath(String path) throws IOException {
-        // Normalize the path to remove any ".." or "." components
-        Path normalized = Paths.get(path).normalize();
-
-        // Check if the normalized path contains ".." which would indicate traversal attempt
-        if (normalized.toString().contains("..")) {
-            throw new SecurityException("Path traversal not allowed: " + path);
+    private Path validateAndResolvePath(String path) throws IOException {
+        if (path == null
+                || path.isBlank()
+                || path.indexOf('\0') >= 0
+                || path.startsWith("/")
+                || path.startsWith("\\")) {
+            throw new SecurityException("Access denied - path outside allowed directory");
         }
 
-        // Create the file object
-        File file = new File(payloadDir, normalized.toString());
-
-        // Verify the canonical path is still within payloadDir
-        String canonicalPath = file.getCanonicalPath();
-        String canonicalBaseDir = payloadDir.getCanonicalPath();
-
-        if (!canonicalPath.startsWith(canonicalBaseDir + File.separator)
-                && !canonicalPath.equals(canonicalBaseDir)) {
-            throw new SecurityException("Access denied - path outside allowed directory: " + path);
+        if (payloadDir == null) {
+            throw new IOException("Payload directory is not initialized");
         }
 
-        return file;
+        Path baseDir = payloadDir.toPath().toRealPath();
+        Path resolved = baseDir.resolve(path).normalize();
+        if (!resolved.startsWith(baseDir) || resolved.equals(baseDir)) {
+            throw new SecurityException("Access denied - path outside allowed directory");
+        }
+
+        Path ancestor = resolved;
+        while (ancestor != null && !Files.exists(ancestor, LinkOption.NOFOLLOW_LINKS)) {
+            ancestor = ancestor.getParent();
+        }
+        if (ancestor == null) {
+            throw new SecurityException("Access denied - path outside allowed directory");
+        }
+
+        Path realAncestor;
+        try {
+            realAncestor = ancestor.toRealPath();
+        } catch (IOException e) {
+            throw new SecurityException("Access denied - path outside allowed directory", e);
+        }
+
+        if (!realAncestor.startsWith(baseDir)
+                || (realAncestor.equals(baseDir) && ancestor.equals(resolved))) {
+            throw new SecurityException("Access denied - path outside allowed directory");
+        }
+
+        return resolved;
     }
 
     /** Visible for testing: the temp directory that all payloads are confined to. */
@@ -109,15 +127,15 @@ public class DummyPayloadStorage implements ExternalPayloadStorage {
     @Override
     public void upload(String path, InputStream payload, long payloadSize) {
         try {
-            File file = validateAndResolvePath(path);
-            String filePath = file.getAbsolutePath();
-            if (!file.exists()) {
-                file.getParentFile().mkdirs();
-                file.createNewFile();
-                LOGGER.debug("Created file: {}", filePath);
+            Path resolved = validateAndResolvePath(path);
+            Path parent = resolved.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
             }
-            IOUtils.copy(payload, new FileOutputStream(file));
-            LOGGER.debug("Written to {}", filePath);
+            try (OutputStream os = Files.newOutputStream(resolved)) {
+                IOUtils.copy(payload, os);
+            }
+            LOGGER.debug("Written to {}", resolved);
         } catch (SecurityException | IOException e) {
             // just handle this exception here so that the test will fail in case it is thrown
             LOGGER.error("Error writing payload for path: {}", path, e);
@@ -136,9 +154,9 @@ public class DummyPayloadStorage implements ExternalPayloadStorage {
     @Override
     public InputStream download(String path) {
         try {
-            File file = validateAndResolvePath(path);
+            Path resolved = validateAndResolvePath(path);
             LOGGER.debug("Reading from {}", path);
-            return new FileInputStream(file);
+            return Files.newInputStream(resolved);
         } catch (SecurityException | IOException e) {
             LOGGER.error("Error reading {}", path, e);
             return null;
