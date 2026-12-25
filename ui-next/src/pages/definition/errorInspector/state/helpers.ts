@@ -184,17 +184,19 @@ export const jakatraPathToPropertyPath = (path?: string): string => {
   const afterTasks = path.slice(tasksIndex + "tasks".length);
   if (!afterTasks) return "";
 
-  return afterTasks
-    // Remove <list element> markers
-    .replace(/<list element>/g, "")
-    // Remove <map value> markers
-    .replace(/<map value>/g, "")
-    // Remove any dots that appear right before a bracket
-    // (adjacent brackets like "[0][1]" are valid lodash nested access
-    // and are intentionally left as-is)
-    .replace(/\.\[/g, "[")
-    // Collapse any consecutive dots created by marker removal
-    .replace(/\.{2,}/g, ".");
+  return (
+    afterTasks
+      // Remove <list element> markers
+      .replace(/<list element>/g, "")
+      // Remove <map value> markers
+      .replace(/<map value>/g, "")
+      // Remove any dots that appear right before a bracket
+      // (adjacent brackets like "[0][1]" are valid lodash nested access
+      // and are intentionally left as-is)
+      .replace(/\.\[/g, "[")
+      // Collapse any consecutive dots created by marker removal
+      .replace(/\.{2,}/g, ".")
+  );
 };
 
 export const serverValidationErrorToIndexTask = (

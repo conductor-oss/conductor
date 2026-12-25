@@ -694,7 +694,9 @@ describe("jakatraPathToPropertyPath", () => {
   });
 
   it("Should return an empty string for a non-task path", () => {
-    expect(jakatraPathToPropertyPath("createWorkflowDef.WorkflowDef.name")).toEqual("");
+    expect(
+      jakatraPathToPropertyPath("createWorkflowDef.WorkflowDef.name"),
+    ).toEqual("");
   });
 
   it("Should return an empty string for an empty path", () => {
