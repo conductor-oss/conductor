@@ -40,8 +40,8 @@ public final class MCPOptions {
     private MCPOptions() {}
 
     /**
-     * Returns the selected protocol version, or {@code null} for a legacy call (no {@code
-     * mcpOptions}, or no {@code protocolVersion}).
+     * Returns the selected protocol version, or {@code null} for a call without {@code
+     * mcpOptions.protocolVersion (the default request).
      *
      * @param mcpOptions the raw {@code mcpOptions} input, after expressions are resolved
      * @throws IllegalArgumentException if {@code mcpOptions} is not an object, has an unknown key,
@@ -91,7 +91,7 @@ public final class MCPOptions {
                             + text
                             + "'; supported versions: "
                             + SUPPORTED_PROTOCOL_VERSIONS
-                            + ". Remove protocolVersion to use the legacy MCP request.");
+                            + ". Remove protocolVersion to use the default MCP request.");
         }
         return text;
     }

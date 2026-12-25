@@ -294,7 +294,7 @@ class MCPServiceTasksRequestsTest {
     }
 
     @Test
-    void toolsCallKeepsTheSharedClientRetriesLikeALegacyCall() {
+    void toolsCallKeepsTheSharedClientRetriesLikeAHandshakeCall() {
         MCPService withSharedRetries =
                 new MCPService(
                         new OkHttpClient.Builder().addInterceptor(new RetryInterceptor(1)).build());

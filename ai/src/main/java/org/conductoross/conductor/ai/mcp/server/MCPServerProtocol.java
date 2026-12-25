@@ -86,8 +86,8 @@ public final class MCPServerProtocol {
 
     private static final String CACHE_SCOPE = "cacheScope";
 
-    /** Methods a legacy request may call; the tool methods use the shared handlers. */
-    private static final Set<MCPMethod> LEGACY_TOOL_METHODS =
+    /** Methods a handshake request may call; the tool methods use the shared handlers. */
+    private static final Set<MCPMethod> HANDSHAKE_TOOL_METHODS =
             EnumSet.of(MCPMethod.TOOLS_LIST, MCPMethod.TOOLS_CALL);
 
     /** Methods whose {@code Mcp-Name} header carries {@code params.taskId}. */
@@ -163,7 +163,7 @@ public final class MCPServerProtocol {
 
     /**
      * Handles one HTTP POST: the JSON-RPC envelope first, then the request form ({@code 2026-07-28}
-     * or legacy).
+     * or handshake).
      *
      * @param headers request headers; looked up case-insensitively by the caller's map
      * @param rawBody the request body as sent
@@ -186,8 +186,8 @@ public final class MCPServerProtocol {
             return Mono.just(new MCPHttpResponse(HTTP_ACCEPTED, null));
         }
         JsonNode params = body.get(MCPFields.JsonRpc.PARAMS);
-        return isLegacy(params, headers)
-                ? handleLegacy(id, method, params, headers)
+        return isHandshake(params, headers)
+                ? handleHandshake(id, method, params, headers)
                 : handleStateless(id, method, params, headers);
     }
 
@@ -357,11 +357,12 @@ public final class MCPServerProtocol {
     }
 
     /**
-     * A request is legacy when {@code params._meta} has no protocol version and the {@code
-     * MCP-Protocol-Version} header is not {@code 2026-07-28}. A {@code 2026-07-28} header with no
-     * {@code _meta} stays on the {@code 2026-07-28} path, which rejects it with {@code -32602}.
+     * A request is on the handshake form when {@code params._meta} has no protocol version and the
+     * {@code MCP-Protocol-Version} header is not {@code 2026-07-28}. A {@code 2026-07-28} header
+     * with no {@code _meta} stays on the {@code 2026-07-28} path, which rejects it with {@code
+     * -32602}.
      */
-    private static boolean isLegacy(JsonNode params, Map<String, String> headers) {
+    private static boolean isHandshake(JsonNode params, Map<String, String> headers) {
         if (params != null
                 && params.isObject()
                 && params.path(MCPFields.Session.META)
@@ -376,15 +377,15 @@ public final class MCPServerProtocol {
      * Serves a client on {@code 2025-03-26}, {@code 2025-06-18} or {@code 2025-11-25}: no session,
      * no {@code _meta}, synchronous tool calls only, and no {@code resultType} in results.
      */
-    private Mono<MCPHttpResponse> handleLegacy(
+    private Mono<MCPHttpResponse> handleHandshake(
             JsonNode id, String method, JsonNode paramsNode, Map<String, String> headers) {
         String versionHeader = headers.get(MCPProtocolHeaders.HEADER_PROTOCOL_VERSION);
         MCPProtocolVersion version =
                 versionHeader == null
                         // A 2025-03-26 client sends no MCP-Protocol-Version header.
-                        ? MCPProtocolVersion.legacyWithoutVersionHeader()
+                        ? MCPProtocolVersion.handshakeWithoutVersionHeader()
                         : MCPProtocolVersion.of(versionHeader)
-                                .filter(MCPProtocolVersion::isLegacy)
+                                .filter(MCPProtocolVersion::usesHandshake)
                                 .orElse(null);
         if (version == null) {
             return Mono.just(
@@ -413,7 +414,7 @@ public final class MCPServerProtocol {
                 break;
         }
         MethodHandler handler =
-                LEGACY_TOOL_METHODS.contains(mcpMethod) ? handlers.get(mcpMethod) : null;
+                HANDSHAKE_TOOL_METHODS.contains(mcpMethod) ? handlers.get(mcpMethod) : null;
         if (handler == null) {
             return Mono.just(
                     error(HTTP_OK, id, METHOD_NOT_FOUND, "Method not found: " + method, null));
@@ -423,8 +424,8 @@ public final class MCPServerProtocol {
                         id, mcpMethod, params, mapper.createObjectNode(), false, headers, version);
         // A handler that throws instead of returning an error signal fails the same way.
         Mono<JsonNode> result = Mono.defer(() -> handler.handle(call));
-        return result.map(value -> success(id, forLegacy(value, version)))
-                .onErrorResume(e -> Mono.just(legacyFailure(call, e)));
+        return result.map(value -> success(id, forHandshake(value, version)))
+                .onErrorResume(e -> Mono.just(handshakeFailure(call, e)));
     }
 
     /** The {@code initialize} result: the requested version when supported, else the newest. */
@@ -432,8 +433,8 @@ public final class MCPServerProtocol {
         String requested = text(params.get(MCPFields.Session.PROTOCOL_VERSION));
         MCPProtocolVersion version =
                 MCPProtocolVersion.of(requested)
-                        .filter(MCPProtocolVersion::isLegacy)
-                        .orElse(MCPProtocolVersion.latestLegacy());
+                        .filter(MCPProtocolVersion::usesHandshake)
+                        .orElse(MCPProtocolVersion.latestWithHandshake());
         return mapper.valueToTree(
                 new MCPInitializeResult(version.value(), MCPCapabilities.toolsOnly(), SERVER_INFO));
     }
@@ -447,11 +448,11 @@ public final class MCPServerProtocol {
     }
 
     /**
-     * A legacy result has no {@code 2026-07-28} fields: no result type, no caching hints. For a
+     * A handshake result has no {@code 2026-07-28} fields: no result type, no caching hints. For a
      * version without {@code structuredContent} it also has no {@code structuredContent} and no
      * tool {@code outputSchema}.
      */
-    private static JsonNode forLegacy(JsonNode result, MCPProtocolVersion version) {
+    private static JsonNode forHandshake(JsonNode result, MCPProtocolVersion version) {
         if (result instanceof ObjectNode object) {
             object.remove(MCPResultType.FIELD);
             object.remove(MCPFields.Task.TTL_MS);
@@ -482,8 +483,8 @@ public final class MCPServerProtocol {
         return result;
     }
 
-    /** Legacy method errors are JSON-RPC errors with HTTP 200. */
-    private MCPHttpResponse legacyFailure(MCPCall call, Throwable e) {
+    /** Handshake method errors are JSON-RPC errors with HTTP 200. */
+    private MCPHttpResponse handshakeFailure(MCPCall call, Throwable e) {
         MCPHttpResponse response = failure(call, e);
         return response.status() == HTTP_INTERNAL_ERROR
                 ? response

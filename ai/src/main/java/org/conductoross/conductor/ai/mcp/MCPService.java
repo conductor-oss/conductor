@@ -13,7 +13,12 @@
 package org.conductoross.conductor.ai.mcp;
 
 import java.io.InterruptedIOException;
+import java.net.HttpURLConnection;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -23,6 +28,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.conductoross.conductor.ai.http.ExternalDataLimits;
 import org.conductoross.conductor.ai.http.RetryInterceptor;
@@ -62,12 +68,16 @@ public class MCPService {
     private final OkHttpClient httpClient;
     private final OkHttpClient taskGetClient;
     private final OkHttpClient taskCancelClient;
+    private final OkHttpClient sessionDeleteClient;
 
     /** Upper bound on one {@code tasks/get} call, so a stalled server cannot hold a worker. */
     static final Duration TASK_GET_TIMEOUT = Duration.ofSeconds(30);
 
     /** Upper bound on one best-effort {@code tasks/cancel} call. */
     static final Duration TASK_CANCEL_TIMEOUT = Duration.ofSeconds(5);
+
+    /** Upper bound on the best-effort session DELETE that ends a handshake session. */
+    static final Duration SESSION_DELETE_TIMEOUT = Duration.ofSeconds(5);
 
     // Spring needs the marker: with a second constructor it cannot pick one on its own.
     @Autowired
@@ -79,6 +89,14 @@ public class MCPService {
             OkHttpClient conductorAiHttpClient,
             Duration taskGetTimeout,
             Duration taskCancelTimeout) {
+        this(conductorAiHttpClient, taskGetTimeout, taskCancelTimeout, SESSION_DELETE_TIMEOUT);
+    }
+
+    MCPService(
+            OkHttpClient conductorAiHttpClient,
+            Duration taskGetTimeout,
+            Duration taskCancelTimeout,
+            Duration sessionDeleteTimeout) {
         // Redirects are followed explicitly below so credentials can be withheld across origins.
         this.httpClient =
                 conductorAiHttpClient
@@ -90,13 +108,17 @@ public class MCPService {
         // per-call bound instead of the shared client's long read timeout.
         this.taskGetClient = withoutRetries(httpClient).callTimeout(taskGetTimeout).build();
         this.taskCancelClient = withoutRetries(httpClient).callTimeout(taskCancelTimeout).build();
+        // Session cleanup is best effort: it gets its own short bound and no retries, so a stalled
+        // or failing DELETE can neither hold an operation open nor fail it.
+        this.sessionDeleteClient =
+                withoutRetries(httpClient).callTimeout(sessionDeleteTimeout).build();
     }
 
     /**
      * A builder from {@code client} without its {@link RetryInterceptor}. The polling logic in
      * {@code MCPTasksCall} owns retries for {@code tasks/get} (with its failure limit) and {@code
      * tasks/cancel} is best effort, so a second, hidden retry layer would only stretch their time
-     * limits. {@code tools/call} keeps the interceptor, as legacy calls do.
+     * limits. {@code tools/call} keeps the interceptor, as the direct calls do.
      */
     private static OkHttpClient.Builder withoutRetries(OkHttpClient client) {
         OkHttpClient.Builder builder = client.newBuilder();
@@ -643,26 +665,31 @@ public class MCPService {
     }
 
     /**
-     * Lists tools from an HTTP/HTTPS MCP server. The legacy handshake is tried first. Only a
-     * failure of that handshake itself may fall back to the stateless form (and then to the bare
-     * request): once initialization has succeeded, an error from {@code tools/list} is reported as
-     * it is, never retried in another form.
+     * Lists tools from an HTTP/HTTPS MCP server. The {@code initialize} handshake is tried first.
+     * Only a failure of that handshake itself may fall back to the stateless form (and then to the
+     * bare request): once initialization has succeeded, an error from {@code tools/list} is
+     * reported as it is, never retried in another form, because the server may already have acted
+     * on it.
      */
     private List<McpSchema.Tool> listToolsHttp(String serverUrl, Map<String, String> headers) {
-        LegacySession session;
+        // The reference lets sendAfterHandshake publish a re-initialized session, so that the
+        // DELETE in finally always targets the session the operation last used.
+        AtomicReference<HandshakeResult> session = new AtomicReference<>();
         try {
-            session = initializeLegacy(serverUrl, headers);
+            session.set(performHandshake(serverUrl, headers));
+        } catch (InitializationUnsupportedException e) {
+            return listToolsModernOrBare(serverUrl, headers);
         } catch (MCPRequestException e) {
-            if (!isInitializationUnsupported(e)) {
+            if (isFatalInitializationFailure(e)) {
                 throw listFailure(serverUrl, e);
             }
-            return listToolsModernOrBare(serverUrl, headers);
-        } catch (InitializationUnsupportedException e) {
             return listToolsModernOrBare(serverUrl, headers);
         } catch (TransportException e) {
             throw listFailure(serverUrl, e);
         } catch (RuntimeException e) {
-            throw legacyListFailure(serverUrl, e);
+            // An answer the client cannot read says nothing about the kind of server either, so
+            // the next request form is tried before the failure is reported.
+            return listToolsModernOrBare(serverUrl, headers);
         }
         try {
             return listToolsInitialized(serverUrl, headers, session);
@@ -671,7 +698,9 @@ public class MCPService {
         } catch (TransportException e) {
             throw listFailure(serverUrl, e);
         } catch (RuntimeException e) {
-            throw legacyListFailure(serverUrl, e);
+            throw listFailure(serverUrl, e);
+        } finally {
+            deleteSession(serverUrl, headers, session.get());
         }
     }
 
@@ -689,7 +718,7 @@ public class MCPService {
         } catch (TransportException e) {
             throw listFailure(serverUrl, e);
         } catch (RuntimeException e) {
-            throw legacyListFailure(serverUrl, e);
+            throw listFailure(serverUrl, e);
         }
     }
 
@@ -715,19 +744,21 @@ public class MCPService {
     }
 
     /**
-     * Wraps any other failure of a legacy {@code tools/list} as the direct request did, so the
+     * Wraps any other failure of a handshake {@code tools/list} as the direct request did, so the
      * reason a task fails with does not depend on the form the request took.
      */
-    private static RuntimeException legacyListFailure(String serverUrl, RuntimeException error) {
+    private static RuntimeException listFailure(String serverUrl, RuntimeException error) {
         return new RuntimeException(
                 "Failed to list MCP tools from " + serverUrl + ": " + error.getMessage(), error);
     }
 
-    /** Lists tools with one operation-scoped legacy MCP session. */
+    /** Lists tools with one operation-scoped MCP session from the handshake. */
     private List<McpSchema.Tool> listToolsInitialized(
-            String serverUrl, Map<String, String> headers, LegacySession session) {
+            String serverUrl,
+            Map<String, String> headers,
+            AtomicReference<HandshakeResult> session) {
         JsonNode result =
-                sendLegacyRequest(serverUrl, MCPMethod.TOOLS_LIST, null, headers, session);
+                sendAfterHandshake(serverUrl, MCPMethod.TOOLS_LIST, null, headers, session);
         return toTools(result);
     }
 
@@ -881,20 +912,20 @@ public class MCPService {
             Map<String, Object> arguments,
             Map<String, String> headers) {
 
-        LegacySession session;
+        AtomicReference<HandshakeResult> session = new AtomicReference<>();
         try {
-            session = initializeLegacy(serverUrl, headers);
+            session.set(performHandshake(serverUrl, headers));
+        } catch (InitializationUnsupportedException e) {
+            return callToolModernOrBare(serverUrl, toolName, arguments, headers);
         } catch (MCPRequestException e) {
-            if (!isInitializationUnsupported(e)) {
+            if (isFatalInitializationFailure(e)) {
                 throw callFailure(serverUrl, toolName, e);
             }
-            return callToolModernOrBare(serverUrl, toolName, arguments, headers);
-        } catch (InitializationUnsupportedException e) {
             return callToolModernOrBare(serverUrl, toolName, arguments, headers);
         } catch (TransportException e) {
             throw callFailure(serverUrl, toolName, e);
         } catch (RuntimeException e) {
-            throw legacyCallFailure(serverUrl, toolName, e);
+            return callToolModernOrBare(serverUrl, toolName, arguments, headers);
         }
         try {
             return callToolInitialized(serverUrl, toolName, arguments, headers, session);
@@ -903,7 +934,9 @@ public class MCPService {
         } catch (TransportException e) {
             throw callFailure(serverUrl, toolName, e);
         } catch (RuntimeException e) {
-            throw legacyCallFailure(serverUrl, toolName, e);
+            throw callFailure(serverUrl, toolName, e);
+        } finally {
+            deleteSession(serverUrl, headers, session.get());
         }
     }
 
@@ -929,10 +962,10 @@ public class MCPService {
     }
 
     /**
-     * Wraps any other failure of a legacy {@code tools/call} as the direct request did, so the
+     * Wraps any other failure of a handshake {@code tools/call} as the direct request did, so the
      * reason a task fails with does not depend on the form the request took.
      */
-    private static RuntimeException legacyCallFailure(
+    private static RuntimeException callFailure(
             String serverUrl, String toolName, RuntimeException error) {
         return new RuntimeException(
                 "Failed to call MCP tool '"
@@ -965,7 +998,7 @@ public class MCPService {
         } catch (TransportException e) {
             throw callFailure(serverUrl, toolName, e);
         } catch (RuntimeException e) {
-            throw legacyCallFailure(serverUrl, toolName, e);
+            throw callFailure(serverUrl, toolName, e);
         }
     }
 
@@ -974,12 +1007,12 @@ public class MCPService {
             String toolName,
             Map<String, Object> arguments,
             Map<String, String> headers,
-            LegacySession session) {
+            AtomicReference<HandshakeResult> session) {
         ObjectNode params = objectMapper.createObjectNode();
         params.put(MCPFields.Tool.NAME, toolName);
         params.set(MCPFields.Tool.ARGUMENTS, objectMapper.valueToTree(arguments));
         JsonNode result =
-                sendLegacyRequest(serverUrl, MCPMethod.TOOLS_CALL, params, headers, session);
+                sendAfterHandshake(serverUrl, MCPMethod.TOOLS_CALL, params, headers, session);
         processResultJson(result);
         @SuppressWarnings("unchecked")
         Map<String, Object> mapped = objectMapper.convertValue(result, Map.class);
@@ -1013,12 +1046,17 @@ public class MCPService {
     }
 
     /**
-     * Attempts the legacy handshake. A request-form rejection identifies a stateless-era or
-     * handshake-free server; other failures are surfaced without sending a tool operation.
+     * Performs the {@code initialize} handshake and returns the negotiated session. Whatever
+     * protocol version the server answers is accepted: a value this client does not name is kept as
+     * sent, and the {@code MCP-Protocol-Version} header decision is made from its date, not from a
+     * list. Only a stateless version ({@code 2026-07-28}) moves the caller to the stateless form,
+     * because that version has no handshake and a different request shape.
      */
-    private LegacySession initializeLegacy(String serverUrl, Map<String, String> headers) {
+    private HandshakeResult performHandshake(String serverUrl, Map<String, String> headers) {
         ObjectNode params = objectMapper.createObjectNode();
-        params.put(MCPFields.Session.PROTOCOL_VERSION, MCPProtocolVersion.latestLegacy().value());
+        params.put(
+                MCPFields.Session.PROTOCOL_VERSION,
+                MCPProtocolVersion.latestWithHandshake().value());
         params.putObject(MCPFields.Session.CAPABILITIES);
         ObjectNode clientInfo = params.putObject("clientInfo");
         clientInfo.put(MCPFields.Implementation.NAME, MCPProtocolHeaders.IMPLEMENTATION_NAME);
@@ -1030,8 +1068,7 @@ public class MCPService {
         JsonNode versionNode = result.get(MCPFields.Session.PROTOCOL_VERSION);
         String versionValue =
                 versionNode != null && versionNode.isString() ? versionNode.asString() : null;
-        MCPProtocolVersion version = MCPProtocolVersion.of(versionValue).orElse(null);
-        if (version != null && !version.isLegacy()) {
+        if (versionValue != null && MCPProtocolVersion.stateless(versionValue).isPresent()) {
             // The server answered `initialize` with a stateless version this client also speaks,
             // in its other form. No tool request has been sent yet, so the caller uses that form.
             throw new InitializationUnsupportedException(
@@ -1041,21 +1078,12 @@ public class MCPService {
                             + versionValue
                             + "'");
         }
-        if (version == null) {
-            // The lifecycle requires the client to disconnect from a version it does not support.
-            throw new RuntimeException(
-                    "Invalid initialize response from "
-                            + serverUrl
-                            + ": unsupported protocolVersion '"
-                            + versionValue
-                            + "'");
-        }
 
         String sessionId =
                 response.sessionId == null || response.sessionId.isBlank()
                         ? null
                         : response.sessionId;
-        LegacySession session = new LegacySession(version, sessionId);
+        HandshakeResult session = new HandshakeResult(versionValue, sessionId);
         ResponsePayload notification =
                 executeRpc(
                         serverUrl,
@@ -1072,18 +1100,19 @@ public class MCPService {
     }
 
     /**
-     * Sends one request of an initialized legacy session. If the server answers 404 to a request
-     * that carried a session ID, it has terminated that session and has not processed the request,
-     * so a new session is initialized once and the request is sent again on it. Every other error
-     * is reported as it is; the request is sent at most twice.
+     * Sends one request of an initialized session. If the server answers 404 to a request that
+     * carried a session ID, it has terminated that session and has not processed the request, so a
+     * new session is initialized once and the request is sent again on it. Every other error is
+     * reported as it is; the request is sent at most twice, and a re-initialized session is
+     * published so the caller's cleanup targets it.
      */
-    private JsonNode sendLegacyRequest(
+    private JsonNode sendAfterHandshake(
             String serverUrl,
             MCPMethod method,
             ObjectNode params,
             Map<String, String> headers,
-            LegacySession session) {
-        LegacySession current = session;
+            AtomicReference<HandshakeResult> session) {
+        HandshakeResult current = session.get();
         for (int attempt = 0; ; attempt++) {
             try {
                 return parseRpcResult(
@@ -1094,8 +1123,39 @@ public class MCPService {
                 if (attempt > 0 || current.sessionId() == null || e.getHttpStatus() != 404) {
                     throw e;
                 }
-                current = initializeLegacy(serverUrl, headers);
+                current = performHandshake(serverUrl, headers);
+                session.set(current);
             }
+        }
+    }
+
+    /**
+     * Sends the best-effort session DELETE the specification asks for when a client no longer needs
+     * a session. It runs after the operation, whatever its outcome, and can never change that
+     * outcome: every failure, including a timeout, is logged and swallowed. Nothing is sent when
+     * the server issued no session ID.
+     */
+    private void deleteSession(
+            String serverUrl, Map<String, String> headers, HandshakeResult session) {
+        if (session == null || session.sessionId() == null) {
+            return;
+        }
+        try {
+            Request.Builder builder =
+                    new Request.Builder()
+                            .url(serverUrl)
+                            .method("DELETE", null)
+                            .header("Accept", MCPProtocolHeaders.ACCEPT);
+            addHeaders(builder, withoutProtocolHeaders(headers));
+            builder.header("Mcp-Session-Id", session.sessionId());
+            String versionHeader = versionHeaderValue(session.protocolVersion());
+            if (versionHeader != null) {
+                builder.header(MCPProtocolHeaders.HEADER_PROTOCOL_VERSION, versionHeader);
+            }
+            execute(builder.build(), sessionDeleteClient);
+        } catch (Exception e) {
+            log.debug(
+                    "Best-effort MCP session cleanup failed for {}: {}", serverUrl, e.getMessage());
         }
     }
 
@@ -1104,7 +1164,7 @@ public class MCPService {
             MCPMethod method,
             ObjectNode params,
             Map<String, String> headers,
-            LegacySession session,
+            HandshakeResult session,
             String notificationMethod) {
         ObjectNode request = objectMapper.createObjectNode();
         request.put(MCPFields.JsonRpc.JSONRPC, MCPJsonRpc.VERSION);
@@ -1128,11 +1188,12 @@ public class MCPService {
                         .header("Accept", MCPProtocolHeaders.ACCEPT);
         addHeaders(builder, withoutProtocolHeaders(headers));
         if (session != null) {
-            if (session.version.sendsVersionHeader()) {
-                builder.header(MCPProtocolHeaders.HEADER_PROTOCOL_VERSION, session.version.value());
+            String versionHeader = versionHeaderValue(session.protocolVersion());
+            if (versionHeader != null) {
+                builder.header(MCPProtocolHeaders.HEADER_PROTOCOL_VERSION, versionHeader);
             }
-            if (session.sessionId != null) {
-                builder.header("Mcp-Session-Id", session.sessionId);
+            if (session.sessionId() != null) {
+                builder.header("Mcp-Session-Id", session.sessionId());
             }
         }
         try {
@@ -1186,25 +1247,48 @@ public class MCPService {
     }
 
     /**
-     * Whether an {@code initialize} failure means the server does not offer the legacy handshake:
-     * the method itself is unknown to it, it only accepts a stateless protocol version, or it
-     * rejected the request form (400, 404, 405, 406 or 415). Authentication and authorization
-     * rejections (401, 403), server failures (5xx) and JSON-RPC errors with other codes are not
-     * this, and are reported without trying another form. Callers apply this only to failures of
-     * the initialize phase itself, before any tool request is sent.
+     * The MCP version date from which the specification requires the {@code MCP-Protocol-Version}
+     * header on requests after {@code initialize}: {@code 2025-06-18}. Versions are dates, so the
+     * negotiated value is compared as one rather than looked up in a list; a newer date, including
+     * one this client does not name, gets the header.
      */
-    private static boolean isInitializationUnsupported(MCPRequestException error) {
+    private static final LocalDate VERSION_HEADER_SINCE = LocalDate.of(2025, 6, 18);
+
+    /** Strict {@code yyyy-MM-dd} parsing; anything else is not a readable protocol date. */
+    private static final DateTimeFormatter PROTOCOL_DATE =
+            DateTimeFormatter.ISO_LOCAL_DATE.withResolverStyle(ResolverStyle.STRICT);
+
+    /**
+     * The {@code MCP-Protocol-Version} header value for a negotiated version, or {@code null} to
+     * send no header: for {@code 2025-06-18} and later, the negotiated value itself; for an earlier
+     * version, a missing one or one that is not a readable date, no header — no protocol semantics
+     * are invented for a value that cannot be parsed.
+     */
+    private static String versionHeaderValue(String negotiatedVersion) {
+        if (negotiatedVersion == null) {
+            return null;
+        }
+        try {
+            return !LocalDate.parse(negotiatedVersion, PROTOCOL_DATE).isBefore(VERSION_HEADER_SINCE)
+                    ? negotiatedVersion
+                    : null;
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether an {@code initialize} failure says nothing about the kind of server, so that no other
+     * request form can help: rejected credentials ({@code 401}, {@code 403}) or a server error
+     * ({@code 5xx}). Every other outcome — request rejections, JSON-RPC errors at any status, and
+     * answers the client cannot read — means "try the next form". Callers apply this only to
+     * failures of the initialize phase itself, before any tool request is sent.
+     */
+    private static boolean isFatalInitializationFailure(MCPRequestException error) {
         int status = error.getHttpStatus();
-        Integer code = error.getCode();
-        return code != null
-                        && (code == MCPJsonRpc.METHOD_NOT_FOUND
-                                || code == MCPJsonRpc.UNSUPPORTED_PROTOCOL_VERSION)
-                || (code == null
-                        && (status == 400
-                                || status == 404
-                                || status == 405
-                                || status == 406
-                                || status == 415));
+        return status == HttpURLConnection.HTTP_UNAUTHORIZED
+                || status == HttpURLConnection.HTTP_FORBIDDEN
+                || (status >= HttpURLConnection.HTTP_INTERNAL_ERROR && status < 600);
     }
 
     /** Removes caller-supplied values for headers owned by the protocol implementation. */
@@ -1224,7 +1308,12 @@ public class MCPService {
         return kept;
     }
 
-    private record LegacySession(MCPProtocolVersion version, String sessionId) {}
+    /**
+     * The outcome of a successful {@code initialize}: the protocol version the server negotiated,
+     * kept as sent (it may be a value this client does not name, or absent), and the session ID it
+     * issued, or {@code null} when it issued none.
+     */
+    private record HandshakeResult(String protocolVersion, String sessionId) {}
 
     /**
      * The server answered {@code initialize} with a stateless protocol version. Internal signal for
@@ -1401,9 +1490,9 @@ public class MCPService {
 
     /**
      * Executes one MCP request with {@code client}, following redirects. When the client has a
-     * {@code callTimeout} (the bounded {@code tasks/get} and {@code tasks/cancel} clients), that
-     * limit applies to the whole request, across redirects, not to each redirect. The shared client
-     * has none, so the legacy path is unchanged.
+     * {@code callTimeout} (the bounded {@code tasks/get}, {@code tasks/cancel} and session DELETE
+     * clients), that limit applies to the whole request, across redirects, not to each redirect.
+     * The shared client has none, so the direct path is unchanged.
      */
     private ResponsePayload execute(Request initialRequest, OkHttpClient client) throws Exception {
         long budgetMillis = client.callTimeoutMillis();

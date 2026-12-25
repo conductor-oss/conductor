@@ -223,6 +223,7 @@ class MCPWorkersTest {
 
     @Test
     void jsonRpcErrorFailsWithTodaysReason() {
+        enqueueInitialize();
         enqueueJson(
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"bad\"}}");
 
@@ -426,7 +427,7 @@ class MCPWorkersTest {
                     task,
                     "Unsupported mcpOptions.protocolVersion '" + version + "'",
                     "supported versions: [2026-07-28]",
-                    "Remove protocolVersion to use the legacy MCP request");
+                    "Remove protocolVersion to use the default MCP request");
         }
         assertEquals(0, server.getRequestCount());
     }
@@ -466,7 +467,7 @@ class MCPWorkersTest {
     }
 
     @Test
-    void nullProtocolVersionIsALegacyCall() throws Exception {
+    void nullProtocolVersionIsAHandshakeCall() throws Exception {
         enqueueInitialize();
         enqueueJson(result("{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}"));
         Map<String, Object> options = new HashMap<>();
@@ -770,33 +771,33 @@ class MCPWorkersTest {
                 "{\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":\"{\\\"a\\\":1}\"}]}";
         enqueueInitialize();
         enqueueJson(result(callToolResult));
-        TaskModel legacy = runCallTool(defaultInput());
+        TaskModel handshake = runCallTool(defaultInput());
 
         TaskModel task = startCreatedTask(5000L);
         enqueueTaskStatus("\"status\":\"completed\",\"result\":" + callToolResult);
         poll(task);
 
         assertCompleted(task);
-        JsonNode expected = output(legacy).deepCopy();
+        JsonNode expected = output(handshake).deepCopy();
         ((tools.jackson.databind.node.ObjectNode) expected)
                 .set("mcpTask", json("{\"taskId\":\"t-1\",\"pollFailures\":0,\"retryCount\":0}"));
         assertEquals(expected, output(task));
     }
 
     @Test
-    void completedTaskWithToolErrorMatchesTheLegacyOutcome() {
+    void completedTaskWithToolErrorMatchesTheHandshakeOutcome() {
         String callToolResult =
                 "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"no row\"}]}";
         enqueueInitialize();
         enqueueJson(result(callToolResult));
-        TaskModel legacy = runCallTool(defaultInput());
+        TaskModel handshake = runCallTool(defaultInput());
 
         TaskModel task = startCreatedTask(5000L);
         enqueueTaskStatus("\"status\":\"completed\",\"result\":" + callToolResult);
         poll(task);
 
-        assertEquals(legacy.getStatus(), task.getStatus());
-        JsonNode expected = output(legacy).deepCopy();
+        assertEquals(handshake.getStatus(), task.getStatus());
+        JsonNode expected = output(handshake).deepCopy();
         ((tools.jackson.databind.node.ObjectNode) expected)
                 .set("mcpTask", json("{\"taskId\":\"t-1\",\"pollFailures\":0,\"retryCount\":0}"));
         assertEquals(expected, output(task));
@@ -1714,17 +1715,17 @@ class MCPWorkersTest {
     }
 
     @Test
-    void noCancelForALegacyCallOrForListMcpTools() throws Exception {
-        TaskModel legacy = pollingTaskModel("CALL_MCP_TOOL", defaultInput());
+    void noCancelForAHandshakeCallOrForListMcpTools() throws Exception {
+        TaskModel handshake = pollingTaskModel("CALL_MCP_TOOL", defaultInput());
         TaskModel list = pollingTaskModel("LIST_MCP_TOOLS", optedInInput());
 
-        cancelCallTool(legacy);
+        cancelCallTool(handshake);
         cancel(
                 MCPWorkers.class.getMethod("listTools", MCPListToolsRequest.class),
                 "LIST_MCP_TOOLS",
                 list);
 
-        assertEquals(TaskModel.Status.CANCELED, legacy.getStatus());
+        assertEquals(TaskModel.Status.CANCELED, handshake.getStatus());
         assertEquals(TaskModel.Status.CANCELED, list.getStatus());
         assertEquals(0, server.getRequestCount());
     }
@@ -1898,16 +1899,16 @@ class MCPWorkersTest {
         assertEquals(0, server.getRequestCount());
     }
 
-    // ---- S2: reason parity for failures a legacy call can also have ---------------------------
+    // ---- S2: reason parity for failures a call without mcpOptions can also have ---------------
 
     @Test
     void invalidServerUrlFailsWithTheOptOutReason() {
-        Map<String, Object> legacy = new HashMap<>(defaultInput());
-        legacy.put("mcpServer", "ftp://example.invalid/mcp");
+        Map<String, Object> handshake = new HashMap<>(defaultInput());
+        handshake.put("mcpServer", "ftp://example.invalid/mcp");
         Map<String, Object> optedIn = new HashMap<>(optedInInput());
         optedIn.put("mcpServer", "ftp://example.invalid/mcp");
 
-        TaskModel optOut = runCallTool(legacy);
+        TaskModel optOut = runCallTool(handshake);
         TaskModel withVersion = runCallTool(optedIn);
 
         assertEquals(TaskModel.Status.FAILED, optOut.getStatus());
@@ -1919,6 +1920,7 @@ class MCPWorkersTest {
     void oversizedResponseFailsWithTheOptOutReason() {
         okio.Buffer oversized = new okio.Buffer();
         oversized.write(new byte[10 * 1024 * 1024 + 1]);
+        enqueueInitialize();
         server.enqueue(new MockResponse().setBody(oversized.clone()));
         TaskModel optOut = runCallTool(defaultInput());
 
@@ -1975,6 +1977,7 @@ class MCPWorkersTest {
     void toolsCallJsonRpcErrorFailsWithTheOptOutReason() {
         String error =
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32603,\"message\":\"x\"}}";
+        enqueueInitialize();
         enqueueJson(error);
         TaskModel optOut = runCallTool(defaultInput());
 
@@ -2021,7 +2024,7 @@ class MCPWorkersTest {
     // ---- helpers --------------------------------------------------------------------------------
 
     /**
-     * Runs the same {@code CallToolResult} as a legacy call and with {@code
+     * Runs the same {@code CallToolResult} as a call without {@code mcpOptions} and with {@code
      * mcpOptions.protocolVersion}, and asserts the same status and output, with no polling-state
      * key.
      */
@@ -2190,10 +2193,10 @@ class MCPWorkersTest {
     }
 
     /**
-     * The legacy handshake a synchronous call now makes first: an {@code initialize} result and the
-     * 202 for its {@code notifications/initialized}. It negotiates {@code 2025-03-26}, the version
-     * whose requests carry no {@code MCP-Protocol-Version} header, so the legacy request assertions
-     * in this suite stay about the JSON-RPC form.
+     * The {@code initialize} handshake a synchronous call makes first: an {@code initialize} result
+     * and the 202 for its {@code notifications/initialized}. It negotiates {@code 2025-03-26}, the
+     * version whose requests carry no {@code MCP-Protocol-Version} header, so the request
+     * assertions in this suite stay about the JSON-RPC form.
      */
     private void enqueueInitialize() {
         enqueueJson(

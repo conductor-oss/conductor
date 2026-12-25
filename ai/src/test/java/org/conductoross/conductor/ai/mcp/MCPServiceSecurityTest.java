@@ -44,6 +44,17 @@ class MCPServiceSecurityTest {
 
     @Test
     void rejectsOversizedMcpResponsesBeforeNormalizingToolOutput() {
+        // The call first performs the initialize handshake; the oversized body is the tools/call
+        // response, which is the response this test is about.
+        server.enqueue(
+                new MockResponse()
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{"
+                                        + "\"protocolVersion\":\"2025-03-26\","
+                                        + "\"capabilities\":{},\"serverInfo\":{"
+                                        + "\"name\":\"mock\",\"version\":\"1\"}}}"));
+        server.enqueue(new MockResponse().setResponseCode(202));
         server.enqueue(
                 new MockResponse()
                         .setHeader("Content-Type", "application/json")
