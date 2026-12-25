@@ -257,6 +257,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         workflow.setCreateTime(System.currentTimeMillis());
         workflow.setEndTime(0);
         workflow.setLastRetriedTime(0);
+        Map<String, Object> defaults = workflowDef.getVariables();
+        workflow.setVariables(defaults == null ? new HashMap<>() : new HashMap<>(defaults));
         // Change the status to running
         workflow.setStatus(WorkflowModel.Status.RUNNING);
         workflow.setOutput(null);
@@ -2988,7 +2990,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         workflow.setUpdatedTime(null);
         workflow.setEvent(input.getEvent());
         workflow.setTaskToDomain(input.getTaskToDomain());
-        workflow.setVariables(workflowDefinition.getVariables());
+        Map<String, Object> defaults = workflowDefinition.getVariables();
+        workflow.setVariables(defaults == null ? new HashMap<>() : new HashMap<>(defaults));
 
         Map<String, Object> workflowInput = input.getWorkflowInput();
         if (workflowInput != null && !workflowInput.isEmpty()) {
