@@ -51,8 +51,11 @@ public class RedisClusterConfiguration extends RedisConfiguration {
     }
 
     @Bean
-    public JedisClusterCommands getJedisClusterClient(RedisProperties properties) {
-        JedisCluster unifiedJedis = createUnifiedJedis(properties);
+    public JedisClusterCommands getJedisClusterClient(JedisCluster unifiedJedis) {
+        // Reuse the JedisCluster bean created by createUnifiedJedis. Calling that method directly
+        // would bypass Spring (proxyBeanMethods = false) and build a second cluster client per
+        // instance: twice the Redis connections, and a second, idle set of pools registered for
+        // monitoring whose zero readings can mask the real pool gauges.
         return new JedisClusterCommands(unifiedJedis);
     }
 
