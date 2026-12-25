@@ -564,7 +564,7 @@ The MCP client (`CALL_MCP_TOOL`) and the built-in MCP server emit metrics throug
 | --- | --- | --- |
 | `mcp_client_calls` | `result`: `completed`, `failed`, `failed_with_terminal_error` or `canceled` | A `CALL_MCP_TOOL` task ends. A call that polls an MCP task is counted once, when it ends. A tool result with `isError: true` is `completed`. |
 | `mcp_client_poll_failures` | none | A status check (`tasks/get`) fails with a network error, a timeout, JSON-RPC `-32603`, or HTTP 408, 429 or 5xx. |
-| `mcp_rpc_errors` | `method`, `terminal` | An MCP server answers a request of a call with `mcpOptions.protocolVersion` with an HTTP or JSON-RPC error. `terminal` is `false` for the errors a status check retries (`-32603`, and HTTP 408, 429 or 5xx without a JSON-RPC code of defined meaning). Every error answer counts, also one the call recovers from, such as a `-32020` header mismatch fixed by reading the tool definition again. |
+| `mcp_rpc_errors` | `method`, `terminal` | An MCP server answers a request in the `2026-07-28` form — of a call with `mcpOptions.protocolVersion`, or of a default call whose `initialize` handshake was rejected — with an HTTP or JSON-RPC error. `terminal` is `false` for the errors a status check retries (`-32603`, and HTTP 408, 429 or 5xx without a JSON-RPC code of defined meaning). Every error answer counts, also one the call recovers from, such as a `-32020` header mismatch fixed by reading the tool definition again. |
 
 **Server metrics:**
 

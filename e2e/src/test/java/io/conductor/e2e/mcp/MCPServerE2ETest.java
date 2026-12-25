@@ -297,25 +297,25 @@ public class MCPServerE2ETest {
     // ---- 2025-xx clients: happy paths ----------------------------------------------------------
 
     @Test
-    void legacyHappyPathForEverySupportedVersion() throws Exception {
+    void handshakeHappyPathForEverySupportedVersion() throws Exception {
         String tool = registerQuickTool(true);
         for (String version : new String[] {"2025-03-26", "2025-06-18", "2025-11-25"}) {
             ObjectNode init = mapper.createObjectNode().put("protocolVersion", version);
             init.putObject("capabilities");
             init.putObject("clientInfo").put("name", "e2e-" + version);
-            Raw initialized = legacy("initialize", init, null);
+            Raw initialized = handshake("initialize", init, null);
             assertEquals(version, initialized.body().get("result").get("protocolVersion").asText());
             assertFalse(initialized.response().headers().firstValue("Mcp-Session-Id").isPresent());
 
             assertTrue(
-                    legacy("tools/list", mapper.createObjectNode(), version)
+                    handshake("tools/list", mapper.createObjectNode(), version)
                             .body()
                             .toString()
                             .contains("\"" + tool + "\""));
 
             ObjectNode call = mapper.createObjectNode().put("name", tool);
             call.putObject("arguments").put("name", "World");
-            JsonNode result = legacy("tools/call", call, version).body().get("result");
+            JsonNode result = handshake("tools/call", call, version).body().get("result");
             assertFalse(result.get("isError").asBoolean(), version);
             assertTrue(
                     result.get("content").get(0).get("text").asText().contains("Hello, World!"),
@@ -332,10 +332,10 @@ public class MCPServerE2ETest {
     }
 
     @Test
-    void legacyCallWithoutHeaderOrInitialize_andVersionFallback_andPing() throws Exception {
+    void handshakeCallWithoutHeaderOrInitialize_andVersionFallback_andPing() throws Exception {
         String tool = registerQuickTool(true);
         JsonNode result =
-                legacy("tools/call", mapper.createObjectNode().put("name", tool), null)
+                handshake("tools/call", mapper.createObjectNode().put("name", tool), null)
                         .body()
                         .get("result");
         assertFalse(result.get("isError").asBoolean(), result.toString());
@@ -344,22 +344,22 @@ public class MCPServerE2ETest {
         init.putObject("capabilities");
         assertEquals(
                 "2025-11-25",
-                legacy("initialize", init, null)
+                handshake("initialize", init, null)
                         .body()
                         .get("result")
                         .get("protocolVersion")
                         .asText());
 
         assertEquals(
-                0, legacy("ping", mapper.createObjectNode(), null).body().get("result").size());
+                0, handshake("ping", mapper.createObjectNode(), null).body().get("result").size());
     }
 
     // ---- 2025-xx clients: bad cases ------------------------------------------------------------
 
     @Test
-    void legacyBadCases() throws Exception {
+    void handshakeBadCases() throws Exception {
         JsonNode failed =
-                legacy(
+                handshake(
                                 "tools/call",
                                 mapper.createObjectNode().put("name", registerFailingTool()),
                                 null)
@@ -369,7 +369,8 @@ public class MCPServerE2ETest {
 
         String hidden = registerQuickTool(false);
         Raw unknown =
-                legacy("tools/call", mapper.createObjectNode().put("name", hidden), "2025-06-18");
+                handshake(
+                        "tools/call", mapper.createObjectNode().put("name", hidden), "2025-06-18");
         assertEquals(200, unknown.status());
         assertEquals(-32602, unknown.body().get("error").get("code").asInt());
 
@@ -377,7 +378,7 @@ public class MCPServerE2ETest {
         badArgs.putArray("arguments").add(1);
         assertEquals(
                 -32602,
-                legacy("tools/call", badArgs, "2025-06-18")
+                handshake("tools/call", badArgs, "2025-06-18")
                         .body()
                         .get("error")
                         .get("code")
@@ -385,12 +386,13 @@ public class MCPServerE2ETest {
 
         for (String method : new String[] {"tasks/get", "tasks/cancel", "server/discover"}) {
             Raw notFound =
-                    legacy(method, mapper.createObjectNode().put("taskId", "x"), "2025-11-25");
+                    handshake(method, mapper.createObjectNode().put("taskId", "x"), "2025-11-25");
             assertEquals(200, notFound.status(), method);
             assertEquals(-32601, notFound.body().get("error").get("code").asInt(), method);
         }
 
-        assertEquals(400, legacy("tools/list", mapper.createObjectNode(), "2024-01-01").status());
+        assertEquals(
+                400, handshake("tools/list", mapper.createObjectNode(), "2024-01-01").status());
 
         Raw malformed = postRaw("{not json", "2025-06-18");
         assertEquals(400, malformed.status());
@@ -398,7 +400,7 @@ public class MCPServerE2ETest {
 
         long before = System.currentTimeMillis();
         JsonNode capped =
-                legacy(
+                handshake(
                                 "tools/call",
                                 mapper.createObjectNode().put("name", registerWaitingTool(0, 0)),
                                 null)
@@ -494,7 +496,7 @@ public class MCPServerE2ETest {
         return send(request);
     }
 
-    private Raw legacy(String method, ObjectNode params, String versionHeader) throws Exception {
+    private Raw handshake(String method, ObjectNode params, String versionHeader) throws Exception {
         ObjectNode body = mapper.createObjectNode();
         body.put("jsonrpc", "2.0");
         body.put("id", UUID.randomUUID().toString());

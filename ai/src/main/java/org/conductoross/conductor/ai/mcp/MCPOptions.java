@@ -41,7 +41,7 @@ public final class MCPOptions {
 
     /**
      * Returns the selected protocol version, or {@code null} for a call without {@code
-     * mcpOptions.protocolVersion (the default request).
+     * mcpOptions.protocolVersion} (the default request).
      *
      * @param mcpOptions the raw {@code mcpOptions} input, after expressions are resolved
      * @throws IllegalArgumentException if {@code mcpOptions} is not an object, has an unknown key,

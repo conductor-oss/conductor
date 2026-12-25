@@ -70,7 +70,7 @@ class MCPServiceInitializationTest {
     private MCPService service;
     private AtomicBoolean initialized;
     private boolean handshakeSupported = true;
-    private boolean modernSupported;
+    private boolean statelessSupported;
     private boolean bareSupported;
     private boolean includeSessionId = true;
     private boolean omitProtocolVersion;
@@ -160,9 +160,10 @@ class MCPServiceInitializationTest {
                         }
                         boolean initializedRequest =
                                 initialized.get() && isInitializedRequest(request);
-                        boolean modernRequest = modernSupported && isModernRequest(request);
+                        boolean statelessRequest =
+                                statelessSupported && isStatelessRequest(request);
                         boolean bareRequest = bareSupported && isBareRequest(request);
-                        if (!initializedRequest && !modernRequest && !bareRequest) {
+                        if (!initializedRequest && !statelessRequest && !bareRequest) {
                             return new MockResponse().setResponseCode(400);
                         }
                         if (MCPMethod.TOOLS_LIST.value().equals(method)) {
@@ -246,7 +247,7 @@ class MCPServiceInitializationTest {
     @Test
     void supportsAStatelessServerWhenInitializeIsNotImplemented() throws Exception {
         handshakeSupported = false;
-        modernSupported = true;
+        statelessSupported = true;
 
         assertEquals(1, service.listTools(server.url("/mcp").toString(), Map.of()).size());
 
@@ -357,7 +358,7 @@ class MCPServiceInitializationTest {
     @Test
     void usesTheStatelessFormWhenInitializeNegotiatesAStatelessVersion() throws Exception {
         negotiatedVersion = "2026-07-28";
-        modernSupported = true;
+        statelessSupported = true;
 
         assertEquals(1, service.listTools(server.url("/mcp").toString(), Map.of()).size());
 
@@ -389,7 +390,7 @@ class MCPServiceInitializationTest {
             throws Exception {
         initializeHttpStatus = httpStatus;
         initializeRpcCode = rpcCode;
-        modernSupported = true;
+        statelessSupported = true;
 
         assertEquals(1, service.listTools(server.url("/mcp").toString(), Map.of()).size());
 
@@ -588,7 +589,7 @@ class MCPServiceInitializationTest {
         assertEquals(1, bounded.listTools(server.url("/mcp").toString(), Map.of()).size());
         long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
 
-        assertTrue(elapsedMillis < 5_000, "operation took " + elapsedMillis + " ms");
+        assertTrue(elapsedMillis < 2_000, "operation took " + elapsedMillis + " ms");
         assertSessionDeleted(SESSION_ID);
     }
 
@@ -807,7 +808,7 @@ class MCPServiceInitializationTest {
                 : expected.equals(request.getHeader("MCP-Protocol-Version"));
     }
 
-    private boolean isModernRequest(RecordedRequest request) {
+    private boolean isStatelessRequest(RecordedRequest request) {
         return "2026-07-28".equals(request.getHeader("MCP-Protocol-Version"))
                 && !body(request).at("/params/_meta").isMissingNode();
     }

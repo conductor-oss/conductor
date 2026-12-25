@@ -39,6 +39,7 @@ public final class MCPProtocolHeaders {
     public static final String HEADER_PROTOCOL_VERSION = "MCP-Protocol-Version";
     public static final String HEADER_METHOD = "Mcp-Method";
     public static final String HEADER_NAME = "Mcp-Name";
+    public static final String HEADER_SESSION_ID = "Mcp-Session-Id";
     public static final String ACCEPT = "application/json, text/event-stream";
 
     /** Conductor's name in {@code clientInfo} and {@code serverInfo}. */
