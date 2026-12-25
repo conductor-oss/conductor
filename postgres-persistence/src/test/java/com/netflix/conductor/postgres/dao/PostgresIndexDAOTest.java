@@ -12,8 +12,12 @@
  */
 package com.netflix.conductor.postgres.dao;
 
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -791,5 +795,234 @@ public class PostgresIndexDAOTest {
                 indexDAO.searchWorkflowSummary(query, "*", 0, 15, new ArrayList<>());
         assertEquals("Should find 1 top-level order workflow", 1, results.getResults().size());
         assertEquals("wf-combined-1", results.getResults().get(0).getWorkflowId());
+    }
+
+    /**
+     * A serialized payload with 100k distinct numeric lexemes. Its tsvector is larger than the
+     * Postgres limit of 1048575 bytes, so indexing it under the pre-V23 index expression failed
+     * with "string is too long for tsvector" (see issue #604).
+     */
+    private String largePayload() {
+        StringBuilder payload = new StringBuilder(1_200_000);
+        payload.append('{');
+        for (int i = 0; i < 100_000; i++) {
+            if (i > 0) {
+                payload.append(", ");
+            }
+            long value = ((i + 1L) * 2654435761L) % 100_000_000L;
+            payload.append(value / 1000).append('.').append(value % 1000);
+        }
+        payload.append('}');
+        return payload.toString();
+    }
+
+    @Test
+    public void testIndexTaskWithLargeInputAndOutput() throws SQLException {
+        TaskSummary ts = getMockTaskSummary("task-id-large-payload");
+        ts.setInput(largePayload());
+        ts.setOutput(largePayload());
+
+        indexDAO.indexTask(ts);
+
+        compareTaskSummary(ts);
+        indexDAO.removeTask("workflow-type", ts.getTaskId());
+    }
+
+    @Test
+    public void testIndexExistingTaskUpdatedWithLargePayload() throws SQLException {
+        TaskSummary ts = getMockTaskSummary("task-id-large-payload-update");
+        indexDAO.indexTask(ts);
+        compareTaskSummary(ts);
+
+        ts.setInput(largePayload());
+        ts.setOutput(largePayload());
+        ts.setStatus(Task.Status.FAILED);
+        ts.setUpdateTime("2023-02-07T09:43:45Z");
+        indexDAO.indexTask(ts);
+
+        compareTaskSummary(ts);
+        indexDAO.removeTask("workflow-type", ts.getTaskId());
+    }
+
+    @Test
+    public void testFullTextSearchWithLargeTaskPayload() {
+        TaskSummary largeTask = getMockTaskSummary("task-id-large-payload-search");
+        largeTask.setInput("withinlimittoken " + largePayload());
+        largeTask.setOutput(largePayload() + " beyondlimitpayloadtoken");
+        indexDAO.indexTask(largeTask);
+
+        TaskSummary ordinaryTask = getMockTaskSummary("task-id-ordinary-payload-search");
+        ordinaryTask.setInput("ordinarysmalltoken");
+        ordinaryTask.setOutput("{\"result\":\"done\"}");
+        indexDAO.indexTask(ordinaryTask);
+
+        // The large task is still findable by free text over its metadata fields, and the
+        // search and count queries agree.
+        SearchResult<TaskSummary> results =
+                indexDAO.searchTaskSummary(
+                        "", "task-id-large-payload-search", 0, 15, new ArrayList<>());
+        assertEquals("Wrong number of results returned", 1, results.getResults().size());
+        assertEquals("Wrong totalHits returned", 1, results.getTotalHits());
+        assertEquals(
+                "Wrong task returned",
+                largeTask.getTaskId(),
+                results.getResults().get(0).getTaskId());
+
+        // Terms inside the indexed prefix of a large input remain searchable, as do terms in
+        // an ordinary small payload.
+        results = indexDAO.searchTaskSummary("", "withinlimittoken", 0, 15, new ArrayList<>());
+        assertEquals("Wrong number of results returned", 1, results.getResults().size());
+        assertEquals("Wrong totalHits returned", 1, results.getTotalHits());
+        assertEquals(
+                "Wrong task returned",
+                largeTask.getTaskId(),
+                results.getResults().get(0).getTaskId());
+
+        results = indexDAO.searchTaskSummary("", "ordinarysmalltoken", 0, 15, new ArrayList<>());
+        assertEquals("Wrong number of results returned", 1, results.getResults().size());
+        assertEquals(
+                "Wrong task returned",
+                ordinaryTask.getTaskId(),
+                results.getResults().get(0).getTaskId());
+
+        // Terms beyond the indexed prefix of a large payload are not part of the tsvector, so
+        // free-text search does not match them (structured search by task id still does above).
+        results =
+                indexDAO.searchTaskSummary("", "beyondlimitpayloadtoken", 0, 15, new ArrayList<>());
+        assertEquals("Wrong number of results returned", 0, results.getResults().size());
+        assertEquals("Wrong totalHits returned", 0, results.getTotalHits());
+
+        indexDAO.removeTask("workflow-type", largeTask.getTaskId());
+        indexDAO.removeTask("workflow-type", ordinaryTask.getTaskId());
+    }
+
+    @Test
+    public void testIndexWorkflowWithLargeInputAndOutput() throws SQLException {
+        WorkflowSummary wfs = getMockWorkflowSummary("workflow-id-large-payload");
+        wfs.setInput(largePayload());
+        wfs.setOutput(largePayload());
+
+        indexDAO.indexWorkflow(wfs);
+        compareWorkflowSummary(wfs);
+
+        SearchResult<WorkflowSummary> results =
+                indexDAO.searchWorkflowSummary(
+                        "", "workflow-id-large-payload", 0, 15, new ArrayList<>());
+        assertEquals("Wrong number of results returned", 1, results.getResults().size());
+        assertEquals("Wrong totalHits returned", 1, results.getTotalHits());
+        assertEquals(
+                "Wrong workflow returned",
+                wfs.getWorkflowId(),
+                results.getResults().get(0).getWorkflowId());
+
+        indexDAO.removeWorkflow(wfs.getWorkflowId());
+    }
+
+    @Test
+    public void testFullTextIndexMigrationWithExistingOversizedRows() throws Exception {
+        String taskId = "task-id-migration-oversized";
+        String workflowId = "workflow-id-migration-oversized";
+        String largePayload = largePayload();
+
+        // Simulate a database that already contains oversized rows, e.g. because the old
+        // full-text index had to be dropped to let those rows in, and then run the actual V23
+        // migration statements against it. CONCURRENTLY index operations require autocommit.
+        try (Connection connection = dataSource.getConnection()) {
+            connection.setAutoCommit(true);
+            try (Statement statement = connection.createStatement()) {
+                statement.execute(
+                        "DROP INDEX CONCURRENTLY IF EXISTS task_index_json_data_fulltext_idx");
+                statement.execute(
+                        "DROP INDEX CONCURRENTLY IF EXISTS workflow_index_json_data_fulltext_idx");
+                statement.execute("DELETE FROM task_index WHERE task_id = '" + taskId + "'");
+                statement.execute(
+                        "DELETE FROM workflow_index WHERE workflow_id = '" + workflowId + "'");
+
+                Map<String, Object> taskJson = new LinkedHashMap<>();
+                taskJson.put("taskId", taskId);
+                taskJson.put("input", largePayload);
+                taskJson.put("output", largePayload);
+                try (PreparedStatement insert =
+                        connection.prepareStatement(
+                                "INSERT INTO task_index (task_id, task_type, task_def_name, status,"
+                                        + " start_time, update_time, workflow_type, json_data)"
+                                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb)")) {
+                    insert.setString(1, taskId);
+                    insert.setString(2, "task-type");
+                    insert.setString(3, "task-def-name");
+                    insert.setString(4, "COMPLETED");
+                    insert.setTimestamp(5, Timestamp.from(Instant.parse("2023-02-07T09:41:45Z")));
+                    insert.setTimestamp(6, Timestamp.from(Instant.parse("2023-02-07T09:42:45Z")));
+                    insert.setString(7, "workflow-type");
+                    insert.setString(8, objectMapper.writeValueAsString(taskJson));
+                    insert.executeUpdate();
+                }
+
+                Map<String, Object> workflowJson = new LinkedHashMap<>();
+                workflowJson.put("workflowId", workflowId);
+                workflowJson.put("input", largePayload);
+                workflowJson.put("output", largePayload);
+                try (PreparedStatement insert =
+                        connection.prepareStatement(
+                                "INSERT INTO workflow_index (workflow_id, correlation_id,"
+                                        + " workflow_type, start_time, update_time, status, json_data)"
+                                        + " VALUES (?, ?, ?, ?, ?, ?, ?::jsonb)")) {
+                    insert.setString(1, workflowId);
+                    insert.setString(2, "correlation-id");
+                    insert.setString(3, "workflow-type");
+                    insert.setTimestamp(4, Timestamp.from(Instant.parse("2023-02-07T08:42:45Z")));
+                    insert.setTimestamp(5, Timestamp.from(Instant.parse("2023-02-07T08:43:45Z")));
+                    insert.setString(6, "COMPLETED");
+                    insert.setString(7, objectMapper.writeValueAsString(workflowJson));
+                    insert.executeUpdate();
+                }
+
+                String migration;
+                try (InputStream stream =
+                        getClass()
+                                .getResourceAsStream(
+                                        "/db/migration_postgres/V23__indexing_fulltext_large_payloads.sql")) {
+                    assertNotNull("V23 migration not found on classpath", stream);
+                    migration = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+                }
+                for (String line : migration.split("\n")) {
+                    if (line.trim().startsWith("--")) {
+                        // Strip comments so each remaining chunk is a single statement.
+                        migration = migration.replace(line, "");
+                    }
+                }
+                for (String sql : migration.split(";")) {
+                    if (!sql.trim().isEmpty()) {
+                        statement.execute(sql.trim());
+                    }
+                }
+            } finally {
+                connection.setAutoCommit(false);
+            }
+        }
+
+        List<Map<String, Object>> indexes =
+                queryDb(
+                        "SELECT indexname FROM pg_indexes WHERE indexname IN"
+                                + " ('task_index_json_data_fulltext_idx',"
+                                + " 'workflow_index_json_data_fulltext_idx')");
+        assertEquals("V23 should (re)create both full-text indexes", 2, indexes.size());
+
+        // The pre-existing oversized rows survive the migration and remain searchable.
+        SearchResult<TaskSummary> taskResults =
+                indexDAO.searchTaskSummary("", taskId, 0, 15, new ArrayList<>());
+        assertEquals("Wrong number of task results returned", 1, taskResults.getResults().size());
+        assertEquals("Wrong task totalHits returned", 1, taskResults.getTotalHits());
+
+        SearchResult<WorkflowSummary> workflowResults =
+                indexDAO.searchWorkflowSummary("", workflowId, 0, 15, new ArrayList<>());
+        assertEquals(
+                "Wrong number of workflow results returned",
+                1,
+                workflowResults.getResults().size());
+        assertEquals("Wrong workflow totalHits returned", 1, workflowResults.getTotalHits());
+
+        indexDAO.removeTask("workflow-type", taskId);
+        indexDAO.removeWorkflow(workflowId);
     }
 }
