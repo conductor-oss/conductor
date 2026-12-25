@@ -21,23 +21,24 @@ class MCPProtocolVersionTest {
     @Test
     void latest_isTheStatelessVersion() {
         assertThat(MCPProtocolVersion.latest()).isEqualTo(MCPProtocolVersion.V2026_07_28);
-        assertThat(MCPProtocolVersion.latest().isLegacy()).isFalse();
+        assertThat(MCPProtocolVersion.latest().usesHandshake()).isFalse();
         assertThat(MCPProtocolHeaders.PROTOCOL_VERSION).isEqualTo("2026-07-28");
     }
 
     @Test
-    void legacyVersions_newestFirst() {
-        assertThat(MCPProtocolVersion.legacy())
+    void handshakeVersions_newestFirst() {
+        assertThat(MCPProtocolVersion.withHandshake())
                 .containsExactly(
                         MCPProtocolVersion.V2025_11_25,
                         MCPProtocolVersion.V2025_06_18,
                         MCPProtocolVersion.V2025_03_26);
-        assertThat(MCPProtocolVersion.latestLegacy()).isEqualTo(MCPProtocolVersion.V2025_11_25);
+        assertThat(MCPProtocolVersion.latestWithHandshake())
+                .isEqualTo(MCPProtocolVersion.V2025_11_25);
     }
 
     @Test
-    void aLegacyRequestWithoutAVersionHeader_is2025_03_26_withoutStructuredContent() {
-        MCPProtocolVersion version = MCPProtocolVersion.legacyWithoutVersionHeader();
+    void aHandshakeRequestWithoutAVersionHeader_is2025_03_26_withoutStructuredContent() {
+        MCPProtocolVersion version = MCPProtocolVersion.handshakeWithoutVersionHeader();
         assertThat(version).isEqualTo(MCPProtocolVersion.V2025_03_26);
         assertThat(version.hasStructuredContent()).isFalse();
         assertThat(MCPProtocolVersion.V2025_06_18.hasStructuredContent()).isTrue();

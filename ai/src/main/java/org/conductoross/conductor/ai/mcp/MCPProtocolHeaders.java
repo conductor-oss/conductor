@@ -21,7 +21,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Request fields and HTTP headers for MCP requests in the {@code 2026-07-28} form. Used only for
- * calls that select {@code mcpOptions.protocolVersion}; the legacy request is untouched.
+ * calls that select {@code mcpOptions.protocolVersion}; the direct request is untouched.
  *
  * <p>All protocol constants for this revision are kept here, so a change to the specification text
  * touches only this class and {@code MCPTasksCall}.
@@ -39,6 +39,7 @@ public final class MCPProtocolHeaders {
     public static final String HEADER_PROTOCOL_VERSION = "MCP-Protocol-Version";
     public static final String HEADER_METHOD = "Mcp-Method";
     public static final String HEADER_NAME = "Mcp-Name";
+    public static final String HEADER_SESSION_ID = "Mcp-Session-Id";
     public static final String ACCEPT = "application/json, text/event-stream";
 
     /** Conductor's name in {@code clientInfo} and {@code serverInfo}. */

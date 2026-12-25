@@ -29,6 +29,7 @@ public enum MCPMethod {
     // Methods of the earlier, session-based revisions that the server still answers.
     INITIALIZE("initialize"),
     PING("ping"),
+    NOTIFICATIONS_INITIALIZED("notifications/initialized"),
     /** A method this enum does not name. Never sent; its {@link #value()} is empty. */
     UNKNOWN("");
 

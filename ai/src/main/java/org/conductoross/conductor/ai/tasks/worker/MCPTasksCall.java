@@ -622,7 +622,7 @@ final class MCPTasksCall {
      *   <li>A failure that only this request form can have ({@link MCPCallException}) keeps its own
      *       reason.
      *   <li>Every other failure (network, invalid URL or header, payload limit, refused redirect,
-     *       malformed response) gets the reason of a legacy call.
+     *       malformed response) gets the reason of a call without {@code mcpOptions}.
      * </ul>
      *
      * @throws MCPRequestException on an HTTP or JSON-RPC error from either request
@@ -679,7 +679,7 @@ final class MCPTasksCall {
     /**
      * Maps a failed {@code tools/call} in the {@code 2026-07-28} form to the exception that fails
      * the task. Protocol errors that only the {@code 2026-07-28} form can produce get their own
-     * reason; every other failure keeps the reason of a legacy call.
+     * reason; every other failure keeps the reason of a call without {@code mcpOptions}.
      */
     private static RuntimeException toolsCallFailure(
             MCPToolCallRequest request, MCPRequestException e) {
@@ -695,7 +695,7 @@ final class MCPTasksCall {
                             + MCPProtocolHeaders.PROTOCOL_VERSION
                             + " (supported versions: "
                             + (supported != null ? supported : "not given by the server")
-                            + "). Remove mcpOptions.protocolVersion to use the legacy MCP request.");
+                            + "). Remove mcpOptions.protocolVersion to use the default MCP request.");
         }
         if (code != null && code == MISSING_REQUIRED_CLIENT_CAPABILITY) {
             JsonNode required =
@@ -732,7 +732,7 @@ final class MCPTasksCall {
                             + e.getHttpStatus()
                             + ". The server may support only an older MCP protocol version, or"
                             + " the URL may not be an MCP endpoint. If the server is an older MCP"
-                            + " server, remove mcpOptions.protocolVersion to use the legacy MCP"
+                            + " server, remove mcpOptions.protocolVersion to use the default MCP"
                             + " request. "
                             + e.getMessage());
         }
@@ -741,8 +741,8 @@ final class MCPTasksCall {
     }
 
     /**
-     * Builds the exception that a legacy call throws for the same failure, so that the task's
-     * reason is the same.
+     * Builds the exception that a call without {@code mcpOptions} throws for the same failure, so
+     * that the task's reason is the same.
      */
     private static RuntimeException synchronousFailure(
             MCPToolCallRequest request, Throwable cause) {

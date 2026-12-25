@@ -100,19 +100,19 @@ Calls a specific tool on an MCP server with the given arguments.
 
 | `mcpOptions` | Behavior |
 |---|---|
-| absent, `{}`, or `protocolVersion` absent or `null` | The legacy request: the same request and the same output as before `mcpOptions` existed. This never changes in a later Conductor release. |
+| absent, `{}`, or `protocolVersion` absent or `null` | The default request: Conductor, as the MCP client, first sends `initialize` to the MCP server, then sends the tool call. If the server does not support `initialize`, Conductor sends the tool call without it. The task output is the same as before `mcpOptions` existed. |
 | `"protocolVersion": "2026-07-28"` | The call uses MCP protocol revision `2026-07-28`, including the MCP Tasks extension (see below). |
 | any other `protocolVersion` value, including `"auto"` | The task fails with a terminal error (`FAILED_WITH_TERMINAL_ERROR`, not retried) before any request is sent. The reason names the value and lists the supported versions. |
 | an unknown key (for example `"tasks"`), a value that is not an object, or a `protocolVersion` that is not a string | The task fails with a terminal error (not retried) before any request is sent, with a reason that names the problem. |
 
 - **Where it is read:** only from the top level of the task input. A key named `mcpOptions` inside `arguments` is an ordinary tool argument and is sent to the tool.
-- **Scope:** `CALL_MCP_TOOL` only. `LIST_MCP_TOOLS` always sends the legacy request.
+- **Scope:** `CALL_MCP_TOOL` only. `LIST_MCP_TOOLS` always uses the default request.
 - **Validation time:** `mcpOptions` is checked when the task runs, after expressions such as `${workflow.input.mcpOptions}` are resolved.
 - **Upgrading:** before `mcpOptions` existed, a top-level input key with that name was ignored. It is now read and validated. If an existing `CALL_MCP_TOOL` task passes an unrelated top-level `mcpOptions` key (for example, through wiring that spreads tool arguments at the top level of the input), the task now fails validation, or selects a protocol version. Keep tool arguments inside `arguments`.
 
 **Long-running tools: MCP Tasks is decided by the server.** With `protocolVersion: "2026-07-28"`, Conductor tells the server that it supports the MCP Tasks extension. There is no separate switch for this. The server then decides, for each call, how to answer:
 
-- **An immediate result:** the task completes in the same run, with the same output as a legacy call.
+- **An immediate result:** the task completes in the same run, with the same output as a call without `protocolVersion`.
 - **A task handle:** the server runs the tool in the background, and Conductor checks its status until it finishes.
 
 Selecting the protocol version does not make every call poll, and you do not need to know in advance how long a tool runs. It does allow any call to become long-running when the server chooses to create a task.
@@ -144,7 +144,7 @@ With `protocolVersion: "2026-07-28"`, Conductor sends the requests for that call
 - **Protocol headers:** `MCP-Protocol-Version`, `Mcp-Method`, and, where the protocol requires it, `Mcp-Name`. These, and `Accept`, replace a header with the same name in `headers`. An `Mcp-Name` or `Mcp-Param-*` header in `headers` is always dropped, because Conductor sets them from the request. Other headers, such as `Authorization`, are forwarded as before, without encoding. In the `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*` headers, a value is sent Base64-encoded as `=?base64?...?=` when it is not plain printable ASCII, has a leading or trailing space or tab, or itself looks like `=?base64?...?=`.
 - **Tool schema lookup:** before the call, Conductor reads the tool's definition with `tools/list`, following `nextCursor` across pages. For each input property annotated with `x-mcp-header`, Conductor sends the argument's value in an `Mcp-Param-<name>` header, where `<name>` is the annotation's value. The task fails before the tool is called if the server does not list the tool, if an `x-mcp-header` annotation is invalid (for example, on a property whose type is not `string`, `integer` or `boolean`), or if an annotated argument is not a string, a boolean, or an integer from -(2^53-1) to 2^53-1. An invalid annotation or argument fails without a retry (`FAILED_WITH_TERMINAL_ERROR`); a tool that is not listed fails with a retry, because the server may add it.
 
-The MCP server must support protocol revision `2026-07-28`. Conductor does not fall back to another protocol version or to the legacy request. If the server answers that it does not support the selected version (JSON-RPC `-32022`), the task fails without a retry (`FAILED_WITH_TERMINAL_ERROR`). If an older server rejects the request with HTTP 400, 404, 405, 406 or 415 and no recognized protocol error, the task fails and its retry settings apply, because the status alone does not prove that the server is older. In both cases the reason says so; remove `protocolVersion` to use the legacy request, or update the server.
+The MCP server must support protocol revision `2026-07-28`. Conductor does not fall back to another protocol version or to the default request. If the server answers that it does not support the selected version (JSON-RPC `-32022`), the task fails without a retry (`FAILED_WITH_TERMINAL_ERROR`). If an older server rejects the request with HTTP 400, 404, 405, 406 or 415 and no recognized protocol error, the task fails and its retry settings apply, because the status alone does not prove that the server is older. In both cases the reason says so; remove `protocolVersion` to use the default request, or update the server.
 
 
 #### Cancellation and known limitations
@@ -564,7 +564,7 @@ The MCP client (`CALL_MCP_TOOL`) and the built-in MCP server emit metrics throug
 | --- | --- | --- |
 | `mcp_client_calls` | `result`: `completed`, `failed`, `failed_with_terminal_error` or `canceled` | A `CALL_MCP_TOOL` task ends. A call that polls an MCP task is counted once, when it ends. A tool result with `isError: true` is `completed`. |
 | `mcp_client_poll_failures` | none | A status check (`tasks/get`) fails with a network error, a timeout, JSON-RPC `-32603`, or HTTP 408, 429 or 5xx. |
-| `mcp_rpc_errors` | `method`, `terminal` | An MCP server answers a request of a call with `mcpOptions.protocolVersion` with an HTTP or JSON-RPC error. `terminal` is `false` for the errors a status check retries (`-32603`, and HTTP 408, 429 or 5xx without a JSON-RPC code of defined meaning). Every error answer counts, also one the call recovers from, such as a `-32020` header mismatch fixed by reading the tool definition again. |
+| `mcp_rpc_errors` | `method`, `terminal` | An MCP server answers a request in the `2026-07-28` form — of a call with `mcpOptions.protocolVersion`, or of a default call whose `initialize` handshake was rejected — with an HTTP or JSON-RPC error. `terminal` is `false` for the errors a status check retries (`-32603`, and HTTP 408, 429 or 5xx without a JSON-RPC code of defined meaning). Every error answer counts, also one the call recovers from, such as a `-32020` header mismatch fixed by reading the tool definition again. |
 
 **Server metrics:**
 

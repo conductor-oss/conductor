@@ -508,9 +508,9 @@ class MCPServerProtocolTest {
         assertEquals("Internal error", response.body().get("error").get("message").asString());
     }
 
-    // ---- legacy (2025-xx) clients -----------------------------------------------------------
+    // ---- handshake (2025-xx) clients -----------------------------------------------------------
 
-    private ObjectNode legacyRequest(String method, ObjectNode params) {
+    private ObjectNode handshakeRequest(String method, ObjectNode params) {
         ObjectNode body = mapper.createObjectNode();
         body.put("jsonrpc", "2.0");
         body.put("id", 9);
@@ -526,7 +526,7 @@ class MCPServerProtocolTest {
     }
 
     @Test
-    void legacyToolsCall_withNoMetaNoHeaderNoInitialize_isServed_withoutResultType() {
+    void handshakeToolsCall_withNoMetaNoHeaderNoInitialize_isServed_withoutResultType() {
         MCPServerProtocol protocol =
                 new MCPServerProtocol(
                         mapper,
@@ -541,7 +541,7 @@ class MCPServerProtocolTest {
                                 }));
         ObjectNode params = mapper.createObjectNode().put("name", "order_lookup");
         MCPServerProtocol.MCPHttpResponse response =
-                protocol.handle(noHeaders(), legacyRequest("tools/call", params).toString())
+                protocol.handle(noHeaders(), handshakeRequest("tools/call", params).toString())
                         .block();
         assertEquals(200, response.status());
         JsonNode result = response.body().get("result");
@@ -552,7 +552,7 @@ class MCPServerProtocolTest {
     }
 
     @Test
-    void legacyInitialize_negotiatesTheVersion() {
+    void handshakeInitialize_negotiatesTheVersion() {
         for (String[] pair :
                 new String[][] {
                     {"2025-06-18", "2025-06-18"},
@@ -565,7 +565,7 @@ class MCPServerProtocolTest {
             params.putObject("capabilities");
             params.putObject("clientInfo").put("name", "claude");
             MCPServerProtocol.MCPHttpResponse response =
-                    send(noHeaders(), legacyRequest("initialize", params));
+                    send(noHeaders(), handshakeRequest("initialize", params));
             assertEquals(200, response.status(), pair[0]);
             JsonNode result = response.body().get("result");
             assertEquals(pair[1], result.get("protocolVersion").asString(), pair[0]);
@@ -575,38 +575,39 @@ class MCPServerProtocolTest {
     }
 
     @Test
-    void legacyPing_andNotification() {
-        assertEquals(0, send(noHeaders(), legacyRequest("ping", null)).body().get("result").size());
-        ObjectNode notification = legacyRequest("notifications/initialized", null);
+    void handshakePing_andNotification() {
+        assertEquals(
+                0, send(noHeaders(), handshakeRequest("ping", null)).body().get("result").size());
+        ObjectNode notification = handshakeRequest("notifications/initialized", null);
         notification.remove("id");
         assertEquals(202, send(noHeaders(), notification).status());
     }
 
     @Test
-    void legacySupportedVersionHeader_isAccepted() {
+    void handshakeSupportedVersionHeader_isAccepted() {
         Map<String, String> headers = noHeaders();
         headers.put("MCP-Protocol-Version", "2025-06-18");
         MCPServerProtocol.MCPHttpResponse response =
-                send(headers, legacyRequest("tools/list", mapper.createObjectNode()));
+                send(headers, handshakeRequest("tools/list", mapper.createObjectNode()));
         assertEquals(200, response.status());
         assertEquals(MCPProtocolVersion.V2025_06_18, seen.get().version());
     }
 
     @Test
-    void legacyUnsupportedVersionHeader_is400InvalidRequest() {
+    void handshakeUnsupportedVersionHeader_is400InvalidRequest() {
         Map<String, String> headers = noHeaders();
         headers.put("MCP-Protocol-Version", "2024-01-01");
         MCPServerProtocol.MCPHttpResponse response =
-                send(headers, legacyRequest("tools/list", mapper.createObjectNode()));
+                send(headers, handshakeRequest("tools/list", mapper.createObjectNode()));
         assertEquals(400, response.status());
         assertEquals(-32600, code(response));
     }
 
     @Test
-    void legacyTaskAndDiscoverMethods_areNotFoundWithHttp200() {
+    void handshakeTaskAndDiscoverMethods_areNotFoundWithHttp200() {
         for (String method : new String[] {"tasks/get", "tasks/cancel", "server/discover"}) {
             MCPServerProtocol.MCPHttpResponse response =
-                    send(noHeaders(), legacyRequest(method, mapper.createObjectNode()));
+                    send(noHeaders(), handshakeRequest(method, mapper.createObjectNode()));
             assertEquals(200, response.status(), method);
             assertEquals(-32601, code(response), method);
         }
@@ -617,13 +618,13 @@ class MCPServerProtocolTest {
         MCPServerProtocol.MCPHttpResponse response =
                 send(
                         headers("initialize", null),
-                        legacyRequest("initialize", mapper.createObjectNode()));
+                        handshakeRequest("initialize", mapper.createObjectNode()));
         assertEquals(400, response.status());
         assertEquals(-32602, code(response));
     }
 
     @Test
-    void legacyMethodErrors_useHttp200() {
+    void handshakeMethodErrors_useHttp200() {
         MCPServerProtocol failing =
                 new MCPServerProtocol(
                         mapper,
@@ -633,7 +634,7 @@ class MCPServerProtocolTest {
         MCPServerProtocol.MCPHttpResponse response =
                 failing.handle(
                                 noHeaders(),
-                                legacyRequest(
+                                handshakeRequest(
                                                 "tools/call",
                                                 mapper.createObjectNode().put("name", "nope"))
                                         .toString())
@@ -719,7 +720,7 @@ class MCPServerProtocolTest {
     }
 
     @Test
-    void legacyResults_dropTheNewVersionFields() {
+    void handshakeResults_dropTheNewVersionFields() {
         MCPServerProtocol protocol =
                 new MCPServerProtocol(
                         mapper,
@@ -733,7 +734,8 @@ class MCPServerProtocolTest {
         JsonNode result =
                 protocol.handle(
                                 noHeaders(),
-                                legacyRequest("tools/list", mapper.createObjectNode()).toString())
+                                handshakeRequest("tools/list", mapper.createObjectNode())
+                                        .toString())
                         .block()
                         .body()
                         .get("result");
@@ -760,7 +762,7 @@ class MCPServerProtocolTest {
                         MCPMethod.TOOLS_CALL, c -> Mono.just(call.deepCopy())));
     }
 
-    private JsonNode legacyResult(MCPServerProtocol protocol, String version, String method) {
+    private JsonNode handshakeResult(MCPServerProtocol protocol, String version, String method) {
         Map<String, String> headers = noHeaders();
         if (version != null) {
             headers.put("MCP-Protocol-Version", version);
@@ -769,41 +771,41 @@ class MCPServerProtocolTest {
         if (method.equals("tools/call")) {
             params.put("name", "t");
         }
-        return protocol.handle(headers, legacyRequest(method, params).toString())
+        return protocol.handle(headers, handshakeRequest(method, params).toString())
                 .block()
                 .body()
                 .get("result");
     }
 
     @Test
-    void firstLegacyVersion_getsNoStructuredContentOrOutputSchema() {
+    void firstHandshakeVersion_getsNoStructuredContentOrOutputSchema() {
         MCPServerProtocol protocol = withStructuredResults();
         // No header means 2025-03-26: that version has no header.
         for (String version : new String[] {null, "2025-03-26"}) {
             assertFalse(
-                    legacyResult(protocol, version, "tools/list")
+                    handshakeResult(protocol, version, "tools/list")
                             .get("tools")
                             .get(0)
                             .has("outputSchema"),
                     String.valueOf(version));
             assertFalse(
-                    legacyResult(protocol, version, "tools/call").has("structuredContent"),
+                    handshakeResult(protocol, version, "tools/call").has("structuredContent"),
                     String.valueOf(version));
         }
     }
 
     @Test
-    void laterLegacyVersions_keepStructuredContentAndOutputSchema() {
+    void laterHandshakeVersions_keepStructuredContentAndOutputSchema() {
         MCPServerProtocol protocol = withStructuredResults();
         for (String version : new String[] {"2025-06-18", "2025-11-25"}) {
             assertTrue(
-                    legacyResult(protocol, version, "tools/list")
+                    handshakeResult(protocol, version, "tools/list")
                             .get("tools")
                             .get(0)
                             .has("outputSchema"),
                     version);
             assertTrue(
-                    legacyResult(protocol, version, "tools/call").has("structuredContent"),
+                    handshakeResult(protocol, version, "tools/call").has("structuredContent"),
                     version);
         }
     }

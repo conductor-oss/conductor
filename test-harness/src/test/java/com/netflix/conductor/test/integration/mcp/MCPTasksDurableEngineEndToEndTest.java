@@ -75,7 +75,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * <p>The embedded server speaks the MCP {@code 2026-07-28} form: {@code tools/call} with the Tasks
  * extension declared returns a {@code CreateTaskResult}, {@code tasks/get} reports {@code working}
  * for a few checks and then the scripted outcome, and {@code tasks/cancel} is recorded. A {@code
- * tools/call} without {@code _meta} (the legacy request) gets an immediate result.
+ * tools/call} without {@code _meta} (the handshake request) gets an immediate result; it is
+ * preceded by the {@code initialize} handshake, which the fake server answers by negotiating {@code
+ * 2025-03-26}.
  */
 @SpringBootTest(classes = ConductorTestApp.class)
 @TestPropertySource(
@@ -278,28 +280,31 @@ class MCPTasksDurableEngineEndToEndTest {
                 "params.taskId of tasks/cancel");
     }
 
-    // ---- 6.4 Legacy call through the real engine
+    // ---- 6.4 Handshake call through the real engine
 
     @Test
-    void legacyCallIsUnchangedThroughTheEngine() {
+    void handshakeCallIsUnchangedThroughTheEngine() {
         String workflowId = startWorkflow(registerWorkflow(false));
 
         Workflow done = awaitTerminal(workflowId);
 
         assertEquals(Workflow.WorkflowStatus.COMPLETED, done.getStatus());
-        assertEquals(List.of("tools/call"), mcp.methods(), "one legacy tools/call, nothing else");
-        assertFalse(mcp.lastToolsCallHadMeta(), "the legacy request carries no _meta");
+        assertEquals(
+                List.of("initialize", "notifications/initialized", "tools/call"),
+                mcp.methods(),
+                "the initialize handshake, then the tools/call");
+        assertFalse(mcp.lastToolsCallHadMeta(), "the handshake request carries no _meta");
         assertNull(mcp.lastProtocolVersionHeader(), "no MCP-Protocol-Version header");
         FakeMcpServer.Call call = mcp.lastCall();
         assertEquals("report", call.toolName());
         assertEquals(Map.of("region", "us-west1"), call.arguments());
-        assertEquals(List.of(), call.mcpHeaders(), "no Mcp-* headers on a legacy request");
+        assertEquals(List.of(), call.mcpHeaders(), "no Mcp-* headers on a handshake request");
         Task task = mcpTask(done);
         assertEquals(Set.of("content", "isError"), task.getOutputData().keySet());
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> content =
                 (List<Map<String, Object>>) task.getOutputData().get("content");
-        assertEquals("legacy result", content.get(0).get("text"));
+        assertEquals("handshake result", content.get(0).get("text"));
     }
 
     // ---- engine helpers
@@ -595,8 +600,21 @@ class MCPTasksDurableEngineEndToEndTest {
                             params == null ? null : (String) params.get("taskId"),
                             mcpHeaders));
 
+            if (method.startsWith("notifications/")) {
+                exchange.sendResponseHeaders(202, -1);
+                return;
+            }
+
             Object result =
                     switch (method) {
+                        case "initialize" ->
+                                Map.of(
+                                        "protocolVersion",
+                                        "2025-03-26",
+                                        "capabilities",
+                                        Map.of(),
+                                        "serverInfo",
+                                        Map.of("name", "fake", "version", "1"));
                         case "tools/list" ->
                                 Map.of(
                                         "tools",
@@ -606,7 +624,8 @@ class MCPTasksDurableEngineEndToEndTest {
                                                         "report",
                                                         "inputSchema",
                                                         Map.of("type", "object"))));
-                        case "tools/call" -> hadMeta ? createTask() : textResult("legacy result");
+                        case "tools/call" ->
+                                hadMeta ? createTask() : textResult("handshake result");
                         case "tasks/get" -> taskStatus(String.valueOf(params.get("taskId")));
                         case "tasks/cancel" -> Map.of("resultType", "complete");
                         default -> Map.of();

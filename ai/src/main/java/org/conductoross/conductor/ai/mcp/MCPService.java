@@ -13,7 +13,13 @@
 package org.conductoross.conductor.ai.mcp;
 
 import java.io.InterruptedIOException;
+import java.net.HttpURLConnection;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,6 +28,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 import org.conductoross.conductor.ai.http.ExternalDataLimits;
 import org.conductoross.conductor.ai.http.RetryInterceptor;
@@ -61,12 +70,16 @@ public class MCPService {
     private final OkHttpClient httpClient;
     private final OkHttpClient taskGetClient;
     private final OkHttpClient taskCancelClient;
+    private final OkHttpClient sessionDeleteClient;
 
     /** Upper bound on one {@code tasks/get} call, so a stalled server cannot hold a worker. */
     static final Duration TASK_GET_TIMEOUT = Duration.ofSeconds(30);
 
     /** Upper bound on one best-effort {@code tasks/cancel} call. */
     static final Duration TASK_CANCEL_TIMEOUT = Duration.ofSeconds(5);
+
+    /** Upper bound on the best-effort session DELETE that ends a handshake session. */
+    static final Duration SESSION_DELETE_TIMEOUT = Duration.ofSeconds(5);
 
     // Spring needs the marker: with a second constructor it cannot pick one on its own.
     @Autowired
@@ -78,6 +91,14 @@ public class MCPService {
             OkHttpClient conductorAiHttpClient,
             Duration taskGetTimeout,
             Duration taskCancelTimeout) {
+        this(conductorAiHttpClient, taskGetTimeout, taskCancelTimeout, SESSION_DELETE_TIMEOUT);
+    }
+
+    MCPService(
+            OkHttpClient conductorAiHttpClient,
+            Duration taskGetTimeout,
+            Duration taskCancelTimeout,
+            Duration sessionDeleteTimeout) {
         // Redirects are followed explicitly below so credentials can be withheld across origins.
         this.httpClient =
                 conductorAiHttpClient
@@ -89,13 +110,17 @@ public class MCPService {
         // per-call bound instead of the shared client's long read timeout.
         this.taskGetClient = withoutRetries(httpClient).callTimeout(taskGetTimeout).build();
         this.taskCancelClient = withoutRetries(httpClient).callTimeout(taskCancelTimeout).build();
+        // Session cleanup is best effort: it gets its own short bound and no retries, so a stalled
+        // or failing DELETE can neither hold an operation open nor fail it.
+        this.sessionDeleteClient =
+                withoutRetries(httpClient).callTimeout(sessionDeleteTimeout).build();
     }
 
     /**
      * A builder from {@code client} without its {@link RetryInterceptor}. The polling logic in
      * {@code MCPTasksCall} owns retries for {@code tasks/get} (with its failure limit) and {@code
      * tasks/cancel} is best effort, so a second, hidden retry layer would only stretch their time
-     * limits. {@code tools/call} keeps the interceptor, as legacy calls do.
+     * limits. {@code tools/call} keeps the interceptor, as the direct calls do.
      */
     private static OkHttpClient.Builder withoutRetries(OkHttpClient client) {
         OkHttpClient.Builder builder = client.newBuilder();
@@ -158,6 +183,42 @@ public class MCPService {
      */
     public Optional<JsonNode> listToolsPaged(
             String serverUrl, String toolName, Map<String, String> headers) {
+        return Optional.ofNullable(
+                scanToolPages(
+                        serverUrl,
+                        headers,
+                        " without listing tool '" + toolName + "'",
+                        result -> {
+                            ExternalDataLimits.validateStructure(
+                                    objectMapper.convertValue(result, Object.class));
+
+                            JsonNode tools = result.get(MCPFields.Tool.TOOLS);
+                            if (tools == null || !tools.isArray()) {
+                                throw new RuntimeException(
+                                        "Invalid tools/list response from "
+                                                + serverUrl
+                                                + ": 'tools' field is missing or not an array");
+                            }
+                            for (JsonNode tool : tools) {
+                                if (toolName.equals(
+                                        tool.path(MCPFields.Tool.NAME).asString(null))) {
+                                    return tool;
+                                }
+                            }
+                            return null;
+                        }));
+    }
+
+    /**
+     * Sends {@code tools/list} page after page in the stateless form until {@code scan} returns a
+     * non-null value or the pages end, and returns that value (or {@code null}). The page limit and
+     * the repeated-cursor check are shared by every caller.
+     */
+    private <T> T scanToolPages(
+            String serverUrl,
+            Map<String, String> headers,
+            String limitContext,
+            Function<JsonNode, T> scan) {
         Set<String> seenCursors = new HashSet<>();
         String cursor = null;
         int pages = 0;
@@ -168,9 +229,8 @@ public class MCPService {
                                 + serverUrl
                                 + " returned more than "
                                 + MAX_TOOLS_LIST_PAGES
-                                + " tools/list pages without listing tool '"
-                                + toolName
-                                + "'");
+                                + " tools/list pages"
+                                + limitContext);
             }
             ObjectNode params = objectMapper.createObjectNode();
             if (cursor != null) {
@@ -185,21 +245,10 @@ public class MCPService {
                             headers,
                             Map.of(),
                             httpClient);
-            ExternalDataLimits.validateStructure(objectMapper.convertValue(result, Object.class));
-
-            JsonNode tools = result.get(MCPFields.Tool.TOOLS);
-            if (tools == null || !tools.isArray()) {
-                throw new RuntimeException(
-                        "Invalid tools/list response from "
-                                + serverUrl
-                                + ": 'tools' field is missing or not an array");
+            T found = scan.apply(result);
+            if (found != null) {
+                return found;
             }
-            for (JsonNode tool : tools) {
-                if (toolName.equals(tool.path(MCPFields.Tool.NAME).asString(null))) {
-                    return Optional.of(tool);
-                }
-            }
-
             JsonNode next = result.get(MCPFields.Tool.NEXT_CURSOR);
             cursor =
                     next != null && next.isString() && !next.asString().isEmpty()
@@ -210,7 +259,7 @@ public class MCPService {
                         "MCP server " + serverUrl + " repeated tools/list cursor '" + cursor + "'");
             }
         } while (cursor != null);
-        return Optional.empty();
+        return null;
     }
 
     /**
@@ -494,7 +543,9 @@ public class MCPService {
         ObjectNode request = objectMapper.createObjectNode();
         request.put(MCPFields.JsonRpc.JSONRPC, MCPJsonRpc.VERSION);
         request.put(MCPFields.JsonRpc.METHOD, method.value());
-        request.put(MCPFields.JsonRpc.ID, REQUEST_ID);
+        if (method != MCPMethod.NOTIFICATIONS_INITIALIZED) {
+            request.put(MCPFields.JsonRpc.ID, REQUEST_ID);
+        }
         if (params != null) {
             request.set(MCPFields.JsonRpc.PARAMS, params);
         }
@@ -516,7 +567,12 @@ public class MCPService {
         return switch (method) {
             case TOOLS_LIST -> false;
             case TOOLS_CALL, TASKS_GET, TASKS_CANCEL -> true;
-            case SERVER_DISCOVER, TASKS_UPDATE, INITIALIZE, PING, UNKNOWN ->
+            case SERVER_DISCOVER,
+                    TASKS_UPDATE,
+                    INITIALIZE,
+                    PING,
+                    NOTIFICATIONS_INITIALIZED,
+                    UNKNOWN ->
                     throw notSentByTheClient(method);
         };
     }
@@ -529,7 +585,12 @@ public class MCPService {
         return switch (method) {
             case TOOLS_CALL -> true;
             case TOOLS_LIST, TASKS_GET, TASKS_CANCEL -> false;
-            case SERVER_DISCOVER, TASKS_UPDATE, INITIALIZE, PING, UNKNOWN ->
+            case SERVER_DISCOVER,
+                    TASKS_UPDATE,
+                    INITIALIZE,
+                    PING,
+                    NOTIFICATIONS_INITIALIZED,
+                    UNKNOWN ->
                     throw notSentByTheClient(method);
         };
     }
@@ -558,13 +619,31 @@ public class MCPService {
             Map<String, String> userHeaders,
             Map<String, String> paramHeaders,
             OkHttpClient client) {
+        return sendProtocolRequest(
+                serverUrl,
+                method,
+                mcpName,
+                params,
+                userHeaders,
+                paramHeaders,
+                client,
+                declaresTasks(method));
+    }
+
+    private JsonNode sendProtocolRequest(
+            String serverUrl,
+            MCPMethod method,
+            String mcpName,
+            ObjectNode params,
+            Map<String, String> userHeaders,
+            Map<String, String> paramHeaders,
+            OkHttpClient client,
+            boolean declareTasks) {
         ResponsePayload response;
         try {
-            params.set(
-                    MCPFields.Session.META,
-                    MCPProtocolHeaders.meta(objectMapper, declaresTasks(method)));
+            params.set(MCPFields.Session.META, MCPProtocolHeaders.meta(objectMapper, declareTasks));
             Request.Builder requestBuilder = jsonRpcPost(serverUrl, method, params);
-            addHeaders(requestBuilder, withoutReservedHeaders(userHeaders));
+            addHeaders(requestBuilder, withoutProtocolHeaders(withoutReservedHeaders(userHeaders)));
             MCPProtocolHeaders.apply(requestBuilder, method, mcpName);
             paramHeaders.forEach(requestBuilder::header);
 
@@ -586,10 +665,7 @@ public class MCPService {
                             method, response.statusCode, response.body, objectMapper));
         }
 
-        JsonNode responseJson =
-                response.contentType != null && response.contentType.contains(SSE_CONTENT_TYPE)
-                        ? parseSseResponse(response.body)
-                        : objectMapper.readTree(response.body);
+        JsonNode responseJson = parseRpcBody(response);
         if (responseJson.hasNonNull(MCPFields.JsonRpc.ERROR)) {
             throw recorded(
                     MCPRequestException.fromRpcError(
@@ -623,12 +699,152 @@ public class MCPService {
         return error;
     }
 
-    /** Lists tools from an HTTP/HTTPS MCP server. */
+    /**
+     * Lists tools from an HTTP/HTTPS MCP server. The {@code initialize} handshake is tried first.
+     * Only a failure of that handshake itself may fall back to the stateless form (and then to the
+     * bare request): once initialization has succeeded, an error from {@code tools/list} is
+     * reported as it is, never retried in another form, because the server may already have acted
+     * on it.
+     */
     private List<McpSchema.Tool> listToolsHttp(String serverUrl, Map<String, String> headers) {
-        // Use direct JSON-RPC since many MCP servers don't support full SDK
-        // initialization
-        log.debug("Listing tools from MCP server via direct JSON-RPC: {}", serverUrl);
-        return listToolsDirectHttp(serverUrl, headers);
+        return withHandshake(
+                serverUrl,
+                headers,
+                state -> listToolsInitialized(serverUrl, headers, state),
+                () -> listToolsWithoutHandshake(serverUrl, headers),
+                error -> listFailure(serverUrl, error));
+    }
+
+    /**
+     * Runs one tool operation through the {@code initialize} handshake. When the handshake itself
+     * is rejected — the server does not offer it, negotiates a stateless version, or fails in a way
+     * that says nothing about the kind of server — {@code withoutHandshakeCall} produces the result
+     * in another request form instead, and the reason is logged so a later failure does not hide
+     * it. Once a session exists, {@code initializedCall} runs the operation on it and any failure
+     * is reported through {@code failure}: the operation is never retried in another form, because
+     * the server may already have acted on it. A session the server issued is closed with a
+     * best-effort DELETE when the operation ends, whatever its outcome.
+     */
+    private <T> T withHandshake(
+            String serverUrl,
+            Map<String, String> headers,
+            Function<SessionState, T> initializedCall,
+            Supplier<T> withoutHandshakeCall,
+            UnaryOperator<RuntimeException> failure) {
+        SessionState state = new SessionState();
+        try {
+            state.current = performHandshake(serverUrl, headers);
+        } catch (InitializationUnsupportedException e) {
+            logHandshakeFallback(serverUrl, e);
+            return withoutHandshakeCall.get();
+        } catch (MCPRequestException e) {
+            if (isFatalInitializationFailure(e)) {
+                throw failure.apply(e);
+            }
+            logHandshakeFallback(serverUrl, e);
+            return withoutHandshakeCall.get();
+        } catch (TransportException e) {
+            throw failure.apply(e);
+        } catch (RuntimeException e) {
+            // An answer the client cannot read says nothing about the kind of server either, so
+            // the next request form is tried before the failure is reported.
+            logHandshakeFallback(serverUrl, e);
+            return withoutHandshakeCall.get();
+        }
+        try {
+            return initializedCall.apply(state);
+        } catch (RuntimeException e) {
+            throw failure.apply(e);
+        } finally {
+            deleteSession(serverUrl, headers, state.current);
+        }
+    }
+
+    /**
+     * Notes why the {@code initialize} handshake did not produce a session before another request
+     * form is tried, so that a later failure does not hide the reason the handshake was rejected.
+     */
+    private static void logHandshakeFallback(String serverUrl, RuntimeException error) {
+        log.info(
+                "MCP initialize to {} did not produce a session ({}); trying the next request form",
+                serverUrl,
+                error.getMessage());
+    }
+
+    /** Lists tools in the stateless form, or with a bare request if that form is rejected. */
+    private List<McpSchema.Tool> listToolsWithoutHandshake(
+            String serverUrl, Map<String, String> headers) {
+        try {
+            return listToolsStateless(serverUrl, headers);
+        } catch (MCPRequestException statelessError) {
+            if (!statelessError.isOlderServerRejection()) {
+                throw listFailure(serverUrl, statelessError);
+            }
+            // Some pre-Streamable-HTTP servers accept only the original bare JSON-RPC request.
+            return listToolsDirectHttp(serverUrl, headers);
+        } catch (RuntimeException e) {
+            throw listFailure(serverUrl, e);
+        }
+    }
+
+    /**
+     * The failure a {@code tools/list} produced, kept so a task fails with the same reason whatever
+     * request form it took.
+     */
+    private static RuntimeException listFailure(String serverUrl, RuntimeException error) {
+        if (error instanceof MCPRequestException requestError) {
+            String detail = requestError.synchronousDetail();
+            if (MCPRequestException.isSuccessStatus(requestError.getHttpStatus())) {
+                detail = "JSON-RPC error: " + detail;
+            }
+            return new RuntimeException(
+                    "Failed to list MCP tools from " + serverUrl + ": " + detail,
+                    new RuntimeException(detail));
+        }
+        if (error instanceof TransportException transportError) {
+            Throwable cause = transportError.getCause();
+            String detail = cause != null ? cause.getMessage() : transportError.getMessage();
+            return new RuntimeException(
+                    "Failed to list MCP tools from " + serverUrl + ": " + detail, cause);
+        }
+        return new RuntimeException(
+                "Failed to list MCP tools from " + serverUrl + ": " + error.getMessage(), error);
+    }
+
+    /** Lists tools with one operation-scoped MCP session from the handshake. */
+    private List<McpSchema.Tool> listToolsInitialized(
+            String serverUrl, Map<String, String> headers, SessionState state) {
+        JsonNode result = sendAfterHandshake(serverUrl, MCPMethod.TOOLS_LIST, null, headers, state);
+        return toTools(result);
+    }
+
+    /** The tools of a {@code tools/list} result, checked against the external-data limits. */
+    private List<McpSchema.Tool> toTools(JsonNode result) {
+        JsonNode toolsNode = result.get(MCPFields.Tool.TOOLS);
+        if (toolsNode == null || !toolsNode.isArray()) {
+            throw new RuntimeException(
+                    "Invalid response: 'tools' field is missing or not an array");
+        }
+        ExternalDataLimits.validateStructure(objectMapper.convertValue(result, Object.class));
+        return objectMapper.convertValue(
+                toolsNode,
+                objectMapper
+                        .getTypeFactory()
+                        .constructCollectionType(List.class, McpSchema.Tool.class));
+    }
+
+    /** Lists every page in the stateless MCP protocol form. */
+    private List<McpSchema.Tool> listToolsStateless(String serverUrl, Map<String, String> headers) {
+        List<McpSchema.Tool> tools = new ArrayList<>();
+        scanToolPages(
+                serverUrl,
+                headers,
+                "",
+                result -> {
+                    tools.addAll(toTools(result));
+                    return null;
+                });
+        return tools;
     }
 
     /**
@@ -655,19 +871,8 @@ public class MCPService {
                                 response.statusCode, response.body));
             }
 
-            // Get response body and content type
-            String responseBody = response.body;
-            String contentType = response.contentType;
-
             // Parse response based on content type
-            JsonNode responseJson;
-            if (contentType != null && contentType.contains(SSE_CONTENT_TYPE)) {
-                // Parse SSE format
-                responseJson = parseSseResponse(responseBody);
-            } else {
-                // Parse as JSON directly
-                responseJson = objectMapper.readTree(responseBody);
-            }
+            JsonNode responseJson = parseRpcBody(response);
 
             if (responseJson.has(MCPFields.JsonRpc.ERROR)) {
                 throw new RuntimeException(
@@ -712,17 +917,369 @@ public class MCPService {
         }
     }
 
-    /** Calls a tool on an HTTP/HTTPS MCP server. */
+    /**
+     * Calls a tool on an HTTP/HTTPS MCP server. As for {@link #listToolsHttp}, only a failure of
+     * the handshake itself may fall back: a {@code tools/call} error after a successful
+     * initialization is never retried in another form, because the tool may already have run.
+     */
     private Map<String, Object> callToolHttp(
             String serverUrl,
             String toolName,
             Map<String, Object> arguments,
             Map<String, String> headers) {
+        return withHandshake(
+                serverUrl,
+                headers,
+                state -> callToolInitialized(serverUrl, toolName, arguments, headers, state),
+                () -> callToolWithoutHandshake(serverUrl, toolName, arguments, headers),
+                error -> callFailure(serverUrl, toolName, error));
+    }
 
-        // Use direct JSON-RPC since many MCP servers don't support full SDK
-        // initialization
-        log.debug("Calling tool '{}' on MCP server via direct JSON-RPC: {}", toolName, serverUrl);
-        return callToolDirectHttp(serverUrl, toolName, arguments, headers);
+    /**
+     * The failure a {@code tools/call} produced, kept so a task fails with the same reason whatever
+     * request form it took.
+     */
+    private static RuntimeException callFailure(
+            String serverUrl, String toolName, RuntimeException error) {
+        if (error instanceof MCPRequestException requestError) {
+            String detail = requestError.synchronousDetail();
+            return new RuntimeException(
+                    "Failed to call MCP tool '" + toolName + "' on " + serverUrl + ": " + detail,
+                    new RuntimeException(detail));
+        }
+        if (error instanceof TransportException transportError) {
+            Throwable cause = transportError.getCause();
+            String detail = cause != null ? cause.getMessage() : transportError.getMessage();
+            return new RuntimeException(
+                    "Failed to call MCP tool '" + toolName + "' on " + serverUrl + ": " + detail,
+                    cause);
+        }
+        return new RuntimeException(
+                "Failed to call MCP tool '"
+                        + toolName
+                        + "' on "
+                        + serverUrl
+                        + ": "
+                        + error.getMessage(),
+                error);
+    }
+
+    /**
+     * Calls a tool in the stateless form, or with a bare request if that form is rejected before
+     * the tool is invoked.
+     */
+    private Map<String, Object> callToolWithoutHandshake(
+            String serverUrl,
+            String toolName,
+            Map<String, Object> arguments,
+            Map<String, String> headers) {
+        try {
+            return callToolStateless(serverUrl, toolName, arguments, headers);
+        } catch (MCPRequestException statelessError) {
+            if (!statelessError.isOlderServerRejection()) {
+                throw callFailure(serverUrl, toolName, statelessError);
+            }
+            // Do not retry tool calls after arbitrary failures. This fallback is limited to
+            // HTTP statuses that reject the request form before the tool is invoked.
+            return callToolDirectHttp(serverUrl, toolName, arguments, headers);
+        } catch (RuntimeException e) {
+            throw callFailure(serverUrl, toolName, e);
+        }
+    }
+
+    private Map<String, Object> callToolInitialized(
+            String serverUrl,
+            String toolName,
+            Map<String, Object> arguments,
+            Map<String, String> headers,
+            SessionState state) {
+        ObjectNode params = objectMapper.createObjectNode();
+        params.put(MCPFields.Tool.NAME, toolName);
+        params.set(MCPFields.Tool.ARGUMENTS, objectMapper.valueToTree(arguments));
+        JsonNode result =
+                sendAfterHandshake(serverUrl, MCPMethod.TOOLS_CALL, params, headers, state);
+        return toResultMap(result);
+    }
+
+    private Map<String, Object> callToolStateless(
+            String serverUrl,
+            String toolName,
+            Map<String, Object> arguments,
+            Map<String, String> headers) {
+        ObjectNode params = objectMapper.createObjectNode();
+        params.put(MCPFields.Tool.NAME, toolName);
+        params.set(MCPFields.Tool.ARGUMENTS, objectMapper.valueToTree(arguments));
+        JsonNode result =
+                sendProtocolRequest(
+                        serverUrl,
+                        MCPMethod.TOOLS_CALL,
+                        toolName,
+                        params,
+                        headers,
+                        Map.of(),
+                        httpClient,
+                        false);
+        return toResultMap(result);
+    }
+
+    /**
+     * Performs the {@code initialize} handshake and returns the negotiated session. Whatever
+     * protocol version the server answers is accepted: a value this client does not name is kept as
+     * sent, and the {@code MCP-Protocol-Version} header decision is made from its date, not from a
+     * list. Only a stateless version ({@code 2026-07-28}) moves the caller to the stateless form,
+     * because that version has no handshake and a different request shape.
+     */
+    private HandshakeResult performHandshake(String serverUrl, Map<String, String> headers) {
+        ObjectNode params = objectMapper.createObjectNode();
+        params.put(
+                MCPFields.Session.PROTOCOL_VERSION,
+                MCPProtocolVersion.latestWithHandshake().value());
+        params.putObject(MCPFields.Session.CAPABILITIES);
+        ObjectNode clientInfo = params.putObject("clientInfo");
+        clientInfo.put(MCPFields.Implementation.NAME, MCPProtocolHeaders.IMPLEMENTATION_NAME);
+        clientInfo.put(MCPFields.Implementation.VERSION, MCPProtocolHeaders.IMPLEMENTATION_VERSION);
+
+        ResponsePayload response =
+                executeRpc(serverUrl, MCPMethod.INITIALIZE, params, headers, null);
+        JsonNode result = parseRpcResult(response, MCPMethod.INITIALIZE, serverUrl);
+        JsonNode versionNode = result.get(MCPFields.Session.PROTOCOL_VERSION);
+        String versionValue =
+                versionNode != null && versionNode.isString() ? versionNode.asString() : null;
+        if (versionValue != null && MCPProtocolVersion.stateless(versionValue).isPresent()) {
+            // The server answered `initialize` with a stateless version this client also speaks,
+            // in its other form. No tool request has been sent yet, so the caller uses that form.
+            throw new InitializationUnsupportedException(
+                    "MCP server "
+                            + serverUrl
+                            + " negotiated the stateless protocolVersion '"
+                            + versionValue
+                            + "'");
+        }
+
+        String sessionId =
+                response.sessionId == null || response.sessionId.isBlank()
+                        ? null
+                        : response.sessionId;
+        HandshakeResult session = new HandshakeResult(versionValue, sessionId);
+        ResponsePayload notification =
+                executeRpc(serverUrl, MCPMethod.NOTIFICATIONS_INITIALIZED, null, headers, session);
+        if (!MCPRequestException.isSuccessStatus(notification.statusCode)) {
+            throw MCPRequestException.fromHttpError(
+                    MCPMethod.INITIALIZE, notification.statusCode, notification.body, objectMapper);
+        }
+        return session;
+    }
+
+    /**
+     * Sends one request of an initialized session. If the server answers 404 to a request that
+     * carried a session ID, it has terminated that session and has not processed the request, so a
+     * new session is initialized once and the request is sent again on it. Every other error is
+     * reported as it is; the request is sent at most twice, and a re-initialized session is
+     * recorded so the caller's cleanup targets it.
+     */
+    private JsonNode sendAfterHandshake(
+            String serverUrl,
+            MCPMethod method,
+            ObjectNode params,
+            Map<String, String> headers,
+            SessionState state) {
+        HandshakeResult current = state.current;
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return parseRpcResult(
+                        executeRpc(serverUrl, method, params, headers, current), method, serverUrl);
+            } catch (MCPRequestException e) {
+                if (attempt > 0 || current.sessionId() == null || e.getHttpStatus() != 404) {
+                    throw e;
+                }
+                current = performHandshake(serverUrl, headers);
+                state.current = current;
+            }
+        }
+    }
+
+    /**
+     * Sends the best-effort session DELETE the specification asks for when a client no longer needs
+     * a session. It runs after the operation, whatever its outcome, and can never change that
+     * outcome: every failure, including a timeout, is logged and swallowed. Nothing is sent when
+     * the server issued no session ID.
+     */
+    private void deleteSession(
+            String serverUrl, Map<String, String> headers, HandshakeResult session) {
+        if (session == null || session.sessionId() == null) {
+            return;
+        }
+        try {
+            Request.Builder builder =
+                    new Request.Builder()
+                            .url(serverUrl)
+                            .method("DELETE", null)
+                            .header("Accept", MCPProtocolHeaders.ACCEPT);
+            addHeaders(builder, withoutProtocolHeaders(headers));
+            builder.header(MCPProtocolHeaders.HEADER_SESSION_ID, session.sessionId());
+            String versionHeader = versionHeaderValue(session.protocolVersion());
+            if (versionHeader != null) {
+                builder.header(MCPProtocolHeaders.HEADER_PROTOCOL_VERSION, versionHeader);
+            }
+            execute(builder.build(), sessionDeleteClient);
+        } catch (Exception e) {
+            log.debug(
+                    "Best-effort MCP session cleanup failed for {}: {}", serverUrl, e.getMessage());
+        }
+    }
+
+    private ResponsePayload executeRpc(
+            String serverUrl,
+            MCPMethod method,
+            ObjectNode params,
+            Map<String, String> headers,
+            HandshakeResult session) {
+        Request.Builder builder =
+                jsonRpcPost(serverUrl, method, params).header("Accept", MCPProtocolHeaders.ACCEPT);
+        addHeaders(builder, withoutProtocolHeaders(headers));
+        if (session != null) {
+            String versionHeader = versionHeaderValue(session.protocolVersion());
+            if (versionHeader != null) {
+                builder.header(MCPProtocolHeaders.HEADER_PROTOCOL_VERSION, versionHeader);
+            }
+            if (session.sessionId() != null) {
+                builder.header(MCPProtocolHeaders.HEADER_SESSION_ID, session.sessionId());
+            }
+        }
+        try {
+            return execute(builder.build());
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransportException(
+                    "MCP " + method + " to " + serverUrl + " failed: " + e.getMessage(), e);
+        }
+    }
+
+    private JsonNode parseRpcResult(ResponsePayload response, MCPMethod method, String serverUrl) {
+        if (!MCPRequestException.isSuccessStatus(response.statusCode)) {
+            throw MCPRequestException.fromHttpError(
+                    method, response.statusCode, response.body, objectMapper);
+        }
+        JsonNode rpc = parseRpcBody(response);
+        if (rpc == null || !rpc.isObject()) {
+            throw new RuntimeException(
+                    "Invalid JSON-RPC response to MCP "
+                            + method
+                            + " from "
+                            + serverUrl
+                            + ": response is not a JSON object");
+        }
+        if (rpc.hasNonNull(MCPFields.JsonRpc.ERROR)) {
+            throw MCPRequestException.fromRpcError(
+                    method, response.statusCode, rpc.get(MCPFields.JsonRpc.ERROR));
+        }
+        JsonNode result = rpc.get(MCPFields.JsonRpc.RESULT);
+        if (result == null || !result.isObject()) {
+            throw new RuntimeException(
+                    "Invalid JSON-RPC response to MCP "
+                            + method
+                            + " from "
+                            + serverUrl
+                            + ": missing or invalid 'result' field");
+        }
+        ExternalDataLimits.validateStructure(objectMapper.convertValue(result, Object.class));
+        return result;
+    }
+
+    /** Parses a response body as SSE or plain JSON, as its content type says. */
+    private JsonNode parseRpcBody(ResponsePayload response) {
+        return response.contentType != null && response.contentType.contains(SSE_CONTENT_TYPE)
+                ? parseSseResponse(response.body)
+                : objectMapper.readTree(response.body);
+    }
+
+    /**
+     * The MCP version date from which the specification requires the {@code MCP-Protocol-Version}
+     * header on requests after {@code initialize}: {@code 2025-06-18}. Versions are dates, so the
+     * negotiated value is compared as one rather than looked up in a list; a newer date, including
+     * one this client does not name, gets the header.
+     */
+    private static final LocalDate VERSION_HEADER_SINCE = LocalDate.of(2025, 6, 18);
+
+    /** Strict {@code yyyy-MM-dd} parsing; anything else is not a readable protocol date. */
+    private static final DateTimeFormatter PROTOCOL_DATE =
+            DateTimeFormatter.ISO_LOCAL_DATE.withResolverStyle(ResolverStyle.STRICT);
+
+    /**
+     * The {@code MCP-Protocol-Version} header value for a negotiated version, or {@code null} to
+     * send no header: for {@code 2025-06-18} and later, the negotiated value itself; for an earlier
+     * version, a missing one or one that is not a readable date, no header — no protocol semantics
+     * are invented for a value that cannot be parsed.
+     */
+    private static String versionHeaderValue(String negotiatedVersion) {
+        if (negotiatedVersion == null) {
+            return null;
+        }
+        try {
+            return !LocalDate.parse(negotiatedVersion, PROTOCOL_DATE).isBefore(VERSION_HEADER_SINCE)
+                    ? negotiatedVersion
+                    : null;
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether an {@code initialize} failure says nothing about the kind of server, so that no other
+     * request form can help: rejected credentials ({@code 401}, {@code 403}) or a server error
+     * ({@code 5xx}). Every other outcome — request rejections, JSON-RPC errors at any status, and
+     * answers the client cannot read — means "try the next form". Callers apply this only to
+     * failures of the initialize phase itself, before any tool request is sent.
+     */
+    private static boolean isFatalInitializationFailure(MCPRequestException error) {
+        int status = error.getHttpStatus();
+        return error.isAuthRejection()
+                || (status >= HttpURLConnection.HTTP_INTERNAL_ERROR && status < 600);
+    }
+
+    /** Removes caller-supplied values for headers owned by the protocol implementation. */
+    private static Map<String, String> withoutProtocolHeaders(Map<String, String> headers) {
+        if (headers == null || headers.isEmpty()) {
+            return headers;
+        }
+        Map<String, String> kept = new LinkedHashMap<>();
+        headers.forEach(
+                (name, value) -> {
+                    if (name == null
+                            || (!name.equalsIgnoreCase(MCPProtocolHeaders.HEADER_PROTOCOL_VERSION)
+                                    && !name.equalsIgnoreCase(
+                                            MCPProtocolHeaders.HEADER_SESSION_ID))) {
+                        kept.put(name, value);
+                    }
+                });
+        return kept;
+    }
+
+    /**
+     * The outcome of a successful {@code initialize}: the protocol version the server negotiated,
+     * kept as sent (it may be a value this client does not name, or absent), and the session ID it
+     * issued, or {@code null} when it issued none.
+     */
+    private record HandshakeResult(String protocolVersion, String sessionId) {}
+
+    /**
+     * The session an operation is using. {@link #sendAfterHandshake} replaces it when the server
+     * terminates the session and a new one is initialized, so that the DELETE in {@link
+     * #withHandshake} targets the session the operation last used.
+     */
+    private static final class SessionState {
+        private HandshakeResult current;
+    }
+
+    /**
+     * The server answered {@code initialize} with a stateless protocol version. Internal signal for
+     * the caller to use the stateless form instead; thrown before any tool request is sent.
+     */
+    private static final class InitializationUnsupportedException extends RuntimeException {
+        InitializationUnsupportedException(String message) {
+            super(message);
+        }
     }
 
     /**
@@ -756,19 +1313,8 @@ public class MCPService {
                                 response.statusCode, response.body));
             }
 
-            // Get response body and content type
-            String responseBody = response.body;
-            String contentType = response.contentType;
-
             // Parse response based on content type
-            JsonNode responseJson;
-            if (contentType != null && contentType.contains(SSE_CONTENT_TYPE)) {
-                // Parse SSE format
-                responseJson = parseSseResponse(responseBody);
-            } else {
-                // Parse as JSON directly
-                responseJson = objectMapper.readTree(responseBody);
-            }
+            JsonNode responseJson = parseRpcBody(response);
 
             if (responseJson.has(MCPFields.JsonRpc.ERROR)) {
                 throw new RuntimeException(responseJson.get(MCPFields.JsonRpc.ERROR).toString());
@@ -890,9 +1436,9 @@ public class MCPService {
 
     /**
      * Executes one MCP request with {@code client}, following redirects. When the client has a
-     * {@code callTimeout} (the bounded {@code tasks/get} and {@code tasks/cancel} clients), that
-     * limit applies to the whole request, across redirects, not to each redirect. The shared client
-     * has none, so the legacy path is unchanged.
+     * {@code callTimeout} (the bounded {@code tasks/get}, {@code tasks/cancel} and session DELETE
+     * clients), that limit applies to the whole request, across redirects, not to each redirect.
+     * The shared client has none, so the direct path is unchanged.
      */
     private ResponsePayload execute(Request initialRequest, OkHttpClient client) throws Exception {
         long budgetMillis = client.callTimeoutMillis();
@@ -919,7 +1465,8 @@ public class MCPService {
                     return new ResponsePayload(
                             response.code(),
                             response.header("Content-Type", JSON_CONTENT_TYPE),
-                            readBoundedBody(response.body()));
+                            readBoundedBody(response.body()),
+                            response.header(MCPProtocolHeaders.HEADER_SESSION_ID));
                 }
                 String location = response.header("Location");
                 if (location == null || request.url().resolve(location) == null) {
@@ -983,7 +1530,8 @@ public class MCPService {
     private boolean hasSensitiveHeaders(Request request) {
         return request.header("Authorization") != null
                 || request.header("Cookie") != null
-                || request.header("Proxy-Authorization") != null;
+                || request.header("Proxy-Authorization") != null
+                || request.header(MCPProtocolHeaders.HEADER_SESSION_ID) != null;
     }
 
     private boolean isSameOrigin(String firstUrl, String secondUrl) {
@@ -1018,7 +1566,8 @@ public class MCPService {
         }
     }
 
-    private record ResponsePayload(int statusCode, String contentType, String body) {}
+    private record ResponsePayload(
+            int statusCode, String contentType, String body, String sessionId) {}
 
     /** Transport type enum. */
     private enum TransportType {

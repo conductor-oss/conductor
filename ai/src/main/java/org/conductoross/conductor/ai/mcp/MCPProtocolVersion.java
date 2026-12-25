@@ -58,7 +58,7 @@ public enum MCPProtocolVersion {
      * Whether a client reaches this version with {@code initialize} and the older request form: no
      * {@code _meta}, no {@code resultType}, no Tasks, no {@code Mcp-Param-*} headers.
      */
-    public boolean isLegacy() {
+    public boolean usesHandshake() {
         return initialize;
     }
 
@@ -85,13 +85,13 @@ public enum MCPProtocolVersion {
     }
 
     /** The newest version served through {@code initialize}: its answer when asked for another. */
-    public static MCPProtocolVersion latestLegacy() {
-        return Lists.LEGACY.get(0);
+    public static MCPProtocolVersion latestWithHandshake() {
+        return Lists.WITH_HANDSHAKE.get(0);
     }
 
-    /** The oldest legacy version that sends no version header: a legacy request without one. */
-    public static MCPProtocolVersion legacyWithoutVersionHeader() {
-        return Lists.LEGACY_WITHOUT_VERSION_HEADER;
+    /** The oldest handshake version that sends no version header: a request without one. */
+    public static MCPProtocolVersion handshakeWithoutVersionHeader() {
+        return Lists.HANDSHAKE_WITHOUT_VERSION_HEADER;
     }
 
     /**
@@ -99,7 +99,7 @@ public enum MCPProtocolVersion {
      * initialize.
      */
     public static Optional<MCPProtocolVersion> stateless(String value) {
-        return of(value).filter(v -> !v.isLegacy());
+        return of(value).filter(v -> !v.usesHandshake());
     }
 
     /** The stateless versions, newest first. */
@@ -108,8 +108,8 @@ public enum MCPProtocolVersion {
     }
 
     /** The versions served through {@code initialize}, newest first. */
-    public static List<MCPProtocolVersion> legacy() {
-        return Lists.LEGACY;
+    public static List<MCPProtocolVersion> withHandshake() {
+        return Lists.WITH_HANDSHAKE;
     }
 
     /** Every version, newest first. */
@@ -124,10 +124,10 @@ public enum MCPProtocolVersion {
                         .sorted(Comparator.comparingInt(MCPProtocolVersion::ordinal).reversed())
                         .toList();
         static final List<MCPProtocolVersion> STATELESS =
-                NEWEST_FIRST.stream().filter(v -> !v.isLegacy()).toList();
-        static final List<MCPProtocolVersion> LEGACY =
-                NEWEST_FIRST.stream().filter(MCPProtocolVersion::isLegacy).toList();
-        static final MCPProtocolVersion LEGACY_WITHOUT_VERSION_HEADER =
+                NEWEST_FIRST.stream().filter(v -> !v.usesHandshake()).toList();
+        static final List<MCPProtocolVersion> WITH_HANDSHAKE =
+                NEWEST_FIRST.stream().filter(MCPProtocolVersion::usesHandshake).toList();
+        static final MCPProtocolVersion HANDSHAKE_WITHOUT_VERSION_HEADER =
                 Arrays.stream(values())
                         .filter(v -> v.initialize && !v.versionHeader)
                         .findFirst()
