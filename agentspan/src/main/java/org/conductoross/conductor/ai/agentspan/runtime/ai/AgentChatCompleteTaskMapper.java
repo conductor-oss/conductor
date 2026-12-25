@@ -13,16 +13,22 @@
 package org.conductoross.conductor.ai.agentspan.runtime.ai;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 
 import org.conductoross.conductor.ai.AIModel;
 import org.conductoross.conductor.ai.AIModelProvider;
+import org.conductoross.conductor.ai.LLMHelper;
 import org.conductoross.conductor.ai.agentspan.runtime.service.AgentStreamRegistry;
+import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.ai.agentspan.runtime.util.ModelContextWindows;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.ChatMessage;
@@ -43,10 +49,13 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
+import com.netflix.conductor.annotations.VisibleForTesting;
 import com.netflix.conductor.core.exception.TerminateWorkflowException;
 import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
+
+import tools.jackson.core.JacksonException;
 
 import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_HTTP;
 import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_SIMPLE;
@@ -104,17 +113,28 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
     private AgentStreamRegistry streamRegistry;
 
     /** The primary mapper also serves ordinary AI workflows, so honor provider prefill support. */
-    @Autowired(required = false)
-    private AIModelProvider aiModelProvider;
+    private final AIModelProvider aiModelProvider;
 
-    public AgentChatCompleteTaskMapper() {
+    @Autowired
+    public AgentChatCompleteTaskMapper(Optional<AIModelProvider> aiModelProvider) {
         super(ChatCompletion.NAME);
+        this.aiModelProvider = aiModelProvider.orElse(null);
         this.recentExchangesToKeep = 5; // default; overridden by @Value in Spring context
     }
 
-    /** Package-private for testing — {@code @Value} is not injected outside of Spring. */
+    /** {@code @Value} is not injected outside of Spring. */
+    @VisibleForTesting
     void setRecentExchangesToKeep(int n) {
         this.recentExchangesToKeep = n;
+    }
+
+    /**
+     * A retry keeps the conversation (earlier turns, tool calls and tool results) and the JSON
+     * instruction that this mapper builds.
+     */
+    @Override
+    public boolean rebuildsInputOnRetry() {
+        return true;
     }
 
     @Override
@@ -140,8 +160,11 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
             if (chatCompletion.getUserInput() != null && history.isEmpty()) {
                 history.add(new ChatMessage(ChatMessage.Role.user, chatCompletion.getUserInput()));
             }
-            getHistory(workflowModel, taskModel, chatCompletion);
-            condenseIfNeeded(chatCompletion, taskModel, workflowModel);
+            // A call marked NO_HISTORY (an LLM guardrail judge) gets only its own messages.
+            if (!Boolean.TRUE.equals(taskModel.getInputData().get(JavaScriptBuilder.NO_HISTORY))) {
+                getHistory(workflowModel, taskModel, chatCompletion);
+                condenseIfNeeded(chatCompletion, taskModel, workflowModel);
+            }
             updateTaskModel(chatCompletion, taskModel);
             sanitizeMessages(chatCompletion);
             validateRunnableConversation(chatCompletion);
@@ -191,7 +214,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         messages.add(
                 new ChatMessage(
                         ChatMessage.Role.user,
-                        "Formatting instruction: return the response as json."));
+                        // Same text as LLMHelper adds at call time, for a retried task.
+                        LLMHelper.JSON_INSTRUCTION));
     }
 
     private void updateTaskModel(ChatCompletion chatCompletion, TaskModel simpleTask) {
@@ -333,6 +357,127 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                         .anyMatch(media -> !media.isBlank());
     }
 
+    /** Precedes the result of a tool call that a tool guardrail changed before it ran. */
+    static final String FIXED_CALL_NOTE =
+            "[A guardrail changed the arguments of this call before it ran.]\n";
+
+    /**
+     * The tool output that the provider gets for a call that a tool guardrail fixed. Providers get
+     * the output of a tool call, not the text of its message (LLMHelper), so the note must be in
+     * the output. A text {@code result} gets the note in front of it. Another output keeps its data
+     * and gets the note in {@code guardrail_note}.
+     */
+    static Map<String, Object> withFixedCallNote(Map<String, Object> toolOutput) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        Object result = toolOutput == null ? null : toolOutput.get("result");
+        if (result instanceof String text) {
+            out.put("result", FIXED_CALL_NOTE + text);
+        } else if (toolOutput == null || toolOutput.isEmpty()) {
+            out.put("result", FIXED_CALL_NOTE.strip());
+        } else {
+            out.put("guardrail_note", FIXED_CALL_NOTE.strip());
+        }
+        if (toolOutput != null) {
+            toolOutput.forEach(out::putIfAbsent);
+        }
+        return out;
+    }
+
+    /**
+     * A map that the task resolving the tool calls of each turn records in its output (see {@link
+     * JavaScriptBuilder#resolveToolCallsScript()}), by loop iteration and then by tool call
+     * reference. A tool call reference is unique only within its turn, so the iteration is part of
+     * the key.
+     *
+     * @param key {@link JavaScriptBuilder#TOOL_CALL_OVERRIDES}: the arguments of each call that a
+     *     tool guardrail fixed; {@link JavaScriptBuilder#BLOCKED_CALLS}: the message for each call
+     *     that a tool guardrail blocked
+     */
+    private static Map<Integer, Map<String, Object>> collectResolvedCalls(
+            WorkflowModel workflow, String key) {
+        Map<Integer, Map<String, Object>> overrides = new HashMap<>();
+        for (TaskModel task : workflow.getTasks()) {
+            if (!"INLINE".equals(task.getTaskType()) || task.getOutputData() == null) {
+                continue;
+            }
+            if (task.getOutputData().get("result") instanceof Map<?, ?> result
+                    && result.get(key) instanceof Map<?, ?> calls
+                    && !calls.isEmpty()) {
+                Map<String, Object> turn =
+                        overrides.computeIfAbsent(task.getIteration(), i -> new HashMap<>());
+                calls.forEach((ref, value) -> turn.put(String.valueOf(ref), value));
+            }
+        }
+        return overrides;
+    }
+
+    /**
+     * Adds a tool call that a tool guardrail blocked: the call without its arguments, which the
+     * guardrail rejected, and a result that says why the call did not run (rule T6).
+     */
+    private static void addBlockedCall(
+            ToolCall toolCall,
+            String message,
+            List<ToolCall> assistantToolCalls,
+            List<ChatMessage> toolResponses) {
+        assistantToolCalls.add(
+                ToolCall.builder()
+                        .inputParameters(new HashMap<>())
+                        .name(toolCall.getName())
+                        .taskReferenceName(toolCall.getTaskReferenceName())
+                        .type(toolCall.getType())
+                        .build());
+        ChatMessage result =
+                new ChatMessage(
+                        ChatMessage.Role.tool,
+                        ToolCall.builder()
+                                .inputParameters(new HashMap<>())
+                                .name(toolCall.getName())
+                                .taskReferenceName(toolCall.getTaskReferenceName())
+                                .type(toolCall.getType())
+                                .output(new HashMap<>(Map.of("result", message)))
+                                .build());
+        result.setMessage(message);
+        toolResponses.add(result);
+    }
+
+    private static Map<String, Object> toStringKeyMap(Map<?, ?> map) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        map.forEach((k, v) -> copy.put(String.valueOf(k), v));
+        return copy;
+    }
+
+    /**
+     * The tool results that a tool result guardrail replaced, by tool task reference name. The task
+     * that applies the result guardrails of each turn records them in its output (see {@link
+     * JavaScriptBuilder#applyToolResultsScript()}). A reference name with its loop iteration is
+     * unique in the run.
+     */
+    private static Map<String, Object> collectToolResultOverrides(WorkflowModel workflow) {
+        Map<String, Object> overrides = new HashMap<>();
+        for (TaskModel task : workflow.getTasks()) {
+            if (!"INLINE".equals(task.getTaskType()) || task.getOutputData() == null) {
+                continue;
+            }
+            if (task.getOutputData().get("result") instanceof Map<?, ?> result
+                    && result.get(JavaScriptBuilder.TOOL_RESULT_OVERRIDES)
+                            instanceof Map<?, ?> replaced) {
+                replaced.forEach((ref, text) -> overrides.put(String.valueOf(ref), text));
+            }
+        }
+        return overrides;
+    }
+
+    /**
+     * The output of a tool task as the model sees it: {@code {result: text}} when a tool result
+     * guardrail replaced it, else the task output.
+     */
+    private static Map<String, Object> getToolOutputForModel(
+            Map<String, Object> resultOverrides, TaskModel toolTask) {
+        Object replaced = resultOverrides.get(toolTask.getReferenceTaskName());
+        return replaced != null ? Map.of("result", replaced) : toolTask.getOutputData();
+    }
+
     /**
      * Build conversation history from completed tasks in the workflow.
      *
@@ -356,6 +501,11 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                             task.getWorkflowTask().getTaskReferenceName(), k -> new ArrayList<>())
                     .add(task);
         }
+        Set<String> resultCheckedTools = new HashSet<>();
+        if (chatCompleteTask.getInputData().get(JavaScriptBuilder.RESULT_CHECKED_TOOLS)
+                instanceof Collection<?> names) {
+            names.forEach(name -> resultCheckedTools.add(String.valueOf(name)));
+        }
 
         String historyContextTaskRefName =
                 chatCompleteTask.getWorkflowTask().getTaskReferenceName();
@@ -364,11 +514,18 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         }
 
         String previousResponseId = chatCompletion.getPreviousResponseId();
-        boolean suppressLoopAssistantHistory =
-                (previousResponseId != null && !previousResponseId.isBlank())
-                        || !providerSupportsAssistantPrefill(chatCompletion);
+        boolean hasPreviousResponseId = previousResponseId != null && !previousResponseId.isBlank();
+        boolean providerRejectsPrefill = !providerSupportsAssistantPrefill(chatCompletion);
 
         List<ChatMessage> history = new ArrayList<>();
+        // Tool results that a tool result guardrail replaced: the model sees the replacement.
+        Map<String, Object> resultOverrides = collectToolResultOverrides(workflow);
+        // Tool calls that a tool guardrail fixed: the model sees the arguments that ran.
+        Map<Integer, Map<String, Object>> callOverrides =
+                collectResolvedCalls(workflow, JavaScriptBuilder.TOOL_CALL_OVERRIDES);
+        // Tool calls that a tool guardrail blocked: the model sees why, as the result of the call.
+        Map<Integer, Map<String, Object>> blockedCalls =
+                collectResolvedCalls(workflow, JavaScriptBuilder.BLOCKED_CALLS);
 
         for (TaskModel task : workflow.getTasks()) {
             if (!task.getStatus().isTerminal()) {
@@ -389,8 +546,24 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                             chatCompleteTask
                                                     .getWorkflowTask()
                                                     .getTaskReferenceName());
+            LLMResponse response = null;
             if (sameRefNameLoopIteration) {
-                skipTask = suppressLoopAssistantHistory;
+                if (!task.getStatus().isSuccessful()) {
+                    // An attempt that did not succeed is not a turn: a retry of it is being
+                    // mapped.
+                    skipTask = true;
+                } else if (hasPreviousResponseId) {
+                    // The provider already stores every prior turn.
+                    skipTask = true;
+                } else if (providerRejectsPrefill) {
+                    // Keep the tool call history: it is the only place the model sees its earlier
+                    // tool calls and results. A tool turn ends with its results, so the provider
+                    // accepts it. Drop text-only turns, which could end the request as prefill.
+                    response = toLlmResponse(task);
+                    skipTask = !hasToolCalls(response);
+                } else {
+                    skipTask = false;
+                }
             } else if (task.getParentTaskReferenceName() != null
                     && task.getParentTaskReferenceName().equals(historyContextTaskRefName)) {
                 skipTask = false;
@@ -414,11 +587,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                     task.getReferenceTaskName(),
                     task.getTaskType());
 
-            LLMResponse response = null;
-            try {
-                response = objectMapper.convertValue(task.getOutputData(), LLMResponse.class);
-            } catch (Exception ignore) {
-                response = LLMResponse.builder().result(task.getOutputData()).build();
+            if (response == null) {
+                response = toLlmResponse(task);
             }
 
             if (TOOL_TASK_TYPES.contains(task.getWorkflowTask().getType())) {
@@ -429,7 +599,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                                 .name(task.getTaskDefName())
                                 .taskReferenceName(task.getReferenceTaskName())
                                 .type(task.getTaskType())
-                                .output(task.getOutputData())
+                                .output(getToolOutputForModel(resultOverrides, task))
                                 .build();
                 history.add(new ChatMessage(ChatMessage.Role.tool, toolCall));
 
@@ -441,7 +611,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                         "Skipping direct SUB_WORKFLOW entry for {} — handled via toolCalls path",
                         task.getReferenceTaskName());
 
-            } else if (response.getToolCalls() != null && !response.getToolCalls().isEmpty()) {
+            } else if (hasToolCalls(response)) {
                 // LLM task with toolCalls — look up executed tasks and build
                 // ONE assistant message with ALL tool calls, then individual
                 // tool response messages. This matches the OpenAI API format
@@ -449,8 +619,25 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                 List<ToolCall> assistantToolCalls = new ArrayList<>();
                 List<ChatMessage> toolResponses = new ArrayList<>();
 
+                Map<String, Object> fixedCalls =
+                        callOverrides.getOrDefault(task.getIteration(), Map.of());
+                Map<String, Object> blockedInTurn =
+                        blockedCalls.getOrDefault(task.getIteration(), Map.of());
                 for (ToolCall toolCall : response.getToolCalls()) {
+                    Object fixedArguments = fixedCalls.get(toolCall.getTaskReferenceName());
                     String toolRefName = toolCall.getTaskReferenceName();
+                    Object blockedMessage =
+                            toolRefName == null ? null : blockedInTurn.get(toolRefName);
+                    if (blockedMessage != null) {
+                        // No task ran for this call in this turn. A task with the same reference
+                        // from another turn must not answer it.
+                        addBlockedCall(
+                                toolCall,
+                                String.valueOf(blockedMessage),
+                                assistantToolCalls,
+                                toolResponses);
+                        continue;
+                    }
                     List<TaskModel> toolModels =
                             refNameToTask.getOrDefault(toolRefName, new ArrayList<>());
                     // Conductor-Agents dispatches tool calls with FORK_JOIN_DYNAMIC. The LLM gives
@@ -478,7 +665,10 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                         // Build a tool call with the unique ref name for the assistant message
                         ToolCall uniqueToolCall =
                                 ToolCall.builder()
-                                        .inputParameters(toolCall.getInputParameters())
+                                        .inputParameters(
+                                                fixedArguments instanceof Map<?, ?> fixed
+                                                        ? toStringKeyMap(fixed)
+                                                        : toolCall.getInputParameters())
                                         .name(toolCall.getName())
                                         .taskReferenceName(uniqueRefName)
                                         .type(toolCall.getType())
@@ -487,22 +677,31 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
 
                         if (toolModel.getStatus().isSuccessful()) {
                             // For SUB_WORKFLOW tasks, extract clean result
-                            Map<String, Object> toolOutput = toolModel.getOutputData();
+                            Map<String, Object> toolOutput =
+                                    getToolOutputForModel(resultOverrides, toolModel);
                             Map<String, Object> toolInput =
                                     stripInternalFields(toolModel.getInputData());
 
                             if (TASK_TYPE_SUB_WORKFLOW.equals(toolModel.getTaskType())) {
-                                toolOutput = extractSubWorkflowResult(toolOutput);
+                                if (toolOutput == toolModel.getOutputData()) {
+                                    toolOutput = extractSubWorkflowResult(toolOutput);
+                                }
                                 toolInput = extractSubWorkflowInput(toolInput);
                             }
 
+                            // The provider gets the output of the tool call, not the
+                            // message text (LLMHelper), so the note of a fixed call goes
+                            // into the output.
                             ToolCall toolCallResult =
                                     ToolCall.builder()
                                             .inputParameters(toolInput)
                                             .name(toolModel.getTaskDefName())
                                             .taskReferenceName(uniqueRefName)
                                             .type(toolModel.getTaskType())
-                                            .output(toolOutput)
+                                            .output(
+                                                    fixedArguments != null
+                                                            ? withFixedCallNote(toolOutput)
+                                                            : toolOutput)
                                             .build();
 
                             // Set the message field so LLM provider adapters can
@@ -512,12 +711,18 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                             // in an infinite loop.
                             ChatMessage toolMsg =
                                     new ChatMessage(ChatMessage.Role.tool, toolCallResult);
-                            toolMsg.setMessage(extractToolResultText(toolOutput));
+                            toolMsg.setMessage(
+                                    (fixedArguments != null ? FIXED_CALL_NOTE : "")
+                                            + extractToolResultText(toolOutput));
                             toolResponses.add(toolMsg);
                         } else {
                             // Failed tool — send error feedback to LLM
                             String reason = toolModel.getReasonForIncompletion();
-                            if (reason == null || reason.isEmpty()) {
+                            if (resultCheckedTools.contains(toolCall.getName())) {
+                                // A result guardrail checks the results of this tool, not the
+                                // error text of a failed attempt (D15).
+                                reason = JavaScriptBuilder.TOOL_FAILED_MESSAGE;
+                            } else if (reason == null || reason.isEmpty()) {
                                 reason =
                                         "Tool execution failed (status: "
                                                 + toolModel.getStatus()
@@ -586,6 +791,26 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
             }
         }
         chatCompletion.getMessages().addAll(history);
+    }
+
+    private LLMResponse toLlmResponse(TaskModel task) {
+        try {
+            return objectMapper.convertValue(task.getOutputData(), LLMResponse.class);
+        } catch (JacksonException e) {
+            // History is rebuilt on every LLM call: one warn line, the stack trace at debug.
+            log.warn(
+                    "Output of task {} ({}) in workflow {} is not an LLM response; using it as plain text: {}",
+                    task.getTaskId(),
+                    task.getReferenceTaskName(),
+                    task.getWorkflowInstanceId(),
+                    e.getMessage());
+            log.debug("Conversion failure for task {}", task.getTaskId(), e);
+            return LLMResponse.builder().result(task.getOutputData()).build();
+        }
+    }
+
+    private static boolean hasToolCalls(LLMResponse response) {
+        return response.getToolCalls() != null && !response.getToolCalls().isEmpty();
     }
 
     private boolean providerSupportsAssistantPrefill(ChatCompletion chatCompletion) {
@@ -818,6 +1043,8 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
         for (TaskModel task : workflow.getTasks()) {
             if (task == currentTask) continue;
             if (!task.getStatus().isTerminal()) continue;
+            // A failed attempt is not an iteration; on a retry it is the most recent same-ref task.
+            if (!task.getStatus().isSuccessful()) continue;
             if (currentRef.equals(task.getWorkflowTask().getTaskReferenceName())) {
                 previousIteration = task; // last match = most recent iteration
             }

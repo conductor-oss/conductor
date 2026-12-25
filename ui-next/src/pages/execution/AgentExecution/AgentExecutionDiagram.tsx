@@ -54,6 +54,8 @@ import "components/features/flow/ReaflowOverrides.scss";
 // ─── Constants ────────────────────────────────────────────────────────────────
 const EDGE_DEFAULT = "#757575";
 const EDGE_COMPLETED = "#40BA56";
+import { centeredViewport } from "./agentViewLayout";
+
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 2.5;
 
@@ -1747,10 +1749,40 @@ export function AgentExecutionDiagram({
     }));
   }, [activeTurn]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ── Centring ──────────────────────────────────────────────────────────────────
+  // The graph used to open at a fixed { x: 40, y: 40 } whatever the canvas was,
+  // so a small graph hugged the left edge with the rest of the pane empty, and
+  // opening the detail panel left the nodes sitting behind it. The workflow view
+  // measures its viewport instead; this does the same.
+  const centerView = useCallback(() => {
+    if (!viewportRef.current) return;
+    const { offsetWidth, offsetHeight } = viewportRef.current;
+    const next = centeredViewport(
+      { width: offsetWidth, height: offsetHeight },
+      layoutSize,
+      { minZoom: MIN_ZOOM },
+    );
+    if (next) setPanZoom(next);
+  }, [layoutSize]);
+
+  // Once ELK reports a size, and again whenever the pane resizes — which is what
+  // opening or closing the detail panel does to it.
+  useEffect(() => {
+    centerView();
+  }, [centerView]);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => centerView());
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [centerView]);
+
   // ── Zoom control callbacks ────────────────────────────────────────────────────
   const handleReset = useCallback(() => {
-    setPanZoom({ x: 40, y: 40, zoom: 1 });
-  }, []);
+    centerView();
+  }, [centerView]);
 
   const handleZoomIn = useCallback(() => {
     setPanZoom((prev) => ({

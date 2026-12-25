@@ -17,6 +17,7 @@ import { pluginRegistry } from "plugins/registry";
 import { AgentDefinitionDetails } from "components/features/agents/AgentSnapshotDetails";
 import { ContentView, JsonView } from "./ContentViews";
 import { PromptPreview } from "./PromptPreview";
+import { FileDownloads } from "../RightPanel/FileDownloads";
 import { hasPromptMessages } from "./promptPreviewModel";
 import {
   AgentEvent,
@@ -34,6 +35,7 @@ import {
   transformWorkflowExecutionToAgentRun,
 } from "./agentExecutionUtils";
 import { WorkflowExecution } from "types/Execution";
+import { durationRenderer } from "utils/date";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -1250,7 +1252,11 @@ function SummaryContent({
           {meta?.queueWaitTime != null && (
             <SummaryRow
               label="Queue wait time"
-              value={String(meta.queueWaitTime)}
+              // Milliseconds. String() printed the number with no unit at all.
+              // durationRenderer rather than the local formatDuration because a
+              // 0ms wait is a real answer and formatDuration renders 0 as an em
+              // dash, which reads as "not measured".
+              value={durationRenderer(Math.max(0, meta.queueWaitTime))}
             />
           )}
           {meta?.reasonForIncompletion && (
@@ -2210,6 +2216,14 @@ export function AgentDetailPanel({
                 Task output
               </Typography>
             </Box>
+            {/* The server JSON has workflowInstanceId; ExecutionTask does not type it. */}
+            <FileDownloads
+              workflowId={
+                (backingTask as { workflowInstanceId?: string } | undefined)
+                  ?.workflowInstanceId
+              }
+              output={outputValue}
+            />
             <Box sx={{ flex: 1, minHeight: 0 }}>
               {outputValue == null ? (
                 <Typography variant="body2" color="text.disabled" sx={{ p: 2 }}>

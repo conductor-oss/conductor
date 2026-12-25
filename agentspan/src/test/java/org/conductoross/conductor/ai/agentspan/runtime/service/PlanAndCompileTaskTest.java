@@ -1431,6 +1431,151 @@ class PlanAndCompileTaskTest {
     }
 
     @Test
+    void webToolOpsCompileToWebSystemTasksWithConfigAndArgs() {
+        // Without these cases a web tool op falls through to a SIMPLE task
+        // that no worker polls, so the plan never finishes.
+        String planJson =
+                """
+                {
+                  "steps": [{"id": "s1", "operations": [
+                    {"tool": "web_search", "args": {"query": "conductor"}},
+                    {"tool": "web_fetch", "args": {"url": "https://example.com"}}
+                  ]}]
+                }""";
+        Map<String, Object> cfg = Map.of("llmProvider", "openai", "model", "gpt-4o-mini");
+        Map<String, Object> search =
+                Map.of("name", "web_search", "toolType", "web_search", "config", cfg);
+        Map<String, Object> fetch = Map.of("name", "web_fetch", "toolType", "web_fetch");
+        Map<String, Object> output =
+                runWithParentTools(
+                        planJson, null, List.of("web_search", "web_fetch"), List.of(search, fetch));
+        assertThat(output.get("error")).isNull();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> wf = (Map<String, Object>) output.get("workflowDef");
+        List<Map<String, Object>> all = allTasks(wf);
+        assertThat(all).noneMatch(t -> "SIMPLE".equals(t.get("type")));
+
+        Map<String, Object> searchTask = taskOfType(all, "WEB_SEARCH");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> searchInputs = (Map<String, Object>) searchTask.get("inputParameters");
+        assertThat(searchInputs)
+                .containsEntry("llmProvider", "openai")
+                .containsEntry("model", "gpt-4o-mini")
+                .containsEntry("query", "conductor");
+
+        Map<String, Object> fetchTask = taskOfType(all, "WEB_FETCH");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> fetchInputs = (Map<String, Object>) fetchTask.get("inputParameters");
+        assertThat(fetchInputs).containsEntry("url", "https://example.com");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void workflowToolOpsCompileToWorkflowToolTasksNamedForToolEvents() {
+        String planJson =
+                """
+                {
+                  "steps": [{"id": "s1", "operations": [
+                    {"tool": "start_server", "args": {"region": "us-east-1"}},
+                    {"tool": "wait_for_workflow", "args": {"workflowId": "wf-1", "timeoutSeconds": 60}}
+                  ]}]
+                }""";
+        Map<String, Object> call =
+                Map.of(
+                        "name",
+                        "start_server",
+                        "toolType",
+                        "workflow",
+                        "config",
+                        Map.of("workflowName", "start_server", "version", 3, "retryCount", 1));
+        Map<String, Object> wait = Map.of("name", "wait_for_workflow", "toolType", "workflow_wait");
+        Map<String, Object> output =
+                runWithParentTools(
+                        planJson,
+                        null,
+                        List.of("start_server", "wait_for_workflow"),
+                        List.of(call, wait));
+        assertThat(output.get("error")).isNull();
+        List<Map<String, Object>> all = allTasks((Map<String, Object>) output.get("workflowDef"));
+
+        Map<String, Object> callTask = taskOfType(all, "AGENT_WORKFLOW_TOOL");
+        Map<String, Object> callInputs = (Map<String, Object>) callTask.get("inputParameters");
+        assertThat(callInputs)
+                .containsEntry("workflowName", "start_server")
+                .containsEntry("version", 3)
+                .containsEntry("autoRetryCount", 1)
+                .containsEntry("workflowInput", Map.of("region", "us-east-1"))
+                .containsEntry("_agent_tool_name", "start_server");
+        assertThat(callTask.get("retryCount")).isEqualTo(0);
+        assertThat((Map<String, Object>) callTask.get("taskDefinition"))
+                .containsEntry("name", "agent_workflow_tool");
+
+        Map<String, Object> waitTask = taskOfType(all, "AGENT_WORKFLOW_WAIT");
+        assertThat((Map<String, Object>) waitTask.get("inputParameters"))
+                .containsEntry("workflowId", "wf-1")
+                .containsEntry("timeoutSeconds", 60)
+                .containsEntry("_agent_tool_name", "wait_for_workflow");
+        assertThat(waitTask.get("retryCount")).isEqualTo(0);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aPlanThatStartsAWorkflowWaitsForItBeforeItEnds() {
+        String planJson =
+                """
+                {
+                  "steps": [{"id": "s1", "operations": [
+                    {"tool": "start_server", "args": {"region": "us-east-1"}}
+                  ]}]
+                }""";
+        Map<String, Object> call =
+                Map.of(
+                        "name",
+                        "start_server",
+                        "toolType",
+                        "workflow",
+                        "config",
+                        Map.of("workflowName", "start_server", "version", 3));
+        Map<String, Object> output =
+                runWithParentTools(planJson, null, List.of("start_server"), List.of(call));
+        assertThat(output.get("error")).isNull();
+        Map<String, Object> wf = (Map<String, Object>) output.get("workflowDef");
+        List<Map<String, Object>> tasks = (List<Map<String, Object>>) wf.get("tasks");
+
+        Map<String, Object> last = tasks.get(tasks.size() - 1);
+        assertThat(last.get("type")).isEqualTo("AGENT_WORKFLOW_END_WAIT");
+        assertThat((Map<String, Object>) wf.get("outputParameters"))
+                .containsEntry(
+                        "startedWorkflows", "${plan_workflow_end_wait.output.startedWorkflows}");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aPlanWithoutAWorkflowToolHasNoEndWait() {
+        String planJson =
+                """
+                {
+                  "steps": [{"id": "s1", "operations": [
+                    {"tool": "search", "args": {"q": "x"}}
+                  ]}]
+                }""";
+        Map<String, Object> output =
+                runWithParentTools(planJson, null, List.of("search"), List.of());
+        assertThat(output.get("error")).isNull();
+        Map<String, Object> wf = (Map<String, Object>) output.get("workflowDef");
+        assertThat(allTasks(wf)).noneMatch(t -> "AGENT_WORKFLOW_END_WAIT".equals(t.get("type")));
+        assertThat((Map<String, Object>) wf.get("outputParameters"))
+                .doesNotContainKey("startedWorkflows");
+    }
+
+    private static Map<String, Object> taskOfType(List<Map<String, Object>> all, String type) {
+        return all.stream()
+                .filter(t -> type.equals(t.get("type")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("expected a " + type + " task"));
+    }
+
+    @Test
     void testAgentToolOpEmitsSubWorkflow() {
         // The headline change: a plan op whose tool has toolType=agent_tool
         // must compile to a SUB_WORKFLOW with the workflow name from

@@ -16,6 +16,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.apache.pdfbox.cos.COSArray;
+import org.apache.pdfbox.cos.COSInteger;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
@@ -394,21 +396,21 @@ public class PdfDocumentRenderer {
         float cellPadding = 4f;
         float lineHeight = ctx.getLineHeight(fontSize);
 
-        // Collect table data
-        List<List<String>> headerRows = new ArrayList<>();
-        List<List<String>> bodyRows = new ArrayList<>();
+        // Collect table data as styled inline runs
+        List<List<List<TextRun>>> headerRows = new ArrayList<>();
+        List<List<List<TextRun>>> bodyRows = new ArrayList<>();
 
         Node child = tableBlock.getFirstChild();
         while (child != null) {
             if (child instanceof TableHead) {
-                collectTableRows(child, headerRows);
+                collectTableRows(child, headerRows, true);
             } else if (child instanceof TableBody) {
-                collectTableRows(child, bodyRows);
+                collectTableRows(child, bodyRows, false);
             }
             child = child.getNext();
         }
 
-        List<List<String>> allRows = new ArrayList<>();
+        List<List<List<TextRun>>> allRows = new ArrayList<>();
         allRows.addAll(headerRows);
         allRows.addAll(bodyRows);
 
@@ -420,15 +422,28 @@ public class PdfDocumentRenderer {
 
         float tableWidth = ctx.getContentWidth();
         float colWidth = tableWidth / colCount;
+        float cellContentWidth = Math.max(1f, colWidth - cellPadding * 2);
 
         ctx.advanceCursor(ctx.isCompact() ? 4f : 8f);
 
         // Render rows
         for (int rowIdx = 0; rowIdx < allRows.size(); rowIdx++) {
-            List<String> row = allRows.get(rowIdx);
+            List<List<TextRun>> row = allRows.get(rowIdx);
             boolean isHeader = rowIdx < headerRows.size();
-            float rowHeight = lineHeight + cellPadding * 2;
 
+            // Wrap each cell's runs to the column width and compute row height from the tallest
+            // cell
+            List<List<List<StyledWord>>> wrappedCells = new ArrayList<>(colCount);
+            int maxLines = 1;
+            for (int colIdx = 0; colIdx < colCount; colIdx++) {
+                List<TextRun> cellRuns = colIdx < row.size() ? row.get(colIdx) : List.of();
+                List<List<StyledWord>> cellLines =
+                        wrapTextRuns(cellRuns, fontSize, cellContentWidth, 0f);
+                wrappedCells.add(cellLines);
+                maxLines = Math.max(maxLines, cellLines.size());
+            }
+
+            float rowHeight = maxLines * lineHeight + cellPadding * 2;
             ctx.ensureSpace(rowHeight);
 
             float rowY = ctx.getCursorY();
@@ -444,21 +459,14 @@ public class PdfDocumentRenderer {
                 cs.setNonStrokingColor(0f, 0f, 0f);
             }
 
-            // Draw cell text
+            // Draw wrapped cell text with inline formatting
             for (int colIdx = 0; colIdx < colCount; colIdx++) {
-                String cellText = colIdx < row.size() ? row.get(colIdx) : "";
-                PDType1Font font = isHeader ? ctx.getBoldFont() : ctx.getRegularFont();
-
-                // Truncate text to fit in cell
-                String displayText =
-                        truncateToFit(cellText, font, fontSize, colWidth - cellPadding * 2);
-
-                cs.beginText();
-                cs.setFont(font, fontSize);
-                cs.newLineAtOffset(cellX + cellPadding, rowY - cellPadding - fontSize);
-                cs.showText(sanitizeText(displayText, font));
-                cs.endText();
-
+                List<List<StyledWord>> cellLines = wrappedCells.get(colIdx);
+                for (int lineIdx = 0; lineIdx < cellLines.size(); lineIdx++) {
+                    float baselineY = rowY - cellPadding - fontSize - lineIdx * lineHeight;
+                    renderWrappedLine(
+                            cellLines.get(lineIdx), cellX + cellPadding, baselineY, fontSize);
+                }
                 cellX += colWidth;
             }
 
@@ -489,15 +497,17 @@ public class PdfDocumentRenderer {
         ctx.advanceCursor(ctx.isCompact() ? 4f : 8f);
     }
 
-    private void collectTableRows(Node section, List<List<String>> rows) {
+    private void collectTableRows(Node section, List<List<List<TextRun>>> rows, boolean forceBold) {
         Node row = section.getFirstChild();
         while (row != null) {
             if (row instanceof TableRow) {
-                List<String> cells = new ArrayList<>();
+                List<List<TextRun>> cells = new ArrayList<>();
                 Node cell = row.getFirstChild();
                 while (cell != null) {
                     if (cell instanceof TableCell) {
-                        cells.add(cell.getChars().toString().trim());
+                        List<TextRun> runs = new ArrayList<>();
+                        collectInlineRuns(cell, runs, forceBold, false, false, false, null);
+                        cells.add(runs);
                     }
                     cell = cell.getNext();
                 }
@@ -607,100 +617,152 @@ public class PdfDocumentRenderer {
         renderTextRunsWithOffset(runs, fontSize, 0f);
     }
 
+    /** A single measured word or whitespace token within a wrapped line. */
+    private record StyledWord(
+            TextRun run, PDType1Font font, float fontSize, String text, float width) {}
+
     /**
-     * Renders text runs with word wrapping, with an initial X offset (used for list items where the
-     * marker occupies the start of the first line).
+     * Wraps styled text runs into lines that fit within {@code maxWidth}, accounting for an initial
+     * horizontal offset on the first line.
      */
-    private void renderTextRunsWithOffset(List<TextRun> runs, float fontSize, float initialOffset)
+    private List<List<StyledWord>> wrapTextRuns(
+            List<TextRun> runs, float fontSize, float maxWidth, float initialOffset)
             throws IOException {
-        float x = ctx.getLeftX() + initialOffset;
-        float maxX = ctx.getRightX();
-        float lineHeight = ctx.getLineHeight(fontSize);
-        boolean firstLine = true;
+        List<List<StyledWord>> lines = new ArrayList<>();
+        List<StyledWord> currentLine = new ArrayList<>();
+        float lineWidth = initialOffset;
 
         for (TextRun run : runs) {
             PDType1Font font = resolveFont(run);
             float runFontSize = run.code ? fontSize * 0.85f : fontSize;
 
             if (run.text.equals("\n")) {
-                // Explicit line break
-                ctx.advanceCursor(lineHeight);
-                ctx.ensureSpace(lineHeight);
-                x = ctx.getLeftX();
-                firstLine = false;
+                lines.add(currentLine);
+                currentLine = new ArrayList<>();
+                lineWidth = 0f;
                 continue;
             }
 
-            // Split into words for wrapping
             String[] words = run.text.split("(?<=\\s)|(?=\\s)");
             for (String word : words) {
                 if (word.isEmpty()) continue;
 
                 float wordWidth = ctx.getTextWidth(word, font, runFontSize);
+                float lineStart = lines.isEmpty() ? initialOffset : 0f;
 
-                // Wrap to next line if needed
-                if (x + wordWidth > maxX && x > ctx.getLeftX() + 1f) {
-                    ctx.advanceCursor(lineHeight);
-                    ctx.ensureSpace(lineHeight);
-                    x = ctx.getLeftX();
-                    firstLine = false;
-                    // Skip leading whitespace on new line
+                if (lineWidth + wordWidth > maxWidth && lineWidth > lineStart + 1f) {
+                    lines.add(currentLine);
+                    currentLine = new ArrayList<>();
+                    lineWidth = 0f;
                     if (word.isBlank()) continue;
                 }
 
-                if (firstLine && x == ctx.getLeftX() + initialOffset) {
-                    // First word on first line - position cursor
-                } else if (x == ctx.getLeftX()) {
-                    // First word on a new line - position cursor
-                }
-
-                PDPageContentStream cs = ctx.getContentStream();
-
-                // Draw code background
-                if (run.code) {
-                    cs.setNonStrokingColor(0.94f, 0.94f, 0.94f);
-                    cs.addRect(
-                            x - 1f,
-                            ctx.getCursorY() - runFontSize - 1f,
-                            wordWidth + 2f,
-                            runFontSize + 3f);
-                    cs.fill();
-                    cs.setNonStrokingColor(0f, 0f, 0f);
-                }
-
-                // Draw text
-                if (run.linkUrl != null) {
-                    cs.setNonStrokingColor(0.02f, 0.4f, 0.84f);
-                }
-
-                cs.beginText();
-                cs.setFont(font, runFontSize);
-                cs.newLineAtOffset(x, ctx.getCursorY() - fontSize);
-                cs.showText(sanitizeText(word, font));
-                cs.endText();
-
-                // Draw strikethrough line
-                if (run.strikethrough) {
-                    float strikeY = ctx.getCursorY() - fontSize * 0.35f;
-                    cs.setLineWidth(0.5f);
-                    cs.moveTo(x, strikeY);
-                    cs.lineTo(x + wordWidth, strikeY);
-                    cs.stroke();
-                }
-
-                // Add link annotation
-                if (run.linkUrl != null) {
-                    cs.setNonStrokingColor(0f, 0f, 0f);
-                    addLinkAnnotation(
-                            x,
-                            ctx.getCursorY() - fontSize - 2f,
-                            wordWidth,
-                            fontSize + 4f,
-                            run.linkUrl);
-                }
-
-                x += wordWidth;
+                currentLine.add(new StyledWord(run, font, runFontSize, word, wordWidth));
+                lineWidth += wordWidth;
             }
+        }
+
+        if (!currentLine.isEmpty() || lines.isEmpty()) {
+            lines.add(currentLine);
+        }
+        return lines;
+    }
+
+    /**
+     * Renders a single wrapped line of styled words at {@code (startX, baselineY)} and merges
+     * contiguous words sharing the same link URL into a single link annotation.
+     */
+    private void renderWrappedLine(
+            List<StyledWord> line, float startX, float baselineY, float fontSize)
+            throws IOException {
+        PDPageContentStream cs = ctx.getContentStream();
+        float x = startX;
+        String pendingLinkUrl = null;
+        float pendingLinkX = 0f;
+        float pendingLinkWidth = 0f;
+
+        for (StyledWord sw : line) {
+            TextRun run = sw.run();
+
+            // Merge contiguous words with the same link URL into one annotation per line
+            if (run.linkUrl != null && run.linkUrl.equals(pendingLinkUrl)) {
+                pendingLinkWidth += sw.width();
+            } else {
+                if (pendingLinkUrl != null) {
+                    addLinkAnnotation(
+                            pendingLinkX,
+                            baselineY - 2f,
+                            pendingLinkWidth,
+                            fontSize + 4f,
+                            pendingLinkUrl);
+                }
+                if (run.linkUrl != null) {
+                    pendingLinkUrl = run.linkUrl;
+                    pendingLinkX = x;
+                    pendingLinkWidth = sw.width();
+                } else {
+                    pendingLinkUrl = null;
+                }
+            }
+
+            // Draw code background
+            if (run.code) {
+                cs.setNonStrokingColor(0.94f, 0.94f, 0.94f);
+                cs.addRect(x - 1f, baselineY - 1f, sw.width() + 2f, sw.fontSize() + 3f);
+                cs.fill();
+                cs.setNonStrokingColor(0f, 0f, 0f);
+            }
+
+            // Draw text
+            if (run.linkUrl != null) {
+                cs.setNonStrokingColor(0.02f, 0.4f, 0.84f);
+            }
+
+            cs.beginText();
+            cs.setFont(sw.font(), sw.fontSize());
+            cs.newLineAtOffset(x, baselineY);
+            cs.showText(sanitizeText(sw.text(), sw.font()));
+            cs.endText();
+
+            // Draw strikethrough line
+            if (run.strikethrough) {
+                float strikeY = baselineY + fontSize * 0.65f;
+                cs.setLineWidth(0.5f);
+                cs.moveTo(x, strikeY);
+                cs.lineTo(x + sw.width(), strikeY);
+                cs.stroke();
+            }
+
+            if (run.linkUrl != null) {
+                cs.setNonStrokingColor(0f, 0f, 0f);
+            }
+
+            x += sw.width();
+        }
+
+        if (pendingLinkUrl != null) {
+            addLinkAnnotation(
+                    pendingLinkX, baselineY - 2f, pendingLinkWidth, fontSize + 4f, pendingLinkUrl);
+        }
+    }
+
+    /**
+     * Renders text runs with word wrapping, with an initial X offset (used for list items where the
+     * marker occupies the start of the first line).
+     */
+    private void renderTextRunsWithOffset(List<TextRun> runs, float fontSize, float initialOffset)
+            throws IOException {
+        float lineHeight = ctx.getLineHeight(fontSize);
+        List<List<StyledWord>> lines =
+                wrapTextRuns(runs, fontSize, ctx.getContentWidth(), initialOffset);
+
+        for (int i = 0; i < lines.size(); i++) {
+            if (i > 0) {
+                ctx.advanceCursor(lineHeight);
+                ctx.ensureSpace(lineHeight);
+            }
+            float startX = ctx.getLeftX() + (i == 0 ? initialOffset : 0f);
+            renderWrappedLine(lines.get(i), startX, ctx.getCursorY() - fontSize, fontSize);
         }
 
         // Advance past the last rendered line
@@ -753,23 +815,9 @@ public class PdfDocumentRenderer {
         }
     }
 
-    /**
-     * Sanitizes text for PDFBox rendering by replacing characters that are not encodable in the
-     * Standard 14 fonts (WinAnsiEncoding). Non-encodable characters are replaced with '?'.
-     */
+    /** The text with characters the font cannot encode replaced by '?'. */
     private String sanitizeText(String text, PDType1Font font) {
-        if (text == null || text.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder(text.length());
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            try {
-                font.encode(String.valueOf(c));
-                sb.append(c);
-            } catch (Exception e) {
-                sb.append('?');
-            }
-        }
-        return sb.toString();
+        return PdfRenderContext.encodable(text, font);
     }
 
     private void addLinkAnnotation(float x, float y, float width, float height, String url) {
@@ -779,7 +827,11 @@ public class PdfDocumentRenderer {
             action.setURI(url);
             link.setAction(action);
             link.setRectangle(new PDRectangle(x, y, width, height));
-            link.setBorderStyle(null);
+            COSArray border = new COSArray();
+            border.add(COSInteger.ZERO);
+            border.add(COSInteger.ZERO);
+            border.add(COSInteger.ZERO);
+            link.setBorder(border);
 
             ctx.getDocument()
                     .getPage(ctx.getDocument().getNumberOfPages() - 1)

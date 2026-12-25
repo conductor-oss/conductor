@@ -663,13 +663,26 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
 
         // perform parameter replacement for retried task
         if (taskToBeRetried.getWorkflowTask() != null) {
-            Map<String, Object> taskInput =
-                    parametersUtils.getTaskInput(
-                            taskToBeRetried.getWorkflowTask().getInputParameters(),
+            Optional<Map<String, Object>> rebuilt =
+                    deciderService.rebuildInputForRetry(
                             workflow,
+                            taskToBeRetried.getWorkflowTask(),
                             taskToBeRetried.getWorkflowTask().getTaskDefinition(),
-                            taskToBeRetried.getTaskId());
-            taskToBeRetried.getInputData().putAll(taskInput);
+                            taskToBeRetried);
+            if (rebuilt.isPresent()) {
+                // As for a newly scheduled task: the mapper gives the whole input, and a large
+                // input goes to external storage again when the task is created.
+                taskToBeRetried.setInputData(rebuilt.get());
+                taskToBeRetried.setExternalInputPayloadStoragePath(null);
+            } else {
+                Map<String, Object> taskInput =
+                        parametersUtils.getTaskInput(
+                                taskToBeRetried.getWorkflowTask().getInputParameters(),
+                                workflow,
+                                taskToBeRetried.getWorkflowTask().getTaskDefinition(),
+                                taskToBeRetried.getTaskId());
+                taskToBeRetried.getInputData().putAll(taskInput);
+            }
         }
         clearLegacySubWorkflowId(taskToBeRetried);
 
@@ -3006,6 +3019,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
         }
         // If the task Id is null it implies that the entire workflow has to be rerun
         if (taskId == null) {
+            // reset first, so a refused reset leaves the workflow and its tasks unchanged
+            drivers.of(workflow).resetForRerun(workflow);
             // remove all tasks
             workflow.getTasks().forEach(task -> executionDAOFacade.removeTask(task.getTaskId()));
             workflow.setTasks(new ArrayList<>());
@@ -3023,7 +3038,6 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             if (workflowInput != null) {
                 workflow.setInput(workflowInput);
             }
-            drivers.of(workflow).resetForRerun(workflow);
 
             queueDAO.push(
                     DECIDER_QUEUE,

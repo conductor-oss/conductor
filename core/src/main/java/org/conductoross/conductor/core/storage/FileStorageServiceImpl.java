@@ -23,6 +23,8 @@ import org.conductoross.conductor.core.storage.converter.FileModelConverter;
 import org.conductoross.conductor.dao.FileMetadataDAO;
 import org.conductoross.conductor.model.FileModel;
 import org.conductoross.conductor.model.file.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.stereotype.Service;
@@ -33,6 +35,8 @@ import com.netflix.conductor.core.exception.ConflictException;
 import com.netflix.conductor.core.exception.NonTransientException;
 import com.netflix.conductor.core.exception.NotFoundException;
 
+import com.google.common.base.Preconditions;
+
 /**
  * Default {@link FileStorageService} implementation. Activated when {@code
  * conductor.file-storage.enabled=true}.
@@ -41,6 +45,8 @@ import com.netflix.conductor.core.exception.NotFoundException;
 @ConditionalOnProperty(name = "conductor.file-storage.enabled", havingValue = "true")
 @EnableConfigurationProperties(FileStorageProperties.class)
 public class FileStorageServiceImpl implements FileStorageService {
+
+    private static final Logger log = LoggerFactory.getLogger(FileStorageServiceImpl.class);
 
     private static final String STORAGE_PATH = "conductor/%s/%s";
 
@@ -62,17 +68,8 @@ public class FileStorageServiceImpl implements FileStorageService {
 
     @Override
     public FileUploadResponse createFile(FileUploadRequest request) {
-        if (request.getWorkflowId() == null || request.getWorkflowId().isBlank()) {
-            throw new IllegalArgumentException("workflowId is required");
-        }
-
-        String fileId = UUID.randomUUID().toString();
-        String storagePath = STORAGE_PATH.formatted(request.getWorkflowId(), fileId);
-
-        FileModel model =
-                FileModelConverter.toFileModel(
-                        request, fileId, storagePath, fileStorage.getStorageType());
-        fileMetadataDAO.createFileMetadata(model);
+        FileModel model = createFileRecord(request);
+        String storagePath = model.getStoragePath();
 
         String uploadUrl =
                 fileStorage.generateUploadUrl(storagePath, properties.getSignedUrlExpiration());
@@ -82,10 +79,56 @@ public class FileStorageServiceImpl implements FileStorageService {
     }
 
     @Override
-    public SearchResult<FileHandle> searchFiles(String workflowId, int start, int size) {
-        if (workflowId == null || workflowId.isBlank()) {
-            throw new IllegalArgumentException("workflowId is required");
+    public FileHandle uploadContent(FileUploadRequest request, InputStream content) {
+        FileModel model = createFileRecord(request);
+        try {
+            uploadContent(request.getWorkflowId(), model.getFileId(), content);
+            confirmUpload(request.getWorkflowId(), model.getFileId());
+        } catch (RuntimeException e) {
+            markFailed(request.getWorkflowId(), model.getFileId(), e);
+            throw e;
         }
+        // Read back outside the try: a failed read must not mark a stored file as failed.
+        return FileModelConverter.toFileHandle(
+                getOwnedFile(request.getWorkflowId(), model.getFileId()));
+    }
+
+    /**
+     * The server owns the whole write, so it marks the record itself; no client retries it. A
+     * failed status update is attached to the write failure so the real cause is kept.
+     */
+    private void markFailed(String workflowId, String fileId, RuntimeException failure) {
+        log.warn(
+                "Server-side write failed for workflowId={} fileId={}",
+                workflowId,
+                fileId,
+                failure);
+        try {
+            fileMetadataDAO.updateUploadStatus(fileId, FileUploadStatus.FAILED);
+        } catch (RuntimeException statusFailure) {
+            failure.addSuppressed(statusFailure);
+        }
+    }
+
+    private FileModel createFileRecord(FileUploadRequest request) {
+        Preconditions.checkArgument(
+                request.getWorkflowId() != null && !request.getWorkflowId().isBlank(),
+                "workflowId is required");
+
+        String fileId = UUID.randomUUID().toString();
+        String storagePath = STORAGE_PATH.formatted(request.getWorkflowId(), fileId);
+
+        FileModel model =
+                FileModelConverter.toFileModel(
+                        request, fileId, storagePath, fileStorage.getStorageType());
+        fileMetadataDAO.createFileMetadata(model);
+        return model;
+    }
+
+    @Override
+    public SearchResult<FileHandle> searchFiles(String workflowId, int start, int size) {
+        Preconditions.checkArgument(
+                workflowId != null && !workflowId.isBlank(), "workflowId is required");
         SearchResult<FileModel> page = fileMetadataDAO.searchUploadedFiles(workflowId, start, size);
         return new SearchResult<>(
                 page.getTotalHits(),
@@ -154,7 +197,18 @@ public class FileStorageServiceImpl implements FileStorageService {
         if (model.getUploadStatus() != FileUploadStatus.UPLOADING) {
             throw new ConflictException("File is not accepting content uploads: " + fileId);
         }
-        fileStorage.writeContent(model.getStoragePath(), content);
+        fileStorage.writeContent(model.getStoragePath(), limited(content));
+    }
+
+    /**
+     * Applies {@code max-content-size} to backends without their own limit. The {@code conductor}
+     * backend enforces {@code conductor.file-storage.conductor.max-size} itself.
+     */
+    private InputStream limited(InputStream content) {
+        if (fileStorage.getStorageType() == StorageType.CONDUCTOR) {
+            return content;
+        }
+        return new SizeLimitedInputStream(content, properties.getMaxContentSize());
     }
 
     @Override

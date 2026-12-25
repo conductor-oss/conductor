@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.conductoross.conductor.ai.AIModel;
+import org.conductoross.conductor.ai.MimeExtensionResolver;
 import org.conductoross.conductor.ai.http.AIHttpClients;
 import org.conductoross.conductor.ai.model.AudioGenRequest;
 import org.conductoross.conductor.ai.model.ChatCompletion;
@@ -169,7 +170,11 @@ public class OpenAI implements AIModel {
             byte[] audioData = speechApi.createSpeech(speechRequest);
 
             List<Media> media = new ArrayList<>();
-            media.add(Media.builder().data(audioData).mimeType("audio/*").build());
+            media.add(
+                    Media.builder()
+                            .data(audioData)
+                            .mimeType(MimeExtensionResolver.getMimeType(responseFormat))
+                            .build());
             return LLMResponse.builder().media(media).build();
         } catch (IOException e) {
             throw new RuntimeException("Speech API call failed: " + e.getMessage(), e);

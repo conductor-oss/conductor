@@ -190,6 +190,135 @@ class AgentEventListenerTest {
     }
 
     @Test
+    void theTokenCheckIsNotReportedAsAToolCall() {
+        AgentStreamRegistry registry = new AgentStreamRegistry();
+        AgentEventListener listener = listener(registry);
+        AgentEventStream stream = registry.openStream("wf-check", null);
+
+        TaskModel check =
+                task("wf-check", AgentTokenCheckTask.TASK_TYPE, "agent_loop_token_stop_when");
+        check.setTaskDefName("agent_loop_token_stop_when");
+        check.setOutputData(Map.of("stop", false));
+        listener.onTaskCompleted(check);
+
+        TaskModel tool = task("wf-check", "SIMPLE", "call_1");
+        tool.setTaskDefName("calc");
+        tool.setInputData(Map.of(AGENT_TOOL_NAME_KEY, "calc"));
+        tool.setOutputData(Map.of("result", 2));
+        listener.onTaskCompleted(tool);
+
+        // The check emitted nothing, so the first event on the stream is the tool's.
+        AgentSSEEvent toolCall = next(stream);
+        assertThat(toolCall.getType()).isEqualTo("tool_call");
+        assertThat(toolCall.getToolName()).isEqualTo("calc");
+        stream.close();
+    }
+
+    @Test
+    void theWorkflowToolEndOfRunTasksAreNotReportedAsToolCalls() {
+        AgentStreamRegistry registry = new AgentStreamRegistry();
+        AgentEventListener listener = listener(registry);
+        AgentEventStream stream = registry.openStream("wf-end", null);
+
+        TaskModel check = task("wf-end", "AGENT_WORKFLOW_END_CHECK", "agent_workflow_end_check");
+        check.setOutputData(Map.of("passed", true, "should_continue", true));
+        listener.onTaskCompleted(check);
+        TaskModel wait = task("wf-end", "AGENT_WORKFLOW_END_WAIT", "agent_workflow_end_wait");
+        wait.setOutputData(Map.of("startedWorkflows", List.of()));
+        listener.onTaskCompleted(wait);
+
+        assertNoEvent(stream);
+        stream.close();
+    }
+
+    @Test
+    void theDynamicForkOfAToolTurnIsNotReportedAsAToolCall() {
+        AgentStreamRegistry registry = new AgentStreamRegistry();
+        AgentEventListener listener = listener(registry);
+        AgentEventStream stream = registry.openStream("wf-fork", null);
+
+        TaskModel fork = task("wf-fork", "FORK", "agent_fork__1");
+        listener.onTaskScheduled(fork);
+        fork.setStatus(TaskModel.Status.COMPLETED);
+        listener.onTaskCompleted(fork);
+
+        assertNoEvent(stream);
+        stream.close();
+    }
+
+    @Test
+    void aWorkflowToolCallAndEachCompanionCallAreOneToolCallAndOneResult() {
+        AgentStreamRegistry registry = new AgentStreamRegistry();
+        AgentEventListener listener = listener(registry);
+        AgentEventStream stream = registry.openStream("wf-tools", null);
+
+        TaskModel call = task("wf-tools", "AGENT_WORKFLOW_TOOL", "call_abc");
+        call.setTaskDefName("agent_workflow_tool");
+        call.setInputData(
+                Map.of(
+                        AGENT_TOOL_NAME_KEY,
+                        "start_server",
+                        "workflowName",
+                        "start_server",
+                        "workflowInput",
+                        Map.of("region", "us-east-1")));
+        call.setOutputData(Map.of("workflowId", "started-1", "status", "RUNNING"));
+        listener.onTaskCompleted(call);
+
+        AgentSSEEvent callEvent = next(stream);
+        assertThat(callEvent.getType()).isEqualTo("tool_call");
+        assertThat(callEvent.getToolName()).isEqualTo("start_server");
+        AgentSSEEvent callResult = next(stream);
+        assertThat(callResult.getType()).isEqualTo("tool_result");
+        assertThat(callResult.getToolName()).isEqualTo("start_server");
+
+        for (String companion :
+                List.of(
+                        "get_workflow_status",
+                        "wait_for_workflow",
+                        "cancel_workflow",
+                        "retry_workflow")) {
+            String type =
+                    switch (companion) {
+                        case "get_workflow_status" -> "AGENT_WORKFLOW_STATUS";
+                        case "wait_for_workflow" -> "AGENT_WORKFLOW_WAIT";
+                        case "cancel_workflow" -> "AGENT_WORKFLOW_CANCEL";
+                        default -> "AGENT_WORKFLOW_RETRY";
+                    };
+            TaskModel companionTask = task("wf-tools", type, companion + "_ref");
+            companionTask.setTaskDefName(type.toLowerCase());
+            companionTask.setInputData(
+                    Map.of(AGENT_TOOL_NAME_KEY, companion, "workflowId", "started-1"));
+            companionTask.setOutputData(Map.of("workflowId", "started-1", "status", "RUNNING"));
+            listener.onTaskCompleted(companionTask);
+
+            AgentSSEEvent event = next(stream);
+            assertThat(event.getType()).isEqualTo("tool_call");
+            assertThat(event.getToolName()).isEqualTo(companion);
+            assertThat(next(stream).getType()).isEqualTo("tool_result");
+        }
+        assertNoEvent(stream);
+        stream.close();
+    }
+
+    @Test
+    void tasksOfAStartedWorkflowDoNotReachTheAgentStream() {
+        AgentStreamRegistry registry = new AgentStreamRegistry();
+        AgentEventListener listener = listener(registry);
+        AgentEventStream stream = registry.openStream("wf-agent", null);
+
+        // A started workflow has no parent, so it registers no alias and emits no handoff.
+        WorkflowModel started = workflow("started-1", "start_server");
+        listener.onWorkflowStartedIfEnabled(started);
+        TaskModel step = workerTask("started-1", "provision", "provision_ref");
+        step.setOutputData(Map.of("result", "ok"));
+        listener.onTaskCompleted(step);
+
+        assertNoEvent(stream);
+        stream.close();
+    }
+
+    @Test
     void theMcpDiscoveryTaskIsNotReportedAsAToolCall() {
         AgentStreamRegistry registry = new AgentStreamRegistry();
         AgentEventListener listener = listener(registry);
@@ -286,6 +415,34 @@ class AgentEventListenerTest {
     }
 
     /** Next event. The generous bound only stops a missing event hanging the suite. */
+    @Test
+    void webSearchTokensReachTheTokenMetrics() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        AgentEventListener listener = new AgentEventListener(new AgentStreamRegistry(), meters);
+        TaskModel search = task("wf-search", "WEB_SEARCH", "search_call");
+        search.setInputData(Map.of("model", "gpt-4o", "llmProvider", "openai"));
+        search.setOutputData(
+                Map.of("promptTokens", 3000, "completionTokens", 150, "tokenUsed", 3150));
+        WorkflowModel workflow = workflow("wf-search", "researcher");
+        workflow.setTasks(List.of(search));
+
+        listener.onWorkflowCompletedIfEnabled(workflow);
+
+        assertThat(
+                        meters.get("agentspan.ai.requests")
+                                .tag("task_type", "web_search")
+                                .counter()
+                                .count())
+                .isEqualTo(1.0);
+        assertThat(
+                        meters.get("agentspan.ai.tokens")
+                                .tag("task_type", "web_search")
+                                .tag("token_type", "total")
+                                .counter()
+                                .count())
+                .isEqualTo(3150.0);
+    }
+
     private static AgentSSEEvent next(AgentEventStream stream) {
         return read(stream, 5000);
     }

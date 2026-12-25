@@ -15,6 +15,9 @@ package org.conductoross.conductor.ai.agentspan.runtime.compiler;
 import java.util.*;
 import java.util.stream.Collectors;
 
+import org.conductoross.conductor.ai.WebSearch;
+import org.conductoross.conductor.ai.agentspan.runtime.service.AgentTokenCheckTask;
+import org.conductoross.conductor.ai.agentspan.runtime.util.ExecutionLimits;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.ai.agentspan.runtime.util.WorkflowTaskUtils;
 import org.conductoross.conductor.common.metadata.agent.*;
@@ -47,6 +50,17 @@ public class AgentCompiler {
      * maxTokens emitted by {@link #buildLlmTask}.
      */
     static final int DEFAULT_THINKING_BUDGET_TOKENS = 8192;
+
+    /** Task types that spend no tokens. Any other task after the loop may start an LLM call. */
+    private static final Set<String> DATA_TASK_TYPES =
+            Set.of("INLINE", "SET_VARIABLE", "JSON_JQ_TRANSFORM");
+
+    /**
+     * Whether the agent tree being compiled has a token or time limit. {@link #compile(AgentConfig,
+     * boolean)} binds it for the whole compile, sub-agents included, so a loop gets a limit check
+     * only when a limit can stop it.
+     */
+    private static final ScopedValue<Boolean> LIMITS_IN_TREE = ScopedValue.newInstance();
 
     private static final List<String> WORKFLOW_INPUTS =
             List.of("prompt", "session_id", "media", "cwd");
@@ -114,6 +128,25 @@ public class AgentCompiler {
      * from the SDK, never injected here.
      */
     public WorkflowDef compile(AgentConfig config) {
+        return compile(config, false);
+    }
+
+    /**
+     * Compiles an agent that can run under limits it does not declare itself: an agent tool's
+     * child, which is registered as its own workflow but runs inside its parent's execution.
+     *
+     * @param underLimits whether the execution the agent runs in has a token or time limit
+     */
+    public WorkflowDef compile(AgentConfig config, boolean underLimits) {
+        if (LIMITS_IN_TREE.isBound()) {
+            // A sub-agent compiled inside its parent's compile: the parent's tree includes it.
+            return compileAgent(config);
+        }
+        boolean limitsInTree = underLimits || ExecutionLimits.ofTree(config) != null;
+        return ScopedValue.where(LIMITS_IN_TREE, limitsInTree).call(() -> compileAgent(config));
+    }
+
+    private WorkflowDef compileAgent(AgentConfig config) {
         WorkflowDef wf;
 
         // Passthrough check MUST be first — passthrough configs have null model.
@@ -130,6 +163,7 @@ public class AgentCompiler {
                             + "' directly. "
                             + "External agents are compiled as SubWorkflowTask references.");
         } else {
+            resolveWebTools(config);
             // ``hasAgents`` covers any of the ways an agent can declare
             // sub-agents: the legacy ``agents=[…]`` list, OR the named
             // PLAN_EXECUTE slots (``planner=`` and/or ``fallback=``).
@@ -224,6 +258,7 @@ public class AgentCompiler {
         // classifier is what execution search indexes, so agent runs do not appear in the
         // workflow-only execution list.
         stampAgentMetadata(wf, config);
+        addLimitReasonOutput(wf, config);
 
         // Ensure every task has a name (Conductor requires it for execution)
         if (wf.getTasks() != null) {
@@ -242,6 +277,47 @@ public class AgentCompiler {
     }
 
     /**
+     * When the agent has enforced token or time limits, its output gets {@code limitReason}: the
+     * reason from a limit check when a limit was reached, else null. A check reports the usage at
+     * the time it runs, so the reason comes from a check after every task that can spend tokens.
+     * When the last top-level task that can spend tokens is a loop, that is the loop's own check.
+     * Otherwise (a hybrid agent's transfer to a sub-agent after its loop; sequential, parallel,
+     * plan_execute, a single call) a token check is added as the last task.
+     */
+    private static void addLimitReasonOutput(WorkflowDef wf, AgentConfig config) {
+        // stampAgentMetadata has already walked the agent tree and stored the limits.
+        if (wf.getMetadata() == null
+                || !wf.getMetadata().containsKey(ExecutionLimits.METADATA_KEY)
+                || wf.getTasks() == null) {
+            return;
+        }
+        // The tree has limits, so buildDoWhile gave every loop a check.
+        String checkRef =
+                wf.getTasks().reversed().stream()
+                        .filter(task -> !DATA_TASK_TYPES.contains(task.getType()))
+                        .findFirst()
+                        .filter(task -> "DO_WHILE".equals(task.getType()))
+                        .map(loop -> TerminationCompiler.tokenCheckRef(loop.getTaskReferenceName()))
+                        .orElseGet(() -> appendFinalCheck(wf, config));
+        Map<String, Object> outputs =
+                wf.getOutputParameters() != null
+                        ? new LinkedHashMap<>(wf.getOutputParameters())
+                        : new LinkedHashMap<>();
+        outputs.put("limitReason", "${" + checkRef + ".output.reason}");
+        wf.setOutputParameters(outputs);
+    }
+
+    /** Adds a token check as the last task and returns its reference name. */
+    private static String appendFinalCheck(WorkflowDef wf, AgentConfig config) {
+        String checkRef = TerminationCompiler.tokenCheckRef(toRef(config.getName()));
+        List<WorkflowTask> tasks = new ArrayList<>(wf.getTasks());
+        // Only an agent whose tree has limits gets the final check.
+        tasks.add(buildTokenCheckTask(checkRef, true));
+        wf.setTasks(tasks);
+        return checkRef;
+    }
+
+    /**
      * Marks a generated workflow definition as an agent and retains the source definition needed to
      * render its details. Embedded swarm workflows call this directly because they are built as
      * inline {@code SUB_WORKFLOW} definitions and bypass {@link #compile(AgentConfig)}.
@@ -253,6 +329,14 @@ public class AgentCompiler {
                         : new LinkedHashMap<>();
         metadata.put("classifier", WorkflowClassifier.AGENT);
         metadata.put("agent_capabilities", new ArrayList<>(collectCapabilities(config)));
+        // Token and time limits the server enforces with the per-turn limit check. On the root
+        // of an execution they limit the whole execution; on a sub-agent, its own loop.
+        ExecutionLimits limits = ExecutionLimits.ofTree(config);
+        if (limits != null) {
+            metadata.put(ExecutionLimits.METADATA_KEY, limits.toMap());
+        } else {
+            metadata.remove(ExecutionLimits.METADATA_KEY);
+        }
         try {
             metadata.put("agentDef", MAPPER.convertValue(config, Map.class));
         } catch (Exception e) {
@@ -354,7 +438,10 @@ public class AgentCompiler {
                             config.getName(),
                             suffix,
                             gr.isInline(),
-                            config.getModel());
+                            config.getModel(),
+                            loopTurnRef(config),
+                            maxTurnsOf(config),
+                            answerRef(llmRef));
             loopTasks.addAll(gr.getTasks());
             loopTasks.add(routing.getSwitchTask());
             guardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
@@ -406,6 +493,7 @@ public class AgentCompiler {
         tasks.addAll(resolvedInstructions.getPreTasks());
         tasks.addAll(prefill.tasks());
         tasks.add(loop);
+        tasks.addAll(buildRejectedAnswerCheck(config.getName(), guardrailRefs));
         tasks.add(resolveTask);
         CallbackConfig afterAgent = findCallback(config, "after_agent");
         if (afterAgent != null) {
@@ -580,7 +668,11 @@ public class AgentCompiler {
         if (afterTool != null) {
             // This remains after the dynamic fork/JOIN/state merge chain and is never reached for
             // an approval rejection because that branch deliberately TERMINATEs the agent run.
-            toolCallTasks.add(buildCallbackTask(afterTool, config.getName(), llmRef));
+            // It goes where the tools run, so it does not run when a tool guardrail blocked the
+            // calls of the turn.
+            toolRoutingResult
+                    .getExecutionTasks()
+                    .add(buildCallbackTask(afterTool, config.getName(), llmRef));
         }
 
         // Build loop body
@@ -627,7 +719,10 @@ public class AgentCompiler {
                                 config.getName(),
                                 suffix,
                                 gr.isInline(),
-                                config.getModel());
+                                config.getModel(),
+                                loopTurnRef(config),
+                                maxTurnsOf(config),
+                                answerRef(llmRef));
                 loopTasks.addAll(gr.getTasks());
                 loopTasks.add(routing.getSwitchTask());
                 guardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
@@ -635,13 +730,18 @@ public class AgentCompiler {
             }
         }
 
+        boolean hasWorkflowTool =
+                WorkflowToolEndCompiler.addCheck(
+                        config, llmRef, loopTasks, guardrailRefs, retryRefs);
+
         loopTasks.add(toolRouter);
 
-        // Merge tool-level guardrail refs (from tool routing) into tracking lists
-        guardrailRefs.addAll(toolRoutingResult.getToolGuardrailRefs());
-        retryRefs.addAll(toolRoutingResult.getToolGuardrailRetryRefs());
+        // Tool guardrail refs stay out of the loop condition: tool guardrails only run in
+        // tool-call turns, which continue the loop anyway, and in a later turn without tool calls
+        // the condition would read a stale result from an earlier turn. The model learns about a
+        // blocked tool call from the result of that call (see AgentChatCompleteTaskMapper).
 
-        // Wire all retry refs (agent + tool guardrails) into LLM participants
+        // Wire the retry refs of the agent guardrails into LLM participants
         if (!retryRefs.isEmpty()) {
             Map<String, Object> participants = new LinkedHashMap<>();
             for (String rr : retryRefs) {
@@ -662,7 +762,7 @@ public class AgentCompiler {
 
         // Optional termination condition
         String terminationRef = null;
-        if (config.getTermination() != null) {
+        if (TerminationCompiler.needsWorker(config.getTermination())) {
             WorkflowTask termTask =
                     TerminationCompiler.compileTermination(
                             config.getTermination(), config.getName(), llmRef);
@@ -749,6 +849,7 @@ public class AgentCompiler {
         Map<String, Object> initVars = new LinkedHashMap<>();
         initVars.put("_agent_state", "${" + ctxResolveRef + ".output.result}");
         initVars.put("_last_tool_results", List.of());
+        initVars.put("_tool_result_rules", List.of());
         initVars.put("_stop_requested", false);
         initVars.put("_signal_injection", "");
         if (hasApproval) {
@@ -795,6 +896,12 @@ public class AgentCompiler {
         } else {
             allTasks.add(loop);
         }
+        if (hasWorkflowTool) {
+            allTasks.add(WorkflowToolEndCompiler.buildWait(config.getName(), loop));
+        }
+
+        // A rejected answer of the last turn ends the run (D14), before after_agent sees it.
+        allTasks.addAll(buildRejectedAnswerCheck(config.getName(), guardrailRefs));
 
         // Callback: after_agent (runs once after the loop)
         CallbackConfig afterAgent = findCallback(config, "after_agent");
@@ -831,6 +938,13 @@ public class AgentCompiler {
             outputParams.put("finishReason", ref(llmRef + ".output.finishReason"));
             outputParams.put("rejectionReason", "${workflow.variables.rejectionReason}");
             outputParams.put("context", "${workflow.variables._agent_state}");
+            wf.setOutputParameters(outputParams);
+        }
+        if (hasWorkflowTool) {
+            Map<String, Object> outputParams = new LinkedHashMap<>(wf.getOutputParameters());
+            outputParams.put(
+                    "startedWorkflows",
+                    WorkflowToolEndCompiler.startedWorkflowsOutput(config.getName()));
             wf.setOutputParameters(outputParams);
         }
 
@@ -1018,7 +1132,10 @@ public class AgentCompiler {
                                 config.getName(),
                                 suffix,
                                 gr.isInline(),
-                                config.getModel());
+                                config.getModel(),
+                                loopTurnRef(config),
+                                maxTurnsOf(config),
+                                answerRef(llmRef));
                 loopTasks.addAll(gr.getTasks());
                 loopTasks.add(routing.getSwitchTask());
                 guardrailRefs.add(new String[] {gr.getRefName(), String.valueOf(gr.isInline())});
@@ -1026,20 +1143,32 @@ public class AgentCompiler {
             }
         }
 
+        boolean hasWorkflowTool =
+                WorkflowToolEndCompiler.addCheck(
+                        config, llmRef, loopTasks, guardrailRefs, retryRefs);
+
         // Detection must run before routing so a valid transfer does not reach the dynamic fork.
         loopTasks.add(checkTransferTask);
         loopTasks.add(toolRouter);
 
-        // Merge tool-level guardrail refs
-        guardrailRefs.addAll(toolRoutingResult.getToolGuardrailRefs());
-        retryRefs.addAll(toolRoutingResult.getToolGuardrailRetryRefs());
+        // Tool guardrail refs stay out of the loop condition (see compileWithTools).
 
-        // Wire all retry refs into LLM participants
+        // Wire the retry refs of the agent guardrails into LLM participants
         if (!retryRefs.isEmpty()) {
             Map<String, Object> participants = new LinkedHashMap<>();
             for (String rr : retryRefs) participants.put(rr, "user");
             llmTask.getInputParameters().put("participants", participants);
         }
+
+        // Optional termination condition, as in compileWithTools
+        String terminationRef = null;
+        if (TerminationCompiler.needsWorker(config.getTermination())) {
+            loopTasks.add(
+                    TerminationCompiler.compileTermination(
+                            config.getTermination(), config.getName(), llmRef));
+            terminationRef = toRef(config.getName()) + "_termination";
+        }
+
         // DoWhile loop
         String loopRef = toRef(config.getName()) + "_loop";
         int maxTurns = config.getMaxTurns() > 0 ? config.getMaxTurns() : 25;
@@ -1058,16 +1187,29 @@ public class AgentCompiler {
             loopReason = hasToolCalls;
         }
 
+        String terminationClause =
+                terminationRef == null
+                        ? ""
+                        : String.format(" && $.%s.should_continue == true", terminationRef);
         String termCondition =
                 String.format(
-                        "if ( $.%s['iteration'] < %d && $._stop_requested != true && ($.%s['finishReason'] == 'LENGTH' || $.%s['finishReason'] == 'MAX_TOKENS' || (%s && %s)) ) { true; } else { false; }",
-                        loopRef, maxTurns, llmRef, llmRef, loopReason, notTransfer);
+                        "if ( $.%s['iteration'] < %d && $._stop_requested != true && ($.%s['finishReason'] == 'LENGTH' || $.%s['finishReason'] == 'MAX_TOKENS' || (%s && %s))%s ) { true; } else { false; }",
+                        loopRef,
+                        maxTurns,
+                        llmRef,
+                        llmRef,
+                        loopReason,
+                        notTransfer,
+                        terminationClause);
 
         Map<String, Object> loopInputs = new LinkedHashMap<>();
         loopInputs.put(loopRef, "${" + loopRef + "}");
         loopInputs.put(llmRef, "${" + llmRef + "}");
         loopInputs.put("_stop_requested", "${workflow.variables._stop_requested}");
         loopInputs.put(checkTransferRef, "${" + checkTransferRef + "}");
+        if (terminationRef != null) {
+            loopInputs.put(terminationRef, "${" + terminationRef + "}");
+        }
         addGuardrailInputs(loopInputs, guardrailRefs);
         WorkflowTask loop = buildDoWhile(loopRef, termCondition, loopTasks, loopInputs);
 
@@ -1109,6 +1251,7 @@ public class AgentCompiler {
         Map<String, Object> initHybridVars = new LinkedHashMap<>();
         initHybridVars.put("_agent_state", "${" + hybridCtxResolveRef + ".output.result}");
         initHybridVars.put("_last_tool_results", List.of());
+        initHybridVars.put("_tool_result_rules", List.of());
         initHybridVars.put("_stop_requested", false);
         initHybridVars.put("_signal_injection", "");
         if (hasApproval) {
@@ -1126,6 +1269,10 @@ public class AgentCompiler {
             allTasks.add(initStateHybrid);
             allTasks.addAll(hybridPrefill.tasks());
             allTasks.add(loop);
+            if (hasWorkflowTool) {
+                allTasks.add(WorkflowToolEndCompiler.buildWait(config.getName(), loop));
+            }
+            allTasks.addAll(buildRejectedAnswerCheck(config.getName(), guardrailRefs));
             allTasks.add(transferSwitch);
             wf.setTasks(allTasks);
         } else {
@@ -1134,6 +1281,10 @@ public class AgentCompiler {
             allTasks.add(initStateHybrid);
             allTasks.addAll(hybridPrefill.tasks());
             allTasks.add(loop);
+            if (hasWorkflowTool) {
+                allTasks.add(WorkflowToolEndCompiler.buildWait(config.getName(), loop));
+            }
+            allTasks.addAll(buildRejectedAnswerCheck(config.getName(), guardrailRefs));
             allTasks.add(transferSwitch);
             wf.setTasks(allTasks);
         }
@@ -1154,6 +1305,11 @@ public class AgentCompiler {
         hybridOutput.put("result", outputRefs);
         hybridOutput.put("finishReason", ref(llmRef + ".output.finishReason"));
         hybridOutput.put("context", "${workflow.variables._agent_state}");
+        if (hasWorkflowTool) {
+            hybridOutput.put(
+                    "startedWorkflows",
+                    WorkflowToolEndCompiler.startedWorkflowsOutput(config.getName()));
+        }
         wf.setOutputParameters(hybridOutput);
         applyTimeout(wf, config);
         return wf;
@@ -1348,10 +1504,13 @@ public class AgentCompiler {
         inputs.put("model", parsed.getModel());
 
         if (usesProviderNativeWebSearch(config)) {
-            String provider = parsed.getProvider().toLowerCase(Locale.ROOT);
-            if (!Set.of("openai", "anthropic").contains(provider)) {
+            // The agent's own model searches inline here; a web_search tool runs WEB_SEARCH
+            // instead. Both need a provider with built-in search.
+            if (!WebSearch.supports(parsed.getProvider())) {
                 throw new IllegalArgumentException(
-                        "Provider-native web search requires an OpenAI or Anthropic model; got '"
+                        "Provider-native web search needs a model from "
+                                + WebSearch.SUPPORTED_PROVIDERS
+                                + "; got '"
                                 + parsed.getProvider()
                                 + "'");
             }
@@ -1495,6 +1654,13 @@ public class AgentCompiler {
 
         if (toolSpecs != null) {
             inputs.put("tools", toolSpecs);
+        }
+
+        // The history mapper must not show the model the error text of a failed attempt of a
+        // tool whose results a guardrail checks (decision D15).
+        List<String> resultCheckedTools = ToolCompiler.toolsWithResultChecks(config.getTools());
+        if (!resultCheckedTools.isEmpty()) {
+            inputs.put(JavaScriptBuilder.RESULT_CHECKED_TOOLS, resultCheckedTools);
         }
 
         // Default maxTokens to 16384 when not explicitly configured.
@@ -1800,25 +1966,97 @@ public class AgentCompiler {
         return mergeTask;
     }
 
+    /**
+     * Builds an agent loop. A loop gets the per-turn token check ({@link AgentTokenCheckTask}) when
+     * the agent tree has a limit or the loop's termination worker reads token usage or time: it
+     * goes before the termination task, or at the end of the body. The loop goes on only while the
+     * check does not ask to stop.
+     */
     WorkflowTask buildDoWhile(
             String loopRef,
             String termCondition,
             List<WorkflowTask> loopTasks,
             Map<String, Object> inputParams) {
+        List<WorkflowTask> body = new ArrayList<>(loopTasks);
+        Map<String, Object> inputs =
+                inputParams == null ? new LinkedHashMap<>() : new LinkedHashMap<>(inputParams);
+        int terminationIndex = terminationIndex(body);
+        boolean terminationReadsUsage =
+                terminationIndex < body.size() && readsCheckOutputs(body.get(terminationIndex));
+        String loopCondition = termCondition;
+        // Outside a compile nothing says whether the tree has a limit; keeping the check is safe.
+        boolean limitsInTree = LIMITS_IN_TREE.orElse(true);
+        if (terminationReadsUsage || limitsInTree) {
+            String checkRef = TerminationCompiler.tokenCheckRef(loopRef);
+            WorkflowTask check = buildTokenCheckTask(checkRef, limitsInTree);
+            if (terminationReadsUsage) {
+                // The termination worker reads the check's token_usage, so the check must compute
+                // it even when no agent in the tree has a limit.
+                check.getInputParameters().put(AgentTokenCheckTask.NEEDS_USAGE_INPUT, true);
+            }
+            body.add(terminationIndex, check);
+            inputs.put(checkRef, "${" + checkRef + "}");
+            loopCondition = stopWhenTokenCheckSaysSo(checkRef, termCondition);
+        }
         WorkflowTask doWhile = new WorkflowTask();
         doWhile.setType("DO_WHILE");
         doWhile.setTaskReferenceName(loopRef);
-        doWhile.setLoopCondition(termCondition);
-        doWhile.setLoopOver(loopTasks);
-        doWhile.setInputParameters(inputParams);
+        doWhile.setLoopCondition(loopCondition);
+        doWhile.setLoopOver(body);
+        doWhile.setInputParameters(inputs);
         return doWhile;
     }
 
     /**
-     * Builds the per-turn context-injection INLINE task: computes the state, signals, and
-     * immediately preceding tool-result prefix for the next LLM turn. Tool results are the durable
-     * observation channel for a ReAct turn — without them a resumed LLM only sees the original user
-     * prompt and can repeat a completed human/tool call indefinitely.
+     * Wraps the loop condition instead of editing it, so it works for any condition form: the loop
+     * ends when the token check asks to stop, and otherwise the condition decides.
+     */
+    static String stopWhenTokenCheckSaysSo(String checkRef, String termCondition) {
+        return "if ( $.%s['stop'] == true ) { false; } else { %s }"
+                .formatted(checkRef, termCondition);
+    }
+
+    /** Whether a termination task reads the check's outputs; see TerminationCompiler. */
+    private static boolean readsCheckOutputs(WorkflowTask termination) {
+        return termination.getInputParameters() != null
+                && termination
+                        .getInputParameters()
+                        .containsKey(AgentTokenCheckTask.TOKEN_USAGE_OUTPUT);
+    }
+
+    private static int terminationIndex(List<WorkflowTask> body) {
+        for (int i = 0; i < body.size(); i++) {
+            String ref = body.get(i).getTaskReferenceName();
+            if (ref != null && ref.endsWith("_termination")) {
+                return i;
+            }
+        }
+        return body.size();
+    }
+
+    private static WorkflowTask buildTokenCheckTask(String checkRef, boolean limitsInTree) {
+        WorkflowTask check = new WorkflowTask();
+        // The name matches the reference name; see TerminationCompiler.tokenCheckRef.
+        check.setName(checkRef);
+        check.setTaskReferenceName(checkRef);
+        check.setType(AgentTokenCheckTask.TASK_TYPE);
+        check.setInputParameters(new LinkedHashMap<>());
+        if (limitsInTree) {
+            check.getInputParameters().put(AgentTokenCheckTask.LIMITS_IN_TREE_INPUT, true);
+        }
+        // Inline definition: the system task needs no registered task definition.
+        TaskDef checkDef = new TaskDef();
+        checkDef.setName(checkRef);
+        checkDef.setRetryCount(0);
+        check.setTaskDefinition(checkDef);
+        return check;
+    }
+
+    /**
+     * Builds the per-turn context-injection INLINE task: computes the state and signals prefix for
+     * the next LLM turn. Tool results are not repeated here: the chat completion mapper rebuilds
+     * every tool call and result from the executed tasks, and {@code _last_tool_results} only says
+     * where this turn's results are.
      *
      * <p>Size limits come from this compiler's configured {@code contextMaxSizeBytes} / {@code
      * contextMaxValueSizeBytes} so every loop (single-agent, hybrid, swarm) honors the same
@@ -1832,7 +2070,6 @@ public class AgentCompiler {
         inputs.put("evaluatorType", "graaljs");
         inputs.put("state", "${workflow.variables._agent_state}");
         inputs.put("signals", "${workflow.variables._signal_injection}");
-        inputs.put("toolResults", "${workflow.variables._last_tool_results}");
         inputs.put("maxSize", contextMaxSizeBytes);
         inputs.put("maxValueSize", contextMaxValueSizeBytes);
         inputs.put("expression", JavaScriptBuilder.contextInjectionScript());
@@ -1874,8 +2111,58 @@ public class AgentCompiler {
     }
 
     /**
+     * The check after an agent loop with output guardrails (decision D14 of
+     * specs/agent-guardrails/tool-guardrails.md). A termination condition, {@code stop_when} or a
+     * stop request can end the loop on a turn where an output guardrail asked for a retry. The
+     * rejected answer must not become the agent's result, so the run fails with the message of that
+     * guardrail, as {@code raise} does. D13 covers the last turn that {@code maxTurns} allows.
+     *
+     * <p>Each guardrail task runs in every turn of the loop, so after the loop its output is the
+     * verdict of the last turn. Returns no task when the agent has no output guardrail.
+     */
+    List<WorkflowTask> buildRejectedAnswerCheck(String agentName, List<String[]> guardrailRefs) {
+        if (guardrailRefs.isEmpty()) {
+            return List.of();
+        }
+        String prefix = toRef(agentName) + "_guardrail_final";
+        Map<String, Object> inputs = new LinkedHashMap<>();
+        Map<String, List<WorkflowTask>> cases = new LinkedHashMap<>();
+        StringBuilder expression = new StringBuilder();
+        for (int i = 0; i < guardrailRefs.size(); i++) {
+            String refName = guardrailRefs.get(i)[0];
+            boolean isInline = Boolean.parseBoolean(guardrailRefs.get(i)[1]);
+            String outPath = isInline ? refName + ".output.result" : refName + ".output";
+            inputs.put("retry" + i, "${" + outPath + ".should_continue}");
+            expression.append("$.retry").append(i).append(" == true ? 'retry").append(i);
+            expression.append("' : ");
+
+            WorkflowTask terminate = new WorkflowTask();
+            terminate.setType("TERMINATE");
+            terminate.setTaskReferenceName(prefix + "_terminate_" + i);
+            Map<String, Object> terminateInputs = new LinkedHashMap<>();
+            terminateInputs.put("terminationStatus", "FAILED");
+            terminateInputs.put("terminationReason", "${" + outPath + ".message}");
+            terminate.setInputParameters(terminateInputs);
+            cases.put("retry" + i, List.of(terminate));
+        }
+        expression.append("'none'");
+
+        WorkflowTask check = new WorkflowTask();
+        check.setType("SWITCH");
+        check.setTaskReferenceName(prefix + "_check");
+        check.setEvaluatorType("graaljs");
+        check.setExpression(expression.toString());
+        check.setInputParameters(inputs);
+        check.setDecisionCases(cases);
+        check.setDefaultCase(new ArrayList<>());
+        return List.of(check);
+    }
+
+    /**
      * Build a post-loop InlineTask that resolves the final output. Checks workflow variables for
-     * guardrail fix or human edit overrides.
+     * guardrail fix or human edit overrides. A fix or an edit applies only when it corrected the
+     * answer of the last turn: each one stores the task id of the LLM call whose answer it
+     * corrected, and the task compares it with the last LLM call.
      */
     WorkflowTask buildResolveOutputTask(String resolveRef, String llmRef) {
         WorkflowTask task = new WorkflowTask();
@@ -1889,9 +2176,27 @@ public class AgentCompiler {
         inputs.put("finish_reason", ref(llmRef + ".output.finishReason"));
         inputs.put("fixed_output", "${workflow.variables._fixed_output}");
         inputs.put("edited_output", "${workflow.variables._human_edited_output}");
+        inputs.put("fixed_turn", "${workflow.variables._fixed_output_turn}");
+        inputs.put("edited_turn", "${workflow.variables._human_edited_output_turn}");
+        inputs.put("turn", answerRef(llmRef));
         task.setInputParameters(inputs);
 
         return task;
+    }
+
+    /** The identity of the answer of an LLM call: its task id (one per turn of the loop). */
+    private static String answerRef(String llmRef) {
+        return "${" + llmRef + ".taskId}";
+    }
+
+    /** The current turn of the agent's loop, for tasks in the loop body. */
+    private static String loopTurnRef(AgentConfig config) {
+        return "${" + toRef(config.getName()) + "_loop.output.iteration}";
+    }
+
+    /** The last turn that the agent's loop allows. */
+    private static int maxTurnsOf(AgentConfig config) {
+        return config.getMaxTurns() > 0 ? config.getMaxTurns() : 25;
     }
 
     /**
@@ -1940,7 +2245,7 @@ public class AgentCompiler {
     List<GuardrailConfig> getOutputGuardrails(AgentConfig config) {
         if (config.getGuardrails() == null) return List.of();
         return config.getGuardrails().stream()
-                .filter(g -> "output".equals(g.getPosition()))
+                .filter(GuardrailCompiler::checksAgentOutput)
                 .toList();
     }
 
@@ -2021,6 +2326,133 @@ public class AgentCompiler {
 
     static String ref(String path) {
         return "${" + path + "}";
+    }
+
+    /**
+     * Completes each web_search and web_fetch tool of the agent and its sub-agents. The search runs
+     * on the agent's own model unless the tool's config names a "model". A model whose provider has
+     * no built-in web search is a configuration error, reported here rather than at the first
+     * search.
+     */
+    static void resolveWebTools(AgentConfig config) {
+        if (config.getTools() != null) {
+            for (ToolConfig tool : config.getTools()) {
+                if ("web_search".equals(tool.getToolType())) {
+                    resolveWebSearchTool(tool, config.getModel());
+                    applyWebSearchToolDefaults(tool);
+                } else if ("web_fetch".equals(tool.getToolType())) {
+                    applyWebFetchToolDefaults(tool);
+                }
+            }
+        }
+        if (config.getAgents() != null) {
+            for (AgentConfig sub : config.getAgents()) {
+                resolveWebTools(sub);
+            }
+        }
+    }
+
+    private static void applyWebFetchToolDefaults(ToolConfig tool) {
+        if (tool.getDescription() == null || tool.getDescription().isBlank()) {
+            tool.setDescription(
+                    "Read a web page, PDF or text file as text. Returns about 8000 characters"
+                            + " from line offset, and nextOffset when there is more; or, with"
+                            + " find, the numbered lines from offset on that mention those words,"
+                            + " and nextOffset when more lines mention them.");
+        }
+        if (tool.getInputSchema() == null || tool.getInputSchema().isEmpty()) {
+            tool.setInputSchema(WebToolSchemas.webFetch());
+        }
+    }
+
+    /**
+     * The config keys a web_search tool accepts: "model" from the client, and "llmProvider" that
+     * resolving the model adds. Any other key is refused, so a key a later server adds (such as a
+     * search provider) fails the deploy on this server instead of being ignored.
+     */
+    static final Set<String> WEB_SEARCH_CONFIG_KEYS = Set.of("model", "llmProvider");
+
+    private static void resolveWebSearchTool(ToolConfig tool, String agentModel) {
+        Map<String, Object> cfg =
+                tool.getConfig() != null
+                        ? new LinkedHashMap<>(tool.getConfig())
+                        : new LinkedHashMap<>();
+        requireKnownKeys(tool, cfg);
+        if (cfg.containsKey("llmProvider")) {
+            // Already resolved, or sent by the client: nothing to resolve, only to check.
+            checkNamedProvider(tool, cfg);
+            return;
+        }
+        Object configured = cfg.remove("model");
+        String searchModel = configured != null ? configured.toString() : agentModel;
+        if (searchModel == null || searchModel.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Tool '"
+                            + tool.getName()
+                            + "' searches the web but has no model to search with");
+        }
+        ParsedModel parsed = ModelParser.parse(searchModel);
+        requireBuiltInSearch(tool, searchModel, parsed.getProvider());
+        cfg.put("llmProvider", parsed.getProvider());
+        cfg.put("model", parsed.getModel());
+        tool.setConfig(cfg);
+    }
+
+    private static void requireKnownKeys(ToolConfig tool, Map<String, Object> cfg) {
+        List<String> unknown =
+                cfg.keySet().stream()
+                        .filter(key -> !WEB_SEARCH_CONFIG_KEYS.contains(key))
+                        .sorted()
+                        .toList();
+        if (!unknown.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Tool '"
+                            + tool.getName()
+                            + "' has unknown config keys "
+                            + unknown
+                            + "; web_search accepts only "
+                            + new TreeSet<>(WEB_SEARCH_CONFIG_KEYS));
+        }
+    }
+
+    /** A config that names its provider needs a model, and the provider needs built-in search. */
+    private static void checkNamedProvider(ToolConfig tool, Map<String, Object> cfg) {
+        String provider = String.valueOf(cfg.get("llmProvider"));
+        Object model = cfg.get("model");
+        if (model == null || model.toString().isBlank()) {
+            throw new IllegalArgumentException(
+                    "Tool '"
+                            + tool.getName()
+                            + "' names provider '"
+                            + provider
+                            + "' but no model to search with");
+        }
+        requireBuiltInSearch(tool, provider + "/" + model, provider);
+    }
+
+    private static void requireBuiltInSearch(ToolConfig tool, String searchModel, String provider) {
+        if (!WebSearch.supports(provider)) {
+            throw new IllegalArgumentException(
+                    "Tool '"
+                            + tool.getName()
+                            + "' searches the web with '"
+                            + searchModel
+                            + "', but provider '"
+                            + provider
+                            + "' has no built-in web search. Set the tool's model to one from "
+                            + WebSearch.SUPPORTED_PROVIDERS);
+        }
+    }
+
+    private static void applyWebSearchToolDefaults(ToolConfig tool) {
+        if (tool.getDescription() == null || tool.getDescription().isBlank()) {
+            tool.setDescription(
+                    "Search the web. Returns the title, URL, publication date and a snippet of each"
+                            + " result.");
+        }
+        if (tool.getInputSchema() == null || tool.getInputSchema().isEmpty()) {
+            tool.setInputSchema(WebToolSchemas.webSearch());
+        }
     }
 
     private static boolean usesProviderNativeWebSearch(AgentConfig config) {

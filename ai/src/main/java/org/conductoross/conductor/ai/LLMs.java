@@ -14,7 +14,6 @@ package org.conductoross.conductor.ai;
 
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.function.Consumer;
 
 import org.conductoross.conductor.ai.document.DocumentLoader;
@@ -132,6 +131,10 @@ public class LLMs {
         return prompt;
     }
 
+    /**
+     * The base location for files a task generates. The file name starts with the task ID, so a
+     * stored file shows which task generated it.
+     */
     public String getPayloadStoreLocation(Task task) {
         return payloadStoreLocation
                 + "/"
@@ -139,6 +142,8 @@ public class LLMs {
                 + "/"
                 + task.getTaskId()
                 + "/"
-                + UUID.randomUUID();
+                + task.getTaskId()
+                + "-"
+                + task.getScheduledTime();
     }
 }

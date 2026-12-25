@@ -18,6 +18,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -25,6 +26,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 import org.apache.commons.lang3.StringUtils;
+import org.conductoross.conductor.ai.document.DataUri;
 import org.conductoross.conductor.ai.document.DocumentLoader;
 import org.conductoross.conductor.ai.http.AIHttpClients;
 import org.conductoross.conductor.ai.model.AudioGenRequest;
@@ -36,9 +38,11 @@ import org.conductoross.conductor.ai.model.LLMResponse;
 import org.conductoross.conductor.ai.model.ToolCall;
 import org.conductoross.conductor.ai.model.ToolSpec;
 import org.conductoross.conductor.ai.model.VideoGenRequest;
+import org.conductoross.conductor.ai.model.WebSource;
 import org.conductoross.conductor.ai.recording.LLMCallRecorder;
 import org.conductoross.conductor.common.utils.StringTemplate;
 import org.conductoross.conductor.core.exception.SchemaValidationException;
+import org.conductoross.conductor.model.file.FileIdToFileHandleIdConverter;
 import org.conductoross.conductor.service.SchemaService;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -62,6 +66,7 @@ import org.springframework.util.MimeType;
 import com.netflix.conductor.common.config.ObjectMapperProvider;
 import com.netflix.conductor.common.metadata.SchemaDef;
 import com.netflix.conductor.common.metadata.tasks.Task;
+import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
 
 import com.google.common.annotations.VisibleForTesting;
 import lombok.SneakyThrows;
@@ -83,6 +88,7 @@ import static org.conductoross.conductor.ai.MimeExtensionResolver.getMimeTypeFro
 public class LLMHelper {
     private static final TypeReference<Map<String, Object>> MAP_OF_STRING_TO_OBJ =
             new TypeReference<>() {};
+    private static final TypeReference<List<WebSource>> WEB_SOURCES = new TypeReference<>() {};
     private static final Map<String, String> finishReasonMap =
             Map.of("end_turn", "STOP", "tool_use", "TOOL_CALLS", "refusal", "CONTENT_FILTER");
     private final ObjectMapper objectMapper = new ObjectMapperProvider().getObjectMapper();
@@ -214,6 +220,7 @@ public class LLMHelper {
             String payloadStoreLocation,
             Consumer<TokenUsageLog> tokenUsageLogger) {
 
+        videoGenRequest.setInputImage(handleAsDataUri(videoGenRequest.getInputImage()));
         return llm.generateVideo(videoGenRequest);
     }
 
@@ -287,7 +294,9 @@ public class LLMHelper {
     private Object tryToConvertToJSON(String responseText, ChatCompletion chatCompletion) {
         try {
             responseText = responseText.trim();
-            if (responseText.startsWith("```json")) {
+            if (chatCompletion.isJsonOutput()) {
+                responseText = jsonInFence(responseText);
+            } else if (responseText.startsWith("```json")) {
                 responseText = responseText.substring("```json".length());
                 responseText =
                         responseText.substring(0, responseText.length() - "```".length() - 1);
@@ -319,6 +328,29 @@ public class LLMHelper {
         }
     }
 
+    /**
+     * The JSON of a reply that puts it in a code fence ("```json", "```"): the text between the
+     * fences, without a language tag and without any text before the opening fence or after the
+     * closing fence. Some models write a sentence before the fence or a note after it. A reply that
+     * starts as JSON, or has no fence, comes back unchanged: a fence inside one of its strings is
+     * content.
+     */
+    static String jsonInFence(String text) {
+        if (text.startsWith("{") || text.startsWith("[")) {
+            return text;
+        }
+        int open = text.indexOf("```");
+        if (open < 0) {
+            return text;
+        }
+        int start = open + 3;
+        while (start < text.length() && Character.isLetter(text.charAt(start))) {
+            start++; // the language tag, for example "json"
+        }
+        int close = text.indexOf("```", start);
+        return (close < 0 ? text.substring(start) : text.substring(start, close)).trim();
+    }
+
     /** Validates data against schema; returns the error message or null on success. */
     private String validateJsonSchema(final SchemaDef schema, Map<String, Object> data) {
         try {
@@ -341,6 +373,7 @@ public class LLMHelper {
                 new ArrayList<>(input.getMessages().stream().map(this::constructMessage).toList());
 
         ensureLastMessageIsFromUser(messages);
+        ensureJsonInstruction(messages, input.isJsonOutput());
 
         Prompt prompt = new Prompt(messages, chatOptions);
         // Options are already resolved by the provider. ChatClient's Spring AI 2 option merge
@@ -452,6 +485,13 @@ public class LLMHelper {
             reasoningTokens = rt.intValue();
         }
 
+        // A list of WebSource, or of maps after a JSON round-trip.
+        List<WebSource> webSources = null;
+        Object sourcesObj = chatResponse.getMetadata().get(WebSource.METADATA_KEY);
+        if (sourcesObj instanceof List<?> list) {
+            webSources = objectMapper.convertValue(list, WEB_SOURCES);
+        }
+
         return LLMResponse.builder()
                 .result(result)
                 .media(media)
@@ -460,6 +500,7 @@ public class LLMHelper {
                 .responseId(responseId)
                 .reasoning(reasoning)
                 .reasoningTokens(reasoningTokens)
+                .webSources(webSources)
                 .completionTokens(chatResponse.getMetadata().getUsage().getCompletionTokens())
                 .promptTokens(chatResponse.getMetadata().getUsage().getPromptTokens())
                 .tokenUsed(chatResponse.getMetadata().getUsage().getTotalTokens())
@@ -678,25 +719,80 @@ public class LLMHelper {
         if (uri == null) {
             return Media.builder().data(content).mimeType(MimeType.valueOf(mimeType)).build();
         }
-        Optional<byte[]> data =
-                documentLoaders.stream()
-                        .filter(documentLoader -> documentLoader.supports(content))
-                        .findFirst()
-                        .map(loader -> loader.download(content));
-        final String mimeTypeResolved =
-                Optional.ofNullable(mimeType)
-                        .orElse(MimeExtensionResolver.getMimeTypeFromUrl(content, ""));
-        return data.map(
-                        bytes ->
-                                Media.builder()
-                                        .data(bytes)
-                                        .mimeType(MimeType.valueOf(mimeTypeResolved))
-                                        .build())
-                .orElse(null);
+        LoadedFile file = load(content, mimeType);
+        if (file == null && FileIdToFileHandleIdConverter.isFileHandleId(content)) {
+            throw fileStorageNotEnabled(content);
+        }
+        if (file == null) {
+            return null;
+        }
+        return Media.builder()
+                .data(file.data())
+                .mimeType(MimeType.valueOf(file.mimeType()))
+                .build();
     }
 
-    private void storeMedia(
-            String location, List<org.conductoross.conductor.ai.model.Media> media) {
+    /**
+     * Provider adapters read data URIs, URLs and base64, not file handles. So a handle is read here
+     * and passed on as a data URI; any other value is returned unchanged.
+     */
+    private String handleAsDataUri(String location) {
+        if (!FileIdToFileHandleIdConverter.isFileHandleId(location)) {
+            return location;
+        }
+        LoadedFile file = load(location, null);
+        if (file == null) {
+            throw fileStorageNotEnabled(location);
+        }
+        return DataUri.of(file.mimeType(), file.data());
+    }
+
+    private static NonRetryableException fileStorageNotEnabled(String handle) {
+        return new NonRetryableException("Cannot read " + handle + ": file storage is not enabled");
+    }
+
+    /** A file read through a document loader, with its content type. */
+    private record LoadedFile(byte[] data, String mimeType) {}
+
+    /**
+     * Reads a location through the first loader that supports it, or returns null when no loader
+     * supports it or it has no data. A given {@code mimeType} wins; otherwise the stored content
+     * type, then a guess from the file extension.
+     */
+    private LoadedFile load(String location, String mimeType) {
+        DocumentLoader loader =
+                documentLoaders.stream()
+                        .filter(documentLoader -> documentLoader.supports(location))
+                        .findFirst()
+                        .orElse(null);
+        if (loader == null) {
+            return null;
+        }
+        DocumentLoader.DownloadedDocument document = loader.downloadWithContentType(location);
+        if (document == null) {
+            return null;
+        }
+        return new LoadedFile(
+                document.data(), mimeType != null ? mimeType : mimeTypeOf(location, document));
+    }
+
+    /**
+     * The stored content type when the loader has one, else a guess from the file extension, else a
+     * guess from the bytes. A file handle has no extension, and its stored type is optional.
+     */
+    private static String mimeTypeOf(String location, DocumentLoader.DownloadedDocument document) {
+        String stored = document.contentType();
+        if (stored != null && !stored.isBlank()) {
+            return stored;
+        }
+        String fromExtension = MimeExtensionResolver.getMimeTypeFromUrl(location, null);
+        return fromExtension != null
+                ? fromExtension
+                : MimeExtensionResolver.getMimeTypeFromContent(document.data());
+    }
+
+    @VisibleForTesting
+    void storeMedia(String location, List<org.conductoross.conductor.ai.model.Media> media) {
 
         if (media == null || media.isEmpty()) {
             return;
@@ -711,22 +807,19 @@ public class LLMHelper {
             log.debug("no document loaders found, media will not be stored");
             return;
         }
-        media.stream()
-                .filter(m1 -> m1.getData() != null)
-                .forEach(
-                        m -> {
-                            // Each media item gets a unique path with file extension
-                            // to prevent overwriting when multiple items exist
-                            // (e.g., video + thumbnail)
-                            String ext = getExtension(m.getMimeType());
-                            String uniqueLocation =
-                                    location + "_" + java.util.UUID.randomUUID() + ext;
-                            String uploadLocation =
-                                    documentLoader.upload(
-                                            Map.of(), m.getMimeType(), m.getData(), uniqueLocation);
-                            m.setLocation(uploadLocation);
-                            m.setData(null);
-                        });
+        var withData = media.stream().filter(m1 -> m1.getData() != null).toList();
+        for (int i = 0; i < withData.size(); i++) {
+            var m = withData.get(i);
+            // Each media item gets its own path, from its index in the response, so items
+            // do not overwrite each other (e.g., video + thumbnail). The path is the same
+            // when the same task runs again, so the stored file is reused.
+            String ext = getExtension(m.getMimeType());
+            String itemLocation = location + "_" + i + ext;
+            String uploadLocation =
+                    documentLoader.upload(Map.of(), m.getMimeType(), m.getData(), itemLocation);
+            m.setLocation(uploadLocation);
+            m.setData(null);
+        }
     }
 
     /**
@@ -745,9 +838,7 @@ public class LLMHelper {
                         .findFirst();
         if (docLoader.isPresent()) {
             String ext = getExtension(mimeType);
-            String uniqueLocation = location + "_" + java.util.UUID.randomUUID() + ext;
-            docLoader.get().upload(Map.of(), mimeType, stream, uniqueLocation);
-            return uniqueLocation;
+            return docLoader.get().upload(Map.of(), mimeType, stream, location + ext);
         }
         return null;
     }
@@ -856,6 +947,32 @@ public class LLMHelper {
         return result;
     }
 
+    /** The user message that asks a JSON-output call for JSON. */
+    public static final String JSON_INSTRUCTION =
+            "Formatting instruction: return the response as json.";
+
+    /**
+     * Makes sure that a JSON-output call has a user message that mentions JSON. OpenAI's JSON mode
+     * rejects a request without the word "json" in its messages (HTTP 400).
+     *
+     * <p>The agent history mapper adds {@link #JSON_INSTRUCTION} when it schedules the task, so on
+     * a first attempt this check finds it and does nothing. A retried task gets its input again
+     * from the workflow definition, without the mapper, and loses the message. This check adds it
+     * back, so a retry does not fail on every attempt.
+     */
+    static void ensureJsonInstruction(List<Message> messages, boolean jsonOutput) {
+        if (!jsonOutput) return;
+        boolean userMentionsJson =
+                messages.stream()
+                        .filter(UserMessage.class::isInstance)
+                        .map(Message::getText)
+                        .filter(Objects::nonNull)
+                        .anyMatch(text -> text.toLowerCase(Locale.ROOT).contains("json"));
+        if (!userMentionsJson) {
+            messages.add(UserMessage.builder().text(JSON_INSTRUCTION).build());
+        }
+    }
+
     /**
      * Ensures the conversation ends with a user message. Some providers (e.g. Anthropic/Claude)
      * reject requests where the last message has an assistant or tool_call role ("assistant message
@@ -864,12 +981,16 @@ public class LLMHelper {
      * the history. Appending a user continuation prompt is safe for all providers — OpenAI and
      * others simply treat it as the next user turn.
      *
+     * <p>Tool results are a complete last turn: every provider expects the model's next step after
+     * them, and Anthropic sends them in a user turn. So nothing is appended after them. A
+     * continuation prompt there reads as a new user request.
+     *
      * @param messages The mutable list of messages to check and potentially modify
      */
     public static void ensureLastMessageIsFromUser(List<Message> messages) {
         if (messages.isEmpty()) return;
         Message last = messages.getLast();
-        if (last instanceof UserMessage) return;
+        if (last instanceof UserMessage || last instanceof ToolResponseMessage) return;
 
         if (last instanceof AssistantMessage assistantMsg) {
             // Replace trailing assistant message with a user message that includes

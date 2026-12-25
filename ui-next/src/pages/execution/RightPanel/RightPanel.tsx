@@ -55,6 +55,7 @@ import { SummaryTask } from "./SummaryTask";
 import { dropdownIcon } from "./dropdownIcon";
 import { SecondaryActions } from "./SecondaryActions";
 import { getTaskOutputForDisplay } from "./taskOutput";
+import { FileDownloads } from "./FileDownloads";
 
 const executionTaskHeaderContainerQuery = {
   small: { maxWidth: 699 },
@@ -449,14 +450,20 @@ export const RightPanel: FunctionComponent<RightPanelProps> = ({
             (!selectedTask.outputData ? (
               prunedNotice
             ) : (
-              <ReactJson
-                src={getTaskOutputForDisplay(selectedTask)}
-                title="Task output"
-                overflowY="auto"
-                overflowX="hidden"
-                workflowName={workflowName}
-                editorHeight="calc(100vh - 280px)"
-              />
+              <>
+                <FileDownloads
+                  workflowId={executionId}
+                  output={selectedTask.outputData}
+                />
+                <ReactJson
+                  src={getTaskOutputForDisplay(selectedTask)}
+                  title="Task output"
+                  overflowY="auto"
+                  overflowX="hidden"
+                  workflowName={workflowName}
+                  editorHeight="calc(100vh - 280px)"
+                />
+              </>
             ))}
           {currentTab === AGENT_CARD_TAB && agentSnapshot && (
             <Box

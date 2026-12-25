@@ -23,4 +23,19 @@ public interface TaskMapper {
 
     List<TaskModel> getMappedTasks(TaskMapperContext taskMapperContext)
             throws TerminateWorkflowException;
+
+    /**
+     * Whether a retry of this mapper's task runs the mapper again to build the retried task's
+     * input.
+     *
+     * <p>A retry copies the failed task and resolves its input parameters again. That loses any
+     * input the mapper added beyond the parameters, for example the conversation that an LLM task
+     * mapper builds from earlier tasks. A mapper that returns {@code true} rebuilds that input
+     * instead. It must map exactly one task and have no side effects, because a retry discards
+     * everything except the mapped task's input. Mappers that create other tasks (forks, loops,
+     * sub-workflows) must keep the default.
+     */
+    default boolean rebuildsInputOnRetry() {
+        return false;
+    }
 }

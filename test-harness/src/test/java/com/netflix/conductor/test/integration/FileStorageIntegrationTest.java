@@ -19,6 +19,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import org.conductoross.conductor.core.storage.FileStorageProperties;
+import org.conductoross.conductor.core.storage.FileStorageService;
+import org.conductoross.conductor.core.storage.FileStorageServiceImpl;
 import org.conductoross.conductor.model.file.FileDownloadUrlResponse;
 import org.conductoross.conductor.model.file.FileHandle;
 import org.conductoross.conductor.model.file.FileIdToFileHandleIdConverter;
@@ -148,6 +151,28 @@ class FileStorageIntegrationTest extends AbstractFileStorageIntegrationTest {
         assertThrows(
                 ConstraintViolationException.class,
                 () -> fileStorageService.searchFiles(WORKFLOW_ID, -1, 10));
+    }
+
+    /** The conductor backend enforces its own max-size, so max-content-size does not apply. */
+    @Test
+    void theConductorBackendIgnoresMaxContentSize() {
+        FileStorageProperties limited = new FileStorageProperties();
+        limited.setMaxContentSize(1);
+        FileStorageService limitedService =
+                new FileStorageServiceImpl(
+                        fileStorage, fileMetadataDAO, limited, workflowFamilyResolver);
+        FileUploadRequest request = newRequest("small.bin", "application/octet-stream");
+        request.setWorkflowId("wf-conductor-limit-" + UUID.randomUUID());
+
+        String handle =
+                limitedService
+                        .uploadContent(request, new ByteArrayInputStream(new byte[3]))
+                        .getFileHandleId();
+
+        FileHandle stored =
+                limitedService.getFileMetadata(
+                        request.getWorkflowId(), FileIdToFileHandleIdConverter.toFileId(handle));
+        assertEquals(FileUploadStatus.UPLOADED, stored.getUploadStatus());
     }
 
     @Test
