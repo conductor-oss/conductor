@@ -25,6 +25,7 @@ import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
 import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
+import com.netflix.conductor.core.utils.Utils;
 import com.netflix.conductor.dao.ExecutionDAO;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.model.TaskModel;
@@ -35,8 +36,11 @@ import tools.jackson.databind.ObjectMapper;
 
 import static com.netflix.conductor.core.utils.Utils.DECIDER_QUEUE;
 
+import static org.junit.Assert.assertFalse;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -46,6 +50,7 @@ import static org.mockito.Mockito.when;
 public class WorkflowSweeperTest {
 
     private static final String WORKFLOW_ID = "workflow-id";
+    private static final String RETRY_ENTRY = Utils.deciderRetryEntry(WORKFLOW_ID);
 
     private Executor sweeperExecutor;
     private QueueDAO queueDAO;
@@ -93,7 +98,8 @@ public class WorkflowSweeperTest {
      * The sweeper took the workflow's decider message and could not get its lock: the holder may be
      * a server that was killed, which keeps the lock until its lease ends. The workflow is looked
      * at again after half the lock's lease, not when the taken message's own unack lease is found
-     * to be over.
+     * to be over. The request goes on the workflow's retry entry: the decide holding the lock moves
+     * the workflow's own entry when it finishes.
      */
     @Test
     public void sweepComesBackWhenTheLockIsHeld() {
@@ -101,9 +107,101 @@ public class WorkflowSweeperTest {
 
         workflowSweeper.sweep(WORKFLOW_ID);
 
-        verify(queueDAO).push(DECIDER_QUEUE, WORKFLOW_ID, 0, 30L);
+        verify(queueDAO).pushIfNotExists(DECIDER_QUEUE, RETRY_ENTRY, 30L);
+        verify(queueDAO, never()).push(eq(DECIDER_QUEUE), eq(WORKFLOW_ID), anyInt(), anyLong());
         verify(workflowExecutor, never()).decide(anyString());
         verify(executionLockService, never()).releaseLock(WORKFLOW_ID);
+    }
+
+    @Test
+    public void aRetryEntryIsRemovedAndItsWorkflowSwept() {
+        when(executionLockService.acquireLock(WORKFLOW_ID)).thenReturn(true);
+
+        workflowSweeper.sweepEntry(RETRY_ENTRY);
+
+        verify(queueDAO).remove(DECIDER_QUEUE, RETRY_ENTRY);
+        verify(workflowExecutor).getWorkflow(WORKFLOW_ID, true);
+    }
+
+    @Test
+    public void aWorkflowsOwnEntryIsNotRemovedBeforeItIsSwept() {
+        when(executionLockService.acquireLock(WORKFLOW_ID)).thenReturn(false);
+
+        workflowSweeper.sweepEntry(WORKFLOW_ID);
+
+        verify(queueDAO, never()).remove(anyString(), anyString());
+        verify(executionLockService).acquireLock(WORKFLOW_ID);
+    }
+
+    @Test
+    public void sweepPutsATaskPastItsWaitTimeoutBackWithNoDelay() {
+        // callbackAfterSeconds is the delay the task started with; that time has passed
+        TaskModel overdue =
+                newTask("overdue-task", TaskType.TASK_TYPE_SIMPLE, TaskModel.Status.IN_PROGRESS);
+        overdue.setCallbackAfterSeconds(2700L);
+        overdue.setWaitTimeout(System.currentTimeMillis() - 5_000);
+        WorkflowModel workflow = newWorkflow(List.of(overdue));
+
+        when(executionLockService.acquireLock(WORKFLOW_ID)).thenReturn(true);
+        when(workflowExecutor.getWorkflow(WORKFLOW_ID, true)).thenReturn(workflow);
+        when(workflowExecutor.decide(WORKFLOW_ID)).thenReturn(workflow);
+        when(systemTaskRegistry.isSystemTask(anyString())).thenReturn(false);
+        when(executionDAO.getTask("overdue-task")).thenReturn(overdue);
+
+        workflowSweeper.sweep(WORKFLOW_ID);
+
+        verify(queueDAO).push(TaskType.TASK_TYPE_SIMPLE, "overdue-task", 0L);
+    }
+
+    @Test
+    public void sweepTakesTheMessageBackWhenTheTaskFinishedWhileItWasPutBack() {
+        // The update that finished the task removed its message before the sweep added one.
+        TaskModel scheduledTask =
+                newTask("racing-task", TaskType.TASK_TYPE_SIMPLE, TaskModel.Status.SCHEDULED);
+        WorkflowModel workflow = newWorkflow(List.of(scheduledTask));
+        TaskModel finished =
+                newTask("racing-task", TaskType.TASK_TYPE_SIMPLE, TaskModel.Status.COMPLETED);
+
+        when(executionLockService.acquireLock(WORKFLOW_ID)).thenReturn(true);
+        when(workflowExecutor.getWorkflow(WORKFLOW_ID, true)).thenReturn(workflow);
+        when(workflowExecutor.decide(WORKFLOW_ID)).thenReturn(workflow);
+        when(systemTaskRegistry.isSystemTask(anyString())).thenReturn(false);
+        when(executionDAO.getTask("racing-task")).thenReturn(scheduledTask, finished);
+
+        workflowSweeper.sweep(WORKFLOW_ID);
+
+        verify(queueDAO).push(TaskType.TASK_TYPE_SIMPLE, "racing-task", 0L);
+        verify(queueDAO).remove(TaskType.TASK_TYPE_SIMPLE, "racing-task");
+    }
+
+    @Test
+    public void sweepLeavesAWaitAloneWhileItsTimerRuns() {
+        TaskModel wait =
+                newTask("wait-task", TaskType.TASK_TYPE_WAIT, TaskModel.Status.IN_PROGRESS);
+        wait.setWaitTimeout(System.currentTimeMillis() + 60_000);
+        WorkflowModel workflow = newWorkflow(List.of(wait));
+
+        WorkflowSystemTask waitSystemTask = mock(WorkflowSystemTask.class);
+        when(waitSystemTask.isAsync()).thenReturn(true);
+        when(executionLockService.acquireLock(WORKFLOW_ID)).thenReturn(true);
+        when(workflowExecutor.getWorkflow(WORKFLOW_ID, true)).thenReturn(workflow);
+        when(workflowExecutor.decide(WORKFLOW_ID)).thenReturn(workflow);
+        when(systemTaskRegistry.isSystemTask(TaskType.TASK_TYPE_WAIT)).thenReturn(true);
+        when(systemTaskRegistry.get(TaskType.TASK_TYPE_WAIT)).thenReturn(waitSystemTask);
+
+        workflowSweeper.sweep(WORKFLOW_ID);
+
+        verify(queueDAO, never()).push(anyString(), anyString(), anyLong());
+    }
+
+    @Test
+    public void stopWaitsForNothingWhenTheExecutorIsNotAService() {
+        Runnable callback = mock(Runnable.class);
+
+        workflowSweeper.stop(callback);
+
+        verify(callback).run();
+        assertFalse(workflowSweeper.isRunning());
     }
 
     @Test
