@@ -65,6 +65,8 @@ Every task definition should have explicit timeouts. A task without timeouts can
 | `TIME_OUT_WF` (default) | Marks the task and the entire workflow `TIMED_OUT` immediately. | The task is critical and retrying won't help (e.g., expired batch window). |
 | `ALERT_ONLY` | Logs the timeout and increments the `task_timeout` counter. The task's status is unchanged and the workflow keeps running. | Human-in-the-loop tasks or tasks with external completion signals. |
 
+The policy applies to `timeoutSeconds`, `pollTimeoutSeconds` and `totalTimeoutSeconds`. A response timeout (`responseTimeoutSeconds`) marks the attempt `TIMED_OUT` and retries it while `retryCount` allows, whatever the policy, unless the server property `conductor.app.responseTimeoutFollowsTimeoutPolicy` is `true`. See [Timeout Policy](../documentation/configuration/taskdef.md#timeout-policy).
+
 !!! warning
     Setting `responseTimeoutSeconds` to 0 disables the response timeout. Only do this for tasks that are completed externally (e.g., [WAIT](../documentation/configuration/workflowdef/systemtasks/wait-task.md) or [Human](../documentation/configuration/workflowdef/systemtasks/human-task.md) tasks). A registered task definition must have `responseTimeoutSeconds` of at least 1, so registration rejects 0. System tasks with no registered task definition already get 0, and a task definition embedded in the workflow task (`taskDefinition`) is accepted with 0.
 
