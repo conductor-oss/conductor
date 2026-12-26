@@ -210,17 +210,46 @@ class StrandsNormalizerTest {
         }
 
         @Test
-        void compilesToOneWorkerTaskThatReceivesThePrompt() throws Exception {
+        void compilesToAWorkerTaskThatReceivesThePromptAndAnyHumanAnswer() throws Exception {
             WorkflowDef def = compiler.compile(normalizer.normalize(fixture("passthrough")));
 
             assertThat(def.getTasks()).hasSize(1);
-            WorkflowTask task = def.getTasks().get(0);
+            WorkflowTask loop = def.getTasks().get(0);
+            assertThat(loop.getType()).isEqualTo("DO_WHILE");
+            assertThat(loop.getLoopOver()).hasSize(2);
+            WorkflowTask task = loop.getLoopOver().get(0);
             assertThat(task.getType()).isEqualTo("SIMPLE");
             assertThat(task.getName()).isEqualTo("research_worker");
             assertThat(task.getTaskReferenceName()).isEqualTo("_fw_task");
             assertThat(task.getInputParameters())
                     .containsEntry("prompt", "${workflow.input.prompt}")
-                    .containsEntry("session_id", "${workflow.input.session_id}");
+                    .containsEntry("session_id", "${workflow.input.session_id}")
+                    .containsEntry("supports_interrupts", true)
+                    .containsEntry("snapshot", "${_fw_task.output.snapshot}")
+                    .containsEntry("interrupts", "${_fw_task.output.interrupts}")
+                    .containsEntry("human_response", "${_fw_human.output}");
+        }
+
+        @Test
+        void waitsInAHumanTaskOnlyWhenTheAgentIsInterrupted() throws Exception {
+            WorkflowDef def = compiler.compile(normalizer.normalize(fixture("passthrough")));
+
+            WorkflowTask gate = def.getTasks().get(0).getLoopOver().get(1);
+            assertThat(gate.getType()).isEqualTo("SWITCH");
+            assertThat(gate.getDefaultCase()).isEmpty();
+            assertThat(gate.getDecisionCases()).containsOnlyKeys("interrupted");
+            assertThat(gate.getDecisionCases().get("interrupted"))
+                    .singleElement()
+                    .satisfies(
+                            human -> {
+                                assertThat(human.getType()).isEqualTo("HUMAN");
+                                assertThat(human.getInputParameters())
+                                        .containsKeys(
+                                                "tool_name",
+                                                "parameters",
+                                                "tool_calls",
+                                                "response_schema");
+                            });
         }
     }
 
@@ -262,9 +291,7 @@ class StrandsNormalizerTest {
                     compiler.compile(registry.normalize((String) child.get("_framework"), child));
 
             assertThat(def.getName()).isEqualTo("strands_child");
-            assertThat(def.getTasks())
-                    .singleElement()
-                    .satisfies(t -> assertThat(t.getName()).isEqualTo("research_worker"));
+            assertThat(def.collectSimpleTaskNames()).containsExactly("research_worker");
         }
     }
 
