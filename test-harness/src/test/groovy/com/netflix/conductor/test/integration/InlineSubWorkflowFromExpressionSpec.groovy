@@ -120,8 +120,12 @@ class InlineSubWorkflowFromExpressionSpec extends AbstractSpecification {
 
         // Iteration 1 (product=5, 5>5=false) runs entirely via system tasks (INLINE + SWITCH + INLINE)
         // and advances automatically.  Iteration 2 (product=10, 10>5=true) schedules the SIMPLE task.
+        // The single background WorkflowSweeper isn't guaranteed to decide this sub-workflow through
+        // every iteration within the poll window, so each attempt drives the decider itself rather
+        // than waiting on it, as the other sub-workflow specs in this suite do.
         and: "integration_task_1 is SCHEDULED for the high-value path in iteration 2 (product > threshold)"
         conditions.eventually {
+            sweep(subWorkflowId)
             with(workflowExecutionService.getExecutionStatus(subWorkflowId, true)) {
                 tasks.any { t ->
                     t.taskType == 'integration_task_1' &&
@@ -142,6 +146,7 @@ class InlineSubWorkflowFromExpressionSpec extends AbstractSpecification {
         // final_result INLINE then auto-executes and produces {loopsDone: 2, allDone: true}.
         and: "The sub-workflow COMPLETES with the expected loop summary output"
         conditions.eventually {
+            sweep(subWorkflowId)
             with(workflowExecutionService.getExecutionStatus(subWorkflowId, true)) {
                 status == Workflow.WorkflowStatus.COMPLETED
                 // outputParameters mapped from final_result INLINE output
@@ -152,6 +157,7 @@ class InlineSubWorkflowFromExpressionSpec extends AbstractSpecification {
 
         and: "The parent workflow COMPLETES — SUB_WORKFLOW task succeeded"
         conditions.eventually {
+            sweep(workflowId)
             with(workflowExecutionService.getExecutionStatus(workflowId, true)) {
                 status == Workflow.WorkflowStatus.COMPLETED
                 tasks[1].taskType == 'SUB_WORKFLOW'
