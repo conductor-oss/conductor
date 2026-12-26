@@ -153,12 +153,25 @@ public class DeciderService {
         List<TaskModel> pendingTasks = new ArrayList<>();
         Set<String> executedTaskRefNames = new HashSet<>();
         boolean hasSuccessfulTerminateTask = false;
+        // A retry is added after the attempt it replaces, so the last task of a reference name
+        // is its latest attempt
+        Map<String, TaskModel> latestAttempts = new HashMap<>();
+        for (TaskModel task : workflow.getTasks()) {
+            latestAttempts.put(task.getReferenceTaskName(), task);
+        }
         for (TaskModel task : workflow.getTasks()) {
 
             // Filter the list of tasks and include only tasks that are not retried, not
             // executed and not passed over (isPassedOver).
             // This list will be empty for a new workflow being started
             if (!task.isRetried() && !isPassedOver(task) && !task.isExecuted()) {
+                pendingTasks.add(task);
+            } else if (isRetryLost(task, latestAttempts)) {
+                LOGGER.warn(
+                        "Task {}/{} of workflow {} is marked retried but has no later attempt; retrying it again",
+                        task.getReferenceTaskName(),
+                        task.getTaskId(),
+                        workflow.getWorkflowId());
                 pendingTasks.add(task);
             }
 
@@ -417,6 +430,19 @@ public class DeciderService {
         drivers.of(workflow).updateOutput(workflow, task);
     }
 
+    /**
+     * A task is marked retried and its next attempt is created in separate writes. A failed task
+     * that is marked retried and is still the latest attempt of its reference name is one whose
+     * next attempt was never stored. It is handed to {@link #retry} again, which schedules the
+     * attempt or ends the workflow when no retries are left.
+     */
+    private boolean isRetryLost(TaskModel task, Map<String, TaskModel> latestAttempts) {
+        return task.isRetried()
+                && task.getStatus().isTerminal()
+                && !task.getStatus().isSuccessful()
+                && task == latestAttempts.get(task.getReferenceTaskName());
+    }
+
     public boolean checkForWorkflowCompletion(final WorkflowModel workflow)
             throws TerminateWorkflowException {
         return drivers.of(workflow)
@@ -457,6 +483,13 @@ public class DeciderService {
         for (WorkflowTask wftask : workflowTasks) {
             TaskModel.Status status = taskStatusMap.get(wftask.getTaskReferenceName());
             if (status == null || !status.isTerminal()) {
+                return false;
+            }
+            // A task that did not succeed is retried, ends the workflow, or (optional) is
+            // turned into COMPLETED_WITH_ERRORS before this point. One that is still failed
+            // here never got its next attempt, and the workflow is not complete. The caller
+            // judges permissive tasks after this returns true.
+            if (!status.isSuccessful() && !wftask.isOptional() && !wftask.isPermissive()) {
                 return false;
             }
         }
