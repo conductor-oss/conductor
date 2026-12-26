@@ -37,7 +37,7 @@ There are several ways to complete the Human task:
 
 
 ### Task Update API
-Use the Task Update API (`POST api/tasks`) to complete a Human task. Provide the `taskId`, the task status, and the desired task output.
+Use the Task Update API (`POST api/tasks` or `POST api/tasks/{workflowId}/{taskRefName}/{status}`) to complete a Human task. Provide the `taskId` (or `workflowId` and `taskRefName`), the task status, and the desired task output.
 
 Using the CLI:
 

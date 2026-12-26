@@ -216,7 +216,7 @@ curl -X POST 'http://localhost:8080/api/tasks/3a5b8c2d.../wait_for_approval/COMP
   -d '{"approved": true, "approver": "jane@example.com"}'
 ```
 
-**Response** `200 OK` — no response body.
+**Response** `200 OK` — returns the updated task ID as plain text. Returns `404 Not Found` if no running task matches `workflowId` and `taskRefName`.
 
 ### Update Task by Reference Name (Synchronous)
 
@@ -232,7 +232,7 @@ curl -X POST 'http://localhost:8080/api/tasks/3a5b8c2d.../wait_for_signal/COMPLE
   -d '{"signal": "proceed"}'
 ```
 
-**Response** `200 OK` — returns the full workflow execution object.
+**Response** `200 OK` — returns the full workflow execution object. Returns `404 Not Found` if no running task matches `workflowId` and `taskRefName`.
 
 ---
 
