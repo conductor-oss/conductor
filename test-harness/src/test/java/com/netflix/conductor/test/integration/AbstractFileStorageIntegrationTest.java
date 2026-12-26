@@ -13,6 +13,11 @@
 package com.netflix.conductor.test.integration;
 
 import java.io.ByteArrayInputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Random;
 import java.util.UUID;
@@ -116,9 +121,39 @@ public abstract class AbstractFileStorageIntegrationTest {
                                 .getFileHandleId());
 
         try (FileContent content = fileStorageService.downloadContent(WORKFLOW_ID, fileId)) {
+            assertEquals("stream.bin", content.getFileName());
             assertEquals(payload.length, content.getContentLength());
             assertArrayEquals(payload, content.getInputStream().readAllBytes());
         }
+    }
+
+    /** Object stores sign the name into the URL; the conductor backend's endpoint sends it. */
+    @Test
+    void aSignedDownloadUrlNamesTheFile() throws Exception {
+        assumeFalse(
+                fileStorage.getStorageType() == StorageType.CONDUCTOR,
+                "the conductor backend's content endpoint sets Content-Disposition itself");
+        byte[] payload = "%PDF".getBytes(StandardCharsets.UTF_8);
+        String fileId =
+                FileIdToFileHandleIdConverter.toFileId(
+                        fileStorageService
+                                .uploadContent(
+                                        newRequest("report.pdf", "application/pdf"),
+                                        new ByteArrayInputStream(payload))
+                                .getFileHandleId());
+        String url = fileStorageService.getDownloadUrl(WORKFLOW_ID, fileId).getDownloadUrl();
+
+        HttpResponse<byte[]> response =
+                HttpClient.newHttpClient()
+                        .send(
+                                HttpRequest.newBuilder(URI.create(url)).build(),
+                                HttpResponse.BodyHandlers.ofByteArray());
+
+        assertEquals(200, response.statusCode());
+        assertEquals(
+                "attachment; filename=\"report.pdf\"; filename*=UTF-8''report.pdf",
+                response.headers().firstValue("Content-Disposition").orElse(null));
+        assertArrayEquals(payload, response.body());
     }
 
     @Test

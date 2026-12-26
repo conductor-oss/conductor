@@ -12,7 +12,14 @@
  */
 package com.netflix.conductor.test.integration;
 
+import java.io.ByteArrayInputStream;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
 import org.conductoross.conductor.dao.FileMetadataDAO;
+import org.conductoross.conductor.gcs.storage.GcsFileStorage;
 import org.conductoross.conductor.model.file.FileDownloadUrlResponse;
 import org.conductoross.conductor.model.file.FileIdToFileHandleIdConverter;
 import org.conductoross.conductor.model.file.FileUploadCompleteResponse;
@@ -131,5 +138,33 @@ class GcsFileStorageIntegrationTest extends AbstractFileStorageIntegrationTest {
         assertEquals(FileUploadStatus.UPLOADED, confirmed.getUploadStatus());
         assertNotNull(download.getDownloadUrl());
         assertTrue(download.getDownloadUrl().contains("X-Goog-Signature"));
+    }
+
+    /** fake-gcs-server cannot serve a signed GET, so check that the URL signs the disposition. */
+    @Override
+    @Test
+    void aSignedDownloadUrlNamesTheFile() {
+        String fileId =
+                FileIdToFileHandleIdConverter.toFileId(
+                        fileStorageService
+                                .uploadContent(
+                                        newRequest("report.pdf", "application/pdf"),
+                                        new ByteArrayInputStream(new byte[] {1}))
+                                .getFileHandleId());
+        URI url =
+                URI.create(fileStorageService.getDownloadUrl(WORKFLOW_ID, fileId).getDownloadUrl());
+
+        String disposition =
+                Arrays.stream(url.getRawQuery().split("&"))
+                        .filter(
+                                param ->
+                                        param.startsWith(
+                                                GcsFileStorage.RESPONSE_CONTENT_DISPOSITION + "="))
+                        .map(param -> param.substring(param.indexOf('=') + 1))
+                        .map(value -> URLDecoder.decode(value, StandardCharsets.UTF_8))
+                        .findFirst()
+                        .orElse(null);
+        assertEquals(
+                "attachment; filename=\"report.pdf\"; filename*=UTF-8''report.pdf", disposition);
     }
 }

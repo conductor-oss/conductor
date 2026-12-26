@@ -133,6 +133,9 @@ public class FileStorageServiceImplTest {
                 FileIdToFileHandleIdConverter.toFileHandleId(fileId), response.getFileHandleId());
         assertNotNull(response.getDownloadUrl());
         assertTrue(response.getExpiresAt() > 0);
+        assertEquals(
+                "attachment; filename=\"report.pdf\"; filename*=UTF-8''report.pdf",
+                fileStorage.getLastDownloadDisposition());
     }
 
     @Test
@@ -179,6 +182,7 @@ public class FileStorageServiceImplTest {
                                 .getFileHandleId());
 
         try (FileContent content = service.downloadContent(WORKFLOW_ID, stored)) {
+            assertEquals("chart.png", content.getFileName());
             assertArrayEquals(new byte[] {7}, content.getInputStream().readAllBytes());
         }
     }
