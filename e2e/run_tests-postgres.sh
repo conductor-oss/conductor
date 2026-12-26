@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export COMPOSE_FILE="$SCRIPT_DIR/../docker/docker-compose-postgres.yaml:$SCRIPT_DIR/../docker/docker-compose-e2e.yaml"
 export SERVER_ROOT_URI="${SERVER_ROOT_URI:-http://localhost:8000}"
 
-echo "Starting Conductor (Postgres + Elasticsearch 7)..."
+echo "Starting Conductor (Postgres)..."
 # CI builds the server image once (build-server-image job) and pre-loads it;
 # SKIP_SERVER_BUILD=1 skips the per-flavor rebuild of the identical image.
 if [ "${SKIP_SERVER_BUILD:-0}" != "1" ]; then

@@ -15,18 +15,18 @@ The recommended way to run the full suite is via a convenience script. Each scri
 From the **repo root**:
 
 ```bash
-# Postgres + Elasticsearch 7 (recommended for this project)
+# Postgres (recommended for this project)
 ./e2e/run_tests-postgres.sh
 
 # Other backends:
-./e2e/run_tests.sh                  # Redis + Elasticsearch 7 (default)
+./e2e/run_tests.sh                  # Redis + Elasticsearch 8 (default)
 ./e2e/run_tests-es8.sh              # Redis + Elasticsearch 8
-./e2e/run_tests-postgres-es7.sh     # Postgres + Elasticsearch 7 (explicit)
 ./e2e/run_tests-postgres-es8.sh     # Postgres + Elasticsearch 8
 ./e2e/run_tests-redis-os2.sh        # Redis + OpenSearch 2.x
 ./e2e/run_tests-redis-os3.sh        # Redis + OpenSearch 3.x
 ./e2e/run_tests-mysql-es8.sh        # MySQL + Elasticsearch 8
 ./e2e/run_tests-mysql.sh            # MySQL
+./e2e/run_tests-cassandra-es8.sh    # Cassandra + Elasticsearch 8
 ```
 
 The server listens on `http://localhost:8000` by default. Override with:
