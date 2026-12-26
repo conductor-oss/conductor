@@ -525,7 +525,7 @@ called nothing still counts. A Java loop is not one of them: its calls are entri
 | `doWhile(name, body, cond)` | no task of its own: `body` runs as ordinary code, then again while `cond` holds, and every entry emitted from `body` or `cond` carries `name` in `metadata.loops`, inside the `doWhile` and `forEach` loops around the call, with its pass in `metadata.passes`; the graph draws the body as a `DO_WHILE` named `name`; pauses at each call inside |
 | `external(ref).await(T.class, timeout)` | `WAIT` `ref` with `duration` = timeout; completed by `POST /api/tasks/{workflowId}/{ref}/COMPLETED`; pauses |
 | `awaitCondition(cond, timeout)` | `WAIT` `condition` (then `condition_2`, …) with `duration`; the handler lane's completion names it in `releases` when `cond` holds; pauses |
-| `human(ref)…await(T, timeout)`, `human()…` | `HUMAN` `ref` (then `ref_2`, …; `human` when no ref is named) with assignment and form input, `optional: true`, inline `taskDefinition` (`timeoutSeconds` = timeout, `timeoutPolicy: RETRY`, `retryCount: 0`); `TIMED_OUT` becomes an empty `Optional`; pauses |
+| `human(ref)…await(T, timeout)`, `human()…` | `HUMAN` `ref` (then `ref_2`, …; `human` when no ref is named), `optional: true`, inline `taskDefinition` (`timeoutSeconds` = timeout, `timeoutPolicy: RETRY`, `retryCount: 0`). Its input is the `input(map)` entries, plus `assignee` from `.assignee(who)` and `displayName` from `.title(text)` when the code gives them; the server does not act on either, they are for whatever shows the task. The answer is the task's output, read as `T`; `TIMED_OUT` becomes an empty `Optional`; pauses |
 | `http(ref)…` | `HTTP` `ref` with `http_request` and an inline retrying definition; pauses |
 | `event(ref).to(sink).send(p)` | `EVENT` `ref` with `sink`, `optional: true`; no pause |
 | `llm(ref)…`, `mcp(ref)…`, `agent(ref)…`; `llm()…`, `mcp()…` | `LLM_CHAT_COMPLETE`, `LIST_MCP_TOOLS` / `CALL_MCP_TOOL`, `AGENT` `ref` (then `ref_2`, …; `llm`, `mcp` when no ref is named); pauses |
@@ -583,10 +583,18 @@ The task row the server writes for the switch has `outputData.selectedCase: "1"`
 | Start | `POST /api/workflow` | `WorkflowResource` |
 | Poll continuations | `GET /api/tasks/poll/batch/{tasktype}`, without `domain` and with the worker's pin domain | `TaskResource` |
 | Complete a continuation | `POST /api/tasks` (`update-v2` also works) | `TaskResource` |
-| Complete a `WAIT` by reference (external callbacks, human tasks) | `POST /api/tasks/{workflowId}/{taskRefName}/{status}` | `TaskResource` |
+| Complete a `WAIT` or `HUMAN` by reference (external callbacks, human tasks: `completeTask`, `HumanTaskHandle.complete`) | `POST /api/tasks/{workflowId}/{taskRefName}/{status}` | `TaskResource` |
+| Open human tasks of an execution (`humanTasks()`, `nextHumanTask(timeout)`): its `HUMAN` tasks that are `IN_PROGRESS`, in the order scheduled | `GET /api/workflow/{workflowId}?includeTasks=true` | `WorkflowResource` |
 | Signal, update | `POST /api/workflow/{workflowId}/messages` | `WorkflowMessageQueueResource` |
 | Query (runs in the client, on an instance restored from the execution's variables) | `GET /api/workflow/{workflowId}` | `WorkflowResource` |
 | Fetch execution for replay, and an update's reply (`nativeState.replies`) | `GET /api/workflow/{workflowId}?includeTasks=true` | `WorkflowResource` |
+
+A human task is listed only once it is `IN_PROGRESS`: the decide that schedules a `HUMAN` task
+starts it and writes it again without reading what is stored, so a completion sent while it is
+still `SCHEDULED` would be lost. `HumanTaskHandle.complete` reads the execution first and refuses a
+task that has already ended, naming its status, since the server ignores a completion of an ended
+task and the answer would be lost without a word. The completion is by reference: refs are unique
+in a native execution (`Replayer.alloc`), so the reference names exactly the task listed.
 
 ## 11. Versioning
 
