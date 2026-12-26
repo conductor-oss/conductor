@@ -1,4 +1,5 @@
-import { applyZoomToCursor } from "./helpers";
+import { applyZoomToCursor, calculateZoomPosition } from "./helpers";
+import { PanAndZoomMachineContext } from "./types";
 
 const zoomCases = [
   {
@@ -73,4 +74,44 @@ describe("Testing applyZoomToCursor function", () => {
       expect(result).toMatchObject(expected);
     },
   );
+});
+
+describe("Testing calculateZoomPosition function", () => {
+  const contextWith = (partial: Partial<PanAndZoomMachineContext>) =>
+    partial as PanAndZoomMachineContext;
+
+  test.each([
+    { zoom: 1, newZoom: 0.5, expectedX: 200 },
+    { zoom: 0.5, newZoom: 1, expectedX: 0 },
+  ])(
+    "Keeps the horizontal center of the diagram when zooming from $zoom to $newZoom",
+    ({ zoom, newZoom, expectedX }) => {
+      const width = 400;
+      const position = { x: 100, y: 50 };
+
+      const result = calculateZoomPosition({
+        context: contextWith({ layout: { width }, position, zoom }),
+        newZoom,
+      });
+
+      expect(result).toEqual({
+        zoom: newZoom,
+        position: { x: expectedX, y: 50 },
+      });
+      expect(result.position.x + (width * newZoom) / 2).toBe(
+        position.x + (width * zoom) / 2,
+      );
+    },
+  );
+
+  test("Keeps the position when there is no layout yet", () => {
+    const position = { x: 100, y: 50 };
+
+    expect(
+      calculateZoomPosition({
+        context: contextWith({ position, zoom: 1 }),
+        newZoom: 0.5,
+      }),
+    ).toEqual({ zoom: 0.5, position });
+  });
 });
