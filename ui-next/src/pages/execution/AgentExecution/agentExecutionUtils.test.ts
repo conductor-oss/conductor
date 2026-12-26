@@ -1010,3 +1010,54 @@ it.each([
     expect(run.turns[1].strategy).toBe(AgentStrategy.SEQUENTIAL);
   },
 );
+
+describe("framework agent that waits for a person", () => {
+  const fwTask = (iteration: number, outputData: Record<string, unknown>) =>
+    task({
+      taskId: `fw-${iteration}`,
+      referenceTaskName: `_fw_task__${iteration}`,
+      taskType: "refund_assistant",
+      loopOverTask: true,
+      startTime: iteration * 10,
+      endTime: iteration * 10 + 5,
+      outputData,
+    });
+  const human = task({
+    taskId: "human-1",
+    referenceTaskName: "_fw_human__1",
+    taskType: "HUMAN",
+    loopOverTask: true,
+    startTime: 16,
+    endTime: 19,
+    inputData: { tool_name: "approve_refund" },
+    outputData: { approved: true },
+  });
+
+  it("uses the last run's answer and shows the human step, not the agent, as an event", () => {
+    const run = transformWorkflowExecutionToAgentRun(
+      execution(
+        [
+          fwTask(1, { interrupted: true }),
+          human,
+          fwTask(2, { result: "Refunded $50." }),
+        ],
+        { output: undefined },
+      ),
+    );
+
+    expect(run.output).toBe("Refunded $50.");
+    const shown = JSON.stringify(run.turns);
+    expect(shown).toContain("human-1");
+    expect(shown).not.toContain("fw-1");
+    expect(shown).not.toContain("fw-2");
+  });
+
+  it("shows the answer of an agent that never paused", () => {
+    const run = transformWorkflowExecutionToAgentRun(
+      execution([fwTask(1, { result: "Hello." })], { output: undefined }),
+    );
+
+    expect(run.output).toBe("Hello.");
+    expect(JSON.stringify(run.turns)).not.toContain("fw-1");
+  });
+});

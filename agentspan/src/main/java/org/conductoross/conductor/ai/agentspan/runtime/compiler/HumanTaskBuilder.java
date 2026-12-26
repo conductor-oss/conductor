@@ -189,6 +189,34 @@ public class HumanTaskBuilder {
                 "reason", Map.of("ui:widget", "textarea"));
     }
 
+    /** Framework interrupt schema: a verdict, or any other answer the agent asked for. */
+    public static Map<String, Object> interruptResponseSchema() {
+        return Map.of(
+                "type",
+                "object",
+                "properties",
+                Map.of(
+                        "approved",
+                        Map.of(
+                                "type", "boolean",
+                                "title", "Approved",
+                                "description", "Approve or reject the agent's request"),
+                        "response",
+                        Map.of(
+                                "type", "string",
+                                "title", "Response",
+                                "description",
+                                        "Answer to send instead, if the agent asked a question")));
+    }
+
+    /** Framework interrupt UI schema. */
+    public static Map<String, Object> interruptResponseUiSchema() {
+        return Map.of(
+                "ui:order", List.of("approved", "response"),
+                "approved", Map.of("ui:widget", "radio"),
+                "response", Map.of("ui:widget", "textarea"));
+    }
+
     /** Graph-node HUMAN schema: a free-form response textarea. */
     public static Map<String, Object> graphNodeResponseSchema() {
         return Map.of(

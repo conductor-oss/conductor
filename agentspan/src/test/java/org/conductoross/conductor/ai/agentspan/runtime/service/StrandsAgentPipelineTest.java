@@ -42,6 +42,7 @@ import com.netflix.conductor.common.config.ObjectMapperProvider;
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.events.ScriptEvaluator;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.core.execution.evaluators.GraalJSEvaluator;
 import com.netflix.conductor.core.utils.ParametersUtils;
@@ -261,6 +262,88 @@ class StrandsAgentPipelineTest {
                         executionState(
                                 workflowInput, Map.of("_fw_task", Map.of("output", workerResult))));
         assertThat(output).containsEntry("result", "Three fixes and one new feature.");
+    }
+
+    @Test
+    void interruptedPassthroughAgentWaitsForAPersonAndGetsTheAnswerBack() throws Exception {
+        String deployBody =
+                "{\"framework\": \"strands\", \"rawConfig\": " + fixture("passthrough") + "}";
+        AgentStartResponse deployed =
+                agentService.deploy(JSON.readValue(deployBody, AgentStartRequest.class));
+        assertThat(deployed.getRequiredWorkers()).containsExactly("research_worker");
+        Captured run = runByName("research_assistant", "Refund order A1", "user-42");
+        Map<String, Object> workflowInput = engineWorkflowInput(run.request());
+        WorkflowTask fwTask = task(run.def(), "_fw_task");
+        WorkflowTask gate = task(run.def(), "_fw_interrupt_gate");
+        WorkflowTask human = task(run.def(), "_fw_human");
+        WorkflowTask loop = task(run.def(), "_fw_loop");
+
+        // First iteration: nothing to resume, and the worker is told that it may be interrupted.
+        Map<String, Object> firstInput =
+                parameters.replace(
+                        fwTask.getInputParameters(), executionState(workflowInput, Map.of()));
+        assertThat(firstInput).containsEntry("supports_interrupts", true);
+        assertThat(firstInput.get("snapshot")).isNull();
+        assertThat(firstInput.get("interrupts")).isNull();
+        assertThat(firstInput.get("human_response")).isNull();
+
+        // Generated: what the worker returns for an agent that stopped on an interrupt.
+        Map<String, Object> pending =
+                Map.of("name", "approve_refund", "parameters", Map.of("reason", "Refund $50?"));
+        Map<String, Object> paused =
+                Map.of(
+                        "interrupted", true,
+                        "interrupts", List.of(Map.of("id", "i-1", "name", "approve_refund")),
+                        "snapshot", Map.of("data", Map.of("messages", List.of("..."))),
+                        "pending_tool", pending,
+                        "tool_calls",
+                                List.of(
+                                        Map.of(
+                                                "name",
+                                                "approve_refund",
+                                                "input",
+                                                Map.of("reason", "Refund $50?"))));
+        Map<String, Object> pausedState =
+                executionState(workflowInput, Map.of("_fw_task", Map.of("output", paused)));
+
+        // Real: the gate opens the HUMAN task, which shows what is waiting, and the loop goes on.
+        assertThat(runSwitch(gate, pausedState)).isEqualTo("interrupted");
+        assertThat(parameters.replace(human.getInputParameters(), pausedState))
+                .containsEntry("tool_name", "approve_refund")
+                .containsEntry("parameters", Map.of("reason", "Refund $50?"))
+                .containsEntry("tool_calls", paused.get("tool_calls"));
+        assertThat(loopsAgain(loop, paused)).isTrue();
+
+        // Real: the next iteration gives the worker the snapshot, the interrupts and the answer.
+        Map<String, Object> resumeInput =
+                parameters.replace(
+                        fwTask.getInputParameters(),
+                        executionState(
+                                workflowInput,
+                                Map.of(
+                                        "_fw_task", Map.of("output", paused),
+                                        "_fw_human", Map.of("output", Map.of("approved", true)))));
+        assertThat(resumeInput)
+                .containsEntry("snapshot", paused.get("snapshot"))
+                .containsEntry("interrupts", paused.get("interrupts"))
+                .containsEntry("human_response", Map.of("approved", true));
+
+        // Real: a finished run skips the HUMAN task and ends the loop.
+        Map<String, Object> finished = Map.of("result", "Refunded.", "stop_reason", "end_turn");
+        assertThat(
+                        runSwitch(
+                                gate,
+                                executionState(
+                                        workflowInput,
+                                        Map.of("_fw_task", Map.of("output", finished)))))
+                .isEqualTo("done");
+        assertThat(loopsAgain(loop, finished)).isFalse();
+    }
+
+    /** Real: evaluate the loop condition on the worker's output, as the engine does. */
+    private static boolean loopsAgain(WorkflowTask loop, Map<String, Object> workerOutput) {
+        return ScriptEvaluator.evalBool(
+                loop.getLoopCondition(), new LinkedHashMap<>(Map.of("_fw_task", workerOutput)));
     }
 
     @Test

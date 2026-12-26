@@ -635,6 +635,14 @@ function getIterationNum(name: string): number | null {
   return m ? parseInt(m[1], 10) : null;
 }
 
+/**
+ * The framework task (_fw_task) runs a whole passthrough agent, so it represents the agent
+ * itself, not a tool call. It has an iteration suffix when the agent can wait for a person.
+ */
+function isFrameworkTask(task: ExecutionTask): boolean {
+  return /^_fw_task(__\d+)?$/.test(task.referenceTaskName);
+}
+
 /** Extract agent name from sub-workflow task reference name.
  * HANDOFF pattern:  "workflow_handoff_0_planner_t1__1" → "planner_t1"
  * SWARM pattern:    "workflow_agent_1_engineering_lead__2" → "engineering_lead"
@@ -1123,7 +1131,8 @@ export function transformWorkflowExecutionToAgentRun(
             !ITER_INFRA.has(t.taskType) &&
             t.taskType !== "SUB_WORKFLOW" &&
             t.taskType !== "LLM_CHAT_COMPLETE" &&
-            !isDecisionTask(t),
+            !isDecisionTask(t) &&
+            !isFrameworkTask(t),
         ),
       );
 
@@ -1834,9 +1843,8 @@ export function transformWorkflowExecutionToAgentRun(
       rootCompletion = 0;
 
     for (const task of dedupedRootTasks) {
-      // Skip the framework task (_fw_task) — it represents the agent itself, not a tool call.
-      // Its outputData is used for the final agent output below.
-      if (task.referenceTaskName === "_fw_task") continue;
+      // Skip the framework task; its outputData is used for the final agent output below.
+      if (isFrameworkTask(task)) continue;
 
       if (isDecisionTask(task)) {
         const event = decisionTaskEvent(task);
@@ -2215,9 +2223,7 @@ export function transformWorkflowExecutionToAgentRun(
 
   // Check the framework task (_fw_task) for output — Claude Code agent pattern
   if (!finalOutput) {
-    const fwTask = rootActiveTasks.find(
-      (t) => t.referenceTaskName === "_fw_task",
-    );
+    const fwTask = tasks.filter(isFrameworkTask).pop();
     const fwResult = fwTask?.outputData?.result;
     if (typeof fwResult === "string" && fwResult.length > 0) {
       finalOutput = fwResult;

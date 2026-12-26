@@ -4275,7 +4275,11 @@ public class AgentCompiler {
         List<String> inputs = new ArrayList<>(WORKFLOW_INPUTS);
         inputs.add("context");
         wf.setInputParameters(inputs);
-        wf.setTasks(List.of(fwTask));
+        wf.setTasks(
+                List.of(
+                        Boolean.TRUE.equals(config.getMetadata().get("_framework_interrupts"))
+                                ? resumeAfterInterrupts(config, fwTask)
+                                : fwTask));
         // Output both result and context so sequential pipelines can merge
         // pipeline state across passthrough stages (same contract as all other
         // agent workflow types).
@@ -4287,5 +4291,56 @@ public class AgentCompiler {
         stampAgentMetadata(wf, config);
 
         return wf;
+    }
+
+    /**
+     * Wraps a passthrough worker task in a loop that waits for a person whenever the agent stops on
+     * an interrupt. The worker reports {@code interrupted: true} with the interrupts and a snapshot
+     * of the agent. A HUMAN task collects the answer, and the next iteration gives all three back
+     * to the worker, which resumes the agent. The loop has no iteration limit, because every
+     * further iteration needs another human answer.
+     */
+    private WorkflowTask resumeAfterInterrupts(AgentConfig config, WorkflowTask fwTask) {
+        String fwRef = fwTask.getTaskReferenceName();
+        String humanRef = "_fw_human";
+        String loopRef = "_fw_loop";
+
+        // Null in the first iteration. The flag tells the worker that an interrupted run may
+        // complete its task: a server without this loop would report it as the final answer.
+        Map<String, Object> fwInputs = fwTask.getInputParameters();
+        fwInputs.put("supports_interrupts", true);
+        fwInputs.put("snapshot", "${" + fwRef + ".output.snapshot}");
+        fwInputs.put("interrupts", "${" + fwRef + ".output.interrupts}");
+        fwInputs.put("human_response", "${" + humanRef + ".output}");
+
+        HumanTaskBuilder.Pipeline human =
+                HumanTaskBuilder.create(humanRef, config.getName() + " — Human Input")
+                        .contextInput("tool_name", "${" + fwRef + ".output.pending_tool.name}")
+                        .contextInput(
+                                "parameters", "${" + fwRef + ".output.pending_tool.parameters}")
+                        .contextInput("tool_calls", "${" + fwRef + ".output.tool_calls}")
+                        .responseSchema(HumanTaskBuilder.interruptResponseSchema())
+                        .responseUiSchema(HumanTaskBuilder.interruptResponseUiSchema())
+                        .build();
+
+        WorkflowTask gate = new WorkflowTask();
+        gate.setType("SWITCH");
+        gate.setName("_fw_interrupt_gate");
+        gate.setTaskReferenceName("_fw_interrupt_gate");
+        gate.setEvaluatorType("graaljs");
+        gate.setExpression("$.interrupted == true ? 'interrupted' : 'done'");
+        gate.setInputParameters(
+                new LinkedHashMap<>(Map.of("interrupted", "${" + fwRef + ".output.interrupted}")));
+        gate.setDecisionCases(new LinkedHashMap<>(Map.of("interrupted", human.getTasks())));
+        gate.setDefaultCase(List.of());
+
+        WorkflowTask loop = new WorkflowTask();
+        loop.setType("DO_WHILE");
+        loop.setName(loopRef);
+        loop.setTaskReferenceName(loopRef);
+        loop.setLoopCondition(
+                "if ( $." + fwRef + "['interrupted'] == true ) { true; } else { false; }");
+        loop.setLoopOver(List.of(fwTask, gate));
+        return loop;
     }
 }
