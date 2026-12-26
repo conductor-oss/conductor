@@ -13,6 +13,7 @@
 package com.netflix.conductor.tasks.http;
 
 import java.time.Duration;
+import java.util.Collections;
 import java.util.concurrent.CompletableFuture;
 
 import org.junit.BeforeClass;
@@ -22,6 +23,7 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 
+import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
@@ -53,8 +55,17 @@ public class HttpTaskTimeoutTest {
     public static void setup() {
         // Server defaults, so a task without its own timeout would fail after 150 ms.
         DefaultRestTemplateProvider provider =
-                new DefaultRestTemplateProvider(Duration.ofMillis(150), Duration.ofMillis(100));
-        httpTask = new HttpTask(provider, new ObjectMapper());
+                new DefaultRestTemplateProvider(
+                        Duration.ofMillis(150), Duration.ofMillis(100), false, "");
+        // SSRF guard disabled: this test exercises per-call timeouts against a local httpbin
+        // container, not the SSRF guard.
+        httpTask =
+                new HttpTask(
+                        TaskType.TASK_TYPE_HTTP,
+                        provider,
+                        new ObjectMapper(),
+                        false,
+                        Collections.emptySet());
     }
 
     @Test

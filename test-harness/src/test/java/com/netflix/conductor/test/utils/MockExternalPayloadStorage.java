@@ -67,6 +67,11 @@ public class MockExternalPayloadStorage implements ExternalPayloadStorage {
         return location;
     }
 
+    /** Visible for testing: the temp directory that all payloads are confined to. */
+    File getPayloadDir() {
+        return payloadDir;
+    }
+
     /**
      * Validates and resolves a file path to prevent directory traversal attacks.
      *
