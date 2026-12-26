@@ -12,17 +12,23 @@
  */
 package com.netflix.conductor.tasks.http;
 
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.stereotype.Component;
 import org.springframework.util.MultiValueMap;
@@ -64,19 +70,62 @@ public class HttpTask extends WorkflowSystemTask {
     protected ObjectMapper objectMapper;
     protected RestTemplateProvider restTemplateProvider;
     private final String requestParameter;
+    private final boolean ssrfProtectionEnabled;
+    private final Set<String> ssrfAllowedHosts;
 
     @Autowired
+    public HttpTask(
+            RestTemplateProvider restTemplateProvider,
+            ObjectMapper objectMapper,
+            @Value("${conductor.tasks.http.ssrf-protection.enabled:true}")
+                    boolean ssrfProtectionEnabled,
+            @Value("${conductor.tasks.http.ssrf-protection.allowed-hosts:}")
+                    String ssrfAllowedHostsCsv) {
+        this(
+                TASK_TYPE_HTTP,
+                restTemplateProvider,
+                objectMapper,
+                ssrfProtectionEnabled,
+                parseAllowedHosts(ssrfAllowedHostsCsv));
+    }
+
     public HttpTask(RestTemplateProvider restTemplateProvider, ObjectMapper objectMapper) {
-        this(TASK_TYPE_HTTP, restTemplateProvider, objectMapper);
+        this(TASK_TYPE_HTTP, restTemplateProvider, objectMapper, true, Collections.emptySet());
     }
 
     public HttpTask(
             String name, RestTemplateProvider restTemplateProvider, ObjectMapper objectMapper) {
+        this(name, restTemplateProvider, objectMapper, true, Collections.emptySet());
+    }
+
+    /** Test-visible: lets a test enable/disable the SSRF guard or allowlist a target host. */
+    HttpTask(
+            String name,
+            RestTemplateProvider restTemplateProvider,
+            ObjectMapper objectMapper,
+            boolean ssrfProtectionEnabled,
+            Set<String> ssrfAllowedHosts) {
         super(name);
         this.restTemplateProvider = restTemplateProvider;
         this.objectMapper = objectMapper;
         this.requestParameter = REQUEST_PARAMETER_NAME;
+        this.ssrfProtectionEnabled = ssrfProtectionEnabled;
+        this.ssrfAllowedHosts = ssrfAllowedHosts;
         LOGGER.info("{} initialized...", getTaskType());
+    }
+
+    private static Set<String> parseAllowedHosts(String csv) {
+        if (csv == null || csv.isBlank()) {
+            return Collections.emptySet();
+        }
+        Set<String> hosts = new HashSet<>();
+        for (String host : csv.split(",")) {
+            String trimmed = host.trim().toLowerCase(Locale.ROOT);
+            if (!trimmed.isEmpty()) {
+                hosts.add(trimmed);
+            }
+        }
+        return hosts;
     }
 
     @Override
@@ -172,12 +221,11 @@ public class HttpTask extends WorkflowSystemTask {
 
         HttpResponse response = new HttpResponse();
         try {
+            URI uri = toUri(input.getUri());
+            rejectInternalTarget(uri);
             ResponseEntity<String> responseEntity =
                     restTemplate.exchange(
-                            toUri(input.getUri()),
-                            HttpMethod.valueOf(input.getMethod()),
-                            request,
-                            String.class);
+                            uri, HttpMethod.valueOf(input.getMethod()), request, String.class);
             if (responseEntity.getStatusCode().is2xxSuccessful() && responseEntity.hasBody()) {
                 response.body = extractBody(responseEntity.getBody());
             }
@@ -212,6 +260,60 @@ public class HttpTask extends WorkflowSystemTask {
         } catch (IllegalArgumentException notEncoded) {
             return UriComponentsBuilder.fromUriString(uri).build().encode().toUri();
         }
+    }
+
+    /**
+     * Rejects a target that resolves to a loopback, link-local (including the 169.254.169.254 /
+     * fd00:ec2::254 cloud metadata addresses), site-local, any-local, multicast or IPv6
+     * unique-local address, unless its host is in the configured allowlist. The host is resolved
+     * once and every returned address is checked, so a DNS record with both a public and an
+     * internal answer cannot slip a request past the guard. Validates the same URI that is about to
+     * be dialed (post brace/encoding handling in {@link #toUri}), not the raw input string.
+     */
+    private void rejectInternalTarget(URI uri) {
+        if (!ssrfProtectionEnabled) {
+            return;
+        }
+        String host = uri.getHost();
+        if (host == null) {
+            throw new IllegalArgumentException("blocked internal address: no host in URI " + uri);
+        }
+        if (ssrfAllowedHosts.contains(host.toLowerCase(Locale.ROOT))) {
+            return;
+        }
+        InetAddress[] addresses;
+        try {
+            addresses = InetAddress.getAllByName(host);
+        } catch (UnknownHostException e) {
+            throw new IllegalArgumentException(
+                    "blocked internal address: cannot resolve host " + host, e);
+        }
+        for (InetAddress address : addresses) {
+            if (isDisallowedAddress(address)) {
+                throw new IllegalArgumentException(
+                        "blocked internal address: "
+                                + host
+                                + " resolves to "
+                                + address.getHostAddress());
+            }
+        }
+    }
+
+    private static boolean isDisallowedAddress(InetAddress address) {
+        if (address.isLoopbackAddress()
+                || address.isAnyLocalAddress()
+                || address.isLinkLocalAddress()
+                || address.isSiteLocalAddress()
+                || address.isMulticastAddress()) {
+            return true;
+        }
+        byte[] bytes = address.getAddress();
+        if (bytes.length == 16 && (bytes[0] & 0xfe) == 0xfc) {
+            // IPv6 unique local address range fc00::/7
+            return true;
+        }
+        String hostAddress = address.getHostAddress();
+        return "169.254.169.254".equals(hostAddress) || "fd00:ec2::254".equals(hostAddress);
     }
 
     private Object extractBody(String responseBody) {

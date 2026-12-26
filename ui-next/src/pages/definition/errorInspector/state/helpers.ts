@@ -184,8 +184,6 @@ export const jakatraPathToPropertyPath = (path?: string): string => {
 
   return (
     tasksAndAfter
-      // Remove any prefix like update.workflowDefs[0]
-      .replace(/^.*?tasks/, "tasks")
       // Remove <list element> markers
       .replace(/<list element>/g, "")
       // Remove <map value> markers
