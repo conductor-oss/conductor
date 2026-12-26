@@ -54,8 +54,7 @@ public class MockExternalPayloadStorageTraversalAcceptanceTest {
         File escaped = new File(storage.getPayloadDir().getParentFile(), "escaped.json");
         escaped.delete(); // clear any stale file from a prior run so the assertion is meaningful
 
-        storage.upload(
-                traversalPath, new ByteArrayInputStream(payloadBytes), payloadBytes.length);
+        storage.upload(traversalPath, new ByteArrayInputStream(payloadBytes), payloadBytes.length);
 
         // The guard must prevent the file from ever being written outside payloadDir.
         assertFalse("Traversal upload must not write outside payloadDir", escaped.exists());
