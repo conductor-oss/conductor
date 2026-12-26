@@ -36,6 +36,7 @@ import { ConductorCacheOutput } from "./ConductorCacheOutputForm";
 import { Optional } from "./OptionalFieldForm";
 import TaskFormSection from "./TaskFormSection";
 import { TaskFormProps } from "./types";
+import { appPath } from "utils/basePath";
 
 const AGENT_TYPES = [
   { value: "a2a", label: "A2A" },
@@ -240,7 +241,9 @@ export const AgentTaskForm = ({ task, onChange }: TaskFormProps) => {
                   sx={{ fontSize: "12px" }}
                   onClick={() =>
                     window.open(
-                      `${WORKFLOW_DEFINITION_URL.BASE}/${encodeURIComponent(agentName ?? "")}`,
+                      appPath(
+                        `${WORKFLOW_DEFINITION_URL.BASE}/${encodeURIComponent(agentName ?? "")}`,
+                      ),
                       "_blank",
                       "noopener,noreferrer",
                     )

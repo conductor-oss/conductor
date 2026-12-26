@@ -4,6 +4,7 @@ import { Box } from "@mui/material";
 import { cyan } from "theme/tokens/colors";
 import { DynamicTaskDef } from "types/TaskType";
 import { CardLink } from "./CardLink";
+import { appPath } from "utils/basePath";
 
 export const DynamicTask = ({
   nodeData,
@@ -24,7 +25,10 @@ export const DynamicTask = ({
       }}
     >
       <LinkIcon />
-      <CardLink sx={{ color: cyan }} href={`/execution/${subWorkflowId}`}>
+      <CardLink
+        sx={{ color: cyan }}
+        href={appPath(`/execution/${subWorkflowId}`)}
+      >
         {subWorkflowId}
       </CardLink>
     </Box>

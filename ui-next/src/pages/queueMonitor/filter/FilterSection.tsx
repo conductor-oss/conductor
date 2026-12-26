@@ -4,7 +4,7 @@ import ConductorDateTimePicker from "components/ui/date-time/ConductorDateTimePi
 import FilterIcon from "components/icons/FilterIcon";
 import ResetIcon from "components/icons/ResetIcon";
 import { FunctionComponent, useEffect, useState } from "react";
-import { Link as RouterLink } from "react-router";
+import { Link as RouterLink, useLocation } from "react-router";
 import { greyBorder, greyText2 } from "theme/tokens/colors";
 import { FORMAT_DATE_TIME_PICKER } from "utils/constants/common";
 import { ActorRef } from "xstate";
@@ -148,6 +148,10 @@ export const FilterSection: FunctionComponent<FilterSectionProps> = ({
     isDisabled,
     appliedFilterPath,
   ] = useFilterUpdate(queueMachineActor);
+
+  // React Router's location is basename-stripped; window.location.pathname
+  // would include the prefix and be prefixed again by RouterLink.
+  const { pathname } = useLocation();
 
   const [queueOperator, setQueueOperator] = useStickyRangeOption(
     state?.queue?.option,
@@ -359,7 +363,7 @@ export const FilterSection: FunctionComponent<FilterSectionProps> = ({
         py={4}
       >
         <Button
-          to={window.location.pathname}
+          to={pathname}
           component={RouterLink}
           disabled={!appliedFilterPath.includes("?")}
           size="small"

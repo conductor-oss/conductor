@@ -31,6 +31,7 @@ import {
 import { useStartSubWfNameVersionMachine } from "../StartWorkflowTaskForm/state/hook";
 import TaskFormSection from "../TaskFormSection";
 import { TaskFormProps } from "../types";
+import { appPath } from "utils/basePath";
 
 const SUB_WORKFLOW_INPUT_PARAMETER_PATH = "inputParameters";
 const SUB_WORKFLOW_TASK_TO_DOMAIN_PATH = "subWorkflowParam.taskToDomain";
@@ -221,9 +222,11 @@ export const SubWorkflowOperatorForm = ({
                         ? ""
                         : `/${encodeURIComponent(String(version))}`;
                     window.open(
-                      `${WORKFLOW_DEFINITION_URL.BASE}/${encodeURIComponent(
-                        task?.subWorkflowParam?.name ?? "",
-                      )}${versionSegment}`,
+                      appPath(
+                        `${WORKFLOW_DEFINITION_URL.BASE}/${encodeURIComponent(
+                          task?.subWorkflowParam?.name ?? "",
+                        )}${versionSegment}`,
+                      ),
                     );
                   }}
                   startIcon={

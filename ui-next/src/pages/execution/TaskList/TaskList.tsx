@@ -17,6 +17,7 @@ import {
 } from "./state";
 import { StatusSelect } from "./StatusSelect";
 import { clickHandler, taskIdRenderer } from "pages/execution/componentHelpers";
+import { appPath } from "utils/basePath";
 
 const calculateExecutionTime = (startTime: number, endTime: number) =>
   new Date(endTime).getTime() - new Date(startTime).getTime();
@@ -125,7 +126,7 @@ export const TaskList: FunctionComponent<TaskListProps> = ({
         subWorkflowId ? (
           <ClipboardCopy value={subWorkflowId}>
             <Link
-              href={`/execution/${subWorkflowId}`}
+              href={appPath(`/execution/${subWorkflowId}`)}
               target="_blank"
               rel="noreferrer"
             >

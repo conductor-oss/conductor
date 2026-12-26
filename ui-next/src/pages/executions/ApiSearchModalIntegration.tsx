@@ -1,4 +1,5 @@
 import { ApiSearchModal } from "components/ApiSearchModal";
+import { apiPath } from "utils/basePath";
 import { toCodeT, useParamsToSdk } from "shared/CodeModal/hook";
 import { SupportedDisplayTypes } from "shared/CodeModal/types";
 import { curlHeaders } from "shared/CodeModal/curlHeader";
@@ -24,13 +25,15 @@ const buildEndpoint = ({
   freeText,
   query,
 }: BuildQueryOutput) =>
-  `${window.location.origin}/api/workflow/search?${new URLSearchParams({
-    start: String(start),
-    size: String(size),
-    sort,
-    freeText,
-    query,
-  }).toString()}`;
+  `${window.location.origin}${apiPath("/api")}/workflow/search?${new URLSearchParams(
+    {
+      start: String(start),
+      size: String(size),
+      sort,
+      freeText,
+      query,
+    },
+  ).toString()}`;
 
 const buildCurlCode = (
   buildQueryOutput: BuildQueryOutput,
@@ -62,7 +65,7 @@ async function searchExecution(
 ) {
   const client = await orkesConductorClient({
     TOKEN: "${accessToken}",
-    serverUrl: "${window.location.origin}/api"
+    serverUrl: "${window.location.origin}${apiPath("/api")}"
   });
   const executor = new WorkflowExecutor(client);
   const results = await executor.search(start, size, query, freeText, sort );

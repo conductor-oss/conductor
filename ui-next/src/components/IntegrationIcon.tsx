@@ -1,4 +1,5 @@
 import { FunctionComponent } from "react";
+import { assetPath } from "utils/basePath";
 import { integrationIconMap } from "./integrationIconMap";
 
 interface IntegrationIconProps {
@@ -21,12 +22,12 @@ export const IntegrationIcon: FunctionComponent<IntegrationIconProps> = ({
   return (
     <img
       alt={integrationName}
-      src={isUrl ? resolved : `/integrations-icons/${resolved}.svg`}
+      src={isUrl ? resolved : assetPath(`/integrations-icons/${resolved}.svg`)}
       style={{ width: size, height: size, objectFit: "contain" }}
       onError={({ currentTarget }) => {
         if (!isUrl) {
           currentTarget.onerror = null;
-          currentTarget.src = `/integrations-icons/default.svg`;
+          currentTarget.src = assetPath(`/integrations-icons/default.svg`);
         }
       }}
     />

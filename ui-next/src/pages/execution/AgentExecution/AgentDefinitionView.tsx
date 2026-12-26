@@ -9,6 +9,7 @@
  * Architecture mirrors AgentExecutionDiagram (viewport → transform → Canvas).
  */
 import { useRef, useCallback, useMemo, useState } from "react";
+import { assetPath } from "utils/basePath";
 import { Box, Typography } from "@mui/material";
 import { useDrag, usePinch, useWheel } from "@use-gesture/react";
 import { ZoomControlsButton } from "components/ZoomControlsButton";
@@ -894,7 +895,7 @@ export function AgentDefinitionDiagram({
         position: "relative",
         cursor: "grab",
         touchAction: "none",
-        backgroundImage: "url('/diagramDotBg.svg')",
+        backgroundImage: `url('${assetPath("/diagramDotBg.svg")}')`,
         backgroundColor: "#fff",
       }}
     >
@@ -908,7 +909,7 @@ export function AgentDefinitionDiagram({
             alignItems: "center",
             justifyContent: "center",
             backgroundColor: "#fff",
-            backgroundImage: "url('/diagramDotBg.svg')",
+            backgroundImage: `url('${assetPath("/diagramDotBg.svg")}')`,
           }}
         >
           <Box

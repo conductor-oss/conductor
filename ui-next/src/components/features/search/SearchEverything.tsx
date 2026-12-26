@@ -10,6 +10,7 @@ import { blueLight, seGrey, seGrey2 } from "theme/tokens/colors";
 import useArrowNavigation, {
   useArrowNavigationProps,
 } from "useArrowNavigation";
+import { assetPath } from "utils/basePath";
 
 type SearchResultBase = {
   icon?: ReactElement;
@@ -295,7 +296,10 @@ function SearchEverything({
                           )}
                           id="enter-icon"
                         >
-                          <img alt="enter-icon" src="/enterIcon.svg"></img>
+                          <img
+                            alt="enter-icon"
+                            src={assetPath("/enterIcon.svg")}
+                          ></img>
                         </Box>
                       </Box>
                     ))}

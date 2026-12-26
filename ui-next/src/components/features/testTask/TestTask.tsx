@@ -28,6 +28,7 @@ import { tryToJson } from "utils/utils";
 import { ConductorCodeBlockInput } from "components/ui/inputs/ConductorCodeBlockInput";
 import ConductorInput from "components/ui/inputs/ConductorInput";
 import XCloseIcon from "components/icons/XCloseIcon";
+import { appPath } from "utils/basePath";
 
 const CustomisedTooltip = styled(({ className, ...props }: TooltipProps) => (
   <Tooltip {...props} classes={{ popper: className }} />
@@ -373,7 +374,10 @@ const TestOutput: FunctionComponent<TestOutputProps> = ({
             id="test-execution-id"
             sx={{ fontSize: 12, fontWeight: 300 }}
           >
-            <Link href={`/execution/${testExecutionId}`} target="_blank">
+            <Link
+              href={appPath(`/execution/${testExecutionId}`)}
+              target="_blank"
+            >
               {`${testExecutionId}`}
             </Link>
           </MuiTypography>

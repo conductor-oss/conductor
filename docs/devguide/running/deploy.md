@@ -58,6 +58,39 @@ docker compose -f docker/docker-compose.yaml up
 
 This starts Conductor with Redis (database + queue), Elasticsearch (indexing), and the server with UI on port **8080**.
 
+### Host the UI under a URL prefix
+
+The UI can be built for a non-root URL prefix with the existing Vite
+`VITE_PUBLIC_URL` setting. This is a build-time setting; it is compiled into
+the UI bundle and is not read from the container environment at runtime. For
+example, to build the standalone UI image for `/conductor/`:
+
+```shell
+docker build -t conductor:ui -f docker/ui/Dockerfile \
+  --build-arg VITE_PUBLIC_URL=/conductor/ .
+```
+
+The server image can be built with the same argument to configure its bundled
+UI:
+
+```shell
+docker build -t conductor:server -f docker/server/Dockerfile \
+  --build-arg VITE_PUBLIC_URL=/conductor/ .
+```
+
+Configure the reverse proxy to remove `/conductor` before forwarding requests
+to the UI container or server. The UI then serves the SPA fallback at `/` and
+serves its prefixed assets after the proxy strips the prefix. Keep API routing
+separate from the UI prefix: by default the UI calls `/api/...` at the origin
+root, so the proxy should route `/api` to Conductor's API. If the API is
+published under a gateway prefix such as `/gateway`, set
+`VITE_API_BASE_URL=/gateway` at build time; requests then use
+`/gateway/api/...`. The empty default keeps the existing root-level `/api`
+behavior.
+
+For root deployments, leave `VITE_PUBLIC_URL` unset or set it to `/`; the UI
+continues to use root-relative routes and assets as before.
+
 Pre-built compose files for other backend combinations:
 
 | Compose file | Database | Queue | Index |

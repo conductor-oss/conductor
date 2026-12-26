@@ -13,6 +13,7 @@ import {
 } from "@mui/material";
 import { X as CloseIcon, ArrowRight, Scissors } from "@phosphor-icons/react";
 import { Tab, Tabs } from "components";
+import { apiPath } from "utils/basePath";
 import { pluginRegistry } from "plugins/registry";
 import { AgentDefinitionDetails } from "components/features/agents/AgentSnapshotDetails";
 import { ContentView, JsonView } from "./ContentViews";
@@ -161,7 +162,7 @@ function useAgentExecutionDetail(run: AgentRunData): {
     let cancelled = false;
     setData(null);
     setLoading(true);
-    fetch(`/api/agent/executions/${executionId}/full`)
+    fetch(apiPath(`/api/agent/executions/${executionId}/full`))
       .then((response) => (response.ok ? response.json() : null))
       .then((rawExecution: WorkflowExecution | null) => {
         if (cancelled) return;
@@ -976,7 +977,7 @@ function useSubAgentDef(run: AgentRunData | undefined): {
     }
     let cancelled = false;
     setLoading(true);
-    fetch(`/api/agent/executions/${run.subWorkflowId}/full`)
+    fetch(apiPath(`/api/agent/executions/${run.subWorkflowId}/full`))
       .then((r) => (r.ok ? r.json() : null))
       .then((exec: any) => {
         if (!exec || cancelled) return;

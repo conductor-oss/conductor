@@ -1,6 +1,7 @@
 import { useState, useMemo, useCallback, useEffect } from "react";
 import { usePushHistory } from "utils/hooks/usePushHistory";
 import { AGENT_EXECUTIONS_URL } from "utils/constants/route";
+import { apiPath } from "utils/basePath";
 import { Box, MenuItem, Select, SelectChangeEvent, Alert } from "@mui/material";
 import { AgentExecutionHeader } from "./AgentExecutionHeader";
 import { AgentRunView } from "./AgentRunView";
@@ -110,7 +111,7 @@ export function AgentExecutionTab({ execution }: AgentExecutionTabProps) {
     );
     try {
       const res = await fetch(
-        `/api/agent/executions/${sub.subWorkflowId}/full`,
+        apiPath(`/api/agent/executions/${sub.subWorkflowId}/full`),
       );
       if (!res.ok) throw new Error(`request failed with ${res.status}`);
       const subExecution: WorkflowExecution = await res.json();
@@ -168,7 +169,9 @@ export function AgentExecutionTab({ execution }: AgentExecutionTabProps) {
 
       // Check if this is a wrapper workflow and resolve inner ID
       try {
-        const res = await fetch(`/api/agent/executions/${targetId}/full`);
+        const res = await fetch(
+          apiPath(`/api/agent/executions/${targetId}/full`),
+        );
         if (res.ok) {
           const subExecution: WorkflowExecution = await res.json();
           const innerId = findInnerSubWorkflowId(subExecution);

@@ -12,6 +12,7 @@ import {
   FieldType,
 } from "types/common";
 import { WORKFLOW_SCHEDULE_EXECUTION_STATE } from "utils/constants/workflowScheduleExecution";
+import { appPath } from "./basePath";
 
 export function isFailedTask(status: TaskStatus) {
   return (
@@ -135,7 +136,9 @@ export const getChipStatusColor = (
  * @param {string} url
  */
 export const openInNewTab = (url: string) => {
-  const newWindow = window.open(url, "_blank", "noopener,noreferrer");
+  // External URLs are returned unchanged by appPath; internal links gain the
+  // configured deployment prefix.
+  const newWindow = window.open(appPath(url), "_blank", "noopener,noreferrer");
 
   if (newWindow) newWindow.opener = null;
 };

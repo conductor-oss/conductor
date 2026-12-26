@@ -10,6 +10,7 @@ import { Link } from "@mui/material";
 import { TaskDef } from "types";
 import { FIELD_TYPE_OBJECT, IObject } from "types/common";
 import { FEATURES, featureFlags, inferType, useFetch } from "utils";
+import { appPath } from "utils/basePath";
 import TaskFormSection from "../TaskFormSection";
 
 const taskVisibility = featureFlags.getValue(FEATURES.TASK_VISIBILITY, "READ");
@@ -149,7 +150,7 @@ export const TemplateKeys: FunctionComponent<TemplateKeysProps> = ({
             these default input templates - click to{" "}
           </Box>
           <Link
-            href={`/taskDef/${encodeURIComponent(task?.name ?? "")}`}
+            href={appPath(`/taskDef/${encodeURIComponent(task?.name ?? "")}`)}
             target="_blank"
             rel="noopener noreferrer"
             style={{

@@ -17,6 +17,7 @@ import {
 } from "react";
 import { ColorModeContext } from "theme/material/ColorModeContext";
 import { ActorRef } from "xstate";
+import { assetPath } from "utils/basePath";
 import { MAX_ZOOM, MIN_ZOOM } from "./constants";
 import { printScreen } from "./exportDiagram";
 import PanAndZoomContextProvider from "./PanAndZoomProvider";
@@ -44,7 +45,7 @@ const Viewport: FunctionComponent<ViewportProps> = ({
   const darkMode = mode === "dark";
   const backgroundStyle = {
     backgroundColor: darkMode ? "#000000" : "#FFFFFF",
-    backgroundImage: `url('/diagramDotBg.svg')`,
+    backgroundImage: `url('${assetPath("/diagramDotBg.svg")}')`,
   };
 
   return (

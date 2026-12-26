@@ -4,6 +4,7 @@ import _nth from "lodash/nth";
 import { useCallback, useEffect, useMemo } from "react";
 import { colors } from "theme/tokens/variables";
 import { AuthHeaders } from "types/common";
+import { assetPath } from "utils/basePath";
 import { DoWhileSelection, ExecutionTask } from "types/Execution";
 import { TaskStatus } from "types/TaskStatus";
 import { CollapsibleIterationList } from "./CollapsibleIterationList";
@@ -133,7 +134,7 @@ export const DoWhileIteration = ({
       >
         <img
           alt="info"
-          src="/icons/info-icon.svg"
+          src={assetPath("/icons/info-icon.svg")}
           style={{ paddingLeft: "3px" }}
         />
       </ConductorTooltip>

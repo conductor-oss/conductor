@@ -1,3 +1,5 @@
+import { apiPath } from "utils/basePath";
+
 export type BuildQueryOutput = {
   query: string;
   freeText: string;
@@ -20,12 +22,14 @@ export const buildEndpoint = ({
   classifier,
   topLevelOnly,
 }: BuildQueryOutput) =>
-  `${window.location.origin}/api/workflow/search?${new URLSearchParams({
-    start: String(start),
-    size: String(size),
-    sort,
-    freeText,
-    query,
-    classifier,
-    topLevelOnly: String(topLevelOnly),
-  }).toString()}`;
+  `${window.location.origin}${apiPath("/api")}/workflow/search?${new URLSearchParams(
+    {
+      start: String(start),
+      size: String(size),
+      sort,
+      freeText,
+      query,
+      classifier,
+      topLevelOnly: String(topLevelOnly),
+    },
+  ).toString()}`;

@@ -2,6 +2,7 @@ import { Box, Grid } from "@mui/material";
 import ConductorInput from "components/ui/inputs/ConductorInput";
 import { ConductorAutocompleteVariables } from "components/FlatMapForm/ConductorAutocompleteVariables";
 import ConductorTooltip from "components/ui/ConductorTooltip";
+import { assetPath } from "utils/basePath";
 
 type RateLimitConfigValue = {
   rateLimitKey: string;
@@ -51,7 +52,7 @@ export default function RateLimitConfigForm({
                   children={
                     <img
                       alt="info"
-                      src="/icons/info-icon.svg"
+                      src={assetPath("/icons/info-icon.svg")}
                       style={{ paddingLeft: "3px" }}
                     />
                   }
