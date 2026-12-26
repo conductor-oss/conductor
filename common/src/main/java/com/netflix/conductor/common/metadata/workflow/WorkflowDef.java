@@ -595,6 +595,32 @@ public class WorkflowDef extends Auditable {
     }
 
     /**
+     * A fork runs every branch, so EXCLUSIVE_JOIN cannot be its successor: EXCLUSIVE_JOIN is for
+     * mutually exclusive SWITCH branches and completes when one selected branch ends. The runtime
+     * mapper rejects this structure after FORK_JOIN, so reject it when the definition is validated.
+     */
+    @JsonIgnore
+    @AssertTrue(
+            message =
+                    "EXCLUSIVE_JOIN cannot follow FORK_JOIN. Use JOIN to wait for all fork branches, "
+                            + "or use SWITCH + EXCLUSIVE_JOIN for conditional branching.")
+    public boolean isForkJoinSuccessorNotExclusiveJoin() {
+        if (tasks == null) {
+            return true;
+        }
+        for (WorkflowTask task : collectTasks()) {
+            if (!TaskType.FORK_JOIN.name().equals(task.getType())) {
+                continue;
+            }
+            WorkflowTask nextTask = getNextTask(task.getTaskReferenceName());
+            if (nextTask != null && TaskType.EXCLUSIVE_JOIN.name().equals(nextTask.getType())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * A workflow needs at least one task, except a native (code-defined) one, whose tasks are
      * appended by its code as the execution runs.
      */

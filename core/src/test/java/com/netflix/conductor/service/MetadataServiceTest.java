@@ -549,6 +549,38 @@ public class MetadataServiceTest {
         assertEquals(2, workflowDef.getSchemaVersion());
     }
 
+    @Test(expected = ConstraintViolationException.class)
+    public void testUpdateWorkflowDefRejectsExclusiveJoinAfterForkJoin() {
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("fork_exclusive_join_def");
+        workflowDef.setOwnerEmail("sample@test.com");
+
+        WorkflowTask forkTask = new WorkflowTask();
+        forkTask.setName("fork_task");
+        forkTask.setTaskReferenceName("fork_task_ref");
+        forkTask.setType(TaskType.FORK_JOIN.name());
+        WorkflowTask forkBranchTask = workflowTask("fork_branch_task", "fork_branch_task_ref");
+        forkTask.setForkTasks(Collections.singletonList(Collections.singletonList(forkBranchTask)));
+
+        WorkflowTask exclusiveJoinTask = workflowTask("exclusive_join", "exclusive_join_ref");
+        exclusiveJoinTask.setType(TaskType.EXCLUSIVE_JOIN.name());
+
+        workflowDef.setTasks(Arrays.asList(forkTask, exclusiveJoinTask));
+
+        try {
+            metadataService.updateWorkflowDef(Collections.singletonList(workflowDef));
+        } catch (ConstraintViolationException ex) {
+            assertEquals(1, ex.getConstraintViolations().size());
+            Set<String> messages = getConstraintViolationMessages(ex.getConstraintViolations());
+            assertTrue(
+                    messages.contains(
+                            "EXCLUSIVE_JOIN cannot follow FORK_JOIN. Use JOIN to wait for all fork branches, or use SWITCH + EXCLUSIVE_JOIN for conditional branching."));
+            verify(metadataDAO, never()).updateWorkflowDef(workflowDef);
+            throw ex;
+        }
+        fail("metadataService.updateWorkflowDef did not throw ConstraintViolationException !");
+    }
+
     @Test
     public void testValidateWorkflowDef() {
         WorkflowDef workflowDef = new WorkflowDef();
