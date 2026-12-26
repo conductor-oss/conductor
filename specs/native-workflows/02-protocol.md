@@ -17,6 +17,7 @@ names are those of `TaskContinuation`, `NativeState`, `NativeContinuationService
 | Lane ids | `main`, `fork_<k>.<i>`, `handlers` | `k` is the ordinal of the fork in its parent lane, `i` the branch index. |
 | Continuation number | `n`, from 1 per lane | The SDK's per-lane counter; the server checks it on completion. |
 | Task reference names emitted by code | `<taskName>` then `<taskName>_2`, `_3`, … | Per execution. Explicit `.ref()` overrides. The server validates uniqueness against the whole current definition. |
+| Server step reference names | the ref the call names (`llm("draft")`), else the call's own name: `llm()` is `llm`, `mcp()` is `mcp`, `human()` is `human`; then `_2`, `_3`, … | `Replayer.alloc`, as for task names, so the same call in a loop or a lane works. A ref is needed only by code that finds the task by it (completing a human task, say). |
 | Recorded value names | the `once(name, …)` name, then `<name>_2`, …; `now`, `random`, then `now_2`, `random_2`, …; a `doWhile` records `<name>_again` | Keys of the marker's `recorded` map; not tasks. |
 | Switch and fan-out reference names | the `switchOn(name, …)` or `fanOut(name, …)` name, then `<name>_2`, `_3`, … | `Replayer.alloc`, so the same call in a loop or a fan-out works. Only an explicit `.ref()` used twice is an error. |
 | Preview entry names (untaken switch cases) | `<base>_if_<caseKey>`, then `_2`, `_3`, … on a clash; nested previews compose the keys (`shipA_if_c_x`, `shipB_if_c_default`); a preview fork's join is `<fork>_join` | `Replayer.Drawing.ref`; non-alphanumeric characters of the key become `_`; the name is reserved in the live run (added to the names in use) so later real calls never collide with it. |
@@ -524,10 +525,10 @@ called nothing still counts. A Java loop is not one of them: its calls are entri
 | `doWhile(name, body, cond)` | no task of its own: `body` runs as ordinary code, then again while `cond` holds, and every entry emitted from `body` or `cond` carries `name` in `metadata.loops`, inside the `doWhile` and `forEach` loops around the call, with its pass in `metadata.passes`; the graph draws the body as a `DO_WHILE` named `name`; pauses at each call inside |
 | `external(ref).await(T.class, timeout)` | `WAIT` `ref` with `duration` = timeout; completed by `POST /api/tasks/{workflowId}/{ref}/COMPLETED`; pauses |
 | `awaitCondition(cond, timeout)` | `WAIT` `condition` (then `condition_2`, …) with `duration`; the handler lane's completion names it in `releases` when `cond` holds; pauses |
-| `human(ref)…await(T, timeout)` | `HUMAN` `ref` with assignment and form input, `optional: true`, inline `taskDefinition` (`timeoutSeconds` = timeout, `timeoutPolicy: RETRY`, `retryCount: 0`); `TIMED_OUT` becomes an empty `Optional`; pauses |
+| `human(ref)…await(T, timeout)`, `human()…` | `HUMAN` `ref` (then `ref_2`, …; `human` when no ref is named), `optional: true`, inline `taskDefinition` (`timeoutSeconds` = timeout, `timeoutPolicy: RETRY`, `retryCount: 0`). Its input is the `input(map)` entries, plus `assignee` from `.assignee(who)` and `displayName` from `.title(text)` when the code gives them; the server does not act on either, they are for whatever shows the task. The answer is the task's output, read as `T`; `TIMED_OUT` becomes an empty `Optional`; pauses |
 | `http(ref)…` | `HTTP` `ref` with `http_request` and an inline retrying definition; pauses |
 | `event(ref).to(sink).send(p)` | `EVENT` `ref` with `sink`, `optional: true`; no pause |
-| `llm(ref)…`, `mcp(ref)…`, `agent(ref)…` | `LLM_CHAT_COMPLETE`, `LIST_MCP_TOOLS` / `CALL_MCP_TOOL`, `AGENT`; pauses |
+| `llm(ref)…`, `mcp(ref)…`, `agent(ref)…`; `llm()…`, `mcp()…` | `LLM_CHAT_COMPLETE`, `LIST_MCP_TOOLS` / `CALL_MCP_TOOL`, `AGENT` `ref` (then `ref_2`, …; `llm`, `mcp` when no ref is named); pauses |
 | `switchOn(name, value).when(key, body)…otherwise(body).get()` / `.run()` | `SWITCH` `name` with `evaluatorType: native-code`, `expression: switchCaseValue`, `inputParameters: {switchCaseValue: "<value as a string>"}`, `decisionCases` with one list per declared case, `defaultCase`, `metadata.lane`; no `optional`, no pause of its own. The taken body runs inline and its entries go inside that case's list; the lane's marker sits on whatever it paused on in there. Every untaken case, and `defaultCase` when a declared case was taken and `otherwise` exists, holds the preview of its body (rule 8 above): the entries it would have emitted, named `<base>_if_<key>`, with `metadata.preview: true`. When the lane resumes inside the case and the body returns, the next entry carries `metadata.after: "<name>"` and the server inserts it after the switch. The value is written with `${` escaped, so it is never evaluated. No match and no `otherwise`: the `SWITCH` is still emitted with every case previewed, then `WorkflowFailedException`, the lane ends with `error` |
 | a plain Java `if`, `switch`, `for`, `while`, `break`, `continue` | nothing of its own: it is code, which replay runs again. The calls the code makes inside it are entries as anywhere else, in the order made |
 | `return value` | empty fragment, `done: true`, `result` |
@@ -582,10 +583,18 @@ The task row the server writes for the switch has `outputData.selectedCase: "1"`
 | Start | `POST /api/workflow` | `WorkflowResource` |
 | Poll continuations | `GET /api/tasks/poll/batch/{tasktype}`, without `domain` and with the worker's pin domain | `TaskResource` |
 | Complete a continuation | `POST /api/tasks` (`update-v2` also works) | `TaskResource` |
-| Complete a `WAIT` by reference (external callbacks, human tasks) | `POST /api/tasks/{workflowId}/{taskRefName}/{status}` | `TaskResource` |
+| Complete a `WAIT` or `HUMAN` by reference (external callbacks, human tasks: `completeTask`, `HumanTaskHandle.complete`) | `POST /api/tasks/{workflowId}/{taskRefName}/{status}` | `TaskResource` |
+| Open human tasks of an execution (`humanTasks()`, `nextHumanTask(timeout)`): its `HUMAN` tasks that are `IN_PROGRESS`, in the order scheduled | `GET /api/workflow/{workflowId}?includeTasks=true` | `WorkflowResource` |
 | Signal, update | `POST /api/workflow/{workflowId}/messages` | `WorkflowMessageQueueResource` |
 | Query (runs in the client, on an instance restored from the execution's variables) | `GET /api/workflow/{workflowId}` | `WorkflowResource` |
 | Fetch execution for replay, and an update's reply (`nativeState.replies`) | `GET /api/workflow/{workflowId}?includeTasks=true` | `WorkflowResource` |
+
+A human task is listed only once it is `IN_PROGRESS`: the decide that schedules a `HUMAN` task
+starts it and writes it again without reading what is stored, so a completion sent while it is
+still `SCHEDULED` would be lost. `HumanTaskHandle.complete` reads the execution first and refuses a
+task that has already ended, naming its status, since the server ignores a completion of an ended
+task and the answer would be lost without a word. The completion is by reference: refs are unique
+in a native execution (`Replayer.alloc`), so the reference names exactly the task listed.
 
 ## 11. Versioning
 
