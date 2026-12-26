@@ -30,7 +30,11 @@ import com.sun.net.httpserver.HttpServer
  * hand-off in {@code AsyncSystemTaskExecutor#execute}), while the persisted task input keeps the
  * literal reference untouched.
  */
-@TestPropertySource(properties = ["conductor.tasks.http.ssrf-protection.allowed-hosts=localhost"])
+@TestPropertySource(properties = [
+        "conductor.tasks.http.ssrf-protection.allowed-hosts=localhost,127.0.0.1",
+        "conductor.tasks.http.readTimeout=5s",
+        "conductor.tasks.http.connectTimeout=5s"
+])
 class HttpTaskSecretSpec extends AbstractSpecification {
 
     @Autowired
@@ -48,7 +52,7 @@ class HttpTaskSecretSpec extends AbstractSpecification {
     def setupSpec() {
         System.setProperty("CONDUCTOR_SECRET_HTTP_TOKEN", "s3cr3t")
 
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/echo", { exchange ->
             receivedSecretHeader = exchange.getRequestHeaders().getFirst("X-Secret")
             exchange.getRequestBody().withCloseable { it.readAllBytes() }
@@ -56,6 +60,7 @@ class HttpTaskSecretSpec extends AbstractSpecification {
             exchange.getResponseHeaders().add("Content-Type", "application/json")
             exchange.sendResponseHeaders(200, responseBody.length)
             exchange.getResponseBody().withCloseable { os -> os.write(responseBody) }
+            exchange.close()
         })
         server.start()
     }
@@ -72,11 +77,13 @@ class HttpTaskSecretSpec extends AbstractSpecification {
         wfTask.type = 'HTTP'
         wfTask.inputParameters = [
                 http_request: [
-                        uri        : "http://localhost:${server.getAddress().getPort()}/echo".toString(),
-                        method     : 'POST',
-                        contentType: 'application/json',
-                        accept     : 'application/json',
-                        headers    : ['X-Secret': SECRET_LITERAL]
+                        uri               : "http://127.0.0.1:${server.getAddress().getPort()}/echo".toString(),
+                        method            : 'POST',
+                        contentType       : 'application/json',
+                        accept            : 'application/json',
+                        headers           : ['X-Secret': SECRET_LITERAL],
+                        readTimeOut       : 5000,
+                        connectionTimeOut : 5000
                 ]
         ]
 
@@ -120,13 +127,14 @@ class HttpTaskSecretSpec extends AbstractSpecification {
         }
         asyncSystemTaskExecutor.execute(httpTask, polledTaskIds.first())
 
-        then: "the secret was resolved on the actual outbound request"
-        receivedSecretHeader == 's3cr3t'
-
-        and: "the persisted task input still keeps the literal secret reference and the task completed"
-        def completedTask = workflowExecutionService.getExecutionStatus(workflowId, true)
-                .tasks.find { it.taskType == 'HTTP' }
-        completedTask.inputData.http_request.headers.'X-Secret' == SECRET_LITERAL
-        completedTask.status == Task.Status.COMPLETED
+        then: "the secret was resolved on the actual outbound request and the task completed"
+        conditions.eventually {
+            assert receivedSecretHeader == 's3cr3t'
+            def completedTask = workflowExecutionService.getExecutionStatus(workflowId, true)
+                    .tasks.find { it.taskType == 'HTTP' }
+            assert completedTask != null
+            assert completedTask.inputData.http_request.headers.'X-Secret' == SECRET_LITERAL
+            assert completedTask.status == Task.Status.COMPLETED
+        }
     }
 }
