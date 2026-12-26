@@ -12,6 +12,7 @@
  */
 package com.netflix.conductor.redis.dao;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -456,6 +457,93 @@ public class RedisExecutionDAOTest extends ExecutionDAOTest {
         assertFalse(getExecutionDAO().updateTaskIfNotTerminal(polled));
         assertEquals(
                 TaskModel.Status.CANCELED, getExecutionDAO().getTask(task.getTaskId()).getStatus());
+    }
+
+    private RedisExecutionDAO compressingDAO() {
+        ConductorProperties conductorProperties = new ConductorProperties();
+        RedisProperties redisProperties = new RedisProperties(conductorProperties);
+        redisProperties.setPayloadCompressionEnabled(true);
+        return new RedisExecutionDAO(
+                new JedisProxy(new JedisStandalone(jedisPool)),
+                new ObjectMapperProvider().getObjectMapper(),
+                conductorProperties,
+                redisProperties,
+                mock(QueueDAO.class));
+    }
+
+    private TaskModel scheduledTask(String workflowId) {
+        TaskModel task = new TaskModel();
+        task.setSeq(1);
+        task.setTaskId(UUID.randomUUID().toString());
+        task.setTaskDefName("task1");
+        task.setReferenceTaskName("ref1");
+        task.setWorkflowInstanceId(workflowId);
+        task.setStatus(TaskModel.Status.SCHEDULED);
+        return task;
+    }
+
+    private boolean storedAsGzip(String keySuffix) {
+        try (Jedis jedis = jedisPool.getResource()) {
+            String key = jedis.keys("*" + keySuffix).iterator().next();
+            return GZipUtils.isGzip(jedis.get(key.getBytes(StandardCharsets.UTF_8)));
+        }
+    }
+
+    @Test
+    public void testPayloadsAreGzipOnlyWhenEnabledAndReadableEitherWay() {
+        RedisExecutionDAO compressing = compressingDAO();
+
+        WorkflowModel plain = createRunningWorkflow();
+        executionDAO.createWorkflow(plain);
+        TaskModel plainTask = scheduledTask(plain.getWorkflowId());
+        executionDAO.createTasks(List.of(plainTask));
+        assertFalse(storedAsGzip("WORKFLOW." + plain.getWorkflowId()));
+        assertFalse(storedAsGzip("TASK." + plainTask.getTaskId()));
+
+        WorkflowModel zipped = createRunningWorkflow();
+        compressing.createWorkflow(zipped);
+        TaskModel zippedTask = scheduledTask(zipped.getWorkflowId());
+        compressing.createTasks(List.of(zippedTask));
+        assertTrue(storedAsGzip("WORKFLOW." + zipped.getWorkflowId()));
+        assertTrue(storedAsGzip("TASK." + zippedTask.getTaskId()));
+
+        // each reads what the other wrote, one task at a time and batched
+        for (RedisExecutionDAO dao : List.of(executionDAO, compressing)) {
+            for (WorkflowModel workflow : List.of(plain, zipped)) {
+                WorkflowModel read = dao.getWorkflow(workflow.getWorkflowId(), true);
+                assertEquals(workflow.getWorkflowId(), read.getWorkflowId());
+                assertEquals(1, read.getTasks().size());
+            }
+            assertEquals(zippedTask.getTaskId(), dao.getTask(zippedTask.getTaskId()).getTaskId());
+            assertEquals(plainTask.getTaskId(), dao.getTask(plainTask.getTaskId()).getTaskId());
+        }
+    }
+
+    @Test
+    public void testACompressedFinishedTaskIsNeverOverwritten() {
+        RedisExecutionDAO compressing = compressingDAO();
+        // written by one, guarded by the other: both payload formats meet both settings
+        for (RedisExecutionDAO writer : List.of(executionDAO, compressing)) {
+            for (RedisExecutionDAO updater : List.of(executionDAO, compressing)) {
+                TaskModel task = scheduledTask(UUID.randomUUID().toString());
+                writer.createTasks(List.of(task));
+
+                TaskModel polled = updater.getTask(task.getTaskId());
+                polled.setStatus(TaskModel.Status.IN_PROGRESS);
+                assertTrue(updater.updateTaskIfNotTerminal(polled));
+                assertEquals(
+                        TaskModel.Status.IN_PROGRESS, writer.getTask(task.getTaskId()).getStatus());
+
+                TaskModel cancelled = writer.getTask(task.getTaskId());
+                cancelled.setStatus(TaskModel.Status.CANCELED);
+                writer.updateTask(cancelled);
+
+                polled.setStatus(TaskModel.Status.COMPLETED);
+                assertFalse(updater.updateTaskIfNotTerminal(polled));
+                assertEquals(
+                        TaskModel.Status.CANCELED, updater.getTask(task.getTaskId()).getStatus());
+            }
+        }
     }
 
     @Test
