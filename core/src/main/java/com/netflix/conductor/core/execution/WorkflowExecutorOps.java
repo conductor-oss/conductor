@@ -3490,23 +3490,23 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 StringUtils.isNotBlank(input.getWorkflowId()),
                 "workflowId must be present for idempotent workflow start");
 
-        WorkflowDef workflowDefinition = resolveWorkflowDefinition(input);
         String workflowId = input.getWorkflowId();
+        WorkflowModel existingWorkflow = findExistingIdempotentWorkflow(input, workflowId);
+        if (existingWorkflow != null) {
+            return existingWorkflow;
+        }
+
+        WorkflowDef workflowDefinition = resolveWorkflowDefinition(input);
 
         if (!executionLockService.acquireLock(workflowId)) {
-            throw new TransientException("Error acquiring lock when creating workflow: {}");
+            throw new TransientException(
+                    "Error acquiring lock when creating workflow: " + workflowId);
         }
 
         try {
-            try {
-                WorkflowModel existingWorkflow =
-                        executionDAOFacade.getWorkflowModelFromExecutionDAO(workflowId, false);
-                validateIdempotentWorkflowOwnership(input, existingWorkflow);
+            existingWorkflow = findExistingIdempotentWorkflow(input, workflowId);
+            if (existingWorkflow != null) {
                 return existingWorkflow;
-            } catch (NotFoundException e) {
-                LOGGER.debug(
-                        "No existing workflow found in execution store for idempotent start of workflow id {}, proceeding with creation",
-                        workflowId);
             }
 
             WorkflowModel workflow = createWorkflowModel(input, workflowDefinition, workflowId);
@@ -3529,6 +3529,21 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
             throw e;
         } finally {
             executionLockService.releaseLock(workflowId);
+        }
+    }
+
+    private WorkflowModel findExistingIdempotentWorkflow(
+            StartWorkflowInput input, String workflowId) {
+        try {
+            WorkflowModel existingWorkflow =
+                    executionDAOFacade.getWorkflowModelFromExecutionDAO(workflowId, false);
+            validateIdempotentWorkflowOwnership(input, existingWorkflow);
+            return existingWorkflow;
+        } catch (NotFoundException e) {
+            LOGGER.debug(
+                    "No existing workflow found in execution store for idempotent start of workflow id {}, proceeding with creation",
+                    workflowId);
+            return null;
         }
     }
 
@@ -3557,7 +3572,8 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
 
     private void createAndEvaluate(WorkflowModel workflow) {
         if (!executionLockService.acquireLock(workflow.getWorkflowId())) {
-            throw new TransientException("Error acquiring lock when creating workflow: {}");
+            throw new TransientException(
+                    "Error acquiring lock when creating workflow: " + workflow.getWorkflowId());
         }
         try {
             createAndEvaluateWithLock(workflow);
