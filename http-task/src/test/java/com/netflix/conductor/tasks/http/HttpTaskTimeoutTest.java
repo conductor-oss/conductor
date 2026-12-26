@@ -55,7 +55,8 @@ public class HttpTaskTimeoutTest {
     public static void setup() {
         // Server defaults, so a task without its own timeout would fail after 150 ms.
         DefaultRestTemplateProvider provider =
-                new DefaultRestTemplateProvider(Duration.ofMillis(150), Duration.ofMillis(100));
+                new DefaultRestTemplateProvider(
+                        Duration.ofMillis(150), Duration.ofMillis(100), false, "");
         // SSRF guard disabled: this test exercises per-call timeouts against a local httpbin
         // container, not the SSRF guard.
         httpTask =

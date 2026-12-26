@@ -12,16 +12,10 @@
  */
 package com.netflix.conductor.tasks.http.providers;
 
-import java.net.InetAddress;
 import java.net.URI;
-import java.net.UnknownHostException;
 import java.time.Duration;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Optional;
-import java.util.Set;
 
 import org.apache.hc.client5.http.classic.HttpClient;
 import org.apache.hc.client5.http.config.RequestConfig;
@@ -40,6 +34,7 @@ import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
 import org.springframework.http.converter.HttpMessageConverter;
 import org.springframework.lang.NonNull;
@@ -47,6 +42,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
 import com.netflix.conductor.tasks.http.HttpTask;
+import com.netflix.conductor.tasks.http.SsrfProtectionSettings;
 
 /**
  * Provides the {@link RestTemplate} for an HTTP task call. All calls share one pooled {@link
@@ -77,20 +73,74 @@ public class DefaultRestTemplateProvider implements RestTemplateProvider {
             @Value("${conductor.tasks.http.ssrf-protection.enabled:true}")
                     boolean ssrfProtectionEnabled,
             @Value("${conductor.tasks.http.ssrf-protection.allowed-hosts:}")
-                    String ssrfAllowedHostsCsv) {
+                    String ssrfAllowedHostsCsv,
+            @Value("${conductor.ai.outbound.allow-private-networks:false}")
+                    boolean allowPrivateAiOrigins,
+            @Value("${conductor.ai.outbound.allowed-origins:}") String allowedAiOriginsCsv,
+            Environment environment) {
         this.defaultReadTimeout = (int) readTimeout.toMillis();
         this.defaultConnectTimeout = (int) connectTimeout.toMillis();
         this.httpClient =
-                buildHttpClient(ssrfProtectionEnabled, parseAllowedHosts(ssrfAllowedHostsCsv));
+                buildHttpClient(
+                        new SsrfProtectionSettings(
+                                ssrfProtectionEnabled,
+                                ssrfAllowedHostsCsv,
+                                allowPrivateAiOrigins,
+                                allowedAiOriginsCsv,
+                                SsrfProtectionSettings.resolveAllowedAiOrigins(environment)));
+    }
+
+    /**
+     * Preserves the direct-construction API for callers that provide a comma-separated AI origin
+     * list themselves. Spring uses the binder-aware constructor above so indexed properties work
+     * too.
+     */
+    public DefaultRestTemplateProvider(
+            Duration readTimeout,
+            Duration connectTimeout,
+            boolean ssrfProtectionEnabled,
+            String ssrfAllowedHostsCsv,
+            boolean allowPrivateAiOrigins,
+            String allowedAiOriginsCsv) {
+        this(
+                readTimeout,
+                connectTimeout,
+                new SsrfProtectionSettings(
+                        ssrfProtectionEnabled,
+                        ssrfAllowedHostsCsv,
+                        allowPrivateAiOrigins,
+                        allowedAiOriginsCsv));
+    }
+
+    public DefaultRestTemplateProvider(
+            Duration readTimeout,
+            Duration connectTimeout,
+            @Value("${conductor.tasks.http.ssrf-protection.enabled:true}")
+                    boolean ssrfProtectionEnabled,
+            @Value("${conductor.tasks.http.ssrf-protection.allowed-hosts:}")
+                    String ssrfAllowedHostsCsv) {
+        this(
+                readTimeout,
+                connectTimeout,
+                SsrfProtectionSettings.withDirectAllowlist(
+                        ssrfProtectionEnabled, ssrfAllowedHostsCsv));
+    }
+
+    private DefaultRestTemplateProvider(
+            Duration readTimeout,
+            Duration connectTimeout,
+            SsrfProtectionSettings ssrfProtectionSettings) {
+        this.defaultReadTimeout = (int) readTimeout.toMillis();
+        this.defaultConnectTimeout = (int) connectTimeout.toMillis();
+        this.httpClient = buildHttpClient(ssrfProtectionSettings);
     }
 
     /** Test-visible: SSRF protection enabled, no allowlisted hosts. */
     public DefaultRestTemplateProvider(Duration readTimeout, Duration connectTimeout) {
-        this(readTimeout, connectTimeout, true, "");
+        this(readTimeout, connectTimeout, SsrfProtectionSettings.defaults());
     }
 
-    private static HttpClient buildHttpClient(
-            boolean ssrfProtectionEnabled, Set<String> ssrfAllowedHosts) {
+    private static HttpClient buildHttpClient(SsrfProtectionSettings ssrfProtectionSettings) {
         HttpClientBuilder builder =
                 HttpClients.custom()
                         .setConnectionManager(
@@ -99,24 +149,10 @@ public class DefaultRestTemplateProvider implements RestTemplateProvider {
                                         .setMaxConnPerRoute(MAX_CONNECTIONS)
                                         .build())
                         .evictIdleConnections(TimeValue.ofSeconds(30));
-        if (ssrfProtectionEnabled) {
-            builder.setRedirectStrategy(new SsrfGuardedRedirectStrategy(ssrfAllowedHosts));
+        if (ssrfProtectionSettings.isEnabled()) {
+            builder.setRedirectStrategy(new SsrfGuardedRedirectStrategy(ssrfProtectionSettings));
         }
         return builder.build();
-    }
-
-    private static Set<String> parseAllowedHosts(String csv) {
-        if (csv == null || csv.isBlank()) {
-            return Collections.emptySet();
-        }
-        Set<String> hosts = new HashSet<>();
-        for (String host : csv.split(",")) {
-            String trimmed = host.trim().toLowerCase(Locale.ROOT);
-            if (!trimmed.isEmpty()) {
-                hosts.add(trimmed);
-            }
-        }
-        return hosts;
     }
 
     /**
@@ -129,63 +165,23 @@ public class DefaultRestTemplateProvider implements RestTemplateProvider {
      */
     private static final class SsrfGuardedRedirectStrategy extends DefaultRedirectStrategy {
 
-        private final Set<String> allowedHosts;
+        private final SsrfProtectionSettings ssrfProtectionSettings;
 
-        private SsrfGuardedRedirectStrategy(Set<String> allowedHosts) {
-            this.allowedHosts = allowedHosts;
+        private SsrfGuardedRedirectStrategy(SsrfProtectionSettings ssrfProtectionSettings) {
+            this.ssrfProtectionSettings = ssrfProtectionSettings;
         }
 
         @Override
         public URI getLocationURI(HttpRequest request, HttpResponse response, HttpContext context)
                 throws HttpException {
             URI uri = super.getLocationURI(request, response, context);
-            rejectInternalRedirectTarget(uri, allowedHosts);
+            try {
+                ssrfProtectionSettings.rejectInternalTarget(uri);
+            } catch (IllegalArgumentException e) {
+                throw new ProtocolException(e.getMessage(), e);
+            }
             return uri;
         }
-    }
-
-    private static void rejectInternalRedirectTarget(URI uri, Set<String> allowedHosts)
-            throws ProtocolException {
-        String host = uri.getHost();
-        if (host == null) {
-            throw new ProtocolException("blocked internal address: no host in redirect URI " + uri);
-        }
-        if (allowedHosts.contains(host.toLowerCase(Locale.ROOT))) {
-            return;
-        }
-        InetAddress[] addresses;
-        try {
-            addresses = InetAddress.getAllByName(host);
-        } catch (UnknownHostException e) {
-            throw new ProtocolException(
-                    "blocked internal address: cannot resolve redirect host " + host);
-        }
-        for (InetAddress address : addresses) {
-            if (isDisallowedAddress(address)) {
-                throw new ProtocolException(
-                        "blocked internal address: redirect to "
-                                + host
-                                + " resolves to "
-                                + address.getHostAddress());
-            }
-        }
-    }
-
-    private static boolean isDisallowedAddress(InetAddress address) {
-        if (address.isLoopbackAddress()
-                || address.isAnyLocalAddress()
-                || address.isLinkLocalAddress()
-                || address.isSiteLocalAddress()
-                || address.isMulticastAddress()) {
-            return true;
-        }
-        byte[] bytes = address.getAddress();
-        if (bytes.length == 16 && (bytes[0] & 0xfe) == 0xfc) {
-            // IPv6 unique local address range fc00::/7
-            return true;
-        }
-        String hostAddress = address.getHostAddress();
-        return "169.254.169.254".equals(hostAddress) || "fd00:ec2::254".equals(hostAddress);
     }
 
     @Override
