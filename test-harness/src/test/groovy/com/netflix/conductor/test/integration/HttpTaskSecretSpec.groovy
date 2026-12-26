@@ -13,6 +13,7 @@
 package com.netflix.conductor.test.integration
 
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.test.context.TestPropertySource
 
 import com.netflix.conductor.common.metadata.tasks.Task
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef
@@ -29,6 +30,7 @@ import com.sun.net.httpserver.HttpServer
  * hand-off in {@code AsyncSystemTaskExecutor#execute}), while the persisted task input keeps the
  * literal reference untouched.
  */
+@TestPropertySource(properties = ["conductor.tasks.http.ssrf-protection.allowed-hosts=localhost"])
 class HttpTaskSecretSpec extends AbstractSpecification {
 
     @Autowired
