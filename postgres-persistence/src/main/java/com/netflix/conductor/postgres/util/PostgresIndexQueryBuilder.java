@@ -31,7 +31,7 @@ public class PostgresIndexQueryBuilder {
 
     /**
      * Full-text expression over {@code json_data}, shared verbatim by the GIN indexes created in
-     * migration V23 and by every free-text query built here, so the planner can always use the
+     * migration V24 and by every free-text query built here, so the planner can always use the
      * index for the query.
      *
      * <p>{@code input}, {@code output} and {@code reasonForIncompletion} hold unbounded serialized

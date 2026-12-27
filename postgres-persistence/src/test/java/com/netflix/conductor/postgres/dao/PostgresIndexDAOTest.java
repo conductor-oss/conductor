@@ -799,7 +799,7 @@ public class PostgresIndexDAOTest {
 
     /**
      * A serialized payload with 100k distinct numeric lexemes. Its tsvector is larger than the
-     * Postgres limit of 1048575 bytes, so indexing it under the pre-V23 index expression failed
+     * Postgres limit of 1048575 bytes, so indexing it under the pre-V24 index expression failed
      * with "string is too long for tsvector" (see issue #604).
      */
     private String largePayload() {
@@ -925,7 +925,7 @@ public class PostgresIndexDAOTest {
         String largePayload = largePayload();
 
         // Simulate a database that already contains oversized rows, e.g. because the old
-        // full-text index had to be dropped to let those rows in, and then run the actual V23
+        // full-text index had to be dropped to let those rows in, and then run the actual V24
         // migration statements against it. CONCURRENTLY index operations require autocommit.
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(true);
@@ -981,8 +981,8 @@ public class PostgresIndexDAOTest {
                 try (InputStream stream =
                         getClass()
                                 .getResourceAsStream(
-                                        "/db/migration_postgres/V23__indexing_fulltext_large_payloads.sql")) {
-                    assertNotNull("V23 migration not found on classpath", stream);
+                                        "/db/migration_postgres/V24__indexing_fulltext_large_payloads.sql")) {
+                    assertNotNull("V24 migration not found on classpath", stream);
                     migration = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
                 }
                 for (String line : migration.split("\n")) {
@@ -1006,7 +1006,7 @@ public class PostgresIndexDAOTest {
                         "SELECT indexname FROM pg_indexes WHERE indexname IN"
                                 + " ('task_index_json_data_fulltext_idx',"
                                 + " 'workflow_index_json_data_fulltext_idx')");
-        assertEquals("V23 should (re)create both full-text indexes", 2, indexes.size());
+        assertEquals("V24 should (re)create both full-text indexes", 2, indexes.size());
 
         // The pre-existing oversized rows survive the migration and remain searchable.
         SearchResult<TaskSummary> taskResults =
