@@ -1,6 +1,6 @@
 # Tool guardrails: behavior contract
 
-Status: the behavior contract that #2049 implements. Proposed 2026-12-09; decisions D7-D11 added 2026-12-10; D1, D2 and D7 revised and D12 added 2026-12-11. Updated 2026-12-15: merged with `main` (#1930, #1981, #1995) and the E2 fix (#2054); M22, M23 and D13 added. Updated 2026-12-16: checked against the code of #2049; M24-M26 (fixed in #2049) and two gaps that #2049 does not close (see [Known issues](#known-issues-outside-this-split)) added. Updated 2026-12-17: the review of #2049 of 2026-12-16 (LingSen, issue comments with reproductions; "review item N" below is the numbering of that review): M27-M34, D14 and D15 added, D10 extended to LLM judges and tripwire outputs, T5, T6, T7, T9 and the known issues updated. Updated 2026-12-23: the storage change of CCOR-13900 ([Compiled shape](#compiled-shape), [Storage](#storage-ccor-13900), [Storage tests](#storage-tests-ccor-13900)); the six input names and agent `requiredTools` in the known issues. Ticket: CCOR-13801; follow-up tickets CCOR-13878 to CCOR-13887, named next to each open issue below. Code references in [Behavior on `main` before #2049](#behavior-on-main-before-2049) are to `main` at `27989da47` unless a line names another repository. `main` has moved since (for example #1881 and #2017), so line numbers can differ on a newer `main`.
+Status: the behavior contract that #2049 implements. Proposed 2026-12-09; decisions D7-D11 added 2026-12-10; D1, D2 and D7 revised and D12 added 2026-12-11. Updated 2026-12-15: merged with `main` (#1930, #1981, #1995) and the E2 fix (#2054); M22, M23 and D13 added. Updated 2026-12-16: checked against the code of #2049; M24-M26 (fixed in #2049) and two gaps that #2049 does not close (see [Known issues](#known-issues-outside-this-split)) added. Updated 2026-12-17: the review of #2049 of 2026-12-16 (LingSen, issue comments with reproductions; "review item N" below is the numbering of that review): M27-M34, D14 and D15 added, D10 extended to LLM judges and tripwire outputs, T5, T6, T7, T9 and the known issues updated. Updated 2026-12-23: the storage change of CCOR-13900 ([Compiled shape](#compiled-shape), [Storage](#storage-ccor-13900), [Storage tests](#storage-tests-ccor-13900)); the six input names and agent `requiredTools` in the known issues. Updated 2026-12-28: the review of the CCOR-13900 branch: what the block records in place of the data, the fail-closed rules and the event stream ([Storage](#storage-ccor-13900)). Ticket: CCOR-13801; follow-up tickets CCOR-13878 to CCOR-13887, named next to each open issue below. Code references in [Behavior on `main` before #2049](#behavior-on-main-before-2049) are to `main` at `27989da47` unless a line names another repository. `main` has moved since (for example #1881 and #2017), so line numbers can differ on a newer `main`.
 
 This note defines what a guardrail attached to a tool must guarantee in a Conductor agent. It replaces the approach of #1977. #2049 implements it: it combines the PRs in [Work split](#work-split).
 
@@ -168,8 +168,8 @@ SWITCH tool_call
       yes: G1 -> G2 -> ... (each guardrail checks the calls of X as the guardrails
            before it left them)
   decision (AGENT_TOOL_CALL_DECISION): reads the verdicts of X only when this turn
-           calls X (T8); names the calls that run, fixed or not, and records why each
-           blocked call did not run
+           calls X (T8); names the calls that run, fixed or not, records why each
+           blocked call did not run, and stores a summary of each call (decisions)
   approval step (AGENT_TOOL_CALL_APPROVAL, tools with approval_required), on the calls
            that run
   fork input (AGENT_TOOL_FORK_INPUT) -> FORK_JOIN_DYNAMIC -> JOIN
@@ -178,7 +178,7 @@ SWITCH tool_call
       yes: R1 -> R2 -> ... (each guardrail checks the results of X as the guardrails
            before it left them)
   result decision (AGENT_TOOL_RESULT_DECISION): names the fixed or blocked results of
-           that tool only
+           that tool only, and stores a summary of each result (decisions)
   state merge (AGENT_TOOL_STATE_MERGE): _last_tool_results reads the results after the
            guardrails (metadata, and the text of a result of at most 1 KB, M22); swarm
            handoff rules read its matches
@@ -196,7 +196,26 @@ Conductor stores the input and the output of each task, so each task that gets t
 - The decision tasks name the calls and results; the approval step, the fork input, the state merge and the history mapper work out the calls and results after the guardrails from those names. Each reader names the tasks it reads with `${ref.taskId}`: the engine resolves the id of the task of that reference that ran last when it schedules the reader. The reader finds each task by that id, and takes it for the current turn only when it ran after the calls of the turn (or, for the steps after a review, after the review). So a reader never reads a task of an earlier turn, it makes no name of its own for a task of a loop, and the tasks of earlier turns may be deleted (`keepLastN`).
 - An LLM call stores each tool result once: a tool message carries the result in the output of the tool call, not also as message text. The provider gets the output (`LLMHelper`).
 - Copies that every agent run still makes, with or without guardrails (the agent loop output, the state merge and the calls step of an unguarded tool, the call arguments in the tool message) are a follow-up of CCOR-13900.
-- `AgentToolGuardrailPayloadEndToEndTest` measures the copies of each task: with a guardrail, no task may store more copies than in the same run without one, except the guardrail task, the review and the agent loop's copy of their output.
+- `AgentToolGuardrailPayloadEndToEndTest` measures the copies of each task: with a guardrail, no task may store more copies than in the same run without one, except the guardrail task, the review and the agent loop's copy of their output. A failed regex verdict stores an excerpt of at most 200 characters, by design (below); a passing one stores none.
+
+What the tasks record in place of the data, so that an execution shows what happened:
+
+- Each regex verdict has `checked_chars`: the number of characters it tested. An output guardrail on a tool-call turn tests none (0).
+- A failed regex verdict has `match`, computed in the script with the same regex engine as the check:
+    - `block` mode: `{pattern, at, length, excerpt}`: the first pattern that matches, in pattern order, and its first match. The excerpt has up to 80 characters on each side of the match, `...` where the text goes on, and at most 200 characters. The match is masked as `[match: <length> chars]`, and so is every other match of every block pattern in the excerpt; a match that runs over the edge of the excerpt is masked whole. With more than 10000 matches of one pattern before the end of the excerpt, the excerpt is the masked match only.
+    - `allow` mode (nothing matched): `{pattern: null, excerpt}`: the first 160 characters, and `...` when the text is longer.
+    - Content that is not a string: the excerpt is from its JSON text, the text that the check tested.
+    - The model never gets `match`: the routing, the retry feedback and the decision scripts read only `on_fail`, `message`, `fixed_output` and `guardrail_name`. A passing verdict has no `match`.
+- The call and the result decision store `decisions`: one entry for each call of the turn (`ran`, `fixed` or `blocked`), and one for each result of a tool with result guardrails (`kept`, `fixed` or `blocked`). A call of such a tool that ran with no result in the `JOIN` output is `no_result`: it failed, or it returned nothing (telling them apart is CCOR-13881). For a fix or a block, `by` names each guardrail and the task that holds its verdict, or the reviewer's edit (the review, or the normalizer of a free-text answer), with the reference that the execution shows (`__N` in the agent loop). The summary holds no arguments, results or messages.
+
+Fail closed: a task of the block that cannot find what it must read ends the run. It never passes content that it did not see.
+
+- A guardrail, the mapper of its worker, review or judge, or a decision ends the run when it cannot find the calls of the turn or the `JOIN` output, and a call guardrail ends it when it finds no call of its tool. A result guardrail may find no result: a call that failed with no output leaves no `JOIN` key (CCOR-13881).
+- A decision ends the run when the turn calls a tool and a guardrail of that tool has no verdict. The guardrails of a tool run in order, and only a `TERMINATE` skips the rest.
+- A system task of the block ends the run with `FAILED_WITH_TERMINAL_ERROR`; a task mapper ends it through the engine (`TerminateWorkflowException`).
+- Retry: the engine rebuilds the input of a retried task with its mapper. `DeciderService.rebuildInputForRetry` (`core`) used to fall back to the compiled input on any mapper error; it now ends the run on `TerminateWorkflowException`. Without this, a retried LLM judge would run with no content to judge. The LLM mappers (`ChatCompleteTaskMapper`, `AgentChatCompleteTaskMapper`) and the guardrail worker mapper end the run this way when they cannot build their input, so a retried agent LLM call also no longer runs without its history.
+
+Event stream: the system tasks of a guardrail block are not tool calls. `ToolGuardrailTaskTypes.SYSTEM_TASK_TYPES` lists their eight types, and `AgentEventListener.isToolTask` excludes them; a test fails when a system task of the package is missing from the list. Custom guardrail workers are still reported as tool calls, as on `main`.
 
 Rules for the implementation:
 
@@ -204,6 +223,8 @@ Rules for the implementation:
 - Do not depend on the order of the tasks in the cases of another compiler's `SWITCH` (#1977 `computeIfPresent("fix", ...)`).
 - Pass verdict data between tasks as JSON objects. Parse text only for the `Arguments:` lines of a custom `fix`, which is the existing custom guardrail contract.
 - Do not give a task the checked data as a `${...}` input. Read it by reference ([Storage](#storage-ccor-13900)).
+- A mapper of a guardrail task maps the task with the core mapper of its type (`SimpleTaskMapper`, `HumanTaskMapper`), then sets only its own input.
+- Build each task as what it is: the fork input and the state merge are either `INLINE` or their by-reference type from the start. Do not change the type of a built task or remove inputs from it.
 
 ## Compatibility
 
@@ -489,6 +510,11 @@ Unit tests. The first three are known-defect tests in #1978, for the PRs that ar
 - `AgentToolGuardrailPayloadEndToEndTest` (engine): a passing call or result guardrail stores no extra copy, also for a tool that needs approval; a fix and a reviewer's edit, of a call and of a result, are stored once; a result at 30% of the payload limit passes a result guardrail; an LLM call holds a tool result once. Each test compares the copies task by task with the same run without a guardrail. The B1 test (six input names) and the B2 test (the agent loop keeps every turn) are disabled until their follow-ups.
 - `AgentToolGuardrailContractEndToEndTest` (engine): `reviewerApprovesTheFixedCallOfAToolThatNeedsApproval`, `freeTextEditOfAToolCallRunsWithTheNormalizedEdit`, `workflowToolStartsItsWorkflowWithTheFixedArguments`.
 - Unit: `ToolGuardrailContentTest`, `ToolGuardrailReviewTest`, the by-reference tests of `ToolCompilerTest`, and `LLMHelperTest.toolResultReachesTheProviderFromTheOutputOfTheCall` (`ai`).
+- What the tasks record: `RegexGuardrailContentTest` (`checked_chars`, the excerpt), `ToolCallDecisionTest` and `ToolResultDecisionTest` (`decisions`); engine: `decisionsNameTheGuardrailThatBlockedACallAndTheOneThatFixedAResult`, `decisionsShowACallThatGaveNoResult` and `regexVerdictShowsWhereItMatchedAndTheModelNeverGetsIt` (`AgentToolGuardrailContractEndToEndTest`).
+- Fail closed: the `...EndsTheRun` tests of `ToolGuardrailContentTest`, `ToolRegexGuardrailTaskTest`, `ToolGuardrailWorkerTaskMapperTest`, `ToolCallDecisionTest` and `ToolResultDecisionTest`; `TestDeciderService.retryEndsTheRunWhenTheRebuildEndsIt` (`core`); `RetriedLlmTaskInputTest.retriedToolGuardrailJudgeWithoutItsContentEndsTheRun` (engine).
+- No data by `${...}`: `ToolCompilerTest.readersOfAGuardedBlockGetNoExpressionForTheDataOfTheTurn` compiles every guarded shape and allows the readers task ids, workflow variables and input, retry counts, a guardrail's name and message, and the tool configuration.
+- Event stream: `AgentEventListenerTest.theTasksOfAToolGuardrailBlockAreNotReportedAsToolCalls`, `ToolGuardrailTaskTypesTest.everySystemTaskOfThePackageIsInTheSet`.
+- Mappers: the worker, review and approval mapper tests compare each mapped task with the task of the core mapper.
 
 ## Proposal: live model checks in CI
 
