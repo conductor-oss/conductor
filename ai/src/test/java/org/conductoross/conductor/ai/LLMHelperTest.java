@@ -478,4 +478,44 @@ public class LLMHelperTest {
         assertEquals("fetch", response.name());
         assertEquals("{\"result\":\"ORDER-42\"}", response.responseData());
     }
+
+    /**
+     * A tool message carries its result in the output of each call, not as text (CCOR-13900). When
+     * the output cannot be sent as a tool response, the fallback sends it as text: a system message
+     * needs text, so it must not be built from the empty message text.
+     */
+    @Test
+    void toolResultThatCannotBeSerializedReachesTheProviderAsText() throws Exception {
+        Map<String, Object> output = new HashMap<>();
+        output.put("result", "ORDER-42");
+        output.put("extra", new Unserializable());
+        ToolCall call =
+                ToolCall.builder()
+                        .taskReferenceName("call_1")
+                        .name("fetch")
+                        .inputParameters(Map.of("id", 42))
+                        .output(output)
+                        .build();
+        ChatMessage toolMessage = new ChatMessage(ChatMessage.Role.tool, call);
+        Method constructMessage =
+                LLMHelper.class.getDeclaredMethod("constructMessage", ChatMessage.class);
+        constructMessage.setAccessible(true);
+
+        Message message = (Message) constructMessage.invoke(llm, toolMessage);
+
+        SystemMessage fallback = assertInstanceOf(SystemMessage.class, message);
+        assertTrue(fallback.getText().contains("ORDER-42"), fallback.getText());
+    }
+
+    /** A value that JSON cannot write: its getter fails. */
+    public static final class Unserializable {
+        public String getValue() {
+            throw new IllegalStateException("cannot be read");
+        }
+
+        @Override
+        public String toString() {
+            return "unserializable";
+        }
+    }
 }
