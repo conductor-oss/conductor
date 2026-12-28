@@ -87,7 +87,7 @@ const MaybeCoolTooltip = ({
           </Box>
           <Box sx={{ color: "#252525" }}>
             Use diagram controls to show task descriptions, Change zoom
-            settings, Drag tasks arround and more.
+            settings, Drag tasks around and more.
           </Box>
           <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
             <Button

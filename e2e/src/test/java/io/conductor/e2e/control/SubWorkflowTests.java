@@ -161,7 +161,7 @@ public class SubWorkflowTests {
 
     private void assertSubworkflowWithDomain(String workflowId) {
         await().atMost(120, TimeUnit.SECONDS)
-                .pollInterval(5, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow workflow = workflowClient.getWorkflow(workflowId, true);
@@ -250,7 +250,7 @@ public class SubWorkflowTests {
 
     private void assertSubworkflowExecutionWithOutDomains(String workflowId) {
         await().atMost(120, TimeUnit.SECONDS)
-                .pollInterval(5, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow workflow = workflowClient.getWorkflow(workflowId, true);

@@ -38,7 +38,10 @@ import tools.jackson.databind.ObjectMapper;
  */
 @Component
 @Conditional(AnyRedisCondition.class)
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class RedisSkillMetadataDAO extends BaseDynoDAO implements SkillMetadataDAO {
 
     private static final String SKILL_META = "SKILL_META";

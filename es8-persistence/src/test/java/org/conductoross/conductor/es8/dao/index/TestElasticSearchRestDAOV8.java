@@ -326,7 +326,6 @@ public class TestElasticSearchRestDAOV8 extends ElasticSearchRestDaoBaseTest {
         WorkflowSummary workflowSummary =
                 TestUtils.loadWorkflowSnapshot(objectMapper, "workflow_summary");
         indexDAO.indexWorkflow(workflowSummary);
-
         indexDAO.asyncUpdateWorkflow(
                         workflowSummary.getWorkflowId(),
                         new String[] {"status"},
@@ -504,7 +503,8 @@ public class TestElasticSearchRestDAOV8 extends ElasticSearchRestDaoBaseTest {
 
         indexDAO.removeTask("InvalidWorkflow", taskSummary.getTaskId());
 
-        tasks = tryFindResults(() -> searchTasks(taskSummary), 0);
+        // The remove is a synchronous no-op for the wrong workflow; the task must still be present.
+        tasks = searchTasks(taskSummary);
 
         assertFalse("Task was removed.", tasks.isEmpty());
     }
@@ -519,7 +519,8 @@ public class TestElasticSearchRestDAOV8 extends ElasticSearchRestDaoBaseTest {
 
         indexDAO.asyncRemoveTask("InvalidWorkflow", taskSummary.getTaskId()).get();
 
-        tasks = tryFindResults(() -> searchTasks(taskSummary), 0);
+        // The remove is a synchronous no-op for the wrong workflow; the task must still be present.
+        tasks = searchTasks(taskSummary);
 
         assertFalse("Task was removed.", tasks.isEmpty());
     }
@@ -694,22 +695,33 @@ public class TestElasticSearchRestDAOV8 extends ElasticSearchRestDaoBaseTest {
         indexDAO.indexWorkflow(recentWorkflow);
         indexDAO.indexWorkflow(tooRecentWorkflow);
 
-        Thread.sleep(1000);
-
-        List<String> ids = indexDAO.searchRecentRunningWorkflows(2, 1);
+        List<String> ids = tryFindResults(() -> indexDAO.searchRecentRunningWorkflows(2, 1), 1);
 
         assertEquals(1, ids.size());
         assertEquals(recentWorkflow.getWorkflowId(), ids.get(0));
     }
 
     @Test
-    public void shouldCountWorkflows() {
+    public void shouldCountWorkflows() throws IOException {
         int counts = 1100;
+        // This test verifies getWorkflowCount over many docs; the indexing itself is covered
+        // elsewhere. Load the fixtures in one _bulk request instead of 1100 serial writes.
+        String index = indexName(WORKFLOW_DOC_TYPE);
+        StringBuilder bulk = new StringBuilder();
         for (int i = 0; i < counts; i++) {
             WorkflowSummary workflowSummary =
                     TestUtils.loadWorkflowSnapshot(objectMapper, "workflow_summary");
-            indexDAO.indexWorkflow(workflowSummary);
+            bulk.append("{\"index\":{\"_index\":\"")
+                    .append(index)
+                    .append("\",\"_id\":\"")
+                    .append(workflowSummary.getWorkflowId())
+                    .append("\"}}\n")
+                    .append(objectMapper.writeValueAsString(workflowSummary))
+                    .append("\n");
         }
+        Request bulkRequest = new Request("POST", "/_bulk?refresh=wait_for");
+        bulkRequest.setJsonEntity(bulk.toString());
+        restClient.performRequest(bulkRequest);
 
         // wait for workflow to be indexed
         long result = tryGetCount(() -> getWorkflowCount("template_workflow", "RUNNING"), counts);

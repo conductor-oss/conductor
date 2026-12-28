@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,6 +30,7 @@ import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_SET_VARIABLE;
@@ -53,6 +55,31 @@ public class SetVariable extends WorkflowSystemTask {
         this.executionDAOFacade = executionDAOFacade;
     }
 
+    /** How many variables the size-limit error names. */
+    private static final int LARGEST_VARIABLES_SHOWN = 3;
+
+    /** Size reported for a variable that cannot be serialized; it sorts after every real size. */
+    private static final long UNKNOWN_SIZE = -1L;
+
+    /** The biggest variables as {@code name=bytes}, so the failure names what overflowed. */
+    private String largestVariables(Map<String, Object> variables) {
+        return variables.entrySet().stream()
+                .map(entry -> Map.entry(entry.getKey(), sizeOf(entry.getValue())))
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+                .limit(LARGEST_VARIABLES_SHOWN)
+                .map(entry -> entry.getKey() + "=" + entry.getValue())
+                .collect(Collectors.joining(", "));
+    }
+
+    private long sizeOf(Object value) {
+        try {
+            return objectMapper.writeValueAsBytes(value).length;
+        } catch (JacksonException e) {
+            // The error message is best effort; one unserializable value must not hide the others.
+            return UNKNOWN_SIZE;
+        }
+    }
+
     private boolean validateVariablesSize(
             WorkflowModel workflow, TaskModel task, Map<String, Object> variables) {
         String workflowId = workflow.getWorkflowId();
@@ -66,8 +93,8 @@ public class SetVariable extends WorkflowSystemTask {
             if (payloadSize > maxThreshold * 1024) {
                 String errorMsg =
                         String.format(
-                                "The variables payload size: %d of workflow: %s is greater than the permissible limit: %d kilobytes",
-                                payloadSize, workflowId, maxThreshold);
+                                "The variables payload size: %d of workflow: %s is greater than the permissible limit: %d kilobytes. Largest variables: %s",
+                                payloadSize, workflowId, maxThreshold, largestVariables(variables));
                 LOGGER.error(errorMsg);
                 task.setReasonForIncompletion(errorMsg);
                 return false;

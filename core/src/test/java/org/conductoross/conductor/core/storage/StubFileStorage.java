@@ -13,6 +13,7 @@
 package org.conductoross.conductor.core.storage;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.time.Duration;
 import java.util.List;
@@ -23,17 +24,30 @@ import org.conductoross.conductor.model.file.StorageType;
 
 public class StubFileStorage implements FileStorage {
 
+    private int generatedUploadUrlCount;
+
     private final Map<String, byte[]> files = new ConcurrentHashMap<>();
     private final Map<String, String> abortedUploads = new ConcurrentHashMap<>();
 
+    private StorageType storageType = StorageType.CONDUCTOR;
+
     @Override
     public StorageType getStorageType() {
-        return StorageType.CONDUCTOR;
+        return storageType;
+    }
+
+    public void setStorageType(StorageType storageType) {
+        this.storageType = storageType;
     }
 
     @Override
     public String generateUploadUrl(String storagePath, Duration expiration) {
+        generatedUploadUrlCount++;
         return "stub://upload/" + storagePath;
+    }
+
+    public int getGeneratedUploadUrlCount() {
+        return generatedUploadUrlCount;
     }
 
     @Override
@@ -80,7 +94,7 @@ public class StubFileStorage implements FileStorage {
     public void writeContent(String storagePath, InputStream content) {
         try {
             files.put(storagePath, content.readAllBytes());
-        } catch (Exception exception) {
+        } catch (IOException exception) {
             throw new IllegalStateException("Unable to store stub content", exception);
         }
     }

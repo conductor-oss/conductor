@@ -18,16 +18,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.conductoross.conductor.ai.document.FileStorageFixture;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.ChatMessage;
 import org.conductoross.conductor.ai.model.EmbeddingGenRequest;
 import org.conductoross.conductor.ai.model.LLMResponse;
 import org.conductoross.conductor.ai.model.ToolCall;
 import org.conductoross.conductor.ai.model.ToolSpec;
+import org.conductoross.conductor.ai.model.WebSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
@@ -38,11 +41,13 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.image.ImageModel;
 
 import com.netflix.conductor.common.metadata.tasks.Task;
+import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -190,6 +195,63 @@ public class LLMHelperChatCompleteTest {
     }
 
     // =================================================================
+    // chatComplete — a file handle as media takes the stored content type
+    // =================================================================
+
+    @Test
+    void chatComplete_fileHandleMediaWithoutMimeType_usesTheStoredContentType() throws Exception {
+        FileStorageFixture storage = new FileStorageFixture();
+        FileStorageFixture.runAs("wf-1", "task-1");
+        String handle =
+                storage.loader.upload(Map.of(), "image/png", new byte[] {1, 2, 3}, "charts/chart");
+        LLMHelper withLoader = new LLMHelper(null, List.of(storage.loader));
+        StagedChatModel model = new StagedChatModel();
+        model.stage(responseOf(new AssistantMessage("a chart"), "stop", metaWithUsage(1, 1, 2)));
+
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        ChatMessage message = new ChatMessage(ChatMessage.Role.user, "What is in this image?");
+        message.setMedia(List.of(handle));
+        in.getMessages().add(message);
+
+        try {
+            withLoader.chatComplete(task("t1"), new FakeAIModel(model), in, null, log -> {});
+        } finally {
+            FileStorageFixture.clearRunningTask();
+        }
+
+        UserMessage sent =
+                (UserMessage)
+                        model.lastPrompt.getInstructions().stream()
+                                .filter(UserMessage.class::isInstance)
+                                .findFirst()
+                                .orElseThrow();
+        assertEquals(1, sent.getMedia().size());
+        assertEquals("image/png", sent.getMedia().get(0).getMimeType().toString());
+    }
+
+    @Test
+    void chatComplete_fileHandleMediaWithoutFileStorage_failsBeforeTheModelIsCalled() {
+        StagedChatModel model = new StagedChatModel();
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        ChatMessage message = new ChatMessage(ChatMessage.Role.user, "What is in this image?");
+        message.setMedia(List.of("conductor://file/abc"));
+        in.getMessages().add(message);
+
+        NonRetryableException error =
+                assertThrows(
+                        NonRetryableException.class,
+                        () ->
+                                helper.chatComplete(
+                                        task("t1"), new FakeAIModel(model), in, null, log -> {}));
+        assertTrue(error.getMessage().contains("file storage is not enabled"), error.getMessage());
+        assertNull(model.lastPrompt);
+    }
+
+    // =================================================================
     // chatComplete — finishReason mapping for known synonyms
     // =================================================================
 
@@ -298,6 +360,54 @@ public class LLMHelperChatCompleteTest {
         LLMResponse out =
                 helper.chatComplete(task("t6"), new FakeAIModel(model), in, null, x -> {});
         assertEquals(99, out.getReasoningTokens());
+    }
+
+    @Test
+    void chatComplete_webSourcesFromMetadata() {
+        List<WebSource> sources =
+                List.of(
+                        new WebSource("Page", "https://example.com/a", "2 days ago", "cited"),
+                        new WebSource("Other", "https://example.com/b", null, null));
+        LLMResponse out = chatWithMetadata(WebSource.METADATA_KEY, sources);
+        assertEquals(sources, out.getWebSources());
+    }
+
+    @Test
+    void chatComplete_webSourcesAsMapsFromARecordedReplay() {
+        // A recorded replay reads the sources back from JSON as plain maps.
+        List<Map<String, Object>> sources =
+                List.of(
+                        Map.of(
+                                "title", "Page",
+                                "url", "https://example.com/a",
+                                "published", "2 days ago",
+                                "snippet", "cited"));
+        LLMResponse out = chatWithMetadata(WebSource.METADATA_KEY, sources);
+        assertEquals(
+                List.of(new WebSource("Page", "https://example.com/a", "2 days ago", "cited")),
+                out.getWebSources());
+    }
+
+    @Test
+    void chatComplete_noWebSourcesWithoutWebSearch() {
+        LLMResponse out = chatWithMetadata("reasoning", "none");
+        assertNull(out.getWebSources());
+    }
+
+    private LLMResponse chatWithMetadata(String key, Object value) {
+        ChatResponseMetadata meta =
+                ChatResponseMetadata.builder()
+                        .usage(new DefaultUsage(1, 1, 2))
+                        .keyValue(key, value)
+                        .build();
+        StagedChatModel model = new StagedChatModel();
+        model.stage(responseOf(new AssistantMessage("x"), "stop", meta));
+
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, "go"));
+        return helper.chatComplete(task("t-web"), new FakeAIModel(model), in, null, x -> {});
     }
 
     // =================================================================
@@ -451,6 +561,133 @@ public class LLMHelperChatCompleteTest {
                 out.getResult() instanceof Map,
                 "fenced JSON must still parse cleanly; result was: " + out.getResult());
         assertEquals(1, ((Map<?, ?>) out.getResult()).get("k"));
+    }
+
+    @Test
+    void chatComplete_jsonOutputInAFenceFollowedByText_parsesTheFencedJson() {
+        // A reply of claude-haiku-4-5 as an LLM guardrail judge: the JSON verdict in a fence, then
+        // a note. The note must not make the call fail; the verdict is the JSON in the fence.
+        StagedChatModel model = new StagedChatModel();
+        model.stage(
+                responseOf(
+                        new AssistantMessage(
+                                "```json\n{\n  \"passed\": false,\n  \"reason\": \"states a price\"\n}\n```"
+                                        + "\n\n**Note on your meta-question:** I appreciate you"
+                                        + " highlighting the apparent conflict."),
+                        "stop",
+                        metaWithUsage(1, 5, 6)));
+
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        in.setJsonOutput(true);
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, "Judge this, as json."));
+
+        LLMResponse out =
+                helper.chatComplete(task("t11b"), new FakeAIModel(model), in, null, x -> {});
+        assertTrue(
+                out.getResult() instanceof Map,
+                "the JSON in the fence must parse; result was: " + out.getResult());
+        assertEquals(false, ((Map<?, ?>) out.getResult()).get("passed"));
+    }
+
+    @Test
+    void chatComplete_jsonOutputInAFenceWithoutALanguage_parsesIt() {
+        StagedChatModel model = new StagedChatModel();
+        model.stage(
+                responseOf(
+                        new AssistantMessage("```\n{\"k\":2}\n```"),
+                        "stop",
+                        metaWithUsage(1, 5, 6)));
+
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        in.setJsonOutput(true);
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, "Return json in a fence."));
+
+        LLMResponse out =
+                helper.chatComplete(task("t11c"), new FakeAIModel(model), in, null, x -> {});
+        assertTrue(
+                out.getResult() instanceof Map,
+                "fenced JSON must still parse cleanly; result was: " + out.getResult());
+        assertEquals(2, ((Map<?, ?>) out.getResult()).get("k"));
+    }
+
+    @Test
+    void chatComplete_jsonOutputWithTextBeforeTheFence_parsesTheFencedJson() {
+        // Review item 13: a model can write a sentence before the fence. The call must not fail on
+        // that sentence; a retry would get the same reply and fail again.
+        StagedChatModel model = new StagedChatModel();
+        model.stage(
+                responseOf(
+                        new AssistantMessage(
+                                "Sure.\n```json\n{\"passed\":false,\"reason\":\"x\"}\n```"),
+                        "stop",
+                        metaWithUsage(1, 5, 6)));
+
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        in.setJsonOutput(true);
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, "Judge this, as json."));
+
+        LLMResponse out =
+                helper.chatComplete(task("t11d"), new FakeAIModel(model), in, null, x -> {});
+        assertTrue(
+                out.getResult() instanceof Map,
+                "the JSON in the fence must parse; result was: " + out.getResult());
+        assertEquals(false, ((Map<?, ?>) out.getResult()).get("passed"));
+        assertEquals("x", ((Map<?, ?>) out.getResult()).get("reason"));
+    }
+
+    @Test
+    void chatComplete_jsonOutputWithTextBeforeAndAfterTheFence_parsesTheFencedJson() {
+        StagedChatModel model = new StagedChatModel();
+        model.stage(
+                responseOf(
+                        new AssistantMessage(
+                                "Here is my verdict:\n```\n{\"passed\":true}\n```\nI hope this helps."),
+                        "stop",
+                        metaWithUsage(1, 5, 6)));
+
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        in.setJsonOutput(true);
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, "Judge this, as json."));
+
+        LLMResponse out =
+                helper.chatComplete(task("t11e"), new FakeAIModel(model), in, null, x -> {});
+        assertTrue(
+                out.getResult() instanceof Map,
+                "the JSON in the fence must parse; result was: " + out.getResult());
+        assertEquals(true, ((Map<?, ?>) out.getResult()).get("passed"));
+    }
+
+    @Test
+    void chatComplete_jsonOutputWithAFenceInsideAString_parsesTheWholeJson() {
+        // A reply that is JSON is read as it is, also when one of its strings contains a fence.
+        StagedChatModel model = new StagedChatModel();
+        model.stage(
+                responseOf(
+                        new AssistantMessage(
+                                "{\"passed\":false,\"reason\":\"it runs ```rm -rf /```\"}"),
+                        "stop",
+                        metaWithUsage(1, 5, 6)));
+
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        in.setJsonOutput(true);
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, "Judge this, as json."));
+
+        LLMResponse out =
+                helper.chatComplete(task("t11f"), new FakeAIModel(model), in, null, x -> {});
+        assertTrue(
+                out.getResult() instanceof Map,
+                "the JSON reply must parse; result was: " + out.getResult());
+        assertEquals("it runs ```rm -rf /```", ((Map<?, ?>) out.getResult()).get("reason"));
     }
 
     @Test
@@ -638,5 +875,83 @@ public class LLMHelperChatCompleteTest {
         req.setText("hello");
         List<Float> got = helper.generateEmbeddings(task("t16"), fake, req, x -> {});
         assertSame(staged, got);
+    }
+
+    // =================================================================
+    // chatComplete — JSON instruction (a retried JSON-output call keeps it)
+    // =================================================================
+
+    private static ChatCompletion jsonJudgeCall(String userText) {
+        ChatCompletion in = new ChatCompletion();
+        in.setLlmProvider("fake");
+        in.setModel("fake-1");
+        in.setJsonOutput(true);
+        in.getMessages()
+                .add(
+                        new ChatMessage(
+                                ChatMessage.Role.system,
+                                "Decide if the content follows the policy."));
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, userText));
+        return in;
+    }
+
+    @Test
+    void chatComplete_jsonOutputWithoutJsonInTheMessages_sendsTheJsonInstruction() {
+        // The input of a retried task comes from the workflow definition, without the message
+        // that the history mapper added on the first attempt.
+        StagedChatModel model = new StagedChatModel();
+        model.stage(
+                responseOf(
+                        new AssistantMessage("{\"passed\": true}"),
+                        "stop",
+                        metaWithUsage(1, 1, 2)));
+
+        LLMResponse out =
+                helper.chatComplete(
+                        task("t-json-1"),
+                        new FakeAIModel(model),
+                        jsonJudgeCall("Content: hello"),
+                        null,
+                        x -> {});
+
+        List<Message> sent = model.lastPrompt.getInstructions();
+        assertTrue(sent.getLast() instanceof UserMessage, "the instruction is the last message");
+        assertEquals(LLMHelper.JSON_INSTRUCTION, sent.getLast().getText());
+        assertEquals(Map.of("passed", true), out.getResult());
+    }
+
+    @Test
+    void chatComplete_jsonOutputThatAlreadyAsksForJson_isSentUnchanged() {
+        // A first attempt: the history mapper already added the instruction.
+        StagedChatModel model = new StagedChatModel();
+        model.stage(
+                responseOf(
+                        new AssistantMessage("{\"passed\": true}"),
+                        "stop",
+                        metaWithUsage(1, 1, 2)));
+        ChatCompletion in = jsonJudgeCall("Content: hello");
+        in.getMessages().add(new ChatMessage(ChatMessage.Role.user, LLMHelper.JSON_INSTRUCTION));
+
+        helper.chatComplete(task("t-json-2"), new FakeAIModel(model), in, null, x -> {});
+
+        List<Message> sent = model.lastPrompt.getInstructions();
+        assertEquals(3, sent.size(), "no second instruction");
+        assertEquals(
+                1,
+                sent.stream().filter(m -> LLMHelper.JSON_INSTRUCTION.equals(m.getText())).count());
+    }
+
+    @Test
+    void chatComplete_withoutJsonOutput_sendsNoJsonInstruction() {
+        StagedChatModel model = new StagedChatModel();
+        model.stage(responseOf(new AssistantMessage("Paris"), "stop", metaWithUsage(1, 1, 2)));
+        ChatCompletion in = jsonJudgeCall("Capital of France?");
+        in.setJsonOutput(false);
+
+        helper.chatComplete(task("t-json-3"), new FakeAIModel(model), in, null, x -> {});
+
+        assertTrue(
+                model.lastPrompt.getInstructions().stream()
+                        .noneMatch(m -> LLMHelper.JSON_INSTRUCTION.equals(m.getText())));
     }
 }

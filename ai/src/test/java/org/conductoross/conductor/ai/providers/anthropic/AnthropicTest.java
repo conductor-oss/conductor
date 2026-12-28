@@ -19,6 +19,7 @@ import java.util.Objects;
 
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.ToolSpec;
+import org.conductoross.conductor.ai.providers.TestModels;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -217,7 +218,7 @@ class AnthropicTest {
         @Test
         void testChatCompletion() {
             ChatCompletion input = new ChatCompletion();
-            input.setModel("claude-haiku-4-5");
+            input.setModel(TestModels.envOrDefault("ANTHROPIC_MODEL", "claude-haiku-4-5"));
             input.setMaxTokens(100);
             input.setTemperature(0.7);
 
@@ -246,7 +247,7 @@ class AnthropicTest {
                             .readAllBytes();
 
             ChatCompletion input = new ChatCompletion();
-            input.setModel("claude-haiku-4-5");
+            input.setModel(TestModels.envOrDefault("ANTHROPIC_MODEL", "claude-haiku-4-5"));
             input.setMaxTokens(100);
 
             UserMessage userMsg =
@@ -282,7 +283,8 @@ class AnthropicTest {
             // ``AIModelIntegrationTest.AnthropicTests`` so it sits alongside the other live
             // provider tests.
             ChatCompletion input = new ChatCompletion();
-            input.setModel("claude-sonnet-4-6");
+            input.setModel(
+                    TestModels.envOrDefault("ANTHROPIC_THINKING_MODEL", "claude-sonnet-4-6"));
             input.setMaxTokens(16000);
             input.setThinkingTokenLimit(10000);
 

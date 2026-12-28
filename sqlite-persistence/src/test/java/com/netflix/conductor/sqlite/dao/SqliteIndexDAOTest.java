@@ -64,11 +64,16 @@ import static org.junit.Assert.assertEquals;
             "conductor.elasticsearch.version=0",
             "conductor.indexing.type=sqlite",
             "conductor.db.type=sqlite",
+            // its own database file: before() deletes it, and other test classes have the
+            // shared one open
+            "spring.datasource.url=jdbc:sqlite:" + SqliteIndexDAOTest.DB_FILE,
             "spring.flyway.clean-disabled=false"
         })
 @SpringBootTest
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 public class SqliteIndexDAOTest {
+
+    static final String DB_FILE = "build/index-dao-test.db";
 
     // Canonical UTC text format the index columns are stored in (issue #1497). Byte-identical to
     // SQLite's strftime('%Y-%m-%d %H:%M:%f', ...), independent of the JVM/host default zone.
@@ -89,21 +94,21 @@ public class SqliteIndexDAOTest {
     @Before
     public void before() {
         // Delete the database file if it exists
-        File dbFile = new File("conductorosstest.db");
+        File dbFile = new File(DB_FILE);
         if (dbFile.exists()) {
             dbFile.delete();
         }
 
         // Also delete SQLite journal files if they exist
-        File dbJournal = new File("conductorosstest.db-journal");
+        File dbJournal = new File(DB_FILE + "-journal");
         if (dbJournal.exists()) {
             dbJournal.delete();
         }
-        File dbShm = new File("conductorosstest.db-shm");
+        File dbShm = new File(DB_FILE + "-shm");
         if (dbShm.exists()) {
             dbShm.delete();
         }
-        File dbWal = new File("conductorosstest.db-wal");
+        File dbWal = new File(DB_FILE + "-wal");
         if (dbWal.exists()) {
             dbWal.delete();
         }

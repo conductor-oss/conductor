@@ -72,6 +72,12 @@ public class ChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletion> {
         this.aiModelProvider = aiModelProvider;
     }
 
+    /** A retry keeps the conversation and the JSON instruction that this mapper builds. */
+    @Override
+    public boolean rebuildsInputOnRetry() {
+        return true;
+    }
+
     @Override
     protected TaskModel getMappedTask(TaskMapperContext taskMapperContext)
             throws TerminateWorkflowException {
@@ -212,7 +218,8 @@ public class ChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletion> {
                                                     .getWorkflowTask()
                                                     .getTaskReferenceName());
             if (sameRefNameLoopIteration) {
-                skipTask = suppressLoopAssistantHistory;
+                // An attempt that did not succeed is not a turn: a retry of it is being mapped.
+                skipTask = suppressLoopAssistantHistory || !task.getStatus().isSuccessful();
             } else if (task.getParentTaskReferenceName() != null
                     && task.getParentTaskReferenceName().equals(historyContextTaskRefName)) {
                 skipTask = false;

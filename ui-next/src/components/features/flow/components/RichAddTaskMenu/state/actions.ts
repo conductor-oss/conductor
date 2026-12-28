@@ -12,24 +12,14 @@ import {
   RichAddTaskMenuEventTypes,
   ScrollToTopEvent,
   SetMenuTypeEvent,
-  IntegrationMenuItem,
-  FetchIntegrationToolsEvent,
-  UpdateIntegrationDrillDownEvent,
+  OpenTabEvent,
+  SetTabSelectionEvent,
 } from "./types";
 import { TaskType } from "types/common";
 import _first from "lodash/first";
 import { itemFilterMatcher } from "../helpers";
 import { uniqueTaskIdGenerator } from "../taskGenerator";
 import { getALL_TASKS } from "../supportedTasks";
-
-// Type for raw integration data from API
-interface RawIntegrationData {
-  name: string;
-  description?: string;
-  type: string;
-  iconName?: string;
-  category?: string;
-}
 
 export const persistSearchQuery = assign<
   RichAddTaskMenuMachineContext,
@@ -84,72 +74,6 @@ export const persistWorkflowDefinitions = assign<
       }),
     ),
     isSubWfFetched: true,
-  };
-});
-
-export const persistIntegrations = assign<
-  RichAddTaskMenuMachineContext,
-  DoneInvokeEvent<unknown>
->((context, event) => {
-  const data = event.data as
-    | {
-        supportedIntegrations?: RawIntegrationData[];
-        availableIntegrations?: RawIntegrationData[];
-      }
-    | undefined;
-
-  // If the fetch failed or returned bad data, preserve existing integrations
-  if (!data || (!data.supportedIntegrations && !data.availableIntegrations)) {
-    console.warn(
-      "[persistIntegrations] No integration data received, preserving existing state",
-    );
-    return {
-      isIntegrationsFetched: true,
-    };
-  }
-
-  // Get the types that are already in availableIntegrations
-  const availableIntegrationTypes =
-    data?.availableIntegrations?.map((integration) => integration.type) || [];
-
-  return {
-    integrationDefs:
-      (data?.supportedIntegrations as never) ?? context.integrationDefs,
-    supportedIntegrations:
-      data?.supportedIntegrations?.map(
-        (integration): IntegrationMenuItem => ({
-          category: RichAddMenuTabs.INTEGRATIONS_TAB,
-          name: integration.name,
-          description: integration.description ?? "",
-          type: TaskType.INTEGRATION,
-          integrationType: integration.type,
-          iconName: integration.iconName ?? "",
-          status: availableIntegrationTypes.includes(integration.type)
-            ? "active"
-            : "inactive",
-        }),
-      ) ??
-      context.supportedIntegrations ??
-      [],
-    availableIntegrations:
-      data?.availableIntegrations?.map(
-        (integration): IntegrationMenuItem => ({
-          category: RichAddMenuTabs.INTEGRATIONS_TAB,
-          name: integration.name,
-          description: integration.description ?? "",
-          type: TaskType.INTEGRATION,
-          integrationType: integration.type,
-          iconName:
-            data?.supportedIntegrations?.find(
-              (supportedIntegration) =>
-                supportedIntegration.type === integration.type,
-            )?.iconName ?? "",
-          status: "active",
-        }),
-      ) ??
-      context.availableIntegrations ??
-      [],
-    isIntegrationsFetched: true,
   };
 });
 
@@ -227,49 +151,14 @@ export const persistMenuType = assign<
   SetMenuTypeEvent
 >({
   menuType: (context, event) => event.menuType,
+  expandedSearchQuery: (context, event) =>
+    event.expandSearch ? context.searchQuery : undefined,
 });
 
-export const persistSelectedIntegration = assign<
+export const persistTabSelection = assign<
   RichAddTaskMenuMachineContext,
-  FetchIntegrationToolsEvent
->({
-  integrationDrillDownMenu: (context, event) => ({
-    ...context.integrationDrillDownMenu,
-    selectedIntegration: event.integration,
-  }),
-});
-
-// export const clearSelectedIntegration = assign<
-//   RichAddTaskMenuMachineContext,
-//   SetSelectedTabEvent
-// >({
-//   selectedIntegration: (_context) => undefined,
-// });
-
-export const persistSelectedIntegrationTools = assign<
-  RichAddTaskMenuMachineContext,
-  DoneInvokeEvent<Record<string, unknown>[]>
->({
-  integrationDrillDownMenu: (context, event) => ({
-    ...context.integrationDrillDownMenu,
-    level: "tools",
-    selectedIntegrationTools: event.data,
-  }),
-});
-
-// export const clearSelectedIntegrationTools = assign<
-//   RichAddTaskMenuMachineContext,
-//   SetSelectedTabEvent
-// >({
-//   selectedIntegrationTools: (_context) => undefined,
-// });
-
-export const persistIntegrationDrillDown = assign<
-  RichAddTaskMenuMachineContext,
-  UpdateIntegrationDrillDownEvent
->({
-  integrationDrillDownMenu: (_context, event) => event.data,
-});
+  OpenTabEvent | SetTabSelectionEvent
+>((_context, event) => ({ tabSelection: event.selection }));
 
 export const switchToAdvancedMenu = raise<
   RichAddTaskMenuMachineContext,
@@ -279,10 +168,11 @@ export const switchToAdvancedMenu = raise<
   menuType: "advanced",
 });
 
-export const switchSelectedTabToIntegrations = raise<
+export const selectOpenedTab = raise<
   RichAddTaskMenuMachineContext,
+  OpenTabEvent,
   SetSelectedTabEvent
->({
+>((_context, event) => ({
   type: RichAddTaskMenuEventTypes.SET_SELECTED_TAB,
-  tab: RichAddMenuTabs.INTEGRATIONS_TAB,
-});
+  tab: event.tab,
+}));

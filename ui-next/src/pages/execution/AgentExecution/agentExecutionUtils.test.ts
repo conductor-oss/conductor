@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   computeMetrics,
+  formatDuration,
   isFailedTaskStatus,
   mapTaskStatus,
   replaceAgentRunNode,
@@ -53,6 +54,43 @@ function execution(tasks: any[], overrides: Record<string, unknown> = {}) {
 // Regression coverage for issue #4260: a FAILED_WITH_TERMINAL_ERROR task (and
 // the other terminal-failure statuses) previously fell through to RUNNING,
 // rendering a perpetual "running" chip + spinner for an already-failed task.
+
+describe("formatDuration", () => {
+  // The defect: it grew one unit and stopped, so every agent run past a minute
+  // was reported in seconds -- "300.0s" for five minutes, "3600.0s" for an hour.
+  it("carries past seconds into minutes, hours and days", () => {
+    expect(formatDuration(5 * 60_000)).toBe("5m 0s");
+    expect(formatDuration(60 * 60_000)).toBe("1h 0m");
+    expect(formatDuration(27 * 60 * 60_000)).toBe("1d 3h");
+  });
+
+  it("leaves sub-minute output exactly as it was", () => {
+    expect(formatDuration(1)).toBe("1ms");
+    expect(formatDuration(840)).toBe("840ms");
+    expect(formatDuration(1000)).toBe("1.0s");
+    expect(formatDuration(7340)).toBe("7.3s");
+    expect(formatDuration(59_999)).toBe("59.9s");
+  });
+
+  it("truncates the smaller unit rather than rounding it up", () => {
+    // 1m 59.9s must not read "2m 0s" and claim time that has not passed.
+    expect(formatDuration(119_900)).toBe("1m 59s");
+    expect(formatDuration(3_599_999)).toBe("59m 59s");
+    expect(formatDuration(86_399_999)).toBe("23h 59m");
+  });
+
+  it("switches unit exactly on the boundary", () => {
+    expect(formatDuration(59_999)).toBe("59.9s");
+    expect(formatDuration(60_000)).toBe("1m 0s");
+    expect(formatDuration(3_600_000)).toBe("1h 0m");
+    expect(formatDuration(86_400_000)).toBe("1d 0h");
+  });
+
+  it("still renders nothing measurable as a dash", () => {
+    expect(formatDuration(0)).toBe("\u2014");
+    expect(formatDuration(-1)).toBe("\u2014");
+  });
+});
 
 describe("mapTaskStatus", () => {
   it("maps COMPLETED to COMPLETED", () => {
@@ -660,6 +698,164 @@ describe("replaceAgentRunNode", () => {
     }));
 
     expect(updated.turns[0].subAgents[1]).toBe(untouchedSibling);
+  });
+});
+
+// A task guardrail's detector COMPLETES even when it blocks the call: the task status says the
+// detector ran, the `verdicts[]` in its output say what it found. Reading only the status showed
+// a guardrail that blocked the agent as "passed" — the one direction that must never be wrong.
+describe("task-guardrail verdicts drive the pass/fail event", () => {
+  const detector = (
+    outputData: Record<string, unknown>,
+    status = "COMPLETED",
+  ) =>
+    task({
+      referenceTaskName: "_guardrail_grb_115fd84fcd77dff55af1a45c_0",
+      taskType: "examples_guardrail_worker",
+      status,
+      seq: "2",
+      startTime: 10,
+      endTime: 12,
+      inputData: { guardrailContext: { stampId: "grs_1" } },
+      outputData,
+    });
+
+  const guardrailEvent = (detectorTask: any) => {
+    const run = transformWorkflowExecutionToAgentRun(
+      execution([
+        task({
+          referenceTaskName: "agent_llm",
+          taskType: "LLM_CHAT_COMPLETE",
+          seq: "1",
+          startTime: 0,
+          endTime: 5,
+          inputData: { model: "gpt", messages: [] },
+          outputData: { finishReason: "STOP", result: "answer" },
+        }),
+        detectorTask,
+      ]),
+    );
+    return run.turns
+      .flatMap((turn) => turn.events)
+      .find((event) => event.id.endsWith("-guardrail"));
+  };
+
+  it("reports a failing verdict as GUARDRAIL_FAIL even though the task completed", () => {
+    const event = guardrailEvent(
+      detector({
+        verdicts: [
+          {
+            itemId: "item-0",
+            passed: false,
+            reason: "contains a banned word",
+            detections: [{ type: "FORBIDDEN", start: 8, end: 17 }],
+          },
+        ],
+        detectorVersion: "examples-worker-v1",
+      }),
+    );
+
+    expect(event?.type).toBe(EventType.GUARDRAIL_FAIL);
+    expect(event?.success).toBe(false);
+    expect(event?.summary).toContain("contains a banned word");
+  });
+
+  it("reports a passing verdict as GUARDRAIL_PASS", () => {
+    const event = guardrailEvent(
+      detector({ verdicts: [{ itemId: "item-0", passed: true }] }),
+    );
+
+    expect(event?.type).toBe(EventType.GUARDRAIL_PASS);
+    expect(event?.success).toBe(true);
+  });
+
+  it("still fails when the detector task itself failed", () => {
+    const event = guardrailEvent(detector({}, "FAILED"));
+
+    expect(event?.type).toBe(EventType.GUARDRAIL_FAIL);
+  });
+});
+
+// A guardrail with a builtin detector runs inside the LLM worker and schedules no task, so there
+// is nothing in the DAG to recognise. Its only trace is the evidence on the task it guarded.
+describe("in-process guardrails surface from task evidence", () => {
+  const guarded = (evaluations: unknown[]) =>
+    task({
+      referenceTaskName: "sdk_demo_agent_llm",
+      taskType: "LLM_CHAT_COMPLETE",
+      status: "FAILED_WITH_TERMINAL_ERROR",
+      seq: "1",
+      startTime: 0,
+      endTime: 5,
+      inputData: { model: "gpt-4o", messages: [] },
+      outputData: {},
+      executionMetadata: { additionalContext: { guardrails: { evaluations } } },
+    });
+
+  const events = (detectorTask: any) =>
+    transformWorkflowExecutionToAgentRun(execution([detectorTask]))
+      .turns.flatMap((turn) => turn.events)
+      .filter((event) => event.id.includes("guardrail-evidence"));
+
+  it("renders a blocked in-process guardrail with no detector task present", () => {
+    const [event] = events(
+      guarded([
+        {
+          guardrail: "prompt-injection",
+          point: "USER_MESSAGE",
+          outcome: "BLOCKED",
+          latencyMillis: 1200,
+        },
+      ]),
+    );
+
+    expect(event?.type).toBe(EventType.GUARDRAIL_FAIL);
+    expect(event?.success).toBe(false);
+    expect(event?.summary).toContain("prompt-injection");
+    expect(event?.summary).toContain("USER_MESSAGE");
+  });
+
+  it("renders a passing evaluation as a pass", () => {
+    const [event] = events(
+      guarded([{ guardrail: "pii", point: "MODEL_OUTPUT", outcome: "PASSED" }]),
+    );
+
+    expect(event?.type).toBe(EventType.GUARDRAIL_PASS);
+    expect(event?.success).toBe(true);
+  });
+
+  it("does not call a redaction a pass — the guardrail did act", () => {
+    const [event] = events(
+      guarded([{ guardrail: "pii", point: "PROMPT", outcome: "REDACTED" }]),
+    );
+
+    expect(event?.type).toBe(EventType.GUARDRAIL_FAIL);
+    expect(event?.summary).toContain("redacted");
+  });
+
+  it("emits one event per evaluation", () => {
+    expect(
+      events(
+        guarded([
+          { guardrail: "pii", point: "PROMPT", outcome: "PASSED" },
+          { guardrail: "pii", point: "MODEL_OUTPUT", outcome: "REDACTED" },
+        ]),
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("adds nothing when a task carries no guardrail evidence", () => {
+    expect(
+      events(
+        task({
+          referenceTaskName: "plain_llm",
+          taskType: "LLM_CHAT_COMPLETE",
+          seq: "1",
+          inputData: { model: "gpt-4o", messages: [] },
+          outputData: {},
+        }),
+      ),
+    ).toHaveLength(0);
   });
 });
 

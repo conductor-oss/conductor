@@ -12,7 +12,10 @@
  */
 package org.conductoross.conductor.s3.storage;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.conductoross.conductor.core.storage.FileStorage;
@@ -20,6 +23,9 @@ import org.conductoross.conductor.core.storage.StorageFileInfo;
 import org.conductoross.conductor.model.file.StorageType;
 import org.conductoross.conductor.s3.config.S3FileStorageProperties;
 
+import com.netflix.conductor.core.exception.NonTransientException;
+
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.*;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
@@ -32,12 +38,17 @@ public class S3FileStorage implements FileStorage {
     private final String bucketName;
     private final S3Client s3Client;
     private final S3Presigner s3Presigner;
+    private final int partSize;
 
     public S3FileStorage(
-            S3FileStorageProperties properties, S3Client s3Client, S3Presigner s3Presigner) {
+            S3FileStorageProperties properties,
+            S3Client s3Client,
+            S3Presigner s3Presigner,
+            int partSize) {
         this.bucketName = properties.getBucketName();
         this.s3Client = s3Client;
         this.s3Presigner = s3Presigner;
+        this.partSize = partSize;
     }
 
     @Override
@@ -85,6 +96,58 @@ public class S3FileStorage implements FileStorage {
             return info;
         } catch (NoSuchKeyException e) {
             return null;
+        }
+    }
+
+    /**
+     * Streams content of unknown length: one {@code PutObject} when it fits in a part, else a
+     * multipart upload that keeps one part in memory and is aborted if any part fails.
+     */
+    @Override
+    public void writeContent(String storagePath, InputStream content) {
+        try {
+            byte[] firstPart = content.readNBytes(partSize);
+            if (firstPart.length < partSize) {
+                s3Client.putObject(
+                        PutObjectRequest.builder().bucket(bucketName).key(storagePath).build(),
+                        RequestBody.fromBytes(firstPart));
+            } else {
+                writeInParts(storagePath, firstPart, content);
+            }
+        } catch (IOException e) {
+            throw new NonTransientException("Failed to read content for " + storagePath, e);
+        }
+    }
+
+    @Override
+    public InputStream readContent(String storagePath) {
+        return s3Client.getObject(
+                GetObjectRequest.builder().bucket(bucketName).key(storagePath).build());
+    }
+
+    private void writeInParts(String storagePath, byte[] firstPart, InputStream content)
+            throws IOException {
+        String uploadId = initiateMultipartUpload(storagePath);
+        try {
+            List<String> eTags = new ArrayList<>();
+            for (byte[] part = firstPart; part.length > 0; part = content.readNBytes(partSize)) {
+                UploadPartRequest request =
+                        UploadPartRequest.builder()
+                                .bucket(bucketName)
+                                .key(storagePath)
+                                .uploadId(uploadId)
+                                .partNumber(eTags.size() + 1)
+                                .build();
+                eTags.add(s3Client.uploadPart(request, RequestBody.fromBytes(part)).eTag());
+            }
+            completeMultipartUpload(storagePath, uploadId, eTags);
+        } catch (IOException | RuntimeException e) {
+            try {
+                abortMultipartUpload(storagePath, uploadId);
+            } catch (RuntimeException abortFailure) {
+                e.addSuppressed(abortFailure);
+            }
+            throw e;
         }
     }
 

@@ -20,6 +20,7 @@ import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -64,6 +65,7 @@ public class AMQPObservableQueue implements ObservableQueue {
     private final boolean useExchange;
     private int pollTimeInMS;
     private AMQPConnection amqpConnection;
+    private final AMQPDeliveryChannelRegistry deliveryChannels = new AMQPDeliveryChannelRegistry();
 
     protected LinkedBlockingQueue<Message> messages = new LinkedBlockingQueue<>();
     private volatile boolean running;
@@ -205,22 +207,67 @@ public class AMQPObservableQueue implements ObservableQueue {
         return failedMessages;
     }
 
+    /**
+     * Parses the AMQP delivery tag from the message receipt. {@code Event.cancel()} replaces the
+     * receipt with a trace UUID, which is not a numeric delivery tag; in that case we skip the
+     * broker call rather than fail, since there is nothing on the broker left to ack/nack.
+     */
+    private static OptionalLong parseDeliveryTag(String operation, Message message) {
+        try {
+            return OptionalLong.of(Long.parseLong(message.getReceipt()));
+        } catch (NumberFormatException e) {
+            LOGGER.warn(
+                    "Cannot {} message; receipt is not a valid AMQP delivery tag "
+                            + "(e.g., UUID from Event.cancel): {}",
+                    operation,
+                    message.getReceipt());
+            return OptionalLong.empty();
+        }
+    }
+
     public void ackMsg(Message message) throws Exception {
+        OptionalLong parsedTag = parseDeliveryTag("ACK", message);
+        if (parsedTag.isEmpty()) {
+            // Non-numeric receipt (e.g., UUID from Event.cancel) has no broker delivery to settle.
+            // Drop any delivery metadata so a stale consumer channel is not retained.
+            deliveryChannels.remove(message);
+            return;
+        }
+        // Settle on the consumer channel that delivered the message; a replacement channel created
+        // during automatic recovery has its own delivery-tag sequence and would reject the tag.
+        AMQPDeliveryChannelRegistry.Delivery delivery = deliveryChannels.get(message);
+        if (delivery != null) {
+            synchronized (delivery) {
+                if (delivery.isSettled()) {
+                    throw new IllegalStateException(
+                            "Message has already been settled: " + message.getId());
+                }
+                ackMsg(parsedTag.getAsLong(), delivery.channel());
+                delivery.markSettled();
+            }
+            return;
+        }
+        ackMsg(parsedTag.getAsLong(), null);
+    }
+
+    private void ackMsg(long deliveryTag, Channel deliveryChannel) throws Exception {
         int retryIndex = 1;
         while (true) {
             try {
-                LOGGER.info("ACK message with delivery tag {}", message.getReceipt());
+                LOGGER.info("ACK message with delivery tag {}", deliveryTag);
                 Channel chn =
-                        amqpConnection.getOrCreateChannel(
-                                ConnectionType.SUBSCRIBER, getSettings().getQueueOrExchangeName());
-                chn.basicAck(Long.parseLong(message.getReceipt()), false);
-                LOGGER.info("Ack'ed the message with delivery tag {}", message.getReceipt());
+                        deliveryChannel != null
+                                ? deliveryChannel
+                                : amqpConnection.getOrCreateChannel(
+                                        ConnectionType.SUBSCRIBER,
+                                        getSettings().getQueueOrExchangeName());
+                chn.basicAck(deliveryTag, false);
+                LOGGER.info("Ack'ed the message with delivery tag {}", deliveryTag);
                 break;
             } catch (final Exception e) {
                 AMQPRetryPattern retry = retrySettings;
                 if (retry == null) {
-                    LOGGER.error(
-                            "Cannot ACK message with delivery tag {}", message.getReceipt(), e);
+                    LOGGER.error("Cannot ACK message with delivery tag {}", deliveryTag, e);
                     throw e;
                 }
                 try {
@@ -228,7 +275,7 @@ public class AMQPObservableQueue implements ObservableQueue {
                 } catch (Exception ex) {
                     LOGGER.error(
                             "Retries completed. Cannot ACK message with delivery tag {}",
-                            message.getReceipt(),
+                            deliveryTag,
                             e);
                     throw ex;
                 }
@@ -240,36 +287,62 @@ public class AMQPObservableQueue implements ObservableQueue {
     @Override
     public void nack(List<Message> messages) {
         for (final Message message : messages) {
-            int retryIndex = 1;
-            while (true) {
-                try {
-                    LOGGER.info("NACK message with delivery tag {}", message.getReceipt());
-                    Channel chn =
-                            amqpConnection.getOrCreateChannel(
-                                    ConnectionType.SUBSCRIBER,
-                                    getSettings().getQueueOrExchangeName());
-                    chn.basicNack(Long.parseLong(message.getReceipt()), false, false);
-                    LOGGER.info("Nack'ed the message with delivery tag {}", message.getReceipt());
-                    break;
-                } catch (final Exception e) {
-                    AMQPRetryPattern retry = retrySettings;
-                    if (retry == null) {
-                        LOGGER.error(
-                                "Cannot NACK message with delivery tag {}",
-                                message.getReceipt(),
-                                e);
+            OptionalLong parsedTag = parseDeliveryTag("NACK", message);
+            if (parsedTag.isEmpty()) {
+                // Non-numeric receipt (e.g., UUID from Event.cancel) has no broker delivery to
+                // settle.
+                deliveryChannels.remove(message);
+                continue;
+            }
+            // Keep the delivery metadata pending when settlement fails so a later attempt can still
+            // use the channel that actually delivered the message.
+            AMQPDeliveryChannelRegistry.Delivery delivery = deliveryChannels.get(message);
+            if (delivery != null) {
+                synchronized (delivery) {
+                    if (delivery.isSettled()) {
+                        LOGGER.error("Cannot NACK already settled message {}", message.getId());
+                        continue;
                     }
-                    try {
-                        retry.continueOrPropogate(e, retryIndex);
-                    } catch (Exception ex) {
-                        LOGGER.error(
-                                "Retries completed. Cannot NACK message with delivery tag {}",
-                                message.getReceipt(),
-                                e);
-                        break;
+                    if (nackMsg(parsedTag.getAsLong(), delivery.channel())) {
+                        delivery.markSettled();
                     }
-                    retryIndex++;
                 }
+            } else {
+                nackMsg(parsedTag.getAsLong(), null);
+            }
+        }
+    }
+
+    private boolean nackMsg(long deliveryTag, Channel deliveryChannel) {
+        int retryIndex = 1;
+        while (true) {
+            try {
+                LOGGER.info("NACK message with delivery tag {}", deliveryTag);
+                Channel chn =
+                        deliveryChannel != null
+                                ? deliveryChannel
+                                : amqpConnection.getOrCreateChannel(
+                                        ConnectionType.SUBSCRIBER,
+                                        getSettings().getQueueOrExchangeName());
+                chn.basicNack(deliveryTag, false, false);
+                LOGGER.info("Nack'ed the message with delivery tag {}", deliveryTag);
+                return true;
+            } catch (final Exception e) {
+                AMQPRetryPattern retry = retrySettings;
+                if (retry == null) {
+                    LOGGER.error("Cannot NACK message with delivery tag {}", deliveryTag, e);
+                    return false;
+                }
+                try {
+                    retry.continueOrPropogate(e, retryIndex);
+                } catch (Exception ex) {
+                    LOGGER.error(
+                            "Retries completed. Cannot NACK message with delivery tag {}",
+                            deliveryTag,
+                            e);
+                    return false;
+                }
+                retryIndex++;
             }
         }
     }
@@ -389,9 +462,11 @@ public class AMQPObservableQueue implements ObservableQueue {
     public long size() {
         Channel chn = null;
         try {
+            deliveryChannels.reapCollectedMessages();
+            // Depth sampling must not replace the consumer channel during automatic recovery.
             chn =
                     amqpConnection.getOrCreateChannel(
-                            ConnectionType.SUBSCRIBER, getSettings().getQueueOrExchangeName());
+                            ConnectionType.PUBLISHER, getSettings().getQueueOrExchangeName());
 
             return switch (settings.getType()) {
                 case EXCHANGE -> chn.messageCount(settings.getExchangeBoundQueueName());
@@ -402,10 +477,10 @@ public class AMQPObservableQueue implements ObservableQueue {
         } finally {
             if (chn != null) {
                 try {
-                    amqpConnection.returnChannel(ConnectionType.SUBSCRIBER, chn);
+                    amqpConnection.returnChannel(ConnectionType.PUBLISHER, chn);
                 } catch (Exception e) {
                     LOGGER.error(
-                            "Failed to return the channel of {}. {}", ConnectionType.SUBSCRIBER, e);
+                            "Failed to return the channel of {}. {}", ConnectionType.PUBLISHER, e);
                 }
             }
         }
@@ -535,6 +610,14 @@ public class AMQPObservableQueue implements ObservableQueue {
         }
     }
 
+    void registerDeliveryChannel(Message message, Channel channel) {
+        deliveryChannels.register(message, channel);
+    }
+
+    int pendingDeliveryCount() {
+        return deliveryChannels.pendingCount();
+    }
+
     private AMQP.Exchange.DeclareOk getOrCreateExchange(ConnectionType connectionType)
             throws Exception {
         return getOrCreateExchange(
@@ -637,12 +720,12 @@ public class AMQPObservableQueue implements ObservableQueue {
 
     private void receiveMessagesFromQueue(String queueName) throws Exception {
         LOGGER.debug("Accessing channel for queue {}", queueName);
+        Channel consumerChannel =
+                amqpConnection.getOrCreateChannel(
+                        ConnectionType.SUBSCRIBER, settings.getQueueOrExchangeName());
 
         Consumer consumer =
-                new DefaultConsumer(
-                        amqpConnection.getOrCreateChannel(
-                                ConnectionType.SUBSCRIBER,
-                                getSettings().getQueueOrExchangeName())) {
+                new DefaultConsumer(consumerChannel) {
 
                     @Override
                     public void handleDelivery(
@@ -658,6 +741,7 @@ public class AMQPObservableQueue implements ObservableQueue {
                                             new GetResponse(
                                                     envelope, properties, body, Integer.MAX_VALUE));
                             if (message != null) {
+                                registerDeliveryChannel(message, consumerChannel);
                                 if (LOGGER.isDebugEnabled()) {
                                     LOGGER.debug(
                                             "Got message with ID {} and receipt {}",
@@ -688,10 +772,7 @@ public class AMQPObservableQueue implements ObservableQueue {
                     }
                 };
 
-        amqpConnection
-                .getOrCreateChannel(
-                        ConnectionType.SUBSCRIBER, getSettings().getQueueOrExchangeName())
-                .basicConsume(queueName, false, consumer);
+        consumerChannel.basicConsume(queueName, false, consumer);
         Monitors.recordEventQueueMessagesProcessed(getType(), queueName, messages.size());
     }
 
@@ -699,11 +780,11 @@ public class AMQPObservableQueue implements ObservableQueue {
             throws Exception {
         LOGGER.debug("Accessing channel for queue {}", queueName);
 
+        Channel consumerChannel =
+                amqpConnection.getOrCreateChannel(
+                        ConnectionType.SUBSCRIBER, settings.getQueueOrExchangeName());
         Consumer consumer =
-                new DefaultConsumer(
-                        amqpConnection.getOrCreateChannel(
-                                ConnectionType.SUBSCRIBER,
-                                getSettings().getQueueOrExchangeName())) {
+                new DefaultConsumer(consumerChannel) {
 
                     @Override
                     public void handleDelivery(
@@ -721,6 +802,7 @@ public class AMQPObservableQueue implements ObservableQueue {
                             if (message == null) {
                                 return;
                             }
+                            registerDeliveryChannel(message, consumerChannel);
                             LOGGER.info(
                                     "Got message with ID {} and receipt {}",
                                     message.getId(),
@@ -758,10 +840,7 @@ public class AMQPObservableQueue implements ObservableQueue {
                                 consumerTag);
                     }
                 };
-        amqpConnection
-                .getOrCreateChannel(
-                        ConnectionType.SUBSCRIBER, getSettings().getQueueOrExchangeName())
-                .basicConsume(queueName, false, consumer);
+        consumerChannel.basicConsume(queueName, false, consumer);
     }
 
     protected void receiveMessages() {

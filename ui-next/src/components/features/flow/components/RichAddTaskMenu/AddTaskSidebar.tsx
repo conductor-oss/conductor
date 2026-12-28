@@ -1,7 +1,6 @@
 import {
   alpha,
   Box,
-  Button,
   CircularProgress,
   Grid,
   IconButton,
@@ -9,23 +8,17 @@ import {
   Typography,
 } from "@mui/material";
 import {
-  ArrowRight,
   Cpu,
-  Gear,
   GridFour as GridLines,
   MagnifyingGlass,
-  Plus,
   Robot,
   Users,
   X,
 } from "@phosphor-icons/react";
-import { IntegrationIcon } from "components/IntegrationIcon";
-import { MessageContext } from "components/providers/messageContext";
 import { WorkflowEditContext } from "pages/definition/state";
 import { buildDataForOperation } from "pages/definition/state/taskModifier/taskModifier";
 import { DefinitionMachineEventTypes } from "pages/definition/state/types";
 import { usePerformOperationOnDefinition } from "pages/definition/state/usePerformOperationOnDefintion";
-import { pluginRegistry } from "plugins/registry";
 import React, {
   cloneElement,
   useCallback,
@@ -33,25 +26,19 @@ import React, {
   useEffect,
   useMemo,
   useRef,
-  useState,
 } from "react";
-import {
-  BaseIntegration,
-  CommonTaskDef,
-  IntegrationDef,
-  SubWorkflowTaskDef,
-} from "types";
+import { CommonTaskDef, FormTaskType, SubWorkflowTaskDef } from "types";
 import { getSequentiallySuffix } from "utils/strings";
 import { pluralizeResults } from "utils/helpers";
 import { getInitials } from "utils/utils";
 import { ActorRef } from "xstate";
 import { itemFilterMatcher } from "./helpers";
 import { iconForTaskTypeMap } from "./iconsForTaskTypes";
-import { IntegrationDrillDownContent } from "./IntegrationDrillDownContent";
+import { usePluginTabSections } from "./pluginTabs";
 import { useRichAddTaskMenu } from "./state/hook";
 import {
+  AddTaskMenuTab,
   BaseTaskMenuItem,
-  IntegrationMenuItem,
   TaskMenuItem as OriginalTaskMenuItem,
   RichAddMenuTabs,
   RichAddTaskMenuEvents,
@@ -59,18 +46,25 @@ import {
 } from "./state/types";
 import { getALL_TASKS } from "./supportedTasks";
 import {
-  generateMCPTask,
   generateSimpleTask,
   generateSubWorkflowTask,
   NameGeneratorFn,
   taskGeneratorMap,
 } from "./taskGenerator";
 
-// Extend the TaskMenuItem type to include status and onClick
-type TaskMenuItem = Omit<OriginalTaskMenuItem, "onClick" | "icon"> & {
-  status?: string;
+// Plugin tab entries have no task type; picking one opens its tab.
+type TaskMenuItem = Omit<OriginalTaskMenuItem, "onClick" | "icon" | "type"> & {
+  type?: FormTaskType;
   onClick?: () => void;
   icon?: React.ReactElement;
+  pluginKey?: string;
+  searchTerms?: string[];
+};
+
+type SidebarTab = {
+  label: string;
+  tab: AddTaskMenuTab;
+  icon: React.ElementType;
 };
 type AddTaskSidebarProps = {
   open: boolean;
@@ -83,7 +77,7 @@ const noRandomSuffix: NameGeneratorFn = (aPram: string) => ({
   taskReferenceName: `${aPram}_ref`,
 });
 
-const SIDEBAR_ITEMS = [
+const SIDEBAR_ITEMS: SidebarTab[] = [
   {
     label: "All",
     tab: RichAddMenuTabs.ALL_TAB,
@@ -104,11 +98,6 @@ const SIDEBAR_ITEMS = [
     tab: RichAddMenuTabs.WORKERS_TAB,
     icon: Users,
   },
-  {
-    label: "Connected Apps",
-    tab: RichAddMenuTabs.INTEGRATIONS_TAB,
-    icon: Gear,
-  },
 ];
 
 const AddTaskSidebar = ({
@@ -117,16 +106,13 @@ const AddTaskSidebar = ({
   richAddTaskMenuActor,
 }: AddTaskSidebarProps) => {
   const { workflowDefinitionActor } = useContext(WorkflowEditContext);
-  const { setMessage } = useContext(MessageContext);
   const listRef = useRef<HTMLDivElement>(null);
   const { handlePerformOperation: onPerformOperation } =
     usePerformOperationOnDefinition(workflowDefinitionActor!);
 
   const [
     {
-      supportedIntegrations,
-      integrationDefs,
-      integrationDrillDownMenu,
+      tabSelection,
       scrollPosition,
       operationContext,
       nodes,
@@ -136,47 +122,32 @@ const AddTaskSidebar = ({
       isFetching,
       searchQuery,
     },
-    { refetchIntegrations, handleUpdateIntegrationDrillDown, handleTyping },
+    { handleSetTabSelection, handleTyping },
   ] = useRichAddTaskMenu(richAddTaskMenuActor);
 
   const send = richAddTaskMenuActor?.send;
 
-  const [basicIntegrationTemplate, _setBasicIntegrationTemplate] = useState<
-    BaseIntegration | undefined
-  >(undefined);
-
-  const setBasicIntegrationTemplate = useCallback(
-    (template?: BaseIntegration) => {
-      if (!template) {
-        _setBasicIntegrationTemplate(undefined);
-        return;
-      }
-      const templateNameWithoutSpaces = {
-        ...template,
-        name: template.name.replace(/\s+/g, ""),
-      };
-      _setBasicIntegrationTemplate(templateNameWithoutSpaces);
-    },
-    [_setBasicIntegrationTemplate],
+  const pluginSections = usePluginTabSections(richAddTaskMenuActor);
+  const pluginOptions = useMemo(
+    () => pluginSections.flatMap((section) => section.items),
+    [pluginSections],
   );
+  const tabs: SidebarTab[] = [
+    ...SIDEBAR_ITEMS,
+    ...pluginSections.map(({ tab }) => ({
+      label: tab.label,
+      tab: tab.id,
+      icon: tab.icon,
+    })),
+  ];
+  const activePluginTab = pluginSections.find(
+    ({ tab }) => tab.id === selectedTab,
+  )?.tab;
 
   const taskRefNames: string[] = useMemo(
     () => nodes.map((node) => node?.data?.task?.taskReferenceName),
     [nodes],
   );
-
-  const handleEditModelClose = () => {
-    setBasicIntegrationTemplate(undefined);
-  };
-
-  const handleIntegrationSave = () => {
-    setMessage({
-      text: "Integration created successfully",
-      severity: "success",
-    });
-    setBasicIntegrationTemplate(undefined);
-    refetchIntegrations();
-  };
 
   // Add scroll handler
   const handleScroll = (event: any) => {
@@ -279,8 +250,8 @@ const AddTaskSidebar = ({
     };
   });
 
-  const handleChangeTab = (data: RichAddMenuTabs) => {
-    handleCloseDrillDown();
+  const handleChangeTab = (data: AddTaskMenuTab) => {
+    handleSetTabSelection(undefined);
     send({
       type: RichAddTaskMenuEventTypes.SET_SELECTED_TAB,
       tab: data,
@@ -331,14 +302,9 @@ const AddTaskSidebar = ({
         ...taskOptions,
         ...workerOptions,
         ...workflowDefinitionsOptions,
-        ...supportedIntegrations,
+        ...pluginOptions,
       ] as TaskMenuItem[],
-    [
-      taskOptions,
-      workerOptions,
-      workflowDefinitionsOptions,
-      supportedIntegrations,
-    ],
+    [taskOptions, workerOptions, workflowDefinitionsOptions, pluginOptions],
   );
 
   const filteredOptions = useMemo(() => {
@@ -353,35 +319,7 @@ const AddTaskSidebar = ({
     `${task.name}_${task.category}_${task.description}`;
 
   const handleTaskClick = (task: TaskMenuItem) => {
-    if (
-      task.category === RichAddMenuTabs.INTEGRATIONS_TAB &&
-      task.status === "active"
-    ) {
-      handleTyping("");
-      handleUpdateIntegrationDrillDown({
-        isOpen: true,
-        selectedRootIntegration: task as IntegrationMenuItem,
-        level: "integrations",
-        selectedIntegration: null,
-      });
-      // handleFetchIntegrationTools(task as IntegrationMenuItem);
-    } else if (
-      task.category === RichAddMenuTabs.INTEGRATIONS_TAB &&
-      task.status !== "active"
-    ) {
-      const template = integrationDefs.find(
-        (integration: IntegrationDef) => integration.name === task?.name,
-      );
-      setBasicIntegrationTemplate({
-        name: template?.name,
-        description: "",
-        type: template?.type,
-        category: template?.category,
-        enabled: template?.enabled,
-      });
-    } else if (task.onClick) {
-      task.onClick();
-    }
+    task.onClick?.();
   };
 
   const handleCloseMenu = useCallback(() => {
@@ -401,35 +339,13 @@ const AddTaskSidebar = ({
     handleCloseMenu();
   }, [handleCloseMenu, setOpen, workflowDefinitionActor]);
 
-  const handleAddToolTask = (tool: any) => {
-    return handleAddTaskBelow(() =>
+  const addPluginTask = (task: CommonTaskDef) =>
+    handleAddTaskBelow(() =>
       getSequentialTask({
-        overrides: {
-          name: tool?.api,
-          taskReferenceName: `${tool?.api}_ref`,
-          description: tool?.description,
-          inputParameters: {
-            integrationName:
-              integrationDrillDownMenu?.selectedIntegration?.name,
-            method: tool?.api,
-            integrationType:
-              integrationDrillDownMenu?.selectedIntegration?.integrationType,
-            // ...generateObjectFromSchema(tool?.inputSchema?.data),
-          },
-        },
-        handler: generateMCPTask,
+        handler: () => task,
+        overrides: { name: task.name },
       }),
     )();
-  };
-
-  const handleCloseDrillDown = () => {
-    handleUpdateIntegrationDrillDown({
-      isOpen: false,
-      selectedIntegration: null,
-      selectedRootIntegration: null,
-      level: "integrations",
-    });
-  };
 
   return open ? (
     <Box
@@ -558,7 +474,7 @@ const AddTaskSidebar = ({
                 ) : null
               }
             />
-            {!integrationDrillDownMenu.isOpen && (
+            {!activePluginTab && (
               <Typography
                 sx={{
                   fontSize: "0.75rem",
@@ -576,8 +492,8 @@ const AddTaskSidebar = ({
         {/* Categories */}
         <Box sx={{ px: 2.5, py: 1.5, borderBottom: "1px solid #F0F0F0" }}>
           <Grid container sx={{ width: "100%" }} spacing={0.75}>
-            {SIDEBAR_ITEMS.map((item) => (
-              <Grid key={item.label} size={2.4}>
+            {tabs.map((item) => (
+              <Grid key={item.label} size={12 / tabs.length}>
                 <Box
                   onClick={() => handleChangeTab(item.tab)}
                   sx={{
@@ -638,7 +554,15 @@ const AddTaskSidebar = ({
           onScroll={handleScroll}
           ref={listRef}
         >
-          {isFetching ? (
+          {activePluginTab ? (
+            <activePluginTab.content
+              searchQuery={searchQuery}
+              setSearchQuery={handleTyping}
+              selection={tabSelection}
+              setSelection={handleSetTabSelection}
+              addTask={addPluginTask}
+            />
+          ) : isFetching ? (
             <Box
               sx={{
                 display: "flex",
@@ -654,8 +578,7 @@ const AddTaskSidebar = ({
                 }}
               />
             </Box>
-          ) : !integrationDrillDownMenu.isOpen &&
-            filteredOptions.length === 0 ? (
+          ) : filteredOptions.length === 0 ? (
             <Box
               sx={{
                 display: "flex",
@@ -675,192 +598,110 @@ const AddTaskSidebar = ({
           ) : (
             <>
               <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
-                {!integrationDrillDownMenu.isOpen &&
-                  filteredOptions.map(
-                    (task: TaskMenuItem | IntegrationMenuItem, idx: number) => (
-                      <Box key={getTaskUniqueId(task) + idx}>
-                        <Box
-                          onClick={() => handleTaskClick(task)}
-                          sx={{
-                            background: "#FFFFFF",
-                            border: "1px solid #F0F0F0",
-                            borderRadius: 2,
-                            p: 1.5,
-                            cursor: "pointer",
-                            transition: "all 0.2s ease",
-                            boxShadow: "0 1px 2px rgba(0, 0, 0, 0.05)",
-                            "&:hover": {
-                              backgroundColor: "#F9FAFB",
-                              borderColor: "#E5E7EB",
-                              transform: "translateY(-1px)",
-                              boxShadow:
-                                "0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03)",
-                              "& .task-icon-box": {
-                                backgroundColor: alpha("#3B82F6", 0.08),
-                                color: "#3B82F6",
-                                "& .task-icon-typography": {
-                                  color: "#3B82F6",
-                                },
-                              },
-                              "& .task-description": {
-                                color: "#1E293B",
-                              },
+                {filteredOptions.map((task: TaskMenuItem, idx: number) => (
+                  <Box key={getTaskUniqueId(task) + idx}>
+                    <Box
+                      onClick={() => handleTaskClick(task)}
+                      sx={{
+                        background: "#FFFFFF",
+                        border: "1px solid #F0F0F0",
+                        borderRadius: 2,
+                        p: 1.5,
+                        cursor: "pointer",
+                        transition: "all 0.2s ease",
+                        boxShadow: "0 1px 2px rgba(0, 0, 0, 0.05)",
+                        "&:hover": {
+                          backgroundColor: "#F9FAFB",
+                          borderColor: "#E5E7EB",
+                          transform: "translateY(-1px)",
+                          boxShadow:
+                            "0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03)",
+                          "& .task-icon-box": {
+                            backgroundColor: alpha("#3B82F6", 0.08),
+                            color: "#3B82F6",
+                            "& .task-icon-typography": {
+                              color: "#3B82F6",
                             },
+                          },
+                          "& .task-description": {
+                            color: "#1E293B",
+                          },
+                        },
+                      }}
+                    >
+                      <Box
+                        sx={{
+                          display: "flex",
+                          alignItems: "flex-start",
+                        }}
+                      >
+                        <Box
+                          className="task-icon-box"
+                          sx={{
+                            width: 40,
+                            height: 40,
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            background: "#F9FAFB",
+                            borderRadius: 1.5,
+                            mr: 2,
+                            color: "#6B7280",
+                            transition: "all 0.2s ease",
+                            flexShrink: 0,
                           }}
                         >
-                          <Box
-                            sx={{
-                              display: "flex",
-                              alignItems:
-                                task.category !==
-                                RichAddMenuTabs.INTEGRATIONS_TAB
-                                  ? "flex-start"
-                                  : "center",
-                            }}
-                          >
-                            <Box
-                              className="task-icon-box"
-                              sx={{
-                                width: 40,
-                                height: 40,
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                background: "#F9FAFB",
-                                borderRadius: 1.5,
-                                mr: 2,
-                                color: "#6B7280",
-                                transition: "all 0.2s ease",
-                                flexShrink: 0,
-                              }}
-                            >
-                              {cloneElement(
-                                "iconName" in task &&
-                                  (task.iconName || task?.integrationType) ? (
-                                  <div
-                                    style={{
-                                      width: "20px",
-                                      height: "20px",
-                                      display: "flex",
-                                      alignItems: "center",
-                                      justifyContent: "center",
-                                    }}
-                                  >
-                                    <IntegrationIcon
-                                      integrationName={
-                                        task.iconName ?? task?.integrationType
-                                      }
-                                    />
-                                  </div>
-                                ) : "icon" in task && task.icon ? (
-                                  task.icon
-                                ) : (
-                                  <Typography
-                                    className="task-icon-typography"
-                                    sx={{
-                                      fontSize: "0.875rem",
-                                      fontWeight: 500,
-                                      color: "#64748B",
-                                    }}
-                                  >
-                                    {getInitials(task.name)}
-                                  </Typography>
-                                ),
-                                {
-                                  size: 20,
-                                },
-                              )}
-                            </Box>
-                            <Box sx={{ flex: 1, minWidth: 0 }}>
+                          {cloneElement(
+                            task.icon ? (
+                              task.icon
+                            ) : (
                               <Typography
+                                className="task-icon-typography"
                                 sx={{
-                                  fontWeight: 600,
-                                  fontSize: "0.8125rem",
-                                  color: "#111827",
-                                  overflowWrap: "break-word",
+                                  fontSize: "0.875rem",
+                                  fontWeight: 500,
+                                  color: "#64748B",
                                 }}
                               >
-                                {task.name}
+                                {getInitials(task.name)}
                               </Typography>
-                              {task.category !==
-                                RichAddMenuTabs.INTEGRATIONS_TAB && (
-                                <Typography
-                                  className="task-description"
-                                  sx={{
-                                    color: "#6B7280",
-                                    fontSize: "0.75rem",
-
-                                    overflowWrap: "break-word",
-                                  }}
-                                >
-                                  {task.description}
-                                </Typography>
-                              )}
-                            </Box>
-                            {task.category ===
-                              RichAddMenuTabs.INTEGRATIONS_TAB &&
-                              ((task as any)?.status === "active" ? (
-                                <ArrowRight size={14} color="#6B7280" />
-                              ) : (
-                                <Button
-                                  variant="outlined"
-                                  size="small"
-                                  sx={{
-                                    fontWeight: "normal",
-                                    color: "#D97706",
-                                    borderColor: "#D97706",
-                                    "&:hover": {
-                                      borderColor: "#B45309",
-                                      backgroundColor:
-                                        "rgba(217, 119, 6, 0.04)",
-                                    },
-                                  }}
-                                  onClick={() => {}}
-                                  startIcon={<Plus size={14} weight="bold" />}
-                                >
-                                  Add New
-                                </Button>
-                              ))}
-                          </Box>
+                            ),
+                            {
+                              size: 20,
+                            },
+                          )}
+                        </Box>
+                        <Box sx={{ flex: 1, minWidth: 0 }}>
+                          <Typography
+                            sx={{
+                              fontWeight: 600,
+                              fontSize: "0.8125rem",
+                              color: "#111827",
+                              overflowWrap: "break-word",
+                            }}
+                          >
+                            {task.name}
+                          </Typography>
+                          <Typography
+                            className="task-description"
+                            sx={{
+                              color: "#6B7280",
+                              fontSize: "0.75rem",
+                              overflowWrap: "break-word",
+                            }}
+                          >
+                            {task.description}
+                          </Typography>
                         </Box>
                       </Box>
-                    ),
-                  )}
+                    </Box>
+                  </Box>
+                ))}
               </Box>
-              {integrationDrillDownMenu.isOpen &&
-                integrationDrillDownMenu.selectedRootIntegration && (
-                  <IntegrationDrillDownContent
-                    richAddTaskMenuActor={richAddTaskMenuActor}
-                    onAddToolTask={handleAddToolTask}
-                    onAddNewIntegration={(template) => {
-                      setBasicIntegrationTemplate({
-                        name: template?.name,
-                        description: "",
-                        type: template?.type,
-                        category: template?.category,
-                        enabled: template?.enabled,
-                      });
-                    }}
-                  />
-                )}
             </>
           )}
         </Box>
       </Box>
-      {basicIntegrationTemplate &&
-        (() => {
-          const IntegrationEditModal = pluginRegistry.getNewIntegrationModal();
-          return IntegrationEditModal ? (
-            <IntegrationEditModal
-              integrationDefList={integrationDefs ?? []}
-              integrationToEdit={basicIntegrationTemplate}
-              onClose={handleEditModelClose}
-              onAfterSave={handleIntegrationSave}
-              nameEditable={true}
-              isNewIntegration={true}
-            />
-          ) : null;
-        })()}
     </Box>
   ) : null;
 };

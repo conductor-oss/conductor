@@ -20,6 +20,7 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.font.encoding.GlyphList;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -155,6 +156,36 @@ public class PdfRenderContext {
      * @return the width in points
      */
     public float getTextWidth(String text, PDType1Font font, float fontSize) throws IOException {
-        return font.getStringWidth(text) / 1000f * fontSize;
+        return font.getStringWidth(encodable(text, font)) / 1000f * fontSize;
+    }
+
+    /**
+     * Returns the text with every character the font cannot encode replaced by '?'. The Standard 14
+     * fonts use WinAnsiEncoding, which has no glyph for characters such as an arrow or CJK, and
+     * PDFBox throws when it measures or draws one. Measuring and drawing both use this, so the
+     * layout matches what is drawn.
+     *
+     * <p>Limitation: Chinese, Japanese, Korean, other scripts outside WinAnsiEncoding, and emoji
+     * are drawn as '?'. Drawing them needs an embedded Unicode font ({@code PDType0Font}), a font
+     * choice per character, and line breaks between characters for scripts without spaces. The
+     * {@code html} format of {@code CONVERT_DOCUMENT} shows these characters.
+     */
+    public static String encodable(String text, PDType1Font font) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(text.length());
+        text.codePoints().forEach(cp -> sb.appendCodePoint(canEncode(font, cp) ? cp : '?'));
+        return sb.toString();
+    }
+
+    /**
+     * The check {@code PDType1Font.encode} makes for a Standard 14 font, without the exception it
+     * throws for each character it cannot encode: the glyph name of the character must be in the
+     * font's encoding and must not be {@code .notdef}.
+     */
+    private static boolean canEncode(PDType1Font font, int codePoint) {
+        String name = GlyphList.getAdobeGlyphList().codePointToName(codePoint);
+        return !".notdef".equals(name) && font.getEncoding().contains(name);
     }
 }

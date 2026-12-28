@@ -14,7 +14,6 @@ services:
       context: ../
       dockerfile: docker/server/Dockerfile
       args:
-        YARN_OPTS: ${YARN_OPTS}
         # ES7 is no longer the build default; pin it so this legacy stack keeps building es7-persistence.
         INDEXING_BACKEND: elasticsearch7
     networks:
@@ -65,7 +64,7 @@ services:
         max-file: "3"
 
   conductor-redis:
-    image: redis:6.2.3-alpine
+    image: redis:7.4-alpine
     volumes:
       - ../server/config/redis.conf:/usr/local/etc/redis/redis.conf
     networks:
@@ -74,7 +73,7 @@ services:
       test: ["CMD", "redis-cli", "ping"]
 
   conductor-elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:7.17.11
+    image: docker.elastic.co/elasticsearch/elasticsearch:7.17.29
     environment:
       - "ES_JAVA_OPTS=-Xms512m -Xmx1024m"
       - xpack.security.enabled=false

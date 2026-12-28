@@ -23,8 +23,17 @@ dependencies {
     testImplementation 'org.springframework.boot:spring-boot-restclient'
     testImplementation "org.testcontainers:mockserver:${revTestContainer}"
     testImplementation "org.mock-server:mockserver-client-java:${revMockServerClient}"
-    testImplementation "org.bouncycastle:bcprov-jdk15on:1.70"
-    testImplementation "org.bouncycastle:bcpkix-jdk15on:1.70"
+    // Security: the jdk15on line ended at 1.70 (CVE-2023-33201 / CVE-2024-29857 / CVE-2024-30171 /
+    // CVE-2024-34447 / CVE-2025-8916 / CVE-2026-5588). Move to the maintained jdk18on artifacts at
+    // 1.85, the floor the root build already sets for bouncycastle.
+    testImplementation "org.bouncycastle:bcprov-jdk18on:1.85"
+    testImplementation "org.bouncycastle:bcpkix-jdk18on:1.85"
+}
+
+// Security: mockserver 5.12.0 pulls commons-text 1.9 (CVE-2022-42889, Text4Shell) onto the test
+// classpath. 1.10.0 clears it. Test scope only — commons-text does not ship with Conductor.
+configurations.matching { it.name.startsWith('test') }.configureEach {
+    resolutionStrategy.force 'org.apache.commons:commons-text:1.10.0'
 }
 
 // Compat: mockserver validates its expectation JSON with json-schema-validator 1.x, whose

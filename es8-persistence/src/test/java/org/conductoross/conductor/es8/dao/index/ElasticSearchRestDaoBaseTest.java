@@ -42,6 +42,12 @@ public abstract class ElasticSearchRestDaoBaseTest extends ElasticSearchTest {
         // Keep integration tests deterministic with near-immediate visibility in search.
         properties.setIndexRefreshInterval(Duration.ofMillis(100));
         properties.setWaitForIndexRefresh(true);
+        // Single-node test container: one shard and no replicas, and only wait for a yellow
+        // cluster (green is fragile on a single node under indexing load). This minimizes the
+        // cluster-state churn of creating/deleting indices on every test.
+        properties.setIndexShardCount(1);
+        properties.setIndexReplicasCount(0);
+        properties.setClusterHealthColor("yellow");
 
         RestClientBuilder restClientBuilder = RestClient.builder(new HttpHost(host, port, "http"));
         restClient = restClientBuilder.build();
@@ -62,17 +68,21 @@ public abstract class ElasticSearchRestDaoBaseTest extends ElasticSearchTest {
     }
 
     private void deleteAllIndices() throws IOException {
-        Response beforeResponse = restClient.performRequest(new Request("GET", "/_cat/indices"));
+        // Ask for only the index-name column so there are no padded/aligned columns to misparse
+        // (the default _cat/indices output pads the health column, which shifts positional splits).
+        Response beforeResponse =
+                restClient.performRequest(new Request("GET", "/_cat/indices?h=index"));
 
         Reader streamReader = new InputStreamReader(beforeResponse.getEntity().getContent());
         BufferedReader bufferedReader = new BufferedReader(streamReader);
 
         String line;
         while ((line = bufferedReader.readLine()) != null) {
-            String[] fields = line.split("\\s");
-            String endpoint = String.format("/%s", fields[2]);
-
-            restClient.performRequest(new Request("DELETE", endpoint));
+            String index = line.trim();
+            if (index.isEmpty()) {
+                continue;
+            }
+            restClient.performRequest(new Request("DELETE", String.format("/%s", index)));
         }
     }
 }

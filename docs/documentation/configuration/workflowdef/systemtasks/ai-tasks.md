@@ -36,8 +36,40 @@ Vector operations require a configured vector database and, where the operation 
 | `GENERATE_AUDIO` | Generate audio from text. |
 | `GENERATE_VIDEO` | Generate video from supported prompt or image inputs. |
 | `GENERATE_PDF` | Generate a PDF document. |
+| `CONVERT_DOCUMENT` | Convert markdown to a document format: `pdf` or `html`. |
 
-Provider-backed media tasks require the corresponding provider configuration. PDF generation uses the AI module's registered task implementation.
+Provider-backed media tasks require the corresponding provider configuration. PDF generation and document conversion use the AI module's registered task implementation and call no LLM.
+
+When file storage is enabled, these tasks store the files they generate in file storage and return a `conductor://file/` handle. See [File storage](../../../advanced/file-storage.md#files-generated-by-ai-tasks).
+
+### CONVERT_DOCUMENT
+
+Converts markdown to one document. Every format reads the same markdown as `GENERATE_PDF`: GitHub Flavored Markdown with tables, strikethrough, task lists, footnotes, autolinks and definition lists.
+
+| Input | Description |
+|---|---|
+| `markdown` | Required. The markdown text. |
+| `format` | Required. `pdf` or `html`. |
+| `outputLocation` | Optional. Where to store the document. Without it, the task uses file storage when it is enabled, else `conductor.file-storage.parentDir`. |
+| `pageSize`, `marginTop`, `marginRight`, `marginBottom`, `marginLeft`, `theme`, `baseFontSize` | Optional. PDF page options, with the same defaults as `GENERATE_PDF`. Other formats ignore them. |
+
+The output `result` holds `location`, `format`, `contentType` and `sizeBytes`. `media` holds the same location and content type.
+
+The `html` format gives a complete page with its own styles. Images given as `conductor://file/` handles are embedded as `data:` URIs, `http(s)` images stay links, and raw HTML in the markdown is escaped.
+
+A missing `markdown` or an unsupported `format` fails the task without retry.
+
+```json
+{
+  "name": "convert",
+  "taskReferenceName": "convert",
+  "type": "CONVERT_DOCUMENT",
+  "inputParameters": {
+    "markdown": "# Report\n\n| Provider | GPUs |\n|---|---|\n| A | 10 |",
+    "format": "html"
+  }
+}
+```
 
 ## MCP
 

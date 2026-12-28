@@ -42,7 +42,7 @@ The project is built with Java 25 and uses Gradle as the build system.
 - **persistence modules**: Implementations of DAO interfaces (postgres, redis, mysql, etc.)
 - **server**: Spring Boot application that brings everything together
 - **client**: SDK for interacting with Conductor
-- **ui**: React-based user interface
+- **ui-next**: React user interface (Vite, pnpm)
 
 ### Key Patterns
 

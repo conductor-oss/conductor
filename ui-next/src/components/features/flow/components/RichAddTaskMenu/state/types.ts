@@ -1,6 +1,6 @@
 import { ReactElement } from "react";
 import { NodeData, PortData } from "reaflow";
-import { AuthHeaders, FormTaskType, IntegrationDef, WorkflowDef } from "types";
+import { AuthHeaders, FormTaskType, WorkflowDef } from "types";
 
 export type TaskDefinition = {
   name: string;
@@ -22,12 +22,6 @@ export type BaseTaskMenuItem = {
   flagHidden?: boolean;
 };
 
-export type IntegrationMenuItem = BaseTaskMenuItem & {
-  integrationType: string;
-  iconName: string;
-  status?: string;
-};
-
 export type TaskMenuItem = BaseTaskMenuItem & {
   name: string;
   description: string;
@@ -45,16 +39,10 @@ export enum RichAddMenuTabs {
   WORKERS_TAB = "Workers",
   AI_AGENTS_TAB = "AI Tasks",
   SUB_WORKFLOWS_TAB = "Sub Workflows",
-  INTEGRATIONS_TAB = "Integrations",
 }
 
-export type IntegrationDrillDownMenuProp = {
-  isOpen: boolean;
-  selectedIntegration: IntegrationMenuItem | null;
-  selectedRootIntegration: IntegrationMenuItem | null;
-  level: "integrations" | "tools";
-  selectedIntegrationTools?: Record<string, any>[];
-};
+/** A built-in tab, or the id of a tab a plugin registers. */
+export type AddTaskMenuTab = RichAddMenuTabs | string;
 
 export interface RichAddTaskMenuMachineContext {
   taskDefinitions: TaskDefinition[];
@@ -64,20 +52,19 @@ export interface RichAddTaskMenuMachineContext {
   operationContext?: OperationContextData;
   authHeaders?: AuthHeaders;
   searchQuery: string;
+  /** Search the user expanded from Quick Add; loads results without waiting. */
+  expandedSearchQuery?: string;
   nodes: NodeData[];
   hoveredItem: string;
-  selectedTab: RichAddMenuTabs;
+  selectedTab: AddTaskMenuTab;
+  /** What a plugin tab is showing. */
+  tabSelection?: unknown;
   isTaskDefFetched: boolean;
   isSubWfFetched: boolean;
-  isIntegrationsFetched: boolean;
   lastScrollTopPosition: number;
   toScrollTop: number;
   baseTaskMenuItems: BaseTaskMenuItem[];
   menuType: "quick" | "advanced";
-  supportedIntegrations: IntegrationMenuItem[];
-  availableIntegrations: IntegrationMenuItem[];
-  integrationDefs?: IntegrationDef[];
-  integrationDrillDownMenu: IntegrationDrillDownMenuProp;
 }
 
 export enum MainStates {
@@ -86,12 +73,9 @@ export enum MainStates {
   IDLE = "idle",
   FETCH_FOR_TASK_DEFINITIONS = "fetchForTaskDefinitions",
   FETCH_FOR_WORKFLOW_DEFINITIONS = "fetchForWorkflowDefinitions",
-  FETCH_FOR_INTEGRATIONS = "fetchForIntegrations",
   WITH_TASK_DEFINITIONS = "withTaskDefinitions",
   WITH_WORKFLOW_DEFINITIONS = "withWorkflowDefinitions",
-  WITH_INTEGRATIONS = "withIntegrations",
   SEARCH_FIELD = "searchField",
-  FETCH_FOR_INTEGRATION_TOOLS = "fetchForIntegrationTools",
 }
 
 export enum RichAddTaskMenuEventTypes {
@@ -102,11 +86,8 @@ export enum RichAddTaskMenuEventTypes {
   SET_SELECTED_TAB = "SET_SELECTED_TAB",
   SCROLL_TO_TOP = "SCROLL_TO_TOP",
   SET_MENU_TYPE = "SET_MENU_TYPE",
-  FETCH_INTEGRATION_TOOLS = "FETCH_INTEGRATION_TOOLS",
-  SET_SELECTED_INTEGRATION = "SET_SELECTED_INTEGRATION",
-  REFETCH_INTEGRATIONS = "REFETCH_INTEGRATIONS",
-  UPDATE_INTEGRATION_DRILL_DOWN = "UPDATE_INTEGRATION_DRILL_DOWN",
-  SWITCH_TO_INTEGRATIONS = "SWITCH_TO_INTEGRATIONS",
+  OPEN_TAB = "OPEN_TAB",
+  SET_TAB_SELECTION = "SET_TAB_SELECTION",
 }
 
 export type TypingEvent = {
@@ -133,30 +114,26 @@ export type SetHoveredItemEvent = {
 
 export type SetSelectedTabEvent = {
   type: RichAddTaskMenuEventTypes.SET_SELECTED_TAB;
-  tab: RichAddMenuTabs;
+  tab: AddTaskMenuTab;
 };
 
 export type SetMenuTypeEvent = {
   type: RichAddTaskMenuEventTypes.SET_MENU_TYPE;
+  /** Load the full results for the current search right away. */
+  expandSearch?: boolean;
   menuType: "quick" | "advanced";
 };
 
-export type FetchIntegrationToolsEvent = {
-  type: RichAddTaskMenuEventTypes.FETCH_INTEGRATION_TOOLS;
-  integration: IntegrationMenuItem;
+/** Opens the side panel on a plugin tab, showing `selection`. */
+export type OpenTabEvent = {
+  type: RichAddTaskMenuEventTypes.OPEN_TAB;
+  tab: string;
+  selection: unknown;
 };
 
-export type RefetchIntegrationsEvent = {
-  type: RichAddTaskMenuEventTypes.REFETCH_INTEGRATIONS;
-};
-
-export type UpdateIntegrationDrillDownEvent = {
-  type: RichAddTaskMenuEventTypes.UPDATE_INTEGRATION_DRILL_DOWN;
-  data: IntegrationDrillDownMenuProp;
-};
-
-export type SwitchToIntegrationsEvent = {
-  type: RichAddTaskMenuEventTypes.SWITCH_TO_INTEGRATIONS;
+export type SetTabSelectionEvent = {
+  type: RichAddTaskMenuEventTypes.SET_TAB_SELECTION;
+  selection: unknown;
 };
 
 export type RichAddTaskMenuEvents =
@@ -167,7 +144,5 @@ export type RichAddTaskMenuEvents =
   | SetSelectedTabEvent
   | ScrollToTopEvent
   | SetMenuTypeEvent
-  | FetchIntegrationToolsEvent
-  | RefetchIntegrationsEvent
-  | UpdateIntegrationDrillDownEvent
-  | SwitchToIntegrationsEvent;
+  | OpenTabEvent
+  | SetTabSelectionEvent;

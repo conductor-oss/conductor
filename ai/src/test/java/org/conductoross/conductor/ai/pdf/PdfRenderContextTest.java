@@ -83,6 +83,36 @@ class PdfRenderContextTest {
         assertNotNull(ctx.getMonoBoldFont());
     }
 
+    @Test
+    void encodableKeepsWinAnsiCharactersAndReplacesTheRest() {
+        String text = "Caf\u00e9 \u20ac5, \u2014 a \u2192 b \u4e2d\u6587 \ud83d\ude80";
+
+        assertEquals(
+                "Caf\u00e9 \u20ac5, \u2014 a ? b ?? ?",
+                PdfRenderContext.encodable(text, ctx.getRegularFont()));
+        assertEquals(
+                "Caf\u00e9 \u20ac5, \u2014 a ? b ?? ?",
+                PdfRenderContext.encodable(text, ctx.getMonoFont()));
+    }
+
+    @Test
+    void encodableMatchesWhatTheFontCanEncode() throws IOException {
+        for (int cp = 0x20; cp < 0x3000; cp++) {
+            String ch = new String(Character.toChars(cp));
+            boolean fontEncodes;
+            try {
+                ctx.getRegularFont().encode(ch);
+                fontEncodes = true;
+            } catch (IllegalArgumentException e) {
+                fontEncodes = false;
+            }
+            assertEquals(
+                    fontEncodes ? ch : "?",
+                    PdfRenderContext.encodable(ch, ctx.getRegularFont()),
+                    "U+" + Integer.toHexString(cp));
+        }
+    }
+
     // ========== Layout Calculation Tests ==========
 
     @Test

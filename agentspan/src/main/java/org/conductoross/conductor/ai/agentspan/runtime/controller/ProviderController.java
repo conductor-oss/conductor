@@ -54,7 +54,10 @@ import okhttp3.Response;
 @RestController
 @RequestMapping("/api/providers")
 @RequiredArgsConstructor
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class ProviderController {
 
     /** Providers surfaced in status, aligned with the docs' provider list. */

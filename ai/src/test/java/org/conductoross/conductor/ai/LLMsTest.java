@@ -45,6 +45,21 @@ class LLMsTest {
     }
 
     @Test
+    void payloadStoreLocationIsStableForOneScheduleAndNewWhenTheTaskIsScheduledAgain() {
+        Task task = new Task();
+        task.setWorkflowInstanceId("wf-1");
+        task.setTaskId("task-1");
+        task.setScheduledTime(1000L);
+
+        String first = llms.getPayloadStoreLocation(task);
+        assertEquals("/tmp/test-payload/wf-1/task-1/task-1-1000", first);
+        assertEquals(first, llms.getPayloadStoreLocation(task));
+
+        task.setScheduledTime(2000L);
+        assertNotEquals(first, llms.getPayloadStoreLocation(task));
+    }
+
+    @Test
     void testGenerateEmbeddings_delegatesToModel() {
         Task mockTask = mock(Task.class);
         when(mockTask.getWorkflowInstanceId()).thenReturn("wf-1");

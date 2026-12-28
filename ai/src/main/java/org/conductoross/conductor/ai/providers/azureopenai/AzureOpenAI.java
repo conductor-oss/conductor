@@ -22,6 +22,7 @@ import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.EmbeddingGenRequest;
 import org.conductoross.conductor.ai.model.ToolSpec;
 import org.conductoross.conductor.ai.providers.openai.OpenAIHttpImageModel;
+import org.conductoross.conductor.ai.providers.openai.OpenAIReasoningEffort;
 import org.conductoross.conductor.ai.providers.openai.OpenAIResponsesChatModel;
 import org.conductoross.conductor.ai.providers.openai.OpenAIResponsesChatOptions;
 import org.conductoross.conductor.ai.providers.openai.api.OpenAIEmbeddingsApi;
@@ -107,7 +108,8 @@ public class AzureOpenAI implements AIModel {
                         .maxTokens(input.getMaxTokens())
                         .stopSequences(input.getStopWords())
                         .previousResponseId(input.getPreviousResponseId())
-                        .reasoningEffort(input.getReasoningEffort())
+                        .reasoningEffort(
+                                OpenAIReasoningEffort.resolve(model, input.getReasoningEffort()))
                         .reasoningSummary(input.getReasoningSummary())
                         .jsonOutput(input.isJsonOutput())
                         .responsesApiTools(tools.isEmpty() ? null : tools);

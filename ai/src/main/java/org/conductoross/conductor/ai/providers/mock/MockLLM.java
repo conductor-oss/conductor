@@ -36,18 +36,22 @@ import org.springframework.ai.image.ImageModel;
 
 import com.netflix.conductor.sdk.workflow.executor.task.NonRetryableException;
 
+import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /** Playback-only provider backed by recorded JSON responses. Never calls a real provider. */
+@Slf4j
 public final class MockLLM implements AIModel {
     private static final String UNSUPPORTED_OPERATION =
             "MockLLM only plays back recorded chat responses";
 
     public static final String NAME = "mock";
     private final Map<LLMRecording.Request, JsonNode> responses;
+    private final ObjectMapper objectMapper;
 
     public MockLLM(Path directory, ObjectMapper objectMapper) throws IOException {
+        this.objectMapper = objectMapper;
         Map<LLMRecording.Request, JsonNode> loaded = new HashMap<>();
         // A single configured root can contain the same example folders for every SDK.
         try (var files = Files.walk(directory)) {
@@ -92,6 +96,20 @@ public final class MockLLM implements AIModel {
         return NAME;
     }
 
+    /**
+     * Logs a request that has no recording, normalized as the recordings store it, so that it can
+     * be compared with the recorded requests of the example.
+     */
+    private void logMissedRequest(LLMRecording.Request request) {
+        try {
+            log.warn(
+                    "No recorded response matches this LLM request (as the recordings store it): {}",
+                    objectMapper.writeValueAsString(request));
+        } catch (RuntimeException exception) {
+            log.warn("No recorded response matches the LLM request: {}", exception.getMessage());
+        }
+    }
+
     @Override
     public ChatModel getChatModel() {
         return getChatModel(new ChatCompletion());
@@ -122,6 +140,7 @@ public final class MockLLM implements AIModel {
                 }
             }
             if (response == null) {
+                logMissedRequest(request);
                 throw new NonRetryableException("No recorded response matches the LLM request");
             }
             return RecordedResponseJson.read(response, UUID.randomUUID().toString());

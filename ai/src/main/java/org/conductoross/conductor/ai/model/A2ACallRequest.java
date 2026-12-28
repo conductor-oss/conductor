@@ -99,6 +99,11 @@ public class A2ACallRequest extends LLMWorkerInput {
     /** How much message history to request back in the returned task. */
     private Integer historyLength;
 
+    /**
+     * Polling detail: summary (default) or turns for agents advertising the turn-history extension.
+     */
+    private String traceMode;
+
     /** Poll interval (seconds) while the remote task is running. Defaults to 5. */
     private Integer pollIntervalSeconds;
 

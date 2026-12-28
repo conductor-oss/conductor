@@ -22,4 +22,9 @@ export const INTEGRATIONS_API_URL = {
 
 export const WORKFLOW_METADATA_SHORT_URL =
   "/metadata/workflow?short=true&metadata=true";
+/** Distinct workflow names only (no versions or definition bodies). */
+export const WORKFLOW_NAMES_URL = "/metadata/workflow/names";
+/** Version summaries of one workflow (no definition bodies). */
+export const workflowVersionsUrl = (workflowName: string) =>
+  `/metadata/workflow/${encodeURIComponent(workflowName)}/versions`;
 export const ROLES_API_BASE_URL = "/roles";

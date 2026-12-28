@@ -27,6 +27,8 @@ import com.netflix.conductor.test.integration.grpc.AbstractGrpcEndToEndTest;
 @TestPropertySource(
         properties = {
             "conductor.db.type=mysql",
+            // gRPC tests; AI integrations are on by default and not needed here.
+            "conductor.integrations.ai.enabled=false",
             "conductor.grpc-server.port=8094",
             "spring.datasource.url=jdbc:tc:mysql:8.0.27:///conductor", // "tc" prefix starts the
             // MySql

@@ -562,6 +562,28 @@ public class ExecutionDAOFacade {
      *     payload fails.
      */
     public void updateTask(TaskModel taskModel) {
+        prepareTaskForWrite(taskModel);
+        executionDAO.updateTask(taskModel);
+        indexTask(taskModel);
+    }
+
+    /**
+     * Updates the task unless the stored task has already finished, as one atomic write in the
+     * store: two updates of the same task need no lock, and the one that reads a task before
+     * another finished it cannot put it back. For updates from workers and clients.
+     *
+     * @return false, having written nothing, when the stored task had already finished
+     */
+    public boolean updateTaskIfNotTerminal(TaskModel taskModel) {
+        prepareTaskForWrite(taskModel);
+        if (!executionDAO.updateTaskIfNotTerminal(taskModel)) {
+            return false;
+        }
+        indexTask(taskModel);
+        return true;
+    }
+
+    private void prepareTaskForWrite(TaskModel taskModel) {
         if (taskModel.getStatus() != null) {
             if (!taskModel.getStatus().isTerminal()
                     || (taskModel.getStatus().isTerminal() && taskModel.getUpdateTime() == 0)) {
@@ -572,7 +594,9 @@ public class ExecutionDAOFacade {
             }
         }
         externalizeTaskData(taskModel);
-        executionDAO.updateTask(taskModel);
+    }
+
+    private void indexTask(TaskModel taskModel) {
         try {
             /*
              * Indexing a task for every update adds a lot of volume. That is ok but if async indexing
@@ -641,9 +665,14 @@ public class ExecutionDAOFacade {
         }
     }
 
+    /**
+     * Extends a running task's lease: its update time is now. The task is written back only if it
+     * has not finished meanwhile, so a lease extension racing the task's completion cannot put the
+     * task back.
+     */
     public void extendLease(TaskModel taskModel) {
         taskModel.setUpdateTime(System.currentTimeMillis());
-        executionDAO.updateTask(taskModel);
+        executionDAO.updateTaskIfNotTerminal(taskModel);
     }
 
     public List<PollData> getTaskPollData(String taskName) {

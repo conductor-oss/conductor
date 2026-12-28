@@ -9,7 +9,7 @@ import {
   edgeIdMapper,
   completedTaskStatusData,
 } from "./common";
-import { northPort, southPort } from "./ports";
+import { northPort, southPort, southPortIndexFromLeft } from "./ports";
 import { taskToSize } from "./layout";
 import { TaskType, SwitchTaskDef, Crumb, TaskDef, CommonTaskDef } from "types";
 import { NodeData, EdgeData, PortData, PortSide } from "reaflow";
@@ -205,7 +205,10 @@ export const switchTaskToNode = (
   const { taskReferenceName, name } = task;
 
   const ports = decisionKeys.map((k, idx) =>
-    southPort({ id: `${taskReferenceName}_[key=${k}]` }, idx),
+    southPort(
+      { id: `${taskReferenceName}_[key=${k}]` },
+      southPortIndexFromLeft(idx, decisionKeys.length),
+    ),
   );
   const switchSize = taskToSize(task);
   const node = {
@@ -303,11 +306,7 @@ export const createFakeNode = (
 ): NodeData => {
   const id = switchTaskToFakeNodeId(switchCaseTask);
   const decisionCasesPorts: PortData[] = decisionCasesKeys.map((pk, idx) =>
-    northPort(
-      { id: `${id}-to-join-to=[key=${pk}]` },
-      (decisionCasesKeys?.length || 1) - 1 - idx,
-      true,
-    ),
+    northPort({ id: `${id}-to-join-to=[key=${pk}]` }, idx, true),
   );
   return {
     id,

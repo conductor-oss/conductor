@@ -4,18 +4,22 @@ permissions:
   contents: write
 
 on:
-  push:
-    branches:
-      - main
+  # Docs publish only as part of release creation, not on every push to main.
+  # This is the only workflow that pushes to the gh-pages branch, so gating it
+  # here also keeps the managed "pages-build-deployment" run to release time.
+  release:
+    types:
+      - released
+      - prereleased
   workflow_dispatch:
 
 jobs:
   build:
     name: Deploy docs
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: Checkout main
-        uses: actions/checkout@v7
+        uses: useblacksmith/checkout@v1
 
       - name: Deploy docs
         uses: mhausenblas/mkdocs-deploy-gh-pages@master

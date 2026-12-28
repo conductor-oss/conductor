@@ -52,5 +52,6 @@ task protogen(dependsOn: jar, type: JavaExec) {
             "com.netflix.conductor.grpc",
             jar.archiveFile.get().asFile,
             "com.netflix.conductor.common",
+            "org.conductoross.conductor.common",
     )
 }

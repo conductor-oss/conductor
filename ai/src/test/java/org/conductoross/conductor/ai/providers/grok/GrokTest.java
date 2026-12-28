@@ -17,6 +17,7 @@ import java.util.Locale;
 import java.util.Objects;
 
 import org.conductoross.conductor.ai.model.ChatCompletion;
+import org.conductoross.conductor.ai.providers.TestModels;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -96,7 +97,7 @@ class GrokTest {
         @Test
         void testChatCompletion() {
             ChatCompletion input = new ChatCompletion();
-            input.setModel("grok-3-mini");
+            input.setModel(TestModels.envOrDefault("GROK_MODEL", "grok-3-mini"));
             input.setMaxTokens(100);
             input.setTemperature(0.7);
 
@@ -125,7 +126,7 @@ class GrokTest {
                             .readAllBytes();
 
             ChatCompletion input = new ChatCompletion();
-            input.setModel("grok-4.5");
+            input.setModel(TestModels.envOrDefault("GROK_VISION_MODEL", "grok-4.5"));
             input.setMaxTokens(100);
 
             UserMessage userMsg =

@@ -67,7 +67,10 @@ import tools.jackson.databind.node.ObjectNode;
  * it.
  */
 @Component
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class AzureFoundryAgentClient implements ConductorAgentClient {
 
     private static final Logger log = LoggerFactory.getLogger(AzureFoundryAgentClient.class);

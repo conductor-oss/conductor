@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 
 import org.conductoross.conductor.ai.model.ChatCompletion;
+import org.conductoross.conductor.ai.model.WebSource;
 import org.conductoross.conductor.ai.providers.mock.MockLLM;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -38,6 +39,7 @@ import org.springframework.util.MimeTypeUtils;
 
 import com.netflix.conductor.common.config.ObjectMapperProvider;
 
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -179,6 +181,38 @@ class RecordedResponseJsonTest {
                         .getResult()
                         .getMetadata()
                         .getFinishReason());
+    }
+
+    @Test
+    void webSourcesSurviveFileStorageAndPlayback() throws Exception {
+        List<WebSource> sources =
+                List.of(
+                        new WebSource("Page", "https://example.com/a", "2 days ago", "cited"),
+                        new WebSource("Other", "https://example.com/b", null, null));
+        ChatResponse response =
+                new ChatResponse(
+                        List.of(new Generation(new AssistantMessage("answer"))),
+                        ChatResponseMetadata.builder()
+                                .usage(new DefaultUsage(1, 1, 2))
+                                .keyValue(WebSource.METADATA_KEY, sources)
+                                .build());
+        ObjectMapper mapper = new ObjectMapperProvider().getObjectMapper();
+        ChatCompletion input = new ChatCompletion();
+        Prompt prompt = new Prompt("hello");
+        new FileLLMCallRecorder(directory, mapper)
+                .writeRecording(
+                        new LLMRecording(
+                                LLMRecording.SCHEMA_VERSION,
+                                new RecordedRequestNormalizer()
+                                        .normalize(
+                                                prompt, RecordedRequestNormalizer.options(input)),
+                                RecordedResponseJson.write(response)));
+
+        ChatResponse replay = new MockLLM(directory, mapper).getChatModel(input).call(prompt);
+
+        Object replayed = replay.getMetadata().get(WebSource.METADATA_KEY);
+        assertEquals(
+                sources, mapper.convertValue(replayed, new TypeReference<List<WebSource>>() {}));
     }
 
     @Test

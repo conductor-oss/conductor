@@ -26,6 +26,141 @@ public class JavaScriptBuilder {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * JavaScript {@code toPlain(v)}: converts Java collection proxies to native JS values. GraalJS
+     * serializes a Java List of Java Maps as {@code [{}, ...]}, and a Java List has no native array
+     * methods, so call it on INLINE inputs before using them as JS data.
+     */
+    private static final String TO_PLAIN =
+            "var toPlain=function(v){"
+                    + " if(v==null||typeof v!=='object')return v;"
+                    + " if(Array.isArray(v)){var nativeArray=[];for(var ai=0;ai<v.length;ai++)nativeArray.push(toPlain(v[ai]));return nativeArray;}"
+                    + " if(v.entrySet){var obj={};var it=v.entrySet().iterator();while(it.hasNext()){var entry=it.next();obj[String(entry.getKey())]=toPlain(entry.getValue());}return obj;}"
+                    + " if(v.size&&v.get){var javaArray=[];var count=Number(v.size());for(var li=0;li<count;li++)javaArray.push(toPlain(v.get(li)));return javaArray;}"
+                    + " return v;"
+                    + "};";
+
+    /**
+     * Output key of the task that applies the tool result guardrails of a turn: a map from tool
+     * task reference name to the text that replaced its result (see {@link
+     * #applyToolResultsScript()}). The history mapper shows the model these texts instead of the
+     * tool outputs.
+     */
+    public static final String TOOL_RESULT_OVERRIDES = "_tool_result_overrides";
+
+    /**
+     * Output key of the task that resolves the tool calls of a turn: a map from the reference of
+     * each tool call that a guardrail fixed to the arguments it ran with (see {@link
+     * #resolveToolCallsScript()}). The history mapper shows the model these arguments instead of
+     * the ones the model sent.
+     */
+    public static final String TOOL_CALL_OVERRIDES = "_tool_call_overrides";
+
+    /**
+     * Output key of the task that resolves the tool calls of a turn: a map from the reference of
+     * each tool call that a guardrail blocked to the message that says why (see {@link
+     * #resolveToolCallsScript()}). The history mapper shows the model this message as the result of
+     * the call, and it does not show the arguments of the call.
+     */
+    public static final String BLOCKED_CALLS = "_blocked_calls";
+
+    /**
+     * Input key of an LLM call that must not get the conversation history: with {@code true}, the
+     * history mapper sends only the call's own messages. An LLM guardrail judge sets it: in the
+     * agent loop, the mapper otherwise adds the judge's earlier verdicts as assistant turns, and
+     * the judge then judges the wrong text.
+     */
+    public static final String NO_HISTORY = "_no_history";
+
+    /**
+     * Input key of an agent's LLM call: the names of the tools that have a result guardrail. For a
+     * failed attempt of such a tool, the history mapper gives the model {@link
+     * #TOOL_FAILED_MESSAGE}, not the error text of the attempt: the result guardrail does not check
+     * that text (decision D15 of specs/agent-guardrails/tool-guardrails.md).
+     */
+    public static final String RESULT_CHECKED_TOOLS = "_result_checked_tools";
+
+    /** What the model gets for a failed attempt of a tool that has a result guardrail. */
+    public static final String TOOL_FAILED_MESSAGE =
+            "The tool call failed. A guardrail checks the results of this tool, so the error"
+                    + " message is not shown.";
+
+    /**
+     * JavaScript {@code readVerdicts(group)}: reads the guardrail results of one tool and returns
+     * {@code {blocked, fixers}}. {@code blocked} lists a reason for each guardrail that blocks:
+     * {@code retry}, or any failed verdict that is not a {@code fix}, a human approval or a human
+     * edit. {@code fixers} lists a reason for each {@code fix} and each human edit: their content
+     * reaches the group through the pipeline ({@code group.content}, see {@link
+     * #carryGuardrailContentScript()}).
+     */
+    private static final String READ_VERDICTS =
+            "function readVerdicts(group) {"
+                    + "  var guards = group.guards || [];"
+                    + "  var humans = group.humans || [];"
+                    + "  var blocked = [], fixers = [];"
+                    + "  for (var i = 0; i < guards.length; i++) {"
+                    + "    var g = guards[i];"
+                    + "    if (!g || g.passed !== false) continue;"
+                    + "    var reason = (g.guardrail_name || ('guardrail ' + (i + 1)))"
+                    + "      + (g.message ? ': ' + g.message : '');"
+                    + "    if (g.on_fail === 'fix') { fixers.push(reason); continue; }"
+                    + "    if (g.on_fail === 'human') {"
+                    + "      var review = humans[i] || {};"
+                    + "      if (review.action === 'approve') continue;"
+                    + "      if (review.action === 'edit' && review.result !== undefined && review.result !== null"
+                    + "          && review.result !== '') { fixers.push(reason); continue; }"
+                    + "    }"
+                    + "    blocked.push(reason);"
+                    + "  }"
+                    + "  return {blocked: blocked, fixers: fixers};"
+                    + "}";
+
+    /**
+     * JavaScript helpers for the results of a JOIN: {@code keysOfTool(joinOutput, calls, tool)}
+     * gives the JOIN keys of the calls to {@code tool} (a dynamic task reference starts with the
+     * reference of its call and {@code _}), and {@code resultText(entry)} gives the text of one
+     * result, as the history mapper shows it to the model.
+     */
+    private static final String TOOL_RESULTS_JS =
+            "function keysOfTool(joinOutput, calls, tool) {"
+                    + "  var refs = [];"
+                    + "  for (var c = 0; c < calls.length; c++) {"
+                    + "    if (calls[c] && calls[c].name === tool) refs.push(String(calls[c].taskReferenceName || calls[c].name));"
+                    + "  }"
+                    + "  var keys = [];"
+                    + "  for (var k in joinOutput) {"
+                    + "    for (var r = 0; r < refs.length; r++) {"
+                    + "      if (k === refs[r] || k.indexOf(refs[r] + '_') === 0) { keys.push(k); break; }"
+                    + "    }"
+                    + "  }"
+                    + "  return keys;"
+                    + "}"
+                    + "function resultText(entry) {"
+                    + "  var out = (entry && entry._agent_tool_output !== undefined) ? entry._agent_tool_output : entry;"
+                    + "  if (typeof out === 'string') return out;"
+                    + "  if (out && out.result !== undefined && out.result !== null)"
+                    + "    return typeof out.result === 'string' ? out.result : JSON.stringify(out.result);"
+                    + "  return JSON.stringify(out);"
+                    + "}";
+
+    /**
+     * A tool result whose text is at most this many characters is copied into {@code
+     * _last_tool_results}; a longer one stays only in its tool task's output.
+     */
+    public static final int TOOL_RESULT_INLINE_LIMIT = 1024;
+
+    /** Key of a tool result rule: the tool whose result the rule reads. */
+    public static final String TOOL_RESULT_RULE_TOOL_NAME = "toolName";
+
+    /** Key of a tool result rule: the text the result must contain, ignoring case. */
+    public static final String TOOL_RESULT_RULE_RESULT_CONTAINS = "resultContains";
+
+    /** Key of a tool result entry: the tool that produced the result. */
+    public static final String TOOL_RESULT_NAME = "name";
+
+    /** Key of a tool result entry: the {@code resultContains} of each rule the result matched. */
+    public static final String TOOL_RESULT_MATCHED = "matched";
+
     /** Convert a Java object to a JSON string suitable for embedding in JavaScript. */
     public static String toJson(Object value) {
         try {
@@ -351,6 +486,13 @@ public class JavaScriptBuilder {
                         + "            fixed_output: null, guardrail_name: '', should_continue: false};"
                         + "  }"
                         + "  var content = $.content;"
+                        // An answer that is valid JSON arrives parsed (a Java Map or List). Test
+                        // its JSON text: a RegExp tests an object as "[object Object]".
+                        + TO_PLAIN
+                        + "  if (content != null && typeof content !== 'string') {"
+                        + "    try { content = JSON.stringify(toPlain(content)); }"
+                        + "    catch (e) { content = String(content); }"
+                        + "  }"
                         + "  var iteration = $.iteration;"
                         + "  var patterns = "
                         + patternsJson
@@ -390,6 +532,24 @@ public class JavaScriptBuilder {
     /** Build the LLM guardrail parser JavaScript. */
     public static String llmGuardrailParserScript(
             String onFail, int maxRetries, String guardrailName) {
+        return llmGuardrailParserScript(onFail, maxRetries, guardrailName, null);
+    }
+
+    /**
+     * Build the LLM guardrail parser JavaScript. A non-null {@code failMessage} is the message of a
+     * failed check, in place of the judge's reason, which moves to {@code judge_reason}. The server
+     * shows the message to the model, and a judge can quote the content it rejected in its reason:
+     * for a tool result, that is content the model must not see.
+     *
+     * <p>Only a {@code passed} that is the boolean {@code true} is a pass. A judge reply that is
+     * not an object, or whose {@code passed} is not {@code true} or {@code false} (for example the
+     * text {@code "false"}), has no verdict: it fails and follows {@code on_fail}, as an
+     * unparseable reply does. Unlike a custom guardrail without a verdict (decision D10 of
+     * specs/agent-guardrails/tool-guardrails.md), it does not raise at once: the next judge call
+     * can give a verdict.
+     */
+    public static String llmGuardrailParserScript(
+            String onFail, int maxRetries, String guardrailName, String failMessage) {
         return iife(
                 // Skip judging tool-call turns (output.result is empty). Mirrors the regex
                 // guardrail short-circuit; toolCalls is only bound for output guardrails.
@@ -412,15 +572,26 @@ public class JavaScriptBuilder {
                         + "  var data;"
                         + "  try { data = typeof raw === 'string' ? JSON.parse(raw) : raw; }"
                         + "  catch(e) { data = {passed: false, reason: 'Unparseable LLM response'}; }"
-                        + "  if (!!data.passed) {"
+                        + "  if (data == null || typeof data !== 'object') {"
+                        + "    data = {passed: false, reason: 'Unparseable LLM response'};"
+                        + "  }"
+                        + "  if (typeof data.passed !== 'boolean') {"
+                        + "    data = {passed: false, reason: (guardrail_name || 'guardrail')"
+                        + "        + ' returned no verdict: its passed field is not true or false'};"
+                        + "  }"
+                        + "  if (data.passed === true) {"
                         + "    return {passed: true, message: '', on_fail: 'pass',"
                         + "            fixed_output: null, guardrail_name: '', should_continue: false};"
                         + "  }"
                         + "  var actual_fail = on_fail_mode;"
                         + "  if (on_fail_mode === 'retry' && iteration >= max_retries) actual_fail = 'raise';"
                         + "  if (on_fail_mode === 'fix') actual_fail = 'raise';"
-                        + "  return {passed: false, message: data.reason || data.message || 'LLM guardrail failed',"
-                        + "          on_fail: actual_fail, fixed_output: null,"
+                        + "  var reason = data.reason || data.message || 'LLM guardrail failed';"
+                        + "  var fail_message = "
+                        + toJson(failMessage)
+                        + ";"
+                        + "  return {passed: false, message: fail_message === null ? reason : fail_message,"
+                        + "          judge_reason: reason, on_fail: actual_fail, fixed_output: null,"
                         + "          guardrail_name: guardrail_name, should_continue: actual_fail === 'retry'};");
     }
 
@@ -428,15 +599,24 @@ public class JavaScriptBuilder {
      * Build JavaScript that formats tool call inputs into a readable string for guardrail
      * evaluation.
      *
-     * <p>Input: {@code $.tool_calls} — array of {@code {name, input}} objects. Output: {@code
-     * {formatted: "Tool: name\nArguments: {...}\n---\n...", count: N}}
+     * <p>Input: {@code $.tool_calls} — array of {@code {name, input}} objects — and {@code $.tool},
+     * an optional tool name: when it is set, only the calls of that tool are formatted. Output:
+     * {@code {formatted: "Tool: name\nArguments: {...}\n---\n...", count: N}}
+     *
+     * <p>The calls go through {@code toPlain}: with the restricted host access of the server,
+     * {@code JSON.stringify} writes a nested Java map as {@code {}}, so a guardrail would not see
+     * nested arguments.
      */
     public static String formatToolCallsScript() {
         return iife(
-                "  var tcs = $.tool_calls || [];"
+                TO_PLAIN
+                        + "  var tcs = toPlain($.tool_calls) || [];"
                         + "  var lines = [];"
+                        + "  var count = 0;"
                         + "  for (var i = 0; i < tcs.length; i++) {"
                         + "    var tc = tcs[i];"
+                        + "    if ($.tool && tc.name != $.tool) continue;"
+                        + "    count++;"
                         + "    var args = tc.inputParameters || tc.input || {};"
                         + "    var cleaned = {};"
                         + "    for (var k in args) { if (k !== 'method') cleaned[k] = args[k]; }"
@@ -444,7 +624,36 @@ public class JavaScriptBuilder {
                         + "    lines.push('Arguments: ' + JSON.stringify(cleaned));"
                         + "    lines.push('---');"
                         + "  }"
-                        + "  return {formatted: lines.join('\\n'), count: tcs.length};");
+                        + "  return {formatted: lines.join('\\n'), count: count};");
+    }
+
+    /**
+     * The content that the next guardrail of a tool checks: guardrails of one tool run as a
+     * pipeline (rule T3 of specs/agent-guardrails/tool-guardrails.md).
+     *
+     * <p>Input: {@code $.content} and {@code $.changed} (the content that this guardrail checked,
+     * and whether a guardrail before it changed it), {@code $.verdict} (the result of this
+     * guardrail) and {@code $.human} (its human review result, or an empty value). A {@code fix}
+     * passes on its {@code fixed_output}, a human edit passes on the edited text, and every other
+     * verdict passes on the content unchanged. Output: {@code {content, changed}}.
+     */
+    public static String carryGuardrailContentScript() {
+        return iife(
+                TO_PLAIN
+                        + "  var content = $.content;"
+                        + "  var changed = $.changed === true;"
+                        + "  var v = toPlain($.verdict);"
+                        + "  var review = toPlain($.human);"
+                        + "  function toText(x) { return typeof x === 'string' ? x : JSON.stringify(x); }"
+                        + "  if (v && v.passed === false) {"
+                        + "    if (v.on_fail === 'fix' && v.fixed_output !== null && v.fixed_output !== undefined) {"
+                        + "      content = toText(v.fixed_output); changed = true;"
+                        + "    } else if (v.on_fail === 'human' && review && review.action === 'edit'"
+                        + "        && review.result !== null && review.result !== undefined && review.result !== '') {"
+                        + "      content = toText(review.result); changed = true;"
+                        + "    }"
+                        + "  }"
+                        + "  return {content: content, changed: changed};");
     }
 
     /** Build the guardrail retry feedback JavaScript. */
@@ -455,14 +664,279 @@ public class JavaScriptBuilder {
                         + "    + '. Please revise your response.]'};");
     }
 
+    /**
+     * The retry count of a guardrail as a number: {@code $.retries}, or 0 when the guardrail has
+     * not retried yet (its workflow variable is unset).
+     */
+    public static String guardrailRetriesScript() {
+        return iife("  var r = Number($.retries);" + "  return isNaN(r) ? 0 : r;");
+    }
+
+    /** The retry count of a guardrail plus one: the count after this retry. */
+    public static String guardrailRetriesUpScript() {
+        return iife("  var r = Number($.retries);" + "  return (isNaN(r) ? 0 : r) + 1;");
+    }
+
+    /**
+     * The dispatch branch of a workflow tool or a companion tool, shared by the static and the
+     * dynamic dispatch script. The agent tool config entry carries the task type and, for a
+     * workflow tool, the call inputs; only the LLM's own arguments reach a started workflow, under
+     * {@code workflowInput}.
+     */
+    private static String workflowToolDispatchBranch() {
+        return "    } else if (agentToolCfg[n] && agentToolCfg[n].taskType) {"
+                // The LLM layer adds the tool name as 'method'; it is not an LLM argument.
+                + "      var wc = agentToolCfg[n]; var wp = _plain(tc.inputParameters); var wa = {};"
+                + "      for (var wk in wp) { if (wk !== 'method') wa[wk] = wp[wk]; }"
+                + "      t.type = wc.taskType; t.name = wc.taskType.toLowerCase();"
+                + "      if (wc.taskType === 'AGENT_WORKFLOW_TOOL') {"
+                + "        t.inputParameters = {workflowInput: wa};"
+                + "        for (var ck in wc) { if (ck !== 'taskType') t.inputParameters[ck] = wc[ck]; }"
+                + "      } else {"
+                // The companion tasks read only their own keys from the LLM's arguments.
+                + "        t.inputParameters = wa;"
+                + "      }"
+                // A retry of the call task would start the workflow again.
+                + "      t.retryCount = 0;"
+                // Inline definition: the system task needs no registered task definition, as for
+                // the statically compiled token check.
+                + "      t.taskDefinition = {name: t.name, retryCount: 0};"
+                // The dynamic script sets no tool name for other tools; these set it in both
+                // scripts, so tool call events name the tool.
+                + "      t.inputParameters._agent_tool_name = n;";
+    }
+
+    /** The reminder of the workflow tool end-of-run check, as an LLM-style result. */
+    public static String workflowReminderScript() {
+        return iife("  return {result: $.message};");
+    }
+
     /** Build the guardrail fix pass-through JavaScript. */
     public static String guardrailFixScript() {
         return "(function() { return {result: $.fixed_output}; })()";
     }
 
     /**
+     * Decide which tool calls run after the tool guardrails of a turn.
+     *
+     * <p>Input: {@code $.toolCalls} (the calls of the model) and {@code $.groups}, one group for
+     * each tool with call guardrails: {@code {tool, guards, humans, content, changed}}. {@code
+     * guards} holds the result of each guardrail of the tool, in order. {@code humans} holds, for
+     * each guardrail, its human review result {@code {action, result, reason}}, or an empty value.
+     * {@code content} and {@code changed} are the formatted calls after the last guardrail, and
+     * whether a guardrail changed them (see {@link #carryGuardrailContentScript()}).
+     *
+     * <p>Output: {@code {run, toolCalls, blocked, _tool_call_overrides, _blocked_calls}}: the calls
+     * that run, one reason for each tool whose calls were blocked, the arguments of each call that
+     * a guardrail changed (see {@link #TOOL_CALL_OVERRIDES}), and the message for each blocked call
+     * (see {@link #BLOCKED_CALLS}). Both maps are by call reference. The message does not repeat
+     * the arguments, which can hold the content a guardrail rejected.
+     *
+     * <p>A group counts only when the model calls its tool in this turn. The guardrails of a tool
+     * run only in such a turn, so the results of a group whose tool is not called are from an
+     * earlier turn. A group decides only about the calls of its own tool (rules T1, T3 and T8 of
+     * specs/agent-guardrails/tool-guardrails.md). For each called tool:
+     *
+     * <ul>
+     *   <li>{@code retry}, or any failed verdict that is not a {@code fix}, a human approval or a
+     *       human edit, blocks the calls of the tool: they do not run. A human reject or {@code
+     *       raise} ended the run before this script.
+     *   <li>When a {@code fix} or a human edit changed the content, the call runs with the
+     *       arguments of the {@code Arguments:} line of the content after the last guardrail (see
+     *       {@link #formatToolCallsScript()}). The calls are blocked when the tool has more than
+     *       one call in the turn, when that content has not exactly one {@code Arguments:} line
+     *       with a JSON object, or when its {@code Tool:} line names another tool.
+     * </ul>
+     */
+    public static String resolveToolCallsScript() {
+        return iife(
+                TO_PLAIN
+                        + READ_VERDICTS
+                        + "  var calls = toPlain($.toolCalls) || [];"
+                        + "  var groups = toPlain($.groups) || [];"
+                        + "  var blockedTools = {};"
+                        + "  var blockedCalls = {};"
+                        + "  var reasons = [];"
+                        + "  var changedCalls = {};"
+                        + "  function parseFix(tool, toolCalls, text) {"
+                        + "    if (toolCalls.length !== 1 || typeof text !== 'string') return null;"
+                        + "    var tools = [], args = [];"
+                        + "    var lines = text.split('\\n');"
+                        + "    for (var l = 0; l < lines.length; l++) {"
+                        + "      var t = /^\\s*Tool\\s*:\\s*(.*?)\\s*$/.exec(lines[l]);"
+                        + "      if (t) tools.push(t[1]);"
+                        + "      var a = /^\\s*Arguments\\s*:\\s*(.*)$/.exec(lines[l]);"
+                        + "      if (a) args.push(a[1]);"
+                        + "    }"
+                        + "    if (args.length !== 1 || tools.length > 1) return null;"
+                        + "    if (tools.length === 1 && tools[0] !== tool) return null;"
+                        + "    var parsed;"
+                        + "    try { parsed = JSON.parse(args[0]); } catch (e) { return null; }"
+                        + "    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;"
+                        + "    return parsed;"
+                        + "  }"
+                        + "  function applyArgs(call, parsed) {"
+                        + "    var old = call.inputParameters || call.input || {};"
+                        + "    if (old.method !== undefined) parsed.method = old.method;"
+                        + "    if (call.inputParameters === undefined && call.input !== undefined) call.input = parsed;"
+                        + "    else call.inputParameters = parsed;"
+                        + "  }"
+                        + "  for (var gi = 0; gi < groups.length; gi++) {"
+                        + "    var group = groups[gi] || {};"
+                        + "    var toolCalls = [];"
+                        + "    for (var c = 0; c < calls.length; c++) {"
+                        + "      if (calls[c] && calls[c].name === group.tool) toolCalls.push(calls[c]);"
+                        + "    }"
+                        + "    if (toolCalls.length === 0) continue;"
+                        + "    var verdicts = readVerdicts(group);"
+                        + "    if (verdicts.blocked.length === 0 && group.changed === true) {"
+                        + "      var parsed = parseFix(group.tool, toolCalls, group.content);"
+                        + "      if (parsed === null) {"
+                        + "        for (var fr = 0; fr < verdicts.fixers.length; fr++) verdicts.blocked.push(verdicts.fixers[fr]);"
+                        + "        if (verdicts.blocked.length === 0) verdicts.blocked.push('the fixed call could not be applied');"
+                        + "      } else {"
+                        + "        applyArgs(toolCalls[0], parsed);"
+                        + "        changedCalls[String(toolCalls[0].taskReferenceName || toolCalls[0].name)] = toolCalls[0].inputParameters || toolCalls[0].input;"
+                        + "      }"
+                        + "    }"
+                        + "    if (verdicts.blocked.length > 0) {"
+                        + "      blockedTools[group.tool] = verdicts.blocked;"
+                        + "      reasons.push(group.tool + ' (' + verdicts.blocked.join('; ') + ')');"
+                        + "    }"
+                        + "  }"
+                        + "  var run = [];"
+                        + "  for (var r = 0; r < calls.length; r++) {"
+                        + "    if (!calls[r]) continue;"
+                        + "    var why = blockedTools[calls[r].name];"
+                        + "    if (!why) { run.push(calls[r]); continue; }"
+                        + "    var parts = [];"
+                        + "    for (var w = 0; w < why.length; w++) parts.push(String(why[w]).replace(/[\\s.]+$/, ''));"
+                        + "    var message = '[A guardrail blocked this call, so it did not run: ' + parts.join('; ')"
+                        + "      + '. Call the tool again with arguments that comply, or answer without it.]';"
+                        + "    blockedCalls[String(calls[r].taskReferenceName || calls[r].name)] = message;"
+                        + "  }"
+                        + "  var out = {run: run.length > 0, toolCalls: run, blocked: reasons};"
+                        + "  out['"
+                        + TOOL_CALL_OVERRIDES
+                        + "'] = changedCalls;"
+                        + "  out['"
+                        + BLOCKED_CALLS
+                        + "'] = blockedCalls;"
+                        + "  return out;");
+    }
+
+    /**
+     * Format the results of one tool for its result guardrails.
+     *
+     * <p>Input: {@code $.joinOutput} (the JOIN output of the turn), {@code $.toolCalls} (the calls
+     * that ran) and {@code $.tool}. Output: {@code {formatted, count}}. With one result, {@code
+     * formatted} is the text of the result itself, so a {@code fix} can replace it directly. With
+     * more results, it is one {@code Tool:} / {@code Result:} block for each result.
+     */
+    public static String formatToolResultsScript() {
+        return iife(
+                TO_PLAIN
+                        + TOOL_RESULTS_JS
+                        + "  var jo = toPlain($.joinOutput) || {};"
+                        + "  var calls = toPlain($.toolCalls) || [];"
+                        + "  var keys = keysOfTool(jo, calls, $.tool);"
+                        + "  var texts = [], blocks = [];"
+                        + "  for (var i = 0; i < keys.length; i++) {"
+                        + "    var text = resultText(jo[keys[i]]);"
+                        + "    texts.push(text);"
+                        + "    blocks.push('Tool: ' + $.tool + '\\nResult: ' + text + '\\n---');"
+                        + "  }"
+                        + "  return {formatted: texts.length === 1 ? texts[0] : blocks.join('\\n'),"
+                        + "          count: texts.length};");
+    }
+
+    /**
+     * Apply the result guardrails of a turn to the JOIN output.
+     *
+     * <p>Input: {@code $.joinOutput}, {@code $.toolCalls} (the calls that ran) and {@code
+     * $.groups}, one group for each tool with result guardrails: {@code {tool, guards, humans,
+     * content, changed}} (see {@link #resolveToolCallsScript()}). A group counts only when its tool
+     * ran in this turn. For each such tool:
+     *
+     * <ul>
+     *   <li>When a {@code fix} or a human edit changed the content, the content after the last
+     *       guardrail replaces the result. The results are blocked when the tool has more than one
+     *       result in the turn.
+     *   <li>{@code retry}, or any failed verdict that is not a {@code fix}, a human approval or a
+     *       human edit, replaces each result of the tool with a blocked message. The tool does not
+     *       run again.
+     *   <li>A human approval keeps the result. {@code raise} and a human reject ended the run
+     *       before this script; the tool already ran.
+     * </ul>
+     *
+     * <p>A replaced result keeps its {@code _state_updates}. Results of other tools do not change.
+     * Output: {@code {joinOutput, _tool_result_overrides}}: the JOIN output with the replacements,
+     * and a map from tool task reference name to its replacement text, for the history mapper (see
+     * {@link #TOOL_RESULT_OVERRIDES}).
+     */
+    public static String applyToolResultsScript() {
+        return iife(
+                TO_PLAIN
+                        + READ_VERDICTS
+                        + TOOL_RESULTS_JS
+                        + "  var jo = toPlain($.joinOutput) || {};"
+                        + "  var calls = toPlain($.toolCalls) || [];"
+                        + "  var groups = toPlain($.groups) || [];"
+                        + "  var overrides = {};"
+                        + "  function replace(k, text) {"
+                        + "    var entry = jo[k];"
+                        + "    if (entry && typeof entry === 'object' && entry._agent_tool_output !== undefined) {"
+                        + "      var inner = entry._agent_tool_output;"
+                        + "      var wrapped = {result: text};"
+                        + "      if (inner && typeof inner === 'object' && inner._state_updates !== undefined)"
+                        + "        wrapped._state_updates = inner._state_updates;"
+                        + "      entry._agent_tool_output = wrapped;"
+                        + "    } else {"
+                        + "      var replaced = {result: text};"
+                        + "      if (entry && typeof entry === 'object') {"
+                        + "        if (entry._state_updates !== undefined) replaced._state_updates = entry._state_updates;"
+                        + "        if (entry._agent_tool_name !== undefined) replaced._agent_tool_name = entry._agent_tool_name;"
+                        + "      }"
+                        + "      jo[k] = replaced;"
+                        + "    }"
+                        + "    overrides[k] = text;"
+                        + "  }"
+                        + "  for (var gi = 0; gi < groups.length; gi++) {"
+                        + "    var group = groups[gi] || {};"
+                        + "    var keys = keysOfTool(jo, calls, group.tool);"
+                        + "    if (keys.length === 0) continue;"
+                        + "    var verdicts = readVerdicts(group);"
+                        + "    if (verdicts.blocked.length === 0 && group.changed === true) {"
+                        + "      if (keys.length === 1 && group.content !== null && group.content !== undefined) {"
+                        + "        replace(keys[0], String(group.content));"
+                        + "        continue;"
+                        + "      }"
+                        + "      for (var fr = 0; fr < verdicts.fixers.length; fr++) verdicts.blocked.push(verdicts.fixers[fr]);"
+                        + "      if (verdicts.blocked.length === 0) verdicts.blocked.push('the fixed result could not be applied');"
+                        + "    }"
+                        + "    if (verdicts.blocked.length > 0) {"
+                        + "      var message = '[The result of ' + group.tool"
+                        + "        + ' was blocked by a guardrail: ' + verdicts.blocked.join('; ') + ']';"
+                        + "      for (var j = 0; j < keys.length; j++) replace(keys[j], message);"
+                        + "    }"
+                        + "  }"
+                        + "  var out = {joinOutput: jo};"
+                        + "  out['"
+                        + TOOL_RESULT_OVERRIDES
+                        + "'] = overrides;"
+                        + "  return out;");
+    }
+
+    /**
      * Normalize a framework/custom guardrail worker result into Conductor-Agents' internal
      * guardrail contract.
+     *
+     * <p>An output without a verdict fails closed with {@code on_fail: raise}: an empty output, an
+     * output that is not an object, an object without {@code passed}, a non-null {@code on_fail} or
+     * the tripwire fields, a {@code passed} that is not {@code true} or {@code false}, or a
+     * tripwire output ({@code output_info}) whose {@code tripwire_triggered} is missing or is not
+     * {@code true} or {@code false} (decision D10 of specs/agent-guardrails/tool-guardrails.md). A
+     * retry would get the same answer.
      */
     public static String customGuardrailNormalizeScript() {
         return iife(
@@ -487,13 +961,16 @@ public class JavaScriptBuilder {
                         + "  }"
                         + "  function didPass(raw, onFail) {"
                         + "    if (raw.passed !== undefined) return raw.passed === true;"
-                        + "    return onFail == null || onFail === 'pass';"
+                        + "    return onFail === 'pass';"
                         + "  }"
-                        + "  if (raw == null) {"
-                        + "    return {passed: true, message: '', on_fail: null,"
-                        + "            fixed_output: null, guardrail_name: guardrailName,"
+                        + "  function noVerdict(why) {"
+                        + "    return {passed: false,"
+                        + "            message: guardrailName + ' returned no verdict: '"
+                        + "                + (why || 'its output has no passed or on_fail field'),"
+                        + "            on_fail: 'raise', fixed_output: null, guardrail_name: guardrailName,"
                         + "            should_continue: false};"
                         + "  }"
+                        + "  if (raw == null) return noVerdict();"
                         + "  if (typeof raw === 'object' && raw.result !== undefined"
                         + "      && raw.on_fail === undefined && raw.onFail === undefined"
                         + "      && raw.tripwire_triggered === undefined && raw.tripwireTriggered === undefined"
@@ -506,6 +983,10 @@ public class JavaScriptBuilder {
                         + "          || raw.fixedOutput !== undefined)) {"
                         + "    var existingOnFail = raw.on_fail !== undefined ? raw.on_fail : raw.onFail;"
                         + "    var fixedOutput = raw.fixed_output !== undefined ? raw.fixed_output : raw.fixedOutput;"
+                        + "    if (raw.passed === undefined && existingOnFail == null) return noVerdict();"
+                        + "    if (raw.passed !== undefined && typeof raw.passed !== 'boolean') {"
+                        + "      return noVerdict('its passed field is not true or false');"
+                        + "    }"
                         + "    var passed = didPass(raw, existingOnFail);"
                         + "    var actualOnFail = passed ? (existingOnFail === 'pass' ? 'pass' : null) : escalate(existingOnFail || defaultOnFail, fixedOutput);"
                         + "    return {passed: passed, message: raw.message || '', on_fail: actualOnFail,"
@@ -515,7 +996,17 @@ public class JavaScriptBuilder {
                         + "  if (raw != null && typeof raw === 'object'"
                         + "      && (raw.tripwire_triggered !== undefined || raw.tripwireTriggered !== undefined"
                         + "          || raw.output_info !== undefined || raw.outputInfo !== undefined)) {"
-                        + "    var tripwire = raw.tripwire_triggered === true || raw.tripwireTriggered === true;"
+                        + "    var tripwires = [raw.tripwire_triggered, raw.tripwireTriggered]"
+                        + "        .filter(function(t) { return t !== undefined; });"
+                        + "    if (tripwires.length === 0) return noVerdict('its output has no tripwire_triggered field');"
+                        + "    for (var ti = 0; ti < tripwires.length; ti++) {"
+                        + "      if (typeof tripwires[ti] !== 'boolean') {"
+                        + "        return noVerdict('its tripwire_triggered field is not true or false');"
+                        + "      }"
+                        + "    }"
+                        // Either spelling set to true triggers the tripwire: when the two
+                        // disagree, the content does not get through.
+                        + "    var tripwire = tripwires.indexOf(true) >= 0;"
                         + "    var info = raw.output_info !== undefined ? raw.output_info : raw.outputInfo;"
                         + "    var reason = '';"
                         + "    if (typeof info === 'string') {"
@@ -533,9 +1024,7 @@ public class JavaScriptBuilder {
                         + "            on_fail: tripwireOnFail, fixed_output: null,"
                         + "            guardrail_name: guardrailName, should_continue: tripwireOnFail === 'retry'};"
                         + "  }"
-                        + "  return {passed: true, message: '', on_fail: null,"
-                        + "          fixed_output: null, guardrail_name: guardrailName,"
-                        + "          should_continue: false};");
+                        + "  return noVerdict();");
     }
 
     /** Normalize a framework callable's instruction result to a plain string. */
@@ -557,14 +1046,23 @@ public class JavaScriptBuilder {
     /**
      * Build the output resolution JavaScript. Checks if a guardrail fix or human edit stored a
      * replacement output in workflow variables, and uses it instead of the raw LLM output.
+     *
+     * <p>A fix or an edit replaces the output only when it corrected the answer of the last turn:
+     * {@code $.fixed_turn} and {@code $.edited_turn} (the task id of the LLM call whose answer was
+     * corrected) must equal {@code $.turn} (the task id of the last LLM call). A correction of an
+     * earlier turn does not replace a later answer that passed the guardrails.
      */
     public static String resolveOutputScript() {
         return iife(
                 "  var fixed = $.fixed_output;"
                         + "  var edited = $.edited_output;"
-                        + "  if (edited != null && edited !== '' && edited !== 'null') {"
+                        + "  var turn = $.turn;"
+                        + "  function ofLastTurn(t) { return t != null && t !== '' && t === turn; }"
+                        + "  if (edited != null && edited !== '' && edited !== 'null'"
+                        + "      && ofLastTurn($.edited_turn)) {"
                         + "    return {result: edited, finishReason: 'STOP'};"
-                        + "  } else if (fixed != null && fixed !== '' && fixed !== 'null') {"
+                        + "  } else if (fixed != null && fixed !== '' && fixed !== 'null'"
+                        + "      && ofLastTurn($.fixed_turn)) {"
                         + "    return {result: fixed, finishReason: 'STOP'};"
                         + "  } else {"
                         + "    return {result: $.llm_result, finishReason: $.finish_reason};"
@@ -730,6 +1228,7 @@ public class JavaScriptBuilder {
                         + "        method: n,"
                         + "        arguments: Object.keys(_plain(tc.inputParameters)).filter(function(k) { return k !== 'method'; }).reduce(function(a, k) { a[k] = _plain(tc.inputParameters)[k]; return a; }, {}),"
                         + "        headers: _sec(mcpCfg[n].headers)};"
+                        + workflowToolDispatchBranch()
                         + "    } else if (agentToolCfg[n]) {"
                         + "      t.type = 'SUB_WORKFLOW';"
                         + "      t.name = agentToolCfg[n].workflowName;"
@@ -1547,6 +2046,7 @@ public class JavaScriptBuilder {
                         + "          accept: 'application/json', contentType: 'application/json',"
                         + "          connectionTimeOut: 30000, readTimeOut: 30000}};"
                         + "      }"
+                        + workflowToolDispatchBranch()
                         + "    } else if (agentToolCfg[n]) {"
                         + "      t.type = 'SUB_WORKFLOW';"
                         + "      t.name = agentToolCfg[n].workflowName;"
@@ -1803,34 +2303,88 @@ public class JavaScriptBuilder {
     }
 
     /**
+     * JavaScript that defines {@code text(v)}: the text a swarm {@code on_tool_result} rule matches
+     * on. A string stays as is. A Java Map or List proxy gets the text of its Java {@code toString}
+     * (for example {@code {status=approved}}), because {@code JSON.stringify} turns a proxy into
+     * {@code {}}. The script builds that text from the entries itself, because the server's
+     * restricted host access does not let scripts call {@code toString}. Other values use JSON.
+     */
+    private static final String TOOL_RESULT_TEXT_FUNCTION =
+            "var javaText=function(v){if(v==null)return 'null';"
+                    + "if(typeof v.entrySet==='function'){var parts=[];var it=v.entrySet().iterator();"
+                    + "while(it.hasNext()){var e=it.next();"
+                    + "parts.push(javaText(e.getKey())+'='+javaText(e.getValue()));}"
+                    + "return '{'+parts.join(', ')+'}';}"
+                    + "if(typeof v.get==='function'&&typeof v.size==='function'){var items=[];"
+                    + "for(var i=0;i<v.size();i++)items.push(javaText(v.get(i)));"
+                    + "return '['+items.join(', ')+']';}"
+                    + "return String(v);};"
+                    + "var text=function(v){if(v==null)return '';if(typeof v==='string')return v;"
+                    + "if(v.get||v.entrySet)return javaText(v);"
+                    + "try{return JSON.stringify(v);}catch(e){return String(v);}};";
+
+    /**
      * Build the state merge script that collects {@code _state_updates} from all forked tool task
-     * outputs, appends them to the durable ordered tool-result history, and merges state updates
-     * into a single state dict.
+     * outputs, normalizes this turn's tool results, and merges state updates into a single state
+     * dict.
      *
-     * <p>Reads {@code $.currentState} (the existing workflow variable), {@code
-     * $.previousToolResults} (the accumulated history), and {@code $.joinOutput} (the JOIN task
-     * output containing this turn's tool results). Each tool may include {@code _state_updates} in
-     * its output; these are shallow-merged onto the base state.
+     * <p>Reads {@code $.currentState} (the existing workflow variable), {@code $.joinOutput} (the
+     * JOIN task output containing this turn's tool results) and {@code $.toolResultRules} (a swarm
+     * parent's {@code on_tool_result} rules for this agent's tools, each with {@code toolName} and
+     * {@code resultContains}). Each tool may include {@code _state_updates} in its output; these
+     * are shallow-merged onto the base state.
+     *
+     * <p>The returned {@code toolResults} describe this turn only: {@code name}, {@code
+     * taskReferenceName} and {@code size} of each result: the length in characters of its {@link
+     * #TOOL_RESULT_TEXT_FUNCTION} text. The result itself stays in the tool task's output. It is
+     * copied into {@code output} only when {@code size} is at most {@link
+     * #TOOL_RESULT_INLINE_LIMIT}. {@code matched} lists the {@code resultContains} of each rule for
+     * this tool that the same text contains, ignoring case, so a swarm handoff sees every match
+     * whatever the result size. A turn thus adds about one {@link #TOOL_RESULT_INLINE_LIMIT} per
+     * tool to the variable, and Conductor caps all variables at 256 KB together with no offload.
+     * The LLM sees every result through the conversation history.
      */
     public static String stateMergeScript() {
         return iife(
                 "  var base = $.currentState || {};"
-                        + "  var previousToolResults = $.previousToolResults || [];"
                         + "  var joinOutput = $.joinOutput || {};"
                         + "  var toolResults = [];"
-                        // A workflow variable may arrive as either a native JS array or a Java
-                        // List proxy. Use indexed access in both forms so every prior observation
-                        // remains visible to later ReAct turns.
-                        + "  var previousCount = previousToolResults.size ? previousToolResults.size() : (previousToolResults.length || 0);"
-                        + "  for (var p = 0; p < previousCount; p++) {"
-                        + "    var prior = previousToolResults.get ? previousToolResults.get(p) : previousToolResults[p];"
-                        + "    if (prior != null) toolResults.push(prior);"
-                        + "  }"
+                        + "  "
+                        + TOOL_RESULT_TEXT_FUNCTION
+                        // Rules arrive as a Java List of Maps, or as an empty list outside a swarm.
+                        + "  var count = function(l) { if (l == null || l.entrySet) return 0; return l.size ? Number(l.size()) : (l.length || 0); };"
+                        + "  var field = function(o, k) { return o == null ? null : (o.get ? o.get(k) : o[k]); };"
+                        + "  var rules = $.toolResultRules;"
+                        + "  var ruleCount = count(rules);"
                         + "  for (var key in joinOutput) {"
                         + "    var taskOut = joinOutput[key] || {};"
                         + "    var rawOutput = taskOut._agent_tool_output || taskOut;"
                         + "    var toolName = taskOut._agent_tool_name || rawOutput._agent_tool_name || key.replace(/_[0-9]+$/, '');"
-                        + "    toolResults.push({name: String(toolName), output: rawOutput});"
+                        + "    var shown = text(rawOutput);"
+                        + "    var entry = {"
+                        + TOOL_RESULT_NAME
+                        + ": String(toolName), taskReferenceName: String(key), size: shown.length};"
+                        // The limit counts text characters; the stored JSON can be somewhat
+                        // longer, because of its quotes and escapes.
+                        + "    if (shown.length <= "
+                        + TOOL_RESULT_INLINE_LIMIT
+                        + ") entry.output = rawOutput;"
+                        + "    var matched = []; var lower = null;"
+                        + "    for (var ri = 0; ri < ruleCount; ri++) {"
+                        + "      var rule = rules.get ? rules.get(ri) : rules[ri];"
+                        + "      if (String(field(rule, '"
+                        + TOOL_RESULT_RULE_TOOL_NAME
+                        + "')) !== String(toolName)) continue;"
+                        + "      var wanted = String(field(rule, '"
+                        + TOOL_RESULT_RULE_RESULT_CONTAINS
+                        + "'));"
+                        + "      if (lower === null) lower = shown.toLowerCase();"
+                        + "      if (lower.indexOf(wanted.toLowerCase()) >= 0 && matched.indexOf(wanted) < 0) matched.push(wanted);"
+                        + "    }"
+                        + "    if (matched.length > 0) entry."
+                        + TOOL_RESULT_MATCHED
+                        + " = matched;"
+                        + "    toolResults.push(entry);"
                         + "    var updates = rawOutput._state_updates || taskOut._state_updates;"
                         + "    if (updates) {"
                         + "      for (var k in updates) {"
@@ -1918,9 +2472,11 @@ public class JavaScriptBuilder {
      * <p>This split avoids storing the full prompt (which never changes) in every iteration's task
      * output, reducing workflow payload by ~N × prompt_size.
      *
+     * <p>Tool results are not part of the prefix: the chat completion mapper rebuilds every tool
+     * call and result of the conversation from the executed tasks.
+     *
      * <p>Input: {@code state} → the _agent_state dict, {@code signals} → signal injection string,
-     * {@code toolResults} → completed results from the immediately preceding tool turn, {@code
-     * maxSize} → max total context bytes, {@code maxValueSize} → max per-value bytes.
+     * {@code maxSize} → max total context bytes, {@code maxValueSize} → max per-value bytes.
      *
      * <p>Output: the context prefix string with trailing {@code "\n\n"} (or empty).
      */
@@ -1934,8 +2490,7 @@ public class JavaScriptBuilder {
                 // since bracket notation may not work for Java Maps.
                 "var rawState = $.state;"
                         + "var signals = $.signals || '';"
-                        + "var toolResults = $.toolResults;"
-                        + "if (!rawState && !signals && !toolResults) return '';"
+                        + "if (!rawState && !signals) return '';"
                         + "var maxSize = $.maxSize || 32768;"
                         + "var maxValueSize = $.maxValueSize || 4096;"
                         // Collect map entries via for-in (works on Java Maps in GraalJS)
@@ -1968,23 +2523,6 @@ public class JavaScriptBuilder {
                         // injecting a leading-whitespace artifact when empty.
                         + "var parts = [];"
                         + "if (signals) { parts.push('[SIGNALS]\\n' + signals + '\\n[/SIGNALS]'); }"
-                        // Materialize Java collection proxies before JSON serialization. GraalJS
-                        // serializes a Java List of Java Maps as [{}, ...], which hides the
-                        // completed observation from the next ReAct turn and can cause repeated
-                        // tool calls.
-                        + "var toPlain=function(v){"
-                        + " if(v==null||typeof v!=='object')return v;"
-                        + " if(Array.isArray(v)){var nativeArray=[];for(var ai=0;ai<v.length;ai++)nativeArray.push(toPlain(v[ai]));return nativeArray;}"
-                        + " if(v.entrySet){var obj={};var it=v.entrySet().iterator();while(it.hasNext()){var entry=it.next();obj[String(entry.getKey())]=toPlain(entry.getValue());}return obj;}"
-                        + " if(v.size&&v.get){var javaArray=[];var count=Number(v.size());for(var li=0;li<count;li++)javaArray.push(toPlain(v.get(li)));return javaArray;}"
-                        + " return v;"
-                        + "};"
-                        + "if (toolResults) {"
-                        + "  var renderedTools = '';"
-                        + "  try { renderedTools = JSON.stringify(toPlain(toolResults)); } catch (e) {}"
-                        + "  if (!renderedTools || renderedTools === '{}' || renderedTools === '[]') renderedTools = '' + toolResults;"
-                        + "  if (renderedTools && renderedTools !== '[]') parts.push('[TOOL RESULTS]\\n' + renderedTools + '\\n[/TOOL RESULTS]');"
-                        + "}"
                         + "if (Object.keys(truncated).length > 0) {"
                         + "  parts.push('Context:\\n```json\\n' + JSON.stringify(truncated, null, 2) + '\\n```');"
                         + "}"

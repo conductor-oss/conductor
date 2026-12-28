@@ -15,7 +15,7 @@ import {
   Scissors,
 } from "@phosphor-icons/react";
 import { AgentEvent, EventType } from "./types";
-import { decisionInferenceOutput } from "./agentExecutionUtils";
+import { decisionInferenceOutput, formatDuration } from "./agentExecutionUtils";
 
 // ─── Visual config ─────────────────────────────────────────────────────────
 
@@ -276,11 +276,11 @@ export function EventRow({ event }: EventRowProps) {
       ? `${event.tokens.promptTokens}↑ ${event.tokens.completionTokens}↓`
       : null;
 
+  // formatDuration inlined, which is how this kept its own ceiling at seconds.
+  // Routed back through it so the two cannot drift again.
   const durationLabel =
     event.durationMs != null && event.durationMs > 0
-      ? event.durationMs < 1000
-        ? `${event.durationMs}ms`
-        : `${(event.durationMs / 1000).toFixed(1)}s`
+      ? formatDuration(event.durationMs)
       : null;
 
   return (

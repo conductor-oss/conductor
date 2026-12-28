@@ -9,4 +9,28 @@ dependencies {
 
     compileOnly 'org.springframework.boot:spring-boot-starter'
     compileOnly 'org.springframework.boot:spring-boot-starter-web'
+
+    testImplementation "org.testcontainers:testcontainers:${revTestContainer}"
+    testImplementation "org.testcontainers:rabbitmq:${revTestContainer}"
+    testImplementation "org.testcontainers:junit-jupiter:${revTestContainer}"
+}
+
+// AMQP integration tests spin up a real RabbitMQ broker via Testcontainers and require Docker.
+// Exclude them from the default :test task and expose them under a dedicated task instead, so the
+// core unit-test run stays Docker-free (mirrors the file-storage-integration convention).
+tasks.named('test') {
+    useJUnitPlatform {
+        excludeTags 'amqp-integration'
+    }
+}
+
+task amqpIntegrationTest(type: Test) {
+    description = 'Integration tests for AMQP against a real RabbitMQ broker (requires Docker)'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform {
+        includeTags 'amqp-integration'
+    }
+    maxParallelForks = 1
 }

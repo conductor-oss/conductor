@@ -1,0 +1,9 @@
+{
+  "name": "native_handlers",
+  "description": "Native workflow skeleton whose code has message handlers: a handler run can release the task the code waits on.",
+  "version": 1,
+  "schemaVersion": 2,
+  "ownerEmail": "test@harness.com",
+  "metadata": { "native": { "sdk": "test-harness", "protocol": 2, "codeType": "native_handlers.v1.code", "continuationTimeoutSeconds": 60, "handlers": true } },
+  "tasks": []
+}

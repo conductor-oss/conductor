@@ -1,5 +1,6 @@
 import fastDeepEqual from "fast-deep-equal";
 import _get from "lodash/get";
+import type { Selector, SortFunction } from "react-data-table-component";
 import { TableColumn } from "react-data-table-component";
 import { timestampRenderer } from "utils/index";
 import { FilterObjectItem } from "./state/types";
@@ -30,6 +31,65 @@ export const getColumnId = (col: TableColumn<any>): string => {
 
 const compareString = (preString: string, curString: string) =>
   preString.toLowerCase().localeCompare(curString.toLowerCase());
+
+/**
+ * react-data-table-component sorts with raw < and >, i.e. UTF-16 code-unit
+ * order: digits, then A-Z, then "_", then a-z. So "Order_Processing" and
+ * "orderProcessing" sorted rows apart, "task_10" came before "task_2", and --
+ * worst -- undefined compared equal to every value (neither < nor >), leaving
+ * nullable columns such as outputData.subWorkflowId effectively unsorted.
+ *
+ * The filter dropdown already sorts case-insensitively via compareString; this
+ * brings the table itself in line.
+ */
+const collator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
+
+const isEmptyValue = (value: unknown) =>
+  value === null || value === undefined || value === "";
+
+export const compareValues = (a: unknown, b: unknown): number => {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  if (typeof a === "boolean" && typeof b === "boolean") {
+    return Number(a) - Number(b);
+  }
+  return collator.compare(String(a), String(b));
+};
+
+/**
+ * Table-level sortFunction. Empty cells always sort last, in both directions,
+ * so a mostly-empty column stays readable either way -- which is why the
+ * direction is applied to the comparison here rather than by negating the
+ * whole result.
+ *
+ * A column's own sortFunction still wins: RDT checks that first and only falls
+ * back to this.
+ */
+export const sortRows: SortFunction<any> = (rows, selector, sortDirection) => {
+  // SortOrder is re-exported as a type only, so compare its string value.
+  const factor = String(sortDirection) === "desc" ? -1 : 1;
+  return rows.sort((a, b) => {
+    const aValue = selector(a);
+    const bValue = selector(b);
+    const aEmpty = isEmptyValue(aValue);
+    const bEmpty = isEmptyValue(bValue);
+    if (aEmpty || bEmpty) {
+      if (aEmpty && bEmpty) return 0;
+      return aEmpty ? 1 : -1;
+    }
+    return factor * compareValues(aValue, bValue);
+  });
+};
+
+/**
+ * Accessor used for sorting, and for quick-search on columns that have no
+ * format. It has to resolve the same path formatForColumn renders -- these two
+ * drifted apart once, and because only this one used plain bracket access,
+ * dot-path columns such as "workflowTask.type" resolved to undefined for every
+ * row and sorted as if all values were equal, while still displaying fine.
+ */
 
 export const defaultFilterItemsSorter = (filteredItems: any[]) =>
   filteredItems?.sort((preValue, curValue) => {
@@ -65,6 +125,9 @@ export const defaultFilterItemsSorter = (filteredItems: any[]) =>
   });
 
 export const booleanRenderer = (value: boolean) => (value ? "Yes" : "No");
+
+export const selectorForColumn = (column: LegacyColumn): Selector<any> =>
+  column.selector ?? ((row: any) => _get(row, column.name as string));
 
 export const formatForColumn = (column: LegacyColumn): Format<any> => {
   if (column?.type === ColumnCustomType.DATE) {

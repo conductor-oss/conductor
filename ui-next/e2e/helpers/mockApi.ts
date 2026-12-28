@@ -163,7 +163,16 @@ export const FIVE_CASE_SWITCH_WORKFLOW = {
  */
 export async function mockSwitchWorkflowDef(page: Page): Promise<void> {
   await page.route("**/api/metadata/workflow/five_case_switch**", (route) =>
-    route.fulfill({ json: FIVE_CASE_SWITCH_WORKFLOW }),
+    route.request().url().includes("/five_case_switch/versions")
+      ? route.fulfill({
+          json: [
+            {
+              name: FIVE_CASE_SWITCH_WORKFLOW.name,
+              version: FIVE_CASE_SWITCH_WORKFLOW.version,
+            },
+          ],
+        })
+      : route.fulfill({ json: FIVE_CASE_SWITCH_WORKFLOW }),
   );
 }
 

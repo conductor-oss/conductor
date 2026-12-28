@@ -13,13 +13,12 @@
  * - Task documentation URLs
  */
 
-import { ComponentType, ReactNode } from "react";
+import { ComponentType, ReactElement, ReactNode } from "react";
 import { RouteObject } from "react-router-dom";
 import { CSSObject } from "@mui/material/styles";
-import type { TaskDef } from "types";
+import type { CommonTaskDef, TaskDef } from "types";
 import type { ValidationError } from "pages/definition/errorInspector/state/types";
 import { AuthHeaders } from "types/common";
-import { BaseIntegration, IntegrationDef } from "types/Integrations";
 
 // ============================================================================
 // Task Form Types
@@ -271,20 +270,59 @@ export interface TaskDocUrlRegistration {
 }
 
 // ============================================================================
-// New Integration Modal Types
+// Add Task Menu Tab Types
 // ============================================================================
 
 /**
- * Props for the "Create New Integration" modal component registered by
- * the enterprise integrations plugin.
+ * An entry a plugin tab contributes to the Quick Add grid and to search
+ * results in both Add Task menus. Picking it opens the tab with `selection`.
  */
-export interface NewIntegrationModalProps {
-  integrationDefList: IntegrationDef[];
-  integrationToEdit: Partial<BaseIntegration>;
-  onClose: () => void;
-  onAfterSave?: (savedIntegration: BaseIntegration) => void;
-  nameEditable?: boolean;
-  isNewIntegration?: boolean;
+export interface AddTaskMenuTabItem {
+  /** Unique within the tab; used for React keys and keyboard navigation. */
+  key: string;
+  name: string;
+  description?: string;
+  /** Extra text the search box matches, besides the name. */
+  searchTerms?: string[];
+  icon: ReactElement<any>;
+  /** Handed to the tab's content when this entry is picked. */
+  selection: unknown;
+}
+
+/**
+ * Props for the body of a plugin tab in the Add Task side panel.
+ */
+export interface AddTaskMenuTabContentProps {
+  /** Text in the side panel's search box. */
+  searchQuery: string;
+  setSearchQuery: (query: string) => void;
+  /** What the tab is showing, set by picking one of its entries or by the tab itself. */
+  selection: unknown;
+  setSelection: (selection: unknown) => void;
+  /**
+   * Adds a task below the spot the menu was opened from. The reference name
+   * gets a numeric suffix if the workflow already uses it.
+   */
+  addTask: (task: CommonTaskDef) => void;
+}
+
+/**
+ * A tab in the Add Task side panel whose content a plugin renders, with
+ * entries that also appear in Quick Add and search results.
+ */
+export interface AddTaskMenuTabRegistration {
+  /** Tab id; also the category of the tab's entries. */
+  id: string;
+  label: string;
+  icon: ComponentType<any>;
+  /** Heading of the tab's section in the Quick Add grid. */
+  quickAddTitle: string;
+  /**
+   * Hook returning the tab's entries. Both Add Task menus call it on every
+   * render, so it must follow the rules of hooks.
+   */
+  useItems: () => AddTaskMenuTabItem[];
+  content: ComponentType<AddTaskMenuTabContentProps>;
 }
 
 // ============================================================================
@@ -486,12 +524,9 @@ export interface ConductorPlugin {
   globalComponents?: ComponentType[];
 
   /**
-   * A component that renders the "Create New Integration" modal used in the
-   * RichAddTaskMenu Integrations tab. The component receives the base
-   * integration template and callbacks via props injected by AddTaskSidebar.
-   * Enterprise plugins use this to supply the IntegrationEditModel.
+   * Extra tabs in the workflow editor's Add Task side panel.
    */
-  newIntegrationModal?: ComponentType<NewIntegrationModalProps>;
+  addTaskMenuTabs?: AddTaskMenuTabRegistration[];
 
   /**
    * The page component rendered at the root path "/" in playground mode.
@@ -649,10 +684,9 @@ export interface PluginRegistry {
   getGlobalComponents(): ComponentType[];
 
   /**
-   * Get the "Create New Integration" modal component from the integrations plugin.
-   * Returns null in OSS builds (no integrations plugin registered).
+   * Get the plugin tabs for the Add Task side panel, in registration order.
    */
-  getNewIntegrationModal(): ComponentType<NewIntegrationModalProps> | null;
+  getAddTaskMenuTabs(): AddTaskMenuTabRegistration[];
 
   /**
    * Get the playground home page component.

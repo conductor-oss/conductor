@@ -17,6 +17,7 @@ Every file has an owning workflow.
 - Creating a file and every upload mutation require the exact owning `workflowId`.
 - Metadata and downloads accept a workflow in the owner's workflow family, including parent and
   child workflows.
+- Search returns only the files that the given workflow owns.
 - A file does not become downloadable until upload completion records it as `UPLOADED`.
 
 ## Single-request upload
@@ -169,6 +170,55 @@ The response is `200 OK`:
 ```
 
 `fileSize`, `createdAt`, and `updatedAt` are numeric values; timestamps are epoch milliseconds.
+
+## Search files
+
+```http
+GET /api/files/{workflowId}/search?start=0&size=100
+```
+
+Returns the uploaded files owned by the workflow. Files still uploading are omitted. Files of other
+workflows, such as its sub-workflows, are not included: search each workflow to combine them.
+
+Every returned file can be downloaded with the same `workflowId`: the workflow owns it, and a
+workflow is always in its own family.
+
+| Parameter | Required | Default | Description |
+|---|---|---|---|
+| `workflowId` | Yes | | Path parameter. The workflow whose files are returned. |
+| `start` | No | `0` | Index of the first file to return. |
+| `size` | No | `100` | Number of files to return. At most `5000`. |
+
+The response is `200 OK`. `results` holds one page of the same metadata objects as
+[Read metadata](#read-metadata), oldest first. `totalHits` is the number of uploaded files of
+the workflow, so a caller pages by increasing `start` until it reaches `totalHits`:
+
+For example, after one file is uploaded to Conductor-managed storage:
+
+```json
+{
+  "results": [
+    {
+      "contentType": "application/pdf",
+      "createdAt": <epoch-ms>,
+      "fileHandleId": "conductor://file/<file-id>",
+      "fileName": "report.pdf",
+      "fileSize": 9,
+      "storageType": "CONDUCTOR",
+      "taskId": "optional-task-id",
+      "updatedAt": <epoch-ms>,
+      "uploadStatus": "UPLOADED",
+      "workflowId": "<workflow-id>"
+    }
+  ],
+  "totalHits": 1
+}
+```
+
+Fields without a value are omitted. For example, `contentHash` appears only when the backend
+records one.
+
+A `size` above `5000`, or a negative `start` or `size`, returns `400 Bad Request`.
 
 ## Download
 

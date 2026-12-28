@@ -498,6 +498,23 @@ public class PostgresQueueDAOTest {
         }
     }
 
+    /**
+     * An unack timeout of N on a popped message makes it due again after N seconds, as on the Redis
+     * queue, not when processAllUnacks next finds it more than 60 s past due.
+     */
+    @Test
+    public void aPoppedMessageIsDueAgainWhenItsUnackTimeoutRunsOut() {
+        queueDAO.push("unack_timeout", "msg-1", 0);
+        assertEquals(List.of("msg-1"), queueDAO.pop("unack_timeout", 1, 100));
+
+        // two seconds: a deliver_on stored to the whole second (MySQL) is at least one ahead
+        assertTrue(queueDAO.setUnackTimeout("unack_timeout", "msg-1", 2_000));
+        assertEquals(List.of(), queueDAO.pop("unack_timeout", 1, 100));
+
+        await().atMost(6, TimeUnit.SECONDS)
+                .until(() -> queueDAO.pop("unack_timeout", 1, 100).equals(List.of("msg-1")));
+    }
+
     @Test
     public void setUnackTimeoutIfShorterShortensDueTime() {
         String queueName = "setUnackIfShorter_shorten";
@@ -516,6 +533,34 @@ public class PostgresQueueDAOTest {
         List<String> popped = queueDAO.pop(queueName, 1, 100);
         assertEquals(1, popped.size());
         assertEquals(messageId, popped.get(0));
+    }
+
+    /**
+     * A message that was taken is due again when its unack lease ends, a minute after it was taken:
+     * a shorter time must apply to it. The sweeper takes a workflow's decider message to look at
+     * the workflow; a worker that then polls a task with a 5 second response timeout shortens the
+     * next look to 5 seconds, and it has to be looked at then, not when the lease is found to be
+     * over.
+     */
+    @Test
+    public void setUnackTimeoutIfShorterShortensAMessageThatWasTaken() {
+        String queueName = "setUnackIfShorter_taken";
+        String messageId = "msg-taken";
+
+        queueDAO.push(queueName, messageId, 0L);
+        assertEquals(List.of(messageId), queueDAO.pop(queueName, 1, 100));
+        assertEquals(0, queueDAO.pop(queueName, 1, 100).size());
+
+        assertTrue(
+                "a taken message is due in a minute: one second is shorter",
+                queueDAO.setUnackTimeoutIfShorter(queueName, messageId, 1_000L));
+        await().atMost(5, TimeUnit.SECONDS)
+                .until(() -> queueDAO.pop(queueName, 1, 100).equals(List.of(messageId)));
+
+        // taken again: an hour is not shorter than the minute its lease has left
+        assertFalse(
+                "a time after the lease ends must not extend it",
+                queueDAO.setUnackTimeoutIfShorter(queueName, messageId, 3_600_000L));
     }
 
     @Test
@@ -591,6 +636,57 @@ public class PostgresQueueDAOTest {
         List<String> popped = queueDAO.pop(queueName, 1, 100);
         assertEquals(1, popped.size());
         assertEquals(messageId, popped.get(0));
+    }
+
+    @Test
+    public void popOfAnAlreadyDueMessageIsNotReleasedByTheUnackSweep() throws Exception {
+        String queueName = "pop_resets_ready_time";
+        String messageId = "already-due";
+
+        queueDAO.push(queueName, messageId, 0);
+        setDeliverOnMinutesAgo(queueName, messageId);
+
+        List<String> taken = queueDAO.pop(queueName, 1, 0);
+        assertEquals(1, taken.size());
+        assertEquals(messageId, taken.get(0));
+
+        queueDAO.processAllUnacks();
+
+        List<String> again = queueDAO.pop(queueName, 1, 0);
+        assertTrue(
+                "a take of a message that had already been waiting must not be handed out again",
+                again.isEmpty());
+    }
+
+    @Test
+    public void unackSweepReleasesATakeOlderThanSixtySeconds() throws Exception {
+        String queueName = "stale_take_is_released";
+        String messageId = "stale-take";
+
+        queueDAO.push(queueName, messageId, 0);
+        List<String> taken = queueDAO.pop(queueName, 1, 0);
+        assertEquals(1, taken.size());
+
+        setDeliverOnMinutesAgo(queueName, messageId);
+        queueDAO.processAllUnacks();
+
+        List<String> again = queueDAO.pop(queueName, 1, 0);
+        assertEquals(1, again.size());
+        assertEquals(messageId, again.get(0));
+    }
+
+    private void setDeliverOnMinutesAgo(String queueName, String messageId) throws Exception {
+        try (Connection conn = dataSource.getConnection()) {
+            conn.setAutoCommit(false);
+            try (PreparedStatement statement =
+                    conn.prepareStatement(
+                            "UPDATE queue_message SET deliver_on = current_timestamp - interval '2 minutes' WHERE queue_name = ? AND message_id = ?")) {
+                statement.setString(1, queueName);
+                statement.setString(2, messageId);
+                assertEquals(1, statement.executeUpdate());
+            }
+            conn.commit();
+        }
     }
 
     @Test

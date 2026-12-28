@@ -29,6 +29,7 @@ import com.netflix.conductor.common.config.TestObjectMapperConfiguration;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.dao.ExecutionDAO;
 import com.netflix.conductor.dao.ExecutionDAOTest;
+import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.model.WorkflowModel;
 import com.netflix.conductor.postgres.config.PostgresConfiguration;
 
@@ -48,6 +49,8 @@ import static org.junit.Assert.assertNotNull;
 public class PostgresExecutionDAOTest extends ExecutionDAOTest {
 
     @Autowired private PostgresExecutionDAO executionDAO;
+
+    @Autowired private QueueDAO queueDAO;
 
     @Autowired Flyway flyway;
 
@@ -79,22 +82,26 @@ public class PostgresExecutionDAOTest extends ExecutionDAOTest {
     @Test
     public void testRemoveWorkflow() {
         WorkflowDef def = new WorkflowDef();
-        def.setName("workflow");
+        // Unique per test: pending counts are name-scoped and the database is shared across
+        // the fork JVM, so a generic name couples this test to any sibling that also uses it
+        // (testRemoveWorkflowWithExpiry defers its delete past the end of the test, and the
+        // vintage engine's method order is environment-dependent).
+        def.setName("workflow_remove_jtest");
 
         WorkflowModel workflow = createTestWorkflow();
         workflow.setWorkflowDefinition(def);
 
         List<String> ids = generateWorkflows(workflow, 1);
 
-        assertEquals(1, getExecutionDAO().getPendingWorkflowCount("workflow"));
+        assertEquals(1, getExecutionDAO().getPendingWorkflowCount("workflow_remove_jtest"));
         ids.forEach(wfId -> getExecutionDAO().removeWorkflow(wfId));
-        assertEquals(0, getExecutionDAO().getPendingWorkflowCount("workflow"));
+        assertEquals(0, getExecutionDAO().getPendingWorkflowCount("workflow_remove_jtest"));
     }
 
     @Test
     public void testRemoveWorkflowWithExpiry() {
         WorkflowDef def = new WorkflowDef();
-        def.setName("workflow");
+        def.setName("workflow_remove_expiry_jtest");
 
         WorkflowModel workflow = createTestWorkflow();
         workflow.setWorkflowDefinition(def);
@@ -102,7 +109,7 @@ public class PostgresExecutionDAOTest extends ExecutionDAOTest {
         List<String> ids = generateWorkflows(workflow, 1);
 
         final ExecutionDAO execDao = Mockito.spy(getExecutionDAO());
-        assertEquals(1, execDao.getPendingWorkflowCount("workflow"));
+        assertEquals(1, execDao.getPendingWorkflowCount("workflow_remove_expiry_jtest"));
         ids.forEach(wfId -> execDao.removeWorkflowWithExpiry(wfId, 1));
         Mockito.verify(execDao, Mockito.timeout(10 * 1000)).removeWorkflow(Iterables.getLast(ids));
     }
@@ -110,5 +117,10 @@ public class PostgresExecutionDAOTest extends ExecutionDAOTest {
     @Override
     public ExecutionDAO getExecutionDAO() {
         return executionDAO;
+    }
+
+    @Override
+    protected QueueDAO getQueueDAO() {
+        return queueDAO;
     }
 }

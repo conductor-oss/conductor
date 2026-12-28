@@ -26,6 +26,7 @@ import org.conductoross.conductor.model.file.FileUploadStatus;
 import org.conductoross.conductor.model.file.StorageType;
 import org.springframework.core.retry.RetryTemplate;
 
+import com.netflix.conductor.common.run.SearchResult;
 import com.netflix.conductor.postgres.dao.PostgresBaseDAO;
 
 import tools.jackson.databind.ObjectMapper;
@@ -51,6 +52,13 @@ public class PostgresFileMetadataDAO extends PostgresBaseDAO implements FileMeta
 
     private static final String SELECT_BY_WORKFLOW =
             "SELECT * FROM file_metadata WHERE workflow_id = ?";
+
+    private static final String COUNT_UPLOADED_BY_WORKFLOW =
+            "SELECT COUNT(*) FROM file_metadata WHERE workflow_id = ? AND upload_status = ?";
+
+    private static final String SELECT_UPLOADED_BY_WORKFLOW_PAGE =
+            "SELECT * FROM file_metadata WHERE workflow_id = ? AND upload_status = ? "
+                    + "ORDER BY created_at, file_id LIMIT ? OFFSET ?";
 
     private static final String SELECT_BY_TASK = "SELECT * FROM file_metadata WHERE task_id = ?";
 
@@ -121,6 +129,27 @@ public class PostgresFileMetadataDAO extends PostgresBaseDAO implements FileMeta
     public List<FileModel> getFilesByTaskId(String taskId) {
         return queryWithTransaction(
                 SELECT_BY_TASK, q -> q.addParameter(taskId).executeAndFetch(this::toFileModelList));
+    }
+
+    @Override
+    public SearchResult<FileModel> searchUploadedFiles(String workflowId, int start, int size) {
+        long totalHits =
+                queryWithTransaction(
+                        COUNT_UPLOADED_BY_WORKFLOW,
+                        q ->
+                                q.addParameter(workflowId)
+                                        .addParameter(FileUploadStatus.UPLOADED.name())
+                                        .executeCount());
+        List<FileModel> page =
+                queryWithTransaction(
+                        SELECT_UPLOADED_BY_WORKFLOW_PAGE,
+                        q ->
+                                q.addParameter(workflowId)
+                                        .addParameter(FileUploadStatus.UPLOADED.name())
+                                        .addParameter(size)
+                                        .addParameter(start)
+                                        .executeAndFetch(this::toFileModelList));
+        return new SearchResult<>(totalHits, page);
     }
 
     private List<FileModel> toFileModelList(ResultSet rs) throws SQLException {

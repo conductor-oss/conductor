@@ -158,3 +158,27 @@ springBoot {
 }
 
 compileJava.dependsOn bootBuildInfo
+
+// ---------------------------------------------------------------------------
+// UI embedding. The boot jar serves the ui-next bundle from /static. The old
+// convention copied ui-next/dist into src/main/resources/static (gitignored,
+// nothing produced it at build time) - so the jar silently embedded whatever
+// stale copy happened to sit on the builder machine. Instead, take the bundle
+// straight from ui-next/dist at build time: fresh when present, absent with a
+// loud warning when not - never invisibly stale. The Gradle build deliberately
+// does NOT build the UI itself; build it once via ./build_ui_next.sh (or
+// `pnpm build` in ui-next/) whenever the UI changes.
+// ---------------------------------------------------------------------------
+def uiDist = file("${rootDir}/ui-next/dist")
+
+processResources {
+    // The legacy copy target must not leak stale assets into the jar.
+    exclude 'static/**'
+    from(uiDist) { into 'static' }
+    doFirst {
+        if (!uiDist.exists()) {
+            logger.warn('ui-next/dist not found - the server jar will contain NO UI. ' +
+                    'Build it once with ./build_ui_next.sh.')
+        }
+    }
+}

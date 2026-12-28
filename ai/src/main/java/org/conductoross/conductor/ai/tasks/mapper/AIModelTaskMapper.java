@@ -16,7 +16,6 @@ import java.util.List;
 import java.util.ListIterator;
 import java.util.Map;
 
-import org.conductoross.conductor.ai.model.LLMWorkerInput;
 import org.conductoross.conductor.config.AIIntegrationEnabledCondition;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
@@ -39,7 +38,7 @@ import tools.jackson.databind.ObjectMapper;
 @RequiredArgsConstructor
 @Slf4j
 @Conditional(AIIntegrationEnabledCondition.class)
-public abstract class AIModelTaskMapper<T extends LLMWorkerInput> implements TaskMapper {
+public abstract class AIModelTaskMapper<T> implements TaskMapper {
 
     public static final String EMBEDDINGS = "embeddings";
     public static final String LLM_PROVIDER = "llmProvider";

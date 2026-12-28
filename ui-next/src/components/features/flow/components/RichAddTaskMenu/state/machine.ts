@@ -12,6 +12,11 @@ import * as guards from "./guards";
 
 const MINIMUM_CHARS_TO_SEARCH = 3;
 
+// Expanding a search from Quick Add loads results even for a one-character query.
+const isExpandedSearch = (context: RichAddTaskMenuMachineContext) =>
+  context.menuType === "advanced" &&
+  context.expandedSearchQuery === context.searchQuery;
+
 export const richAddTaskMenuMachine = createMachine<
   RichAddTaskMenuMachineContext,
   RichAddTaskMenuEvents
@@ -31,21 +36,12 @@ export const richAddTaskMenuMachine = createMachine<
       selectedTab: RichAddMenuTabs.ALL_TAB,
       isSubWfFetched: false,
       isTaskDefFetched: false,
-      isIntegrationsFetched: false,
       lastScrollTopPosition: 0,
       toScrollTop: 0,
       baseTaskMenuItems: [],
       workerMenuItems: [],
       workflowMenuItems: [],
-      supportedIntegrations: [],
-      availableIntegrations: [],
       menuType: "quick",
-      integrationDrillDownMenu: {
-        isOpen: false,
-        selectedIntegration: null,
-        selectedRootIntegration: null,
-        level: "integrations",
-      },
     },
 
     states: {
@@ -70,14 +66,6 @@ export const richAddTaskMenuMachine = createMachine<
                   actions: ["persistSelectedTab"],
                   target: `#richAddTaskMenuMachine.init.main.${MainStates.FETCH_FOR_TASK_DEFINITIONS}`,
                 },
-
-                {
-                  cond: (context, event) =>
-                    guards.isTabIsIntegrations(context, event) &&
-                    guards.isIntegrationsNotFetched(context),
-                  actions: ["persistSelectedTab"],
-                  target: `#richAddTaskMenuMachine.init.main.${MainStates.FETCH_FOR_INTEGRATIONS}`,
-                },
                 {
                   actions: [
                     "persistSelectedTab",
@@ -95,12 +83,16 @@ export const richAddTaskMenuMachine = createMachine<
                   actions: ["persistMenuType"],
                 },
               ],
-              [RichAddTaskMenuEventTypes.SWITCH_TO_INTEGRATIONS]: {
+              [RichAddTaskMenuEventTypes.OPEN_TAB]: {
                 actions: [
                   "clearSearchQuery",
+                  "persistTabSelection",
                   "switchToAdvancedMenu",
-                  "switchSelectedTabToIntegrations",
+                  "selectOpenedTab",
                 ],
+              },
+              [RichAddTaskMenuEventTypes.SET_TAB_SELECTION]: {
+                actions: ["persistTabSelection"],
               },
             },
             states: {
@@ -116,6 +108,10 @@ export const richAddTaskMenuMachine = createMachine<
                 },
               },
               [MainStates.IDLE]: {
+                always: {
+                  cond: isExpandedSearch,
+                  target: MainStates.FETCH_FOR_TASK_DEFINITIONS,
+                },
                 after: {
                   500: {
                     target: MainStates.FETCH_FOR_TASK_DEFINITIONS,
@@ -147,90 +143,15 @@ export const richAddTaskMenuMachine = createMachine<
                   },
                 },
               },
-
-              [MainStates.FETCH_FOR_INTEGRATIONS]: {
-                invoke: {
-                  id: "fetchForMCPIntegrations",
-                  src: "fetchForMCPIntegrations",
-                  onDone: {
-                    actions: "persistIntegrations",
-                    target: MainStates.WITH_INTEGRATIONS,
-                  },
-                  onError: {
-                    // On error, still transition to WITH_INTEGRATIONS but keep existing data
-                    target: MainStates.WITH_INTEGRATIONS,
-                  },
-                },
-              },
               [MainStates.WITH_TASK_DEFINITIONS]: {
-                after: {
-                  500: {
-                    target: MainStates.FETCH_FOR_INTEGRATIONS,
-                    cond: (context) =>
-                      context.searchQuery.length > MINIMUM_CHARS_TO_SEARCH + 1, // test event type
-                  },
-                },
                 entry: ["updateToScrollTop", "preSelectTheFirstItem"],
                 on: {
-                  [RichAddTaskMenuEventTypes.SET_SELECTED_TAB]: [
-                    {
-                      cond: (context, event) =>
-                        guards.isTabIsIntegrations(context, event) &&
-                        !guards.isIntegrationsNotFetched(context),
-                      target: MainStates.WITH_INTEGRATIONS,
-                      actions: ["persistSelectedTab"],
-                    },
-                  ],
                   [RichAddTaskMenuEventTypes.TYPING]: {
                     target: MainStates.WITH_TASK_DEFINITIONS,
-                  },
-                  [RichAddTaskMenuEventTypes.GOT_TO_END]: {
-                    target: MainStates.FETCH_FOR_INTEGRATIONS,
-                    actions: "persistLastScrollPosition",
                   },
                 },
               },
               [MainStates.WITH_WORKFLOW_DEFINITIONS]: {
-                after: {
-                  500: {
-                    target: MainStates.FETCH_FOR_INTEGRATIONS,
-                    cond: (context) =>
-                      context.searchQuery.length > MINIMUM_CHARS_TO_SEARCH + 1,
-                  },
-                },
-                entry: ["updateToScrollTop", "preSelectTheFirstItem"],
-                on: {
-                  [RichAddTaskMenuEventTypes.SET_SELECTED_TAB]: [
-                    {
-                      cond: (context, event) =>
-                        guards.isTabIsWorkers(context, event) &&
-                        guards.isTaskDefNotFetched(context),
-                      target: MainStates.FETCH_FOR_TASK_DEFINITIONS,
-                      actions: ["persistSelectedTab"],
-                    },
-                    {
-                      cond: (context, event) =>
-                        guards.isTabIsIntegrations(context, event) &&
-                        guards.isIntegrationsNotFetched(context),
-                      target: MainStates.FETCH_FOR_INTEGRATIONS,
-                      actions: ["persistSelectedTab"],
-                    },
-                    {
-                      cond: (context, event) =>
-                        guards.isTabIsIntegrations(context, event) &&
-                        !guards.isIntegrationsNotFetched(context),
-                      target: MainStates.WITH_INTEGRATIONS,
-                      actions: ["persistSelectedTab"],
-                    },
-                  ],
-                  [RichAddTaskMenuEventTypes.GOT_TO_END]: {
-                    target: MainStates.FETCH_FOR_INTEGRATIONS,
-                    actions: "persistLastScrollPosition",
-                  },
-                },
-              },
-              [MainStates.WITH_INTEGRATIONS]: {
-                // Nothing to do here we rendered everything.
                 entry: ["updateToScrollTop", "preSelectTheFirstItem"],
                 on: {
                   [RichAddTaskMenuEventTypes.SET_SELECTED_TAB]: [
@@ -242,32 +163,6 @@ export const richAddTaskMenuMachine = createMachine<
                       actions: ["persistSelectedTab"],
                     },
                   ],
-                  [RichAddTaskMenuEventTypes.FETCH_INTEGRATION_TOOLS]: [
-                    {
-                      actions: ["persistSelectedIntegration"],
-                      target: MainStates.FETCH_FOR_INTEGRATION_TOOLS,
-                    },
-                  ],
-                  [RichAddTaskMenuEventTypes.UPDATE_INTEGRATION_DRILL_DOWN]: {
-                    actions: ["persistIntegrationDrillDown"],
-                    target: MainStates.WITH_INTEGRATIONS,
-                  },
-                  [RichAddTaskMenuEventTypes.REFETCH_INTEGRATIONS]: {
-                    target: MainStates.FETCH_FOR_INTEGRATIONS,
-                  },
-                },
-              },
-              [MainStates.FETCH_FOR_INTEGRATION_TOOLS]: {
-                invoke: {
-                  id: "fetchForIntegrationTools",
-                  src: "fetchForIntegrationTools",
-                  onDone: {
-                    actions: "persistSelectedIntegrationTools",
-                    target: MainStates.WITH_INTEGRATIONS,
-                  },
-                  onError: {
-                    target: MainStates.WITH_INTEGRATIONS,
-                  },
                 },
               },
             },

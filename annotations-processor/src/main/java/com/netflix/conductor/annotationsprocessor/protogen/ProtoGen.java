@@ -108,6 +108,14 @@ public class ProtoGen {
     }
 
     public void processPackage(File jarFile, String packageName) throws IOException {
+        processPackages(jarFile, List.of(packageName));
+    }
+
+    /**
+     * Processes several packages of one Jar with one class loader, so that a message in one package
+     * can hold a message from another: the types are keyed by their class.
+     */
+    public void processPackages(File jarFile, List<String> packageNames) throws IOException {
         if (!jarFile.isFile()) throw new IOException("missing Jar file " + jarFile);
 
         URL[] urls = new URL[] {jarFile.toURI().toURL()};
@@ -116,10 +124,12 @@ public class ProtoGen {
         ClassPath cp = ClassPath.from(loader);
 
         System.out.printf("protogen: processing Jar '%s'\n", jarFile);
-        for (ClassPath.ClassInfo info : cp.getTopLevelClassesRecursive(packageName)) {
-            try {
-                processClass(info.load());
-            } catch (NoClassDefFoundError ignored) {
+        for (String packageName : packageNames) {
+            for (ClassPath.ClassInfo info : cp.getTopLevelClassesRecursive(packageName)) {
+                try {
+                    processClass(info.load());
+                } catch (NoClassDefFoundError ignored) {
+                }
             }
         }
     }

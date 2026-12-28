@@ -27,6 +27,8 @@ import com.netflix.conductor.test.integration.grpc.AbstractGrpcEndToEndTest;
 @TestPropertySource(
         properties = {
             "conductor.db.type=postgres",
+            // gRPC tests; AI integrations are on by default and not needed here.
+            "conductor.integrations.ai.enabled=false",
             "conductor.postgres.experimentalQueueNotify=true",
             "conductor.app.asyncIndexingEnabled=false",
             "conductor.elasticsearch.version=7",

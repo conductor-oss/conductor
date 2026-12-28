@@ -13,11 +13,19 @@
 package com.netflix.conductor.mysql.dao;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
@@ -47,6 +55,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -77,6 +86,49 @@ public class MySQLQueueDAOTest {
     public void before() {
         flyway.clean();
         flyway.migrate();
+    }
+
+    @Test
+    public void rePushMakesPoppedMessageImmediatelyAvailable() {
+        String queueName = "issue1777_repush_popped";
+        String messageId = "issue1777-msg";
+
+        queueDAO.push(queueName, messageId, 0L);
+
+        List<String> firstPop = queueDAO.pop(queueName, 1, 100);
+        assertEquals(1, firstPop.size());
+        assertEquals(messageId, firstPop.get(0));
+        assertTrue(
+                "Message must be marked popped after the first pop",
+                getPoppedState(queueName, messageId));
+
+        // A different payload guarantees the existing-row UPDATE path is exercised.
+        queueDAO.push(queueName, ImmutableList.of(new Message(messageId, "requeued", "")));
+
+        assertFalse(
+                "Re-push must reset popped without waiting for the unack reaper",
+                getPoppedState(queueName, messageId));
+
+        List<Message> secondPop = queueDAO.pollMessages(queueName, 1, 100);
+        assertEquals(1, secondPop.size());
+        assertEquals(messageId, secondPop.get(0).getId());
+        assertEquals("requeued", secondPop.get(0).getPayload());
+    }
+
+    private boolean getPoppedState(String queueName, String messageId) {
+        try (Connection connection = dataSource.getConnection();
+                PreparedStatement statement =
+                        connection.prepareStatement(
+                                "SELECT popped FROM queue_message WHERE queue_name = ? AND message_id = ?")) {
+            statement.setString(1, queueName);
+            statement.setString(2, messageId);
+            try (ResultSet result = statement.executeQuery()) {
+                assertTrue("Message record must exist", result.next());
+                return result.getBoolean("popped");
+            }
+        } catch (SQLException exception) {
+            throw new IllegalStateException("Failed to read popped state", exception);
+        }
     }
 
     @Test
@@ -417,6 +469,23 @@ public class MySQLQueueDAOTest {
         }
     }
 
+    /**
+     * An unack timeout of N on a popped message makes it due again after N seconds, as on the Redis
+     * queue, not when processAllUnacks next finds it more than 60 s past due.
+     */
+    @Test
+    public void aPoppedMessageIsDueAgainWhenItsUnackTimeoutRunsOut() {
+        queueDAO.push("unack_timeout", "msg-1", 0);
+        assertEquals(List.of("msg-1"), queueDAO.pop("unack_timeout", 1, 100));
+
+        // two seconds: a deliver_on stored to the whole second (MySQL) is at least one ahead
+        assertTrue(queueDAO.setUnackTimeout("unack_timeout", "msg-1", 2_000));
+        assertEquals(List.of(), queueDAO.pop("unack_timeout", 1, 100));
+
+        await().atMost(6, TimeUnit.SECONDS)
+                .until(() -> queueDAO.pop("unack_timeout", 1, 100).equals(List.of("msg-1")));
+    }
+
     @Test
     public void setUnackTimeoutIfShorterShortensDueTime() {
         String queueName = "setUnackIfShorter_shorten";
@@ -435,6 +504,34 @@ public class MySQLQueueDAOTest {
         List<String> popped = queueDAO.pop(queueName, 1, 100);
         assertEquals(1, popped.size());
         assertEquals(messageId, popped.get(0));
+    }
+
+    /**
+     * A message that was taken is due again when its unack lease ends, a minute after it was taken:
+     * a shorter time must apply to it. The sweeper takes a workflow's decider message to look at
+     * the workflow; a worker that then polls a task with a 5 second response timeout shortens the
+     * next look to 5 seconds, and it has to be looked at then, not when the lease is found to be
+     * over.
+     */
+    @Test
+    public void setUnackTimeoutIfShorterShortensAMessageThatWasTaken() {
+        String queueName = "setUnackIfShorter_taken";
+        String messageId = "msg-taken";
+
+        queueDAO.push(queueName, messageId, 0L);
+        assertEquals(List.of(messageId), queueDAO.pop(queueName, 1, 100));
+        assertEquals(0, queueDAO.pop(queueName, 1, 100).size());
+
+        assertTrue(
+                "a taken message is due in a minute: one second is shorter",
+                queueDAO.setUnackTimeoutIfShorter(queueName, messageId, 1_000L));
+        await().atMost(5, TimeUnit.SECONDS)
+                .until(() -> queueDAO.pop(queueName, 1, 100).equals(List.of(messageId)));
+
+        // taken again: an hour is not shorter than the minute its lease has left
+        assertFalse(
+                "a time after the lease ends must not extend it",
+                queueDAO.setUnackTimeoutIfShorter(queueName, messageId, 3_600_000L));
     }
 
     @Test
@@ -494,6 +591,57 @@ public class MySQLQueueDAOTest {
         List<String> popped = queueDAO.pop(queueName, 1, 100);
         assertEquals(1, popped.size());
         assertEquals(messageId, popped.get(0));
+    }
+
+    @Test
+    public void popOfAnAlreadyDueMessageIsNotReleasedByTheUnackSweep() throws Exception {
+        String queueName = "pop_resets_ready_time";
+        String messageId = "already-due";
+
+        queueDAO.push(queueName, messageId, 0);
+        setDeliverOnMinutesAgo(queueName, messageId);
+
+        List<String> taken = queueDAO.pop(queueName, 1, 0);
+        assertEquals(1, taken.size());
+        assertEquals(messageId, taken.get(0));
+
+        queueDAO.processAllUnacks();
+
+        List<String> again = queueDAO.pop(queueName, 1, 0);
+        assertTrue(
+                "a take of a message that had already been waiting must not be handed out again",
+                again.isEmpty());
+    }
+
+    @Test
+    public void unackSweepReleasesATakeOlderThanSixtySeconds() throws Exception {
+        String queueName = "stale_take_is_released";
+        String messageId = "stale-take";
+
+        queueDAO.push(queueName, messageId, 0);
+        List<String> taken = queueDAO.pop(queueName, 1, 0);
+        assertEquals(1, taken.size());
+
+        setDeliverOnMinutesAgo(queueName, messageId);
+        queueDAO.processAllUnacks();
+
+        List<String> again = queueDAO.pop(queueName, 1, 0);
+        assertEquals(1, again.size());
+        assertEquals(messageId, again.get(0));
+    }
+
+    private void setDeliverOnMinutesAgo(String queueName, String messageId) throws Exception {
+        try (Connection conn = dataSource.getConnection()) {
+            conn.setAutoCommit(false);
+            try (PreparedStatement statement =
+                    conn.prepareStatement(
+                            "UPDATE queue_message SET deliver_on = TIMESTAMPADD(MINUTE, -2, CURRENT_TIMESTAMP) WHERE queue_name = ? AND message_id = ?")) {
+                statement.setString(1, queueName);
+                statement.setString(2, messageId);
+                assertEquals(1, statement.executeUpdate());
+            }
+            conn.commit();
+        }
     }
 
     @Test
@@ -558,5 +706,97 @@ public class MySQLQueueDAOTest {
         Long size = queueDAO.queuesDetail().get(queueName);
         assertNotNull(size);
         assertEquals(size.longValue(), count - unackedCount);
+    }
+
+    /**
+     * One failed processAllUnacks run must not stop later runs. The database is made to fail for
+     * real by hiding queue_message, and the same work is scheduled twice the way the DAO schedules
+     * it: once raw, once through runScheduledProcessAllUnacks. The raw schedule is cancelled by its
+     * first failure; the guarded one keeps running and un-pops the message once the table is back.
+     * Runs of the guarded schedule are counted, so the DAO's own 60 s schedule cannot make the test
+     * pass on its own.
+     */
+    @Test
+    public void scheduledProcessAllUnacksSurvivesAFailedRun() throws Exception {
+        String queueName = "unack_survives_failed_run";
+        queueDAO.push(queueName, "m1", 0);
+        assertEquals(1, queueDAO.pollMessages(queueName, 1, 1_000).size());
+        // processAllUnacks only un-pops messages whose deliver_on is more than 60 s in the past.
+        executeSql(
+                "UPDATE queue_message SET deliver_on = NOW() - INTERVAL 2 MINUTE"
+                        + " WHERE queue_name = ?",
+                queueName);
+        assertEquals(1L, poppedCount(queueName));
+
+        AtomicInteger guardedRuns = new AtomicInteger();
+        ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
+        try {
+            ScheduledFuture<?> unguarded;
+            ScheduledFuture<?> guarded;
+            executeSql("RENAME TABLE queue_message TO queue_message_hidden");
+            try {
+                unguarded =
+                        scheduler.scheduleAtFixedRate(
+                                queueDAO::processAllUnacks, 0, 200, TimeUnit.MILLISECONDS);
+                guarded =
+                        scheduler.scheduleAtFixedRate(
+                                () -> {
+                                    queueDAO.runScheduledProcessAllUnacks();
+                                    guardedRuns.incrementAndGet();
+                                },
+                                0,
+                                200,
+                                TimeUnit.MILLISECONDS);
+                // The guarded task must get through more than one failed run.
+                await().atMost(10, TimeUnit.SECONDS)
+                        .until(() -> unguarded.isDone() && guardedRuns.get() >= 2);
+            } finally {
+                executeSql("RENAME TABLE queue_message_hidden TO queue_message");
+            }
+
+            // Without the guard, the first failure ends the schedule for good.
+            assertThrows(ExecutionException.class, unguarded::get);
+
+            // With it, a later run un-pops the message once the database is back.
+            int runsWhileHidden = guardedRuns.get();
+            await().atMost(10, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    guardedRuns.get() > runsWhileHidden
+                                            && poppedCount(queueName) == 0L);
+            assertFalse(guarded.isDone());
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
+
+    private void executeSql(String sql, String... params) {
+        try (Connection conn = dataSource.getConnection()) {
+            conn.setAutoCommit(false);
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                for (int i = 0; i < params.length; i++) {
+                    ps.setString(i + 1, params[i]);
+                }
+                ps.executeUpdate();
+            }
+            conn.commit();
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private long poppedCount(String queueName) {
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps =
+                        conn.prepareStatement(
+                                "SELECT count(*) FROM queue_message WHERE queue_name = ? AND popped = true")) {
+            ps.setString(1, queueName);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
     }
 }

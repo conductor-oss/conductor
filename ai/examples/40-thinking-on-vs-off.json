@@ -1,0 +1,66 @@
+{
+  "name": "thinking_on_vs_off_workflow",
+  "description": "Runs the same question on the same model twice in parallel: once with thinking off (reasoningEffort none) and once with a thinking token budget, then returns both answers and token usage",
+  "version": 1,
+  "schemaVersion": 2,
+  "inputParameters": ["llmProvider", "model", "question"],
+  "tasks": [
+    {
+      "name": "thinking_fork",
+      "taskReferenceName": "thinking_fork",
+      "type": "FORK_JOIN",
+      "forkTasks": [
+        [
+          {
+            "name": "answer_thinking_off",
+            "taskReferenceName": "off",
+            "type": "LLM_CHAT_COMPLETE",
+            "inputParameters": {
+              "llmProvider": "${workflow.input.llmProvider}",
+              "model": "${workflow.input.model}",
+              "messages": [
+                {
+                  "role": "user",
+                  "message": "${workflow.input.question}"
+                }
+              ],
+              "reasoningEffort": "none",
+              "maxTokens": 8000
+            }
+          }
+        ],
+        [
+          {
+            "name": "answer_thinking_on",
+            "taskReferenceName": "on",
+            "type": "LLM_CHAT_COMPLETE",
+            "inputParameters": {
+              "llmProvider": "${workflow.input.llmProvider}",
+              "model": "${workflow.input.model}",
+              "messages": [
+                {
+                  "role": "user",
+                  "message": "${workflow.input.question}"
+                }
+              ],
+              "thinkingTokenLimit": 4000,
+              "maxTokens": 8000
+            }
+          }
+        ]
+      ]
+    },
+    {
+      "name": "thinking_join",
+      "taskReferenceName": "thinking_join",
+      "type": "JOIN",
+      "joinOn": ["off", "on"]
+    }
+  ],
+  "outputParameters": {
+    "answerThinkingOff": "${off.output.result}",
+    "answerThinkingOn": "${on.output.result}",
+    "tokenUsageThinkingOff": "${off.output.tokenUsed}",
+    "tokenUsageThinkingOn": "${on.output.tokenUsed}"
+  }
+}

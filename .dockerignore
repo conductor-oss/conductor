@@ -24,7 +24,6 @@
 
 # Build outputs (keep source in docker build)
 **/build
-!ui/build
 **/out
 **/target
 **/dist

@@ -87,6 +87,8 @@ public class RedisLockConfiguration {
                                 properties.getClusterPrimaryConnectionMinIdleSize())
                         .setMasterConnectionPoolSize(
                                 properties.getClusterPrimaryConnectionPoolSize())
+                        .setReadMode(properties.getReadMode())
+                        .setSubscriptionMode(properties.getSubscriptionMode())
                         .setDnsMonitoringInterval(properties.getDnsMonitoringInterval());
                 break;
             case SENTINEL:
@@ -99,6 +101,8 @@ public class RedisLockConfiguration {
                         .setUsername(redisServerUsername)
                         .setPassword(redisServerPassword)
                         .setTimeout(connectionTimeout)
+                        .setReadMode(properties.getReadMode())
+                        .setSubscriptionMode(properties.getSubscriptionMode())
                         .setDnsMonitoringInterval(properties.getDnsMonitoringInterval());
                 break;
         }

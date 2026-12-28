@@ -12,8 +12,25 @@
  */
 package com.netflix.conductor.test.integration;
 
+import java.io.ByteArrayInputStream;
+import java.util.List;
+import java.util.Random;
+import java.util.UUID;
+
+import org.conductoross.conductor.core.exception.FileStorageException;
+import org.conductoross.conductor.core.storage.FileContent;
+import org.conductoross.conductor.core.storage.FileStorage;
+import org.conductoross.conductor.core.storage.FileStorageProperties;
 import org.conductoross.conductor.core.storage.FileStorageService;
+import org.conductoross.conductor.core.storage.FileStorageServiceImpl;
+import org.conductoross.conductor.core.storage.WorkflowFamilyResolver;
+import org.conductoross.conductor.dao.FileMetadataDAO;
+import org.conductoross.conductor.model.FileModel;
+import org.conductoross.conductor.model.file.FileIdToFileHandleIdConverter;
 import org.conductoross.conductor.model.file.FileUploadRequest;
+import org.conductoross.conductor.model.file.FileUploadStatus;
+import org.conductoross.conductor.model.file.StorageType;
+import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -23,6 +40,12 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.DockerImageName;
 
 import com.netflix.conductor.ConductorTestApp;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * Base for file-storage integration tests. Starts a Redis testcontainer (matches the wiring of
@@ -70,6 +93,62 @@ public abstract class AbstractFileStorageIntegrationTest {
     }
 
     @Autowired protected FileStorageService fileStorageService;
+
+    @Autowired private FileStorageProperties fileStorageProperties;
+
+    @Autowired protected FileMetadataDAO fileMetadataDAO;
+
+    @Autowired protected FileStorage fileStorage;
+
+    @Autowired protected WorkflowFamilyResolver workflowFamilyResolver;
+
+    /** Content longer than one stream part, so part-based backends write more than one part. */
+    @Test
+    void contentStreamedThroughTheServerReadsBackUnchanged() throws Exception {
+        byte[] payload = new byte[fileStorageProperties.getStreamPartSize() + 3];
+        new Random(42).nextBytes(payload);
+        String fileId =
+                FileIdToFileHandleIdConverter.toFileId(
+                        fileStorageService
+                                .uploadContent(
+                                        newRequest("stream.bin", "application/octet-stream"),
+                                        new ByteArrayInputStream(payload))
+                                .getFileHandleId());
+
+        try (FileContent content = fileStorageService.downloadContent(WORKFLOW_ID, fileId)) {
+            assertEquals(payload.length, content.getContentLength());
+            assertArrayEquals(payload, content.getInputStream().readAllBytes());
+        }
+    }
+
+    @Test
+    void aServerWriteOverTheLimitLeavesAFailedRecordAndNoObject() {
+        assumeFalse(
+                fileStorage.getStorageType() == StorageType.CONDUCTOR,
+                "the conductor backend enforces conductor.file-storage.conductor.max-size");
+        int partSize = fileStorageProperties.getStreamPartSize();
+        // A service of its own with a limit just over one part, so S3 and Azure fail in the middle
+        // of a multipart write, and the shared properties bean is never changed.
+        FileStorageProperties limited = new FileStorageProperties();
+        limited.setStreamPartSize(partSize);
+        limited.setMaxContentSize(partSize + 1L);
+        FileStorageService limitedService =
+                new FileStorageServiceImpl(
+                        fileStorage, fileMetadataDAO, limited, workflowFamilyResolver);
+        FileUploadRequest request = newRequest("too-big.bin", "application/octet-stream");
+        request.setWorkflowId("wf-over-limit-" + UUID.randomUUID());
+
+        assertThrows(
+                FileStorageException.class,
+                () ->
+                        limitedService.uploadContent(
+                                request, new ByteArrayInputStream(new byte[2 * partSize])));
+
+        List<FileModel> records = fileMetadataDAO.getFilesByWorkflowId(request.getWorkflowId());
+        assertEquals(1, records.size());
+        assertEquals(FileUploadStatus.FAILED, records.get(0).getUploadStatus());
+        assertNull(fileStorage.getStorageFileInfo(records.get(0).getStoragePath()));
+    }
 
     protected static FileUploadRequest newRequest(String name, String contentType) {
         FileUploadRequest req = new FileUploadRequest();

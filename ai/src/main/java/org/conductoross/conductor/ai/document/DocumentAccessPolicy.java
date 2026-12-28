@@ -14,9 +14,11 @@ package org.conductoross.conductor.ai.document;
 
 import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.core.env.Environment;
@@ -26,6 +28,7 @@ import jakarta.annotation.PostConstruct;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+import okhttp3.HttpUrl;
 
 /**
  * Enforces access restrictions on document locations to prevent reading or writing sensitive files.
@@ -282,6 +285,22 @@ public class DocumentAccessPolicy {
         checkAllowedDirectories(location, normalized);
     }
 
+    /**
+     * Validates the host of a web URL: the blocked hosts, and the addresses it resolves to. Path
+     * rules are for local files and do not apply. The caller passes the host its HTTP client will
+     * connect to, so the check and the connection read the same host. Throws {@link
+     * DocumentAccessDeniedException} if blocked.
+     */
+    public void validateWebHost(String host) {
+        if (disabled) {
+            return;
+        }
+        if (host == null || host.isBlank()) {
+            throw new DocumentAccessDeniedException("Access denied: the URL has no host");
+        }
+        checkHost(host);
+    }
+
     private void checkBlockedPaths(String normalizedPath) {
         for (String prefix : DEFAULT_BLOCKED_PATH_PREFIXES) {
             String expandedPrefix = expandHome(prefix);
@@ -325,6 +344,10 @@ public class DocumentAccessPolicy {
         if (host == null || host.isEmpty()) {
             return;
         }
+        checkHost(host);
+    }
+
+    private void checkHost(String host) {
         String lowerHost = host.toLowerCase();
 
         // Check against explicit blocklist
@@ -348,32 +371,29 @@ public class DocumentAccessPolicy {
     }
 
     /**
-     * Resolves the host to an IP address and blocks link-local (169.254.0.0/16) and other dangerous
-     * ranges that are commonly used for SSRF against cloud metadata services.
+     * Resolves the host and blocks it if any of its addresses is the server itself or a cloud
+     * metadata service (see {@link BlockedAddresses}).
      */
     private void checkResolvedAddress(String host) {
+        InetAddress[] addresses;
         try {
-            InetAddress addr = InetAddress.getByName(host);
-            if (addr.isLinkLocalAddress()) {
-                throw new DocumentAccessDeniedException(
-                        "Access denied: link-local address range is blocked (host resolves to "
-                                + addr.getHostAddress()
-                                + ")");
-            }
-            if (addr.isLoopbackAddress()) {
-                throw new DocumentAccessDeniedException(
-                        "Access denied: loopback address is blocked (host resolves to "
-                                + addr.getHostAddress()
-                                + ")");
-            }
-        } catch (DocumentAccessDeniedException e) {
-            throw e;
-        } catch (Exception e) {
+            addresses = InetAddress.getAllByName(host);
+        } catch (UnknownHostException e) {
             // DNS resolution failure — allow the request to proceed and fail naturally
             log.debug(
                     "Could not resolve host '{}' for access policy check: {}",
                     host,
                     e.getMessage());
+            return;
+        }
+        Optional<InetAddress> blocked = BlockedAddresses.firstBlocked(List.of(addresses));
+        if (blocked.isPresent()) {
+            throw new DocumentAccessDeniedException(
+                    "Access denied: address "
+                            + blocked.get().getHostAddress()
+                            + " is blocked (host '"
+                            + host
+                            + "' resolves to it)");
         }
     }
 
@@ -454,15 +474,13 @@ public class DocumentAccessPolicy {
         return path;
     }
 
-    private String extractHost(String location) {
-        try {
-            if (location.startsWith("http://") || location.startsWith("https://")) {
-                URI uri = URI.create(location);
-                return uri.getHost();
-            }
-        } catch (Exception e) {
-            // ignore
-        }
-        return null;
+    /**
+     * The host OkHttp reads from the URL. The HTTP loaders fetch with OkHttp, so the check reads
+     * the same host as the connection. java.net.URI would differ: it rejects '|' in a query, and it
+     * gives no host for a name with '_' (a common container service name).
+     */
+    private static String extractHost(String location) {
+        HttpUrl url = HttpUrl.parse(location);
+        return url == null ? null : url.host();
     }
 }

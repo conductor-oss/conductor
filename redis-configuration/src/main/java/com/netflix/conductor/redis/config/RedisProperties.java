@@ -156,6 +156,15 @@ public class RedisProperties {
 
     private ExecutionDAOProperties executionProperties = new ExecutionDAOProperties();
 
+    /**
+     * Load the tasks of a workflow with one batched read instead of one {@code GET} per task, one
+     * after another. In standalone mode that is a real {@code MGET}; in cluster mode it is one
+     * pipeline of {@code GET}s per cluster node (the task keys have no hash tag, so {@code MGET}
+     * would fail with CROSSSLOT). Disabled by default: set to true to enable. Switching it changes
+     * no stored data and can be done per instance.
+     */
+    private boolean batchedTaskReadsEnabled = false;
+
     public int getReplicasToSync() {
         return replicasToSync;
     }
@@ -433,6 +442,14 @@ public class RedisProperties {
 
     public void setSentinelPassword(String sentinelPassword) {
         this.sentinelPassword = sentinelPassword;
+    }
+
+    public boolean isBatchedTaskReadsEnabled() {
+        return batchedTaskReadsEnabled;
+    }
+
+    public void setBatchedTaskReadsEnabled(boolean batchedTaskReadsEnabled) {
+        this.batchedTaskReadsEnabled = batchedTaskReadsEnabled;
     }
 
     public Duration getEventExecutionPersistenceTTL() {

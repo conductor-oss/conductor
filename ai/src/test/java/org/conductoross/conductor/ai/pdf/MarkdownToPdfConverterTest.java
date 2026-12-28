@@ -17,7 +17,10 @@ import java.util.List;
 import java.util.Map;
 
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSArray;
+import org.apache.pdfbox.cos.COSNumber;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.conductoross.conductor.ai.document.DocumentLoader;
 import org.conductoross.conductor.ai.model.MarkdownToPdfRequest;
@@ -405,6 +408,53 @@ class MarkdownToPdfConverterTest {
                 assertTrue(text.contains("New York"));
                 assertTrue(text.contains("Bob"));
                 assertTrue(text.contains("San Francisco"));
+            }
+        }
+
+        @Test
+        void testTableRendersInlineFormattingAndWrapsLongCells() throws IOException {
+            String md =
+                    """
+                    | Company | Summary |
+                    |---------|---------|
+                    | **CoreWeave** | Operates large GPU clusters with substantial contracted power and active power across multiple regions. |
+                    """;
+            try (PDDocument doc = convertAndLoad(md)) {
+                String text = extractText(doc);
+                assertFalse(text.contains("**"), "Raw bold markdown should not appear: " + text);
+                assertFalse(
+                        text.contains("| Company"),
+                        "Raw pipe separator should not appear: " + text);
+                assertFalse(
+                        text.contains("..."),
+                        "Long cell should wrap instead of truncating: " + text);
+                assertTrue(text.contains("CoreWeave"), "Expected cell text missing: " + text);
+                assertTrue(
+                        text.contains("contracted power"),
+                        "Expected wrapped text missing: " + text);
+                assertTrue(
+                        text.contains("active power"),
+                        "Expected end of wrapped cell missing: " + text);
+            }
+        }
+
+        @Test
+        void testLinkAnnotationMergedPerLineWithNoBorder() throws IOException {
+            String md = "See [the Q3 release from 10 Nov 2026](https://example.com).";
+            try (PDDocument doc = convertAndLoad(md)) {
+                List<PDAnnotationLink> links =
+                        doc.getPage(0).getAnnotations().stream()
+                                .filter(PDAnnotationLink.class::isInstance)
+                                .map(PDAnnotationLink.class::cast)
+                                .toList();
+                assertEquals(
+                        1,
+                        links.size(),
+                        "Contiguous link words on one line should share one annotation");
+                COSArray border = links.get(0).getBorder();
+                assertNotNull(border);
+                assertTrue(border.size() >= 3);
+                assertEquals(0f, ((COSNumber) border.getObject(2)).floatValue());
             }
         }
     }
@@ -1179,6 +1229,28 @@ class MarkdownToPdfConverterTest {
     // ========================================================================
     // Conversion Error Handling
     // ========================================================================
+
+    @Nested
+    class CharactersOutsideTheFont {
+
+        @Test
+        void characterTheFontCannotEncodeIsDrawnAsAQuestionMark() throws IOException {
+            String markdown =
+                    "# Plan \u2192 result\n\n"
+                            + "Revenue grew \u2192 fast, margin \u2265 20%, \u4e2d\u6587 and \ud83d\ude80.\n\n"
+                            + "- step one \u2192 two\n\n"
+                            + "| From | To |\n|------|----|\n| A \u2192 | B |\n\n"
+                            + "Inline `x \u2192 y` and a [link \u2192](https://example.com).\n\n"
+                            + "```\ncode \u2192 block\n```\n";
+            try (PDDocument doc = convertAndLoad(markdown)) {
+                String text = extractText(doc);
+                assertTrue(text.contains("Plan ? result"), text);
+                assertTrue(text.contains("grew ? fast, margin ? 20%, ?? and ?."), text);
+                assertTrue(text.contains("step one ? two"), text);
+                assertTrue(text.contains("code ? block"), text);
+            }
+        }
+    }
 
     @Nested
     @DisplayName("Error Handling")

@@ -14,26 +14,18 @@ package org.conductoross.conductor.ai.pdf;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.util.List;
 import java.util.Map;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDDocumentInformation;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.conductoross.conductor.ai.convert.MarkdownParsing;
 import org.conductoross.conductor.ai.model.MarkdownToPdfRequest;
 import org.conductoross.conductor.config.AIIntegrationEnabledCondition;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
 
-import com.vladsch.flexmark.ext.autolink.AutolinkExtension;
-import com.vladsch.flexmark.ext.definition.DefinitionExtension;
-import com.vladsch.flexmark.ext.footnotes.FootnoteExtension;
-import com.vladsch.flexmark.ext.gfm.strikethrough.StrikethroughExtension;
-import com.vladsch.flexmark.ext.gfm.tasklist.TaskListExtension;
-import com.vladsch.flexmark.ext.tables.TablesExtension;
-import com.vladsch.flexmark.parser.Parser;
 import com.vladsch.flexmark.util.ast.Document;
-import com.vladsch.flexmark.util.data.MutableDataSet;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -63,7 +55,7 @@ public class MarkdownToPdfConverter {
         }
 
         // Step 1: Parse markdown to AST
-        Document markdownAst = parseMarkdown(request.getMarkdown());
+        Document markdownAst = MarkdownParsing.parse(request.getMarkdown());
 
         // Step 2: Create PDF document
         try (PDDocument document = new PDDocument()) {
@@ -104,22 +96,6 @@ public class MarkdownToPdfConverter {
         } catch (IOException e) {
             throw new RuntimeException("Failed to generate PDF from markdown", e);
         }
-    }
-
-    private Document parseMarkdown(String markdown) {
-        MutableDataSet options = new MutableDataSet();
-        options.set(
-                Parser.EXTENSIONS,
-                List.of(
-                        TablesExtension.create(),
-                        StrikethroughExtension.create(),
-                        TaskListExtension.create(),
-                        FootnoteExtension.create(),
-                        AutolinkExtension.create(),
-                        DefinitionExtension.create()));
-
-        Parser parser = Parser.builder(options).build();
-        return parser.parse(markdown);
     }
 
     private PDRectangle resolvePageSize(String pageSize) {

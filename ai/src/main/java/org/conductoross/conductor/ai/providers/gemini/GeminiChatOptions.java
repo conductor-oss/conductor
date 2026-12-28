@@ -48,6 +48,9 @@ public class GeminiChatOptions implements ChatOptions {
     // run reasoning under the hood but never return summary text. Driven by
     // ChatCompletion.reasoningSummary at the provider entry point.
     private Boolean includeThoughts;
+    // ChatCompletion.reasoningEffort, passed through untouched. The model-specific mapping onto
+    // thinkingBudget / thinkingLevel happens in GeminiChatModel.thinkingConfig.
+    private String reasoningEffort;
 
     @Override
     public ChatOptions.Builder<?> mutate() {
@@ -68,6 +71,7 @@ public class GeminiChatOptions implements ChatOptions {
                                 .codeExecution(codeExecution)
                                 .thinkingBudgetTokens(thinkingBudgetTokens)
                                 .includeThoughts(includeThoughts)
+                                .reasoningEffort(reasoningEffort)
                                 .build());
     }
 }

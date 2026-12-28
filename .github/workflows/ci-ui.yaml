@@ -1,0 +1,228 @@
+name: CI UI
+
+# Single UI pipeline for ui-next: quality gate (lint/format/typecheck/unit tests/build),
+# mocked-backend Playwright E2E, and real-server Playwright integration E2E with the
+# frontend coverage threshold. Merged from the former ui-next-ci.yml and
+# ui-next-integration-ci.yml workflows. All jobs run on Blacksmith runners.
+
+on:
+  pull_request:
+    # Draft PRs skip CI; ready_for_review triggers the run when the draft is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches:
+      - main
+    paths:
+      - "ui-next/**"
+  push:
+    branches:
+      - main
+    paths:
+      - "ui-next/**"
+
+# One UI pipeline per ref; a new push supersedes the previous run.
+concurrency:
+  group: ci-ui-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint-format-test:
+    name: Lint, Format & Test
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    defaults:
+      run:
+        working-directory: ui-next
+
+    steps:
+      - uses: useblacksmith/checkout@v1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.32.0
+
+      # setup-node must come after pnpm/action-setup so it can locate the store.
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui-next/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Prettier check
+        run: pnpm prettier:check
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Type check
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+  e2e-mocked:
+    name: E2E (Mocked)
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    needs: lint-format-test
+
+    steps:
+      - uses: useblacksmith/checkout@v1
+
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@v1
+
+      - name: Run E2E tests in Docker
+        run: docker compose -f docker-compose.snapshots.yml run --rm playwright
+        working-directory: ui-next
+
+      - name: Upload Playwright report
+        uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-report
+          path: ui-next/playwright-snapshots-report/
+          retention-days: 7
+
+  e2e-integration:
+    name: E2E (Integration)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # 8 vCPUs: Playwright runs 4 workers against the live server here.
+    runs-on: blacksmith-8vcpu-ubuntu-2604
+
+    steps:
+      - uses: useblacksmith/checkout@v1
+
+      # ── Server image build (started first, runs in the background) ─────
+      # The jar is built on the HOST with the restored Gradle cache and COPY'd in via
+      # the Dockerfile's PREBUILT path; the old in-container Gradle build dominated
+      # this job's critical path (~2m background, ~85s of it past the UI build).
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "25"
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@v1
+
+      - name: Cache Docker layers for conductor:server
+        uses: actions/cache@v5
+        with:
+          path: /tmp/.buildx-cache
+          key: ${{ runner.os }}-conductor-server-${{ hashFiles('docker/server/Dockerfile', '**/build.gradle', 'settings.gradle') }}
+          restore-keys: ${{ runner.os }}-conductor-server-
+
+      - name: Build conductor:server image (background)
+        run: |
+          nohup bash -c '
+            set -e
+            ./gradlew :conductor-server:bootJar
+            mkdir -p docker/server/libs
+            cp server/build/libs/*-boot.jar docker/server/libs/conductor-server.jar
+            docker buildx build \
+              --file docker/server/Dockerfile \
+              --tag conductor:server \
+              --build-arg PREBUILT=true \
+              --build-arg SKIP_UI=true \
+              --cache-from type=local,src=/tmp/.buildx-cache \
+              --cache-to type=local,dest=/tmp/.buildx-cache-new,mode=min \
+              --load \
+              . > /tmp/docker-build.log 2>&1
+            echo $? > /tmp/docker-build-exit
+          ' > /tmp/docker-build.log 2>&1 &
+          echo $! > /tmp/docker-build.pid
+          echo "Server jar + image build started in background (PID: $(cat /tmp/docker-build.pid))"
+
+      # ── Node / Playwright setup (runs while Docker builds) ─────────────
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.32.0
+
+      # setup-node must come after pnpm/action-setup so it can locate the store.
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui-next/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        working-directory: ui-next
+
+      - name: Build UI (with coverage sourcemaps)
+        run: pnpm build
+        working-directory: ui-next
+        env:
+          E2E_COVERAGE: "true"
+          NODE_OPTIONS: --max-old-space-size=8192
+
+      # ── Sync: wait for the Docker build to finish ──────────────────────
+      - name: Wait for Docker build
+        run: |
+          PID=$(cat /tmp/docker-build.pid)
+          echo "Waiting for Docker build (PID: $PID)..."
+          while kill -0 "$PID" 2>/dev/null; do
+            sleep 5
+          done
+          EXIT_CODE=$(cat /tmp/docker-build-exit)
+          if [ "$EXIT_CODE" != "0" ]; then
+            echo "::error::Docker build failed (exit $EXIT_CODE)"
+            cat /tmp/docker-build.log
+            exit 1
+          fi
+          echo "Docker build completed successfully"
+
+      - name: Rotate Docker layer cache
+        run: |
+          rm -rf /tmp/.buildx-cache
+          mv /tmp/.buildx-cache-new /tmp/.buildx-cache
+
+      - name: Run integration E2E tests with coverage
+        run: pnpm test:e2e:integration
+        working-directory: ui-next
+        env:
+          E2E_COVERAGE: "true"
+          # dist/ already built above — skip rebuild inside the wrapper script.
+          SKIP_WEBSERVER_BUILD: "true"
+
+      - name: Generate frontend coverage report and enforce threshold
+        if: success() || failure()
+        run: node scripts/playwright-coverage-report.mjs
+        working-directory: ui-next
+
+      - name: Upload Playwright integration report
+        uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-integration-report
+          path: ui-next/playwright-integration-report/
+          retention-days: 7
+
+      - name: Upload frontend coverage report
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: frontend-coverage-report
+          path: ui-next/playwright-coverage-report/
+          retention-days: 14

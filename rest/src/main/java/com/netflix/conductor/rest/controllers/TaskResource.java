@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import org.conductoross.conductor.core.execution.NativeWorkflows;
 import org.conductoross.conductor.model.SignalResponse;
 import org.conductoross.conductor.model.WorkflowSignalReturnStrategy;
 import org.springframework.http.ResponseEntity;
@@ -109,6 +110,17 @@ public class TaskResource {
         }
         String taskType = updatedTask.getTaskType();
         String domain = updatedTask.getDomain();
+        if (NativeWorkflows.isContinuationCompletion(taskResult.getOutputData())) {
+            // A native continuation's completion: hand back the worker's next continuation if one
+            // is waiting, without waiting for one. The reply is how the worker learns that the
+            // completion applied (and, for the last one, that the execution ended), so a long
+            // poll here would delay that by its timeout; the worker's own poll is outstanding.
+            List<Task> next =
+                    taskService.batchPoll(taskType, taskResult.getWorkerId(), domain, 1, 0);
+            return next == null || next.isEmpty()
+                    ? ResponseEntity.noContent().build()
+                    : ResponseEntity.ok(next.get(0));
+        }
         return poll(taskType, taskResult.getWorkerId(), domain);
     }
 

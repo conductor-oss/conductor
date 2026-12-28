@@ -30,13 +30,11 @@ function getAccessToken(): string | null {
 }
 import { WorkflowDef } from "types/WorkflowDef";
 import { AuthHeaders, IObject } from "types/common";
-import {
-  getUniqueWorkflows,
-  getUniqueWorkflowsWithVersions,
-} from "utils/workflow";
+import { getUniqueWorkflowsWithVersions } from "utils/workflow";
 import {
   TASK_EXECUTIONS_SEARCH_URL,
   WORKFLOW_METADATA_SHORT_URL,
+  WORKFLOW_NAMES_URL,
 } from "./constants/api";
 import { HttpStatusCode } from "./constants/httpStatusCode";
 import { ERROR_URL } from "./constants/route";
@@ -474,22 +472,18 @@ export function useWorkflowDefs(
   });
 }
 
+/** Workflow names for dropdowns and autocompletes: names only, not every definition. */
 export function useWorkflowNames(
-  optionsOverride: Partial<UseQueryOptions<WorkflowDef[], FetchError>> = {},
+  optionsOverride: Partial<UseQueryOptions<string[], FetchError>> = {},
 ): string[] {
-  const { data } = useWorkflowDefs(optionsOverride);
+  const { data } = useFetch<string[]>(WORKFLOW_NAMES_URL, {
+    staleTime: DEFAULT_STALE_TIME,
+    ...optionsOverride,
+  });
 
-  // Filter latest versions only
-  const workflows = useMemo(() => {
-    if (data) {
-      return getUniqueWorkflows(data);
-    }
-  }, [data]);
-
-  return useMemo(
-    () => (workflows ? workflows.map((def) => def.name) : []),
-    [workflows],
-  );
+  // A copy, so callers that sort in place (e.g. BasicSearch) never reorder the
+  // react-query cache.
+  return useMemo(() => (Array.isArray(data) ? [...data] : []), [data]);
 }
 
 /** Registered AgentSpan definitions, used anywhere an agent—not a workflow—is selectable. */

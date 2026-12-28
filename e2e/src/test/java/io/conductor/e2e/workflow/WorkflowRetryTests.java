@@ -100,7 +100,7 @@ public class WorkflowRetryTests {
         Workflow workflow = workflowClient.getWorkflow(workflowId, true);
         // Fail the simple task
         await().atMost(WF_AWAIT_SECS, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow workflow1 = workflowClient.getWorkflow(workflowId, true);
@@ -117,7 +117,7 @@ public class WorkflowRetryTests {
 
         // Wait for workflow to get failed
         await().atMost(WF_AWAIT_SECS, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow workflow1 = workflowClient.getWorkflow(workflowId, false);
@@ -130,7 +130,7 @@ public class WorkflowRetryTests {
         workflowClient.retryLastFailedTask(workflowId);
         // Check the workflow status and few other parameters
         await().atMost(WF_AWAIT_SECS, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow workflow1 = workflowClient.getWorkflow(workflowId, true);
@@ -152,7 +152,7 @@ public class WorkflowRetryTests {
 
         // Wait for workflow to get completed
         await().atMost(WF_AWAIT_SECS, TimeUnit.SECONDS)
-                .pollInterval(10, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow workflow1 = workflowClient.getWorkflow(workflowId, false);
@@ -196,7 +196,7 @@ public class WorkflowRetryTests {
 
         // Wait for parent workflow to get failed
         await().atMost(WF_AWAIT_SECS, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow workflow1 = workflowClient.getWorkflow(workflowId, false);
@@ -255,7 +255,7 @@ public class WorkflowRetryTests {
 
         // Wait for parent workflow to get failed
         await().atMost(WF_AWAIT_SECS, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow workflow1 = workflowClient.getWorkflow(newWorkflowId, false);
@@ -269,7 +269,7 @@ public class WorkflowRetryTests {
 
         // Wait for parent workflow to get failed
         await().atMost(WF_AWAIT_SECS, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow workflow1 = workflowClient.getWorkflow(newWorkflowId, false);
@@ -287,7 +287,7 @@ public class WorkflowRetryTests {
         taskClient.updateTask(taskResult);
 
         await().atMost(WF_AWAIT_SECS, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow workflow1 = workflowClient.getWorkflow(newWorkflowId, false);
@@ -330,7 +330,7 @@ public class WorkflowRetryTests {
         // Wait for the child sub-workflow to be scheduled and get its ID
         String childWorkflowId =
                 await().atMost(WF_AWAIT_SECS, TimeUnit.SECONDS)
-                        .pollInterval(1, TimeUnit.SECONDS)
+                        .pollInterval(500, TimeUnit.MILLISECONDS)
                         .until(
                                 () -> {
                                     Workflow parentWorkflow =
@@ -349,7 +349,7 @@ public class WorkflowRetryTests {
         // Wait for the child workflow to be available
         Workflow childWorkflow =
                 await().atMost(WF_AWAIT_SECS, TimeUnit.SECONDS)
-                        .pollInterval(1, TimeUnit.SECONDS)
+                        .pollInterval(500, TimeUnit.MILLISECONDS)
                         .until(
                                 () -> {
                                     try {
@@ -370,7 +370,7 @@ public class WorkflowRetryTests {
 
         // Wait for parent to complete (since child is optional)
         await().atMost(WF_AWAIT_SECS, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow parent = workflowClient.getWorkflow(parentWorkflowId, false);

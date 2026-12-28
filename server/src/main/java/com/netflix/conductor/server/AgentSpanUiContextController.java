@@ -49,7 +49,7 @@ public class AgentSpanUiContextController {
     private final boolean aiIntegrationEnabled;
 
     public AgentSpanUiContextController(
-            @Value("${conductor.integrations.ai.enabled:false}") boolean aiIntegrationEnabled) {
+            @Value("${conductor.integrations.ai.enabled:true}") boolean aiIntegrationEnabled) {
         this.aiIntegrationEnabled = aiIntegrationEnabled;
     }
 

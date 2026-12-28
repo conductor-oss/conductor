@@ -12,14 +12,21 @@
  */
 package org.conductoross.conductor.azureblob.storage;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 
 import org.conductoross.conductor.core.storage.FileStorage;
 import org.conductoross.conductor.core.storage.StorageFileInfo;
 import org.conductoross.conductor.model.file.StorageType;
 
+import com.netflix.conductor.core.exception.NonTransientException;
 import com.netflix.conductor.core.utils.IDGenerator;
 
 import com.azure.storage.blob.BlobContainerClient;
@@ -32,10 +39,13 @@ public class AzureBlobFileStorage implements FileStorage {
 
     private final BlobContainerClient containerClient;
     private final IDGenerator idGenerator;
+    private final int blockSize;
 
-    public AzureBlobFileStorage(IDGenerator idGenerator, BlobContainerClient blobContainerClient) {
+    public AzureBlobFileStorage(
+            IDGenerator idGenerator, BlobContainerClient blobContainerClient, int blockSize) {
         this.idGenerator = idGenerator;
         this.containerClient = blobContainerClient;
+        this.blockSize = blockSize;
     }
 
     @Override
@@ -67,6 +77,39 @@ public class AzureBlobFileStorage implements FileStorage {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * Streams content of unknown length as staged blocks, one in memory at a time. The blob appears
+     * only on the final commit; blocks staged before a failure are never committed.
+     */
+    @Override
+    public void writeContent(String storagePath, InputStream content) {
+        BlockBlobClient blob = containerClient.getBlobClient(storagePath).getBlockBlobClient();
+        List<String> blockIds = new ArrayList<>();
+        try {
+            for (byte[] block = content.readNBytes(blockSize);
+                    block.length > 0;
+                    block = content.readNBytes(blockSize)) {
+                String blockId = blockId(blockIds.size());
+                blob.stageBlock(blockId, new ByteArrayInputStream(block), block.length);
+                blockIds.add(blockId);
+            }
+        } catch (IOException e) {
+            throw new NonTransientException("Failed to read content for " + storagePath, e);
+        }
+        blob.commitBlockList(blockIds, true);
+    }
+
+    @Override
+    public InputStream readContent(String storagePath) {
+        return containerClient.getBlobClient(storagePath).openInputStream();
+    }
+
+    /** Azure needs every block ID of a blob to be Base64 of the same length. */
+    private static String blockId(int index) {
+        return Base64.getEncoder()
+                .encodeToString(String.format("%08d", index).getBytes(StandardCharsets.UTF_8));
     }
 
     @Override

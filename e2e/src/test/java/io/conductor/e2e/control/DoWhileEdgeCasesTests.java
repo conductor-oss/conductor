@@ -119,7 +119,7 @@ public class DoWhileEdgeCasesTests {
             final int iteration = i;
             // Poll every second to check if the workflow is in the wait task
             // HTTP task before WAIT can take several seconds; allow 30s for conductor-oss postgres
-            await().pollInterval(1, TimeUnit.SECONDS)
+            await().pollInterval(500, TimeUnit.MILLISECONDS)
                     .atMost(60, TimeUnit.SECONDS)
                     .untilAsserted(
                             () -> {
@@ -174,7 +174,7 @@ public class DoWhileEdgeCasesTests {
             taskClient.updateTask(taskResult);
         }
 
-        await().pollInterval(1, TimeUnit.SECONDS)
+        await().pollInterval(500, TimeUnit.MILLISECONDS)
                 .atMost(60, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {
@@ -209,7 +209,7 @@ public class DoWhileEdgeCasesTests {
 
         // Await for the workflow to finish
         // This workflow runs automatically and stops when iteration > 25
-        await().pollInterval(1, TimeUnit.SECONDS)
+        await().pollInterval(500, TimeUnit.MILLISECONDS)
                 .atMost(2, TimeUnit.MINUTES)
                 .untilAsserted(
                         () -> {
@@ -244,7 +244,7 @@ public class DoWhileEdgeCasesTests {
         log.info("Started workflow {}", workflowId);
         workflowIdsToTerminate.add(workflowId);
 
-        await().pollInterval(1, TimeUnit.SECONDS)
+        await().pollInterval(500, TimeUnit.MILLISECONDS)
                 .atMost(2, TimeUnit.MINUTES)
                 .untilAsserted(
                         () -> {

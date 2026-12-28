@@ -17,8 +17,11 @@ import java.util.List;
 
 import org.conductoross.conductor.ai.document.DocumentLoader;
 import org.conductoross.conductor.config.AIIntegrationEnabledCondition;
+import org.conductoross.conductor.model.file.FileIdToFileHandleIdConverter;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
+
+import com.netflix.conductor.sdk.workflow.executor.task.TaskContext;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -56,18 +59,28 @@ public class PdfImageResolver {
                 return decodeDataUri(src);
             }
 
-            // Resolve relative paths against base URL
-            String resolvedSrc = src;
-            if (!isAbsoluteUri(src) && imageBaseUrl != null && !imageBaseUrl.isBlank()) {
-                resolvedSrc =
-                        imageBaseUrl.endsWith("/") ? imageBaseUrl + src : imageBaseUrl + "/" + src;
-            }
-
             // Download via DocumentLoader
-            return downloadImage(resolvedSrc);
+            return downloadImage(withBaseUrl(src, imageBaseUrl));
 
         } catch (Exception e) {
-            log.warn("Failed to resolve image '{}': {}", src, e.getMessage());
+            log.warn("Failed to resolve image '{}' ({})", src, runningTask(), e);
+            return null;
+        }
+    }
+
+    /**
+     * An image given as an absolute location, with its stored content type, from one read. Null
+     * when no loader supports the location or the read fails.
+     */
+    public DocumentLoader.DownloadedDocument resolveWithContentType(String location) {
+        try {
+            return documentLoaders.stream()
+                    .filter(loader -> loader.supports(location))
+                    .findFirst()
+                    .map(loader -> loader.downloadWithContentType(location))
+                    .orElse(null);
+        } catch (Exception e) {
+            log.warn("Failed to resolve image '{}' ({})", location, runningTask(), e);
             return null;
         }
     }
@@ -83,8 +96,22 @@ public class PdfImageResolver {
         return Base64.getDecoder().decode(encoded);
     }
 
-    private boolean isAbsoluteUri(String src) {
-        return src.startsWith("http://") || src.startsWith("https://") || src.startsWith("file://");
+    /**
+     * A relative image path joined to {@code imageBaseUrl}. An absolute location, or any path when
+     * no base URL is given, is returned unchanged.
+     */
+    public static String withBaseUrl(String src, String imageBaseUrl) {
+        if (isAbsoluteUri(src) || imageBaseUrl == null || imageBaseUrl.isBlank()) {
+            return src;
+        }
+        return imageBaseUrl.endsWith("/") ? imageBaseUrl + src : imageBaseUrl + "/" + src;
+    }
+
+    private static boolean isAbsoluteUri(String src) {
+        return src.startsWith("http://")
+                || src.startsWith("https://")
+                || src.startsWith("file://")
+                || FileIdToFileHandleIdConverter.isFileHandleId(src);
     }
 
     private byte[] downloadImage(String location) {
@@ -98,8 +125,22 @@ public class PdfImageResolver {
                         })
                 .orElseGet(
                         () -> {
-                            log.warn("No DocumentLoader supports image location: {}", location);
+                            log.warn(
+                                    "No DocumentLoader supports image location: {} ({})",
+                                    location,
+                                    runningTask());
                             return null;
                         });
+    }
+
+    /** The workflow and task the image is resolved for, to find the task a warning belongs to. */
+    private static String runningTask() {
+        TaskContext context = TaskContext.get();
+        return context == null
+                ? "no running task"
+                : "workflowId="
+                        + context.getWorkflowInstanceId()
+                        + ", taskId="
+                        + context.getTaskId();
     }
 }

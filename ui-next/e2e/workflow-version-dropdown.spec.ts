@@ -6,12 +6,19 @@ test.describe("Workflow version dropdown (#1590)", () => {
     // 1. Generic catch-all routes
     await mockCommonApis(page);
 
-    // 2. Mock cluster-wide /api/metadata/workflow to simulate OSS behavior:
-    // GET /api/metadata/workflow returns every definition in the cluster (including
-    // unrelated workflows with versions 3 and 99) alongside five_case_switch.
-    // The client-side filter must exclude the unrelated definitions (#1590).
+    // 2. GET /api/metadata/workflow returns every definition in the cluster
+    // (including unrelated workflows with versions 3 and 99). The dropdown must
+    // not use it: versions come from /metadata/workflow/{name}/versions (#1590).
     await page.route("**/api/metadata/workflow**", (route) => {
       const url = route.request().url();
+      if (url.includes("/metadata/workflow/five_case_switch/versions")) {
+        return route.fulfill({
+          json: [
+            { name: "five_case_switch", version: 1 },
+            { name: "five_case_switch", version: 2 },
+          ],
+        });
+      }
       if (url.includes("/metadata/workflow/five_case_switch")) {
         return route.fulfill({ json: FIVE_CASE_SWITCH_WORKFLOW });
       }

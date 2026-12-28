@@ -7,7 +7,8 @@ dependencies {
     implementation project(':conductor-annotations')
     api 'com.google.guava:guava:33.7.2-jre'
     api 'com.squareup:javapoet:1.13.0'
-    api 'com.github.jknack:handlebars:4.5.0'
+    // Security: handlebars 4.5.0 is hit by CVE-2026-55760; 4.5.2 clears it.
+    api 'com.github.jknack:handlebars:4.5.2'
     api "com.google.protobuf:protobuf-java:${revProtoBuf}"
     api 'jakarta.annotation:jakarta.annotation-api:2.1.1'
     api gradleApi()

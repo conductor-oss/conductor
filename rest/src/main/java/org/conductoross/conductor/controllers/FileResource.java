@@ -14,7 +14,9 @@ package org.conductoross.conductor.controllers;
 
 import java.io.IOException;
 
+import org.conductoross.conductor.core.exception.FileStorageException;
 import org.conductoross.conductor.core.storage.FileContent;
+import org.conductoross.conductor.core.storage.FileStorage;
 import org.conductoross.conductor.core.storage.FileStorageService;
 import org.conductoross.conductor.model.file.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -23,6 +25,8 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
+
+import com.netflix.conductor.common.run.SearchResult;
 
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.servlet.http.HttpServletRequest;
@@ -41,9 +45,11 @@ import static com.netflix.conductor.rest.config.RequestMappingConstants.FILES;
 public class FileResource {
 
     private final FileStorageService fileStorageService;
+    private final FileStorage fileStorage;
 
-    public FileResource(FileStorageService fileStorageService) {
+    public FileResource(FileStorageService fileStorageService, FileStorage fileStorage) {
         this.fileStorageService = fileStorageService;
+        this.fileStorage = fileStorage;
     }
 
     @PostMapping
@@ -51,6 +57,19 @@ public class FileResource {
     @Operation(summary = "Create a file record and get upload URL")
     public FileUploadResponse createFile(@Valid @RequestBody FileUploadRequest request) {
         return fileStorageService.createFile(request);
+    }
+
+    @GetMapping("/{workflowId}/search")
+    @Operation(summary = "Search the uploaded files owned by a workflow")
+    public SearchResult<FileHandle> searchFiles(
+            @PathVariable("workflowId") String workflowId,
+            @RequestParam(value = "start", defaultValue = "0", required = false) int start,
+            @RequestParam(
+                            value = "size",
+                            defaultValue = FileStorageService.DEFAULT_SEARCH_SIZE,
+                            required = false)
+                    int size) {
+        return fileStorageService.searchFiles(workflowId, start, size);
     }
 
     @GetMapping("/{workflowId}/{fileId}/upload-url")
@@ -68,6 +87,7 @@ public class FileResource {
             @PathVariable("fileId") String fileId,
             HttpServletRequest request)
             throws IOException {
+        requireClientStreaming();
         fileStorageService.uploadContent(workflowId, fileId, request.getInputStream());
     }
 
@@ -75,6 +95,7 @@ public class FileResource {
     @Operation(summary = "Stream raw file content from Conductor storage")
     public ResponseEntity<StreamingResponseBody> downloadFileContent(
             @PathVariable("workflowId") String workflowId, @PathVariable("fileId") String fileId) {
+        requireClientStreaming();
         FileContent content = fileStorageService.downloadContent(workflowId, fileId);
         StreamingResponseBody responseBody = outputStream -> copyAndClose(content, outputStream);
 
@@ -147,6 +168,18 @@ public class FileResource {
             throws IOException {
         try (content) {
             content.getInputStream().transferTo(outputStream);
+        }
+    }
+
+    /**
+     * Clients send and get raw content through Conductor only on the {@code conductor} backend.
+     * Object stores transfer bytes directly between the client and the provider through signed
+     * URLs.
+     */
+    private void requireClientStreaming() {
+        if (fileStorage.getStorageType() != StorageType.CONDUCTOR) {
+            throw new FileStorageException(
+                    "Configured file storage does not support content streaming");
         }
     }
 }

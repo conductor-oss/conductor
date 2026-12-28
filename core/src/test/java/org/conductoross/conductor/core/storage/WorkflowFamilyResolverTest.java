@@ -96,6 +96,19 @@ public class WorkflowFamilyResolverTest {
         assertEquals(Set.of("wf-parent", "wf-child", "wf-gc"), family);
     }
 
+    @Test
+    public void testSiblingsAndTheirChildrenAreNotFamily() {
+        // A sub-agent reads along its own chain only: up to its parent, down to its children.
+        stubWorkflowWithSubWorkflowTasks("wf-parent", null, "wf-c1", "wf-c2");
+        stubWorkflowWithSubWorkflowTasks("wf-c1", "wf-parent", "wf-gc1");
+        stubWorkflowWithSubWorkflowTasks("wf-c2", "wf-parent", "wf-gc2");
+        stubWorkflow("wf-gc1", "wf-c1");
+        stubWorkflow("wf-gc2", "wf-c2");
+
+        assertEquals(Set.of("wf-c1", "wf-parent", "wf-gc1"), resolver.getFamily("wf-c1"));
+        assertEquals(Set.of("wf-gc1", "wf-c1", "wf-parent"), resolver.getFamily("wf-gc1"));
+    }
+
     private void stubWorkflow(String id, String parentId) {
         stubWorkflowWithSubWorkflowTasks(id, parentId);
     }

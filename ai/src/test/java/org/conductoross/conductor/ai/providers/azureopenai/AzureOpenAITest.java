@@ -19,6 +19,7 @@ import java.util.Objects;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.EmbeddingGenRequest;
 import org.conductoross.conductor.ai.model.ImageGenRequest;
+import org.conductoross.conductor.ai.providers.TestModels;
 import org.conductoross.conductor.ai.providers.openai.OpenAIHttpImageModel;
 import org.conductoross.conductor.ai.providers.openai.OpenAIResponsesChatModel;
 import org.conductoross.conductor.ai.providers.openai.OpenAIResponsesChatOptions;
@@ -123,7 +124,7 @@ class AzureOpenAITest {
         @Test
         void testChatCompletion() {
             ChatCompletion input = new ChatCompletion();
-            input.setModel("gpt-4o-mini");
+            input.setModel(TestModels.envOrDefault("AZURE_OPENAI_MODEL", "gpt-4o-mini"));
             input.setMaxTokens(100);
             input.setTemperature(0.7);
 
@@ -152,7 +153,7 @@ class AzureOpenAITest {
                             .readAllBytes();
 
             ChatCompletion input = new ChatCompletion();
-            input.setModel("gpt-4o-mini");
+            input.setModel(TestModels.envOrDefault("AZURE_OPENAI_MODEL", "gpt-4o-mini"));
             input.setMaxTokens(100);
 
             UserMessage userMsg =

@@ -14,6 +14,7 @@ package com.netflix.conductor.annotationsprocessor.protogen;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Arrays;
 
 public class ProtoGenTask {
     private String protoPackage;
@@ -94,7 +95,8 @@ public class ProtoGenTask {
     public void generate() {
         ProtoGen generator = new ProtoGen(protoPackage, javaPackage, goPackage);
         try {
-            generator.processPackage(sourceJar, sourcePackage);
+            generator.processPackages(
+                    sourceJar, Arrays.stream(sourcePackage.split(",")).map(String::trim).toList());
             generator.writeMapper(mapperDir, mapperPackage);
             generator.writeProtos(protosDir);
         } catch (IOException e) {
@@ -116,7 +118,8 @@ public class ProtoGenTask {
         task.setMapperDir(new File(args[argsId++]));
         task.setMapperPackage(args[argsId++]);
         task.setSourceJar(new File(args[argsId++]));
-        task.setSourcePackage(args[argsId]);
+        // The source packages are the last arguments: one or more.
+        task.setSourcePackage(String.join(",", Arrays.copyOfRange(args, argsId, args.length)));
         System.out.println("Running protogen with arguments: " + task);
         task.generate();
         System.out.println("protogen completed.");

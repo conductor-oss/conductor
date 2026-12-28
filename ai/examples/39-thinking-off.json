@@ -1,0 +1,29 @@
+{
+  "name": "thinking_off_workflow",
+  "description": "Chat completion with thinking turned off: reasoningEffort \"none\" is mapped per provider to the field that disables (or minimises) thinking",
+  "version": 1,
+  "schemaVersion": 2,
+  "inputParameters": ["llmProvider", "model", "question"],
+  "tasks": [
+    {
+      "name": "answer_without_thinking",
+      "taskReferenceName": "answer",
+      "type": "LLM_CHAT_COMPLETE",
+      "inputParameters": {
+        "llmProvider": "${workflow.input.llmProvider}",
+        "model": "${workflow.input.model}",
+        "messages": [
+          {
+            "role": "user",
+            "message": "${workflow.input.question}"
+          }
+        ],
+        "reasoningEffort": "none",
+        "maxTokens": 1024
+      }
+    }
+  ],
+  "outputParameters": {
+    "answer": "${answer.output.result}"
+  }
+}

@@ -43,12 +43,20 @@ import static org.mockito.Mockito.when;
 class AnthropicChatModelReasoningTest {
 
     private static ResponseContentBlock textBlock(String text) {
-        return new ResponseContentBlock("text", text, null, null, null, null, null, null);
+        return new ResponseContentBlock("text", text, null, null, null, null, null, null, null);
     }
 
     private static ResponseContentBlock thinkingBlock(String thinking) {
         return new ResponseContentBlock(
-                "thinking", null, null, null, null, thinking, "sig_" + thinking.hashCode(), null);
+                "thinking",
+                null,
+                null,
+                null,
+                null,
+                thinking,
+                "sig_" + thinking.hashCode(),
+                null,
+                null);
     }
 
     @Test
@@ -184,7 +192,15 @@ class AnthropicChatModelReasoningTest {
                         List.of(
                                 thinkingBlock("Real thought."),
                                 new ResponseContentBlock(
-                                        "thinking", null, null, null, null, "  ", "sig", null),
+                                        "thinking",
+                                        null,
+                                        null,
+                                        null,
+                                        null,
+                                        "  ",
+                                        "sig",
+                                        null,
+                                        null),
                                 textBlock("Out.")),
                         "claude-sonnet-4-5",
                         "end_turn",

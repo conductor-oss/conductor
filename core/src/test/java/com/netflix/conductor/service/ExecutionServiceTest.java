@@ -19,10 +19,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.conductoross.conductor.core.execution.NativeContinuationService;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.springframework.test.context.junit4.SpringRunner;
 
@@ -50,11 +52,13 @@ import static com.netflix.conductor.core.utils.Utils.DECIDER_QUEUE;
 import static junit.framework.TestCase.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -86,6 +90,7 @@ public class ExecutionServiceTest {
         when(conductorProperties.getTaskExecutionPostponeDuration())
                 .thenReturn(Duration.ofSeconds(60));
         when(parametersUtils.substituteSecrets(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(executionDAOFacade.updateTaskIfNotTerminal(any())).thenReturn(true);
         executionService =
                 new ExecutionService(
                         workflowExecutor,
@@ -369,6 +374,33 @@ public class ExecutionServiceTest {
         verify(queueDAO).setUnackTimeoutIfShorter(DECIDER_QUEUE, workflowId, 600L * 1000);
     }
 
+    /**
+     * A native workflow's continuation is leased, not taken: its message stays in the queue,
+     * unacknowledged for the continuation timeout, so that another worker gets it if the one that
+     * polled dies. The poll acked every task it handed out, and for the bootstrap and handler lanes
+     * (a task of the code type whose id is the message's) that removed the message.
+     */
+    @Test
+    public void testPollDoesNotAckALeasedContinuation() {
+        String codeType = "greet.v1.code";
+        String messageId = "wf-9|main";
+
+        NativeContinuationService continuations = Mockito.mock(NativeContinuationService.class);
+        executionService.setNativeContinuationService(continuations);
+        Task leased = new Task();
+        leased.setTaskId(messageId);
+        leased.setTaskType(codeType);
+        leased.setWorkflowInstanceId("wf-9");
+        when(queueDAO.pop(eq(codeType), eq(1), anyInt()))
+                .thenReturn(Collections.singletonList(messageId));
+        when(continuations.lease(codeType, messageId, null, "worker1")).thenReturn(leased);
+
+        List<Task> polled = executionService.poll(codeType, "worker1", null, 1, 100);
+
+        assertEquals(Collections.singletonList(leased), polled);
+        verify(queueDAO, never()).ack(anyString(), anyString());
+    }
+
     @Test
     public void testGetLastPollTaskReturnsNullWhenEmpty() {
         String taskType = "test_task";
@@ -385,6 +417,25 @@ public class ExecutionServiceTest {
         // Assert: null returned, no ack called
         assertNull(result);
         verify(queueDAO, times(0)).ack(anyString(), anyString());
+    }
+
+    @Test
+    public void testPollDoesNotHandOutATaskThatChangedSinceItWasRead() {
+        // DECIDER_BUGS item 7: the workflow ended and cancelled the task between the poll's read
+        // and its write; the write is refused, so the cancellation stands
+        String taskId = "task-1";
+        TaskModel taskModel = new TaskModel();
+        taskModel.setTaskId(taskId);
+        taskModel.setTaskType("t");
+        taskModel.setStatus(TaskModel.Status.SCHEDULED);
+        when(queueDAO.pop(anyString(), anyInt(), anyInt())).thenReturn(List.of(taskId));
+        when(executionDAOFacade.getTaskModel(taskId)).thenReturn(taskModel);
+        when(executionDAOFacade.updateTaskIfNotTerminal(taskModel)).thenReturn(false);
+
+        List<Task> polled = executionService.poll("t", "worker", null, 1, 100);
+
+        assertTrue(polled.isEmpty());
+        verify(queueDAO).remove(anyString(), eq(taskId));
     }
 
     @Test

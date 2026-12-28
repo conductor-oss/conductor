@@ -82,7 +82,7 @@ public class DoWhileWithDomainTests {
 
         final String[] subWorkflowId = new String[1];
         await().atMost(33, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow latestWorkflow = workflowClient.getWorkflow(workflowId, true);
@@ -124,7 +124,7 @@ public class DoWhileWithDomainTests {
     private String awaitFirstTaskId(WorkflowClient workflowClient, String workflowId) {
         final String[] taskId = new String[1];
         await().atMost(33, TimeUnit.SECONDS)
-                .pollInterval(1, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Workflow workflow = workflowClient.getWorkflow(workflowId, true);

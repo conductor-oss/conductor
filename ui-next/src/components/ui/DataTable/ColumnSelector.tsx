@@ -86,6 +86,11 @@ export const ColumnsSelector: FunctionComponent<ColumnSorterProps> = ({
           vertical: "top",
           horizontal: "right",
         }}
+        // Without a cap the menu grows to fit its longest tooltip on one line,
+        // because MenuItem is nowrap by default. One 150-character tooltip on
+        // the task definitions table stretched this most of the way across the
+        // screen.
+        slotProps={{ paper: { sx: { maxWidth: 420 } } }}
       >
         {columns
           .map((column, columnIdx) => (
@@ -94,6 +99,10 @@ export const ColumnsSelector: FunctionComponent<ColumnSorterProps> = ({
               value={column.id}
               sx={{
                 borderBottom: "1px solid rgba(128,128,128,.25)",
+                // MenuItem is nowrap by default; let the tooltip run onto a
+                // second line and keep the checkbox beside the label.
+                whiteSpace: "normal",
+                alignItems: "flex-start",
               }}
               onClick={() => {
                 const isChecked = column.omit;

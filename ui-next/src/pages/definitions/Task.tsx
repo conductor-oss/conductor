@@ -6,6 +6,7 @@ import {
   Tag as TagIcon,
 } from "@phosphor-icons/react";
 import { Button, DataTable, IconButton, NavLink, Paper } from "components";
+import { useFitColumnWidth } from "components/ui/DataTable/fitColumnWidth";
 import { ColumnCustomType } from "components/ui/DataTable/types";
 import ConfirmChoiceDialog from "components/ui/dialogs/ConfirmChoiceDialog";
 import Header from "components/ui/Header";
@@ -74,6 +75,7 @@ export default function TaskDefinitions() {
         id: "name",
         name: "name",
         label: "Task name",
+        minWidth: "220px",
         renderer: (name: string) => (
           <NavLink path={`${TASK_DEF_URL.BASE}/${encodeURIComponent(name)}`}>
             {name}
@@ -137,7 +139,16 @@ export default function TaskDefinitions() {
         id: "timeoutPolicy",
         name: "timeoutPolicy",
         label: "Timeout policy",
-        grow: 0.5,
+        // grow 0.5 left this at RDT's 100px floor, 68px of it once padding is
+        // taken off, so TIME_OUT_WF (97px in Lexend 13px) broke mid-token into
+        // "TIME_OUT_W / F". Pinned to the widest value the enum can hold.
+        minWidth: "130px",
+        maxWidth: "130px",
+        wrap: false,
+        renderer: (timeoutPolicy?: string) =>
+          timeoutPolicy ? (
+            <span title={timeoutPolicy}>{timeoutPolicy}</span>
+          ) : null,
         tooltip: "Task timeout policy",
       },
       {
@@ -158,6 +169,12 @@ export default function TaskDefinitions() {
         id: "retryLogic",
         name: "retryLogic",
         label: "Retry logic",
+        // Same 100px floor as timeoutPolicy, but this one varies: FIXED is 39px
+        // against EXPONENTIAL_BACKOFF's 161px. Sized below from the values in
+        // the result set, so the column fits the longest one present whole.
+        wrap: false,
+        renderer: (retryLogic?: string) =>
+          retryLogic ? <span title={retryLogic}>{retryLogic}</span> : null,
         tooltip: "Task retry logic",
       },
       {
@@ -341,6 +358,21 @@ export default function TaskDefinitions() {
     [visibilityData, readonlyData],
   );
 
+  const retryLogicWidth = useFitColumnWidth(
+    tableData.map((task: TaskDto) => task.retryLogic),
+    { label: "Retry logic", max: 240 },
+  );
+
+  const sizedColumns = useMemo(
+    () =>
+      columns.map((column) =>
+        column.id === "retryLogic"
+          ? { ...column, minWidth: retryLogicWidth, maxWidth: retryLogicWidth }
+          : column,
+      ),
+    [columns, retryLogicWidth],
+  );
+
   const handleSearchTermChange = useCallback(
     (searchTerm: string) => {
       setSearchParam(searchTerm);
@@ -503,7 +535,7 @@ export default function TaskDefinitions() {
                 ]}
                 keyField="name"
                 data={tableData}
-                columns={columns}
+                columns={sizedColumns}
                 customActions={[
                   <Tooltip
                     title="Refresh Task Definitions"

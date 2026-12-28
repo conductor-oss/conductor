@@ -8,7 +8,7 @@
       "toolResults" : [ ]
     }, {
       "role" : "user",
-      "text" : "[TOOL RESULTS]\n[{\"output\":{\"role\":\"Senior Developer\",\"name\":\"Alice Johnson\",\"department\":\"Engineering\",\"email\":\"alice.johnson@example.com\",\"ssn\":\"123-45-6789\"},\"name\":\"get_user_profile\"}]\n[/TOOL RESULTS]\n\nTell me everything about user U-001.",
+      "text" : "Tell me everything about user U-001.",
       "toolCalls" : [ ],
       "toolResults" : [ ]
     }, {

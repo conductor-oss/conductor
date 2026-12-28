@@ -47,7 +47,10 @@ import tools.jackson.databind.ObjectMapper;
  * os.environ} fallback when {@code secret_strict_mode=false}.
  */
 @Service
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class CredentialResolutionService {
 
     private static final Logger log = LoggerFactory.getLogger(CredentialResolutionService.class);

@@ -180,15 +180,28 @@ public class AsyncSystemTaskExecutor {
                             task.getTaskType(),
                             task.getTaskId());
                 } else {
+                    if (scheduled) {
+                        // Persist startTime before the reserve, so the reserve runs from after
+                        // updateTime: the message cannot come back before updateTime +
+                        // responseTimeout, and a redelivery of a run that overran is always seen
+                        // as one by hasExceededResponseTimeout (#1321). The pop's lease covers
+                        // this write. Status is left unchanged for start()'s SCHEDULED branch.
+                        task.setStartTime(System.currentTimeMillis());
+                        executionDAOFacade.updateTask(task);
+                    }
                     // Keep the message present but invisible for the run so repair can't re-queue
                     // this running task (#1321). If the reserve fails, the message stays leased at
                     // the queue's default unack timeout and would redeliver and run in parallel, so
                     // don't start it: leave the still-SCHEDULED message to redeliver and retry.
-                    if (!reserveInflightMessage(queueName, task)) {
+                    if (!reserveInflightMessage(queueName, task, systemTask)) {
                         LOGGER.warn(
                                 "Could not reserve in-flight message for {}/{}; skipping execution, will retry on redelivery",
                                 task.getTaskType(),
                                 task.getTaskId());
+                        if (scheduled) {
+                            // not started: the redelivery must not read it as an overrun
+                            task.setStartTime(0);
+                        }
                         return;
                     }
                     Map<String, Object> literalInput = task.getInputData();
@@ -203,10 +216,6 @@ public class AsyncSystemTaskExecutor {
                     task.setInputData(parametersUtils.substituteSecrets(literalInput));
                     try {
                         if (scheduled) {
-                            task.setStartTime(System.currentTimeMillis());
-                            // Persist startTime before invoking so a redelivery can detect an
-                            // overrun (status left unchanged for start()'s SCHEDULED branch).
-                            executionDAOFacade.updateTask(task);
                             Monitors.recordQueueWaitTime(
                                     task.getTaskType(), task.getQueueWaitTime());
                             systemTask.start(workflow, task, workflowExecutor);
@@ -251,7 +260,17 @@ public class AsyncSystemTaskExecutor {
             Monitors.error(AsyncSystemTaskExecutor.class.getSimpleName(), "executeSystemTask");
             LOGGER.error("Error executing system task - {}, with id: {}", systemTask, taskId, e);
         } finally {
-            executionDAOFacade.updateTask(task);
+            // This run saves the copy of the task that it loaded. Another run of the same task, or
+            // a client's update, may have finished the task since, or the execution was removed:
+            // this save then writes nothing, and the task needs no message.
+            if (!executionDAOFacade.updateTaskIfNotTerminal(task)) {
+                LOGGER.info(
+                        "Task {}/{} was finished or removed while this run was in progress; its {} result is not saved",
+                        task.getTaskType(),
+                        task.getTaskId(),
+                        task.getStatus());
+                shouldRemoveTaskFromQueue = true;
+            }
             if (shouldRemoveTaskFromQueue) {
                 queueDAO.remove(queueName, task.getTaskId());
                 LOGGER.debug("{} removed from queue: {}", task, queueName);
@@ -270,9 +289,14 @@ public class AsyncSystemTaskExecutor {
      * message is still leased at only the queue's default unack timeout and would otherwise
      * redeliver and run a second time in parallel.
      */
-    private boolean reserveInflightMessage(String queueName, TaskModel task) {
+    private boolean reserveInflightMessage(
+            String queueName, TaskModel task, WorkflowSystemTask systemTask) {
         try {
-            queueDAO.setUnackTimeout(queueName, task.getTaskId(), reserveSeconds(task) * 1000L);
+            // One second more than the run is allowed: a queue that stores its due time to the
+            // whole second (MySQL) can otherwise give the message back just before
+            // hasExceededResponseTimeout sees the run as overrun.
+            queueDAO.setUnackTimeout(
+                    queueName, task.getTaskId(), (reserveSeconds(task, systemTask) + 1) * 1000L);
             return true;
         } catch (Exception e) {
             LOGGER.error(
@@ -299,8 +323,8 @@ public class AsyncSystemTaskExecutor {
      * responseTimeout} (#1615). Others keep the full timeout so a long run is never redelivered and
      * executed twice (#1321).
      */
-    private long reserveSeconds(TaskModel task) {
-        return isStartIdempotent(task)
+    private long reserveSeconds(TaskModel task, WorkflowSystemTask systemTask) {
+        return isStartIdempotent(task) || systemTask.isExecuteIdempotent()
                 ? SHORT_RESERVE_CALLBACKS * systemTaskCallbackTime
                 : effectiveResponseTimeoutSeconds(task);
     }

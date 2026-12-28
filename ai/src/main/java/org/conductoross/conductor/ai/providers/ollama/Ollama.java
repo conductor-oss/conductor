@@ -96,6 +96,15 @@ public class Ollama implements AIModel {
             builder.format("json");
         }
 
+        // reasoningEffort "none" maps onto Ollama's think=false, which every model accepts. Every
+        // other value leaves "think" unset, as before: Ollama answers HTTP 400 ("does not support
+        // thinking") when a model without thinking receives think=true or a level, so forwarding
+        // low/medium/high would break steps that ran before.
+        String effort = input.getReasoningEffort();
+        if (effort != null && "none".equalsIgnoreCase(effort.trim())) {
+            builder.disableThinking();
+        }
+
         return builder.build();
     }
 

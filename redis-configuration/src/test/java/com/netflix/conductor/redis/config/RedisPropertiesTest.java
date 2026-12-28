@@ -64,6 +64,13 @@ class RedisPropertiesTest {
     }
 
     @Test
+    void defaults_batchedTaskReadsDisabled() {
+        assertFalse(properties.isBatchedTaskReadsEnabled());
+        properties.setBatchedTaskReadsEnabled(true);
+        assertTrue(properties.isBatchedTaskReadsEnabled());
+    }
+
+    @Test
     void defaults_replication() {
         assertEquals(1, properties.getReplicasToSync());
         assertEquals(5000, properties.getReplicaSyncWaitTime());

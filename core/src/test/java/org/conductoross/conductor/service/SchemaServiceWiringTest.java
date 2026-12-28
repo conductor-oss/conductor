@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Not every metadata backend implements a {@link SchemaDAO} — Cassandra does not. {@link
+ * Not every deployment has a metadata backend that implements a {@link SchemaDAO}. {@link
  * InMemorySchemaDAO} stands in for those, so the registry works everywhere; these tests exercise
  * the service over it.
  */

@@ -12,6 +12,7 @@
  */
 package com.netflix.conductor.tasks.http;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -27,6 +28,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.UriComponentsBuilder;
 
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
@@ -172,7 +174,7 @@ public class HttpTask extends WorkflowSystemTask {
         try {
             ResponseEntity<String> responseEntity =
                     restTemplate.exchange(
-                            input.getUri(),
+                            toUri(input.getUri()),
                             HttpMethod.valueOf(input.getMethod()),
                             request,
                             String.class);
@@ -194,6 +196,21 @@ public class HttpTask extends WorkflowSystemTask {
             String reason = ex.getLocalizedMessage();
             LOGGER.error(reason, ex);
             throw new Exception(reason);
+        }
+    }
+
+    /**
+     * The URI to call. A URI the caller already encoded, one whose every character is allowed where
+     * it is or is a {@code %XX} escape, is sent as written, so its escapes are not encoded a second
+     * time. Any other is encoded here, as before, with a {@code {...}} taken as text: a URI given
+     * to the task is never a template to expand, so a query such as {@code {service="checkout"}}
+     * (Loki, Prometheus) is sent instead of failing with "Not enough variable values available".
+     */
+    static URI toUri(String uri) {
+        try {
+            return UriComponentsBuilder.fromUriString(uri).build(true).toUri();
+        } catch (IllegalArgumentException notEncoded) {
+            return UriComponentsBuilder.fromUriString(uri).build().encode().toUri();
         }
     }
 

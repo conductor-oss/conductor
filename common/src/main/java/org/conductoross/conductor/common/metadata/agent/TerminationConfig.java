@@ -28,7 +28,9 @@ import lombok.NoArgsConstructor;
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class TerminationConfig {
 
-    /** Condition type: text_mention, stop_message, max_message, token_usage, and, or. */
+    /**
+     * Condition type: text_mention, stop_message, max_message, token_usage, time_limit, and, or.
+     */
     private String type;
 
     // --- TextMentionTermination ---
@@ -45,6 +47,9 @@ public class TerminationConfig {
     private Integer maxTotalTokens;
     private Integer maxPromptTokens;
     private Integer maxCompletionTokens;
+
+    // --- TimeLimitTermination: seconds since the root workflow started ---
+    private Integer maxSeconds;
 
     // --- Composite (AND/OR) ---
     private List<TerminationConfig> conditions;

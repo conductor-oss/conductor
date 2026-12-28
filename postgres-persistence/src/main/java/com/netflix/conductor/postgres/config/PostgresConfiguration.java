@@ -26,6 +26,8 @@ import org.conductoross.conductor.postgres.dao.PostgresSkillMetadataDAO;
 import org.conductoross.conductor.postgres.dao.PostgresSkillPackageDAO;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.configuration.FluentConfiguration;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -49,6 +51,8 @@ import tools.jackson.databind.ObjectMapper;
 // By default, the datasource configuration is excluded in the main module.
 @Import(DataSourceAutoConfiguration.class)
 public class PostgresConfiguration {
+
+    private static final Logger log = LoggerFactory.getLogger(PostgresConfiguration.class);
 
     DataSource dataSource;
 
@@ -77,15 +81,32 @@ public class PostgresConfiguration {
 
         config.locations(locations.toArray(new String[0]));
 
-        return config.configuration(Map.of("flyway.postgresql.transactional.lock", "false"))
-                .schemas(properties.getSchema())
-                .dataSource(dataSource)
-                .outOfOrder(true)
-                .baselineOnMigrate(true)
-                // default baseline version 1 would skip V1 when the scheduler flyway
-                // (same schema, own history table) migrates first
-                .baselineVersion("0")
-                .load();
+        Flyway flyway =
+                config.configuration(Map.of("flyway.postgresql.transactional.lock", "false"))
+                        .schemas(properties.getSchema())
+                        .dataSource(dataSource)
+                        .outOfOrder(true)
+                        .baselineOnMigrate(true)
+                        // default baseline version 1 would skip V1 when the scheduler flyway
+                        // (same schema, own history table) migrates first
+                        .baselineVersion("0")
+                        .validateOnMigrate(properties.isFlywayValidateOnMigrate())
+                        .load();
+
+        if (properties.isFlywayRepairOnMigrate()) {
+            log.warn(
+                    "flywayRepairOnMigrate is enabled: Flyway repair() will run on every startup. "
+                            + "Disable this property once the checksum mismatch has been resolved.");
+            flyway.repair();
+        }
+
+        if (!properties.isFlywayValidateOnMigrate()) {
+            log.warn(
+                    "flywayValidateOnMigrate is false: migration checksum validation is disabled. "
+                            + "Corrupted or modified migrations will not be detected. Use only as a last resort.");
+        }
+
+        return flyway;
     }
 
     @Bean
@@ -169,7 +190,10 @@ public class PostgresConfiguration {
 
     @Bean
     @DependsOn({"flywayForPrimaryDb"})
-    @ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+    @ConditionalOnProperty(
+            name = "conductor.integrations.ai.enabled",
+            havingValue = "true",
+            matchIfMissing = true)
     public PostgresSkillMetadataDAO postgresSkillMetadataDAO(
             @Qualifier("postgresRetryTemplate") RetryTemplate retryTemplate,
             ObjectMapper objectMapper) {
@@ -178,7 +202,10 @@ public class PostgresConfiguration {
 
     @Bean
     @DependsOn({"flywayForPrimaryDb"})
-    @ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+    @ConditionalOnProperty(
+            name = "conductor.integrations.ai.enabled",
+            havingValue = "true",
+            matchIfMissing = true)
     public PostgresSkillPackageDAO postgresSkillPackageDAO(
             @Qualifier("postgresRetryTemplate") RetryTemplate retryTemplate,
             ObjectMapper objectMapper) {

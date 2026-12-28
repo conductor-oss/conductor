@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.conductoross.conductor.ai.LLMs;
+import org.conductoross.conductor.ai.WebSearch;
 import org.conductoross.conductor.ai.model.AudioGenRequest;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.ChatMessage;
@@ -25,6 +26,7 @@ import org.conductoross.conductor.ai.model.ImageGenRequest;
 import org.conductoross.conductor.ai.model.LLMResponse;
 import org.conductoross.conductor.ai.model.TextCompletion;
 import org.conductoross.conductor.ai.model.VideoGenRequest;
+import org.conductoross.conductor.ai.model.WebSearchRequest;
 import org.conductoross.conductor.config.AIIntegrationEnabledCondition;
 import org.conductoross.conductor.core.execution.tasks.AnnotatedSystemTaskWorker;
 import org.springframework.context.annotation.Conditional;
@@ -94,6 +96,11 @@ public class LLMWorkers implements AnnotatedSystemTaskWorker {
         }
 
         return result;
+    }
+
+    @WorkerTask(value = "WEB_SEARCH")
+    public Map<String, Object> webSearch(WebSearchRequest input) {
+        return WebSearch.search(llm, TaskContext.get().getTask(), input);
     }
 
     @WorkerTask(value = "LLM_TEXT_COMPLETE")

@@ -11,6 +11,19 @@
  *  specific language governing permissions and limitations under the License.
  */
 
+pluginManagement {
+    repositories {
+        // Maven Central rate-limits shared GitHub runner IPs with HTTP 429. Plugin
+        // dependencies are otherwise fetched through the plugin portal's Central
+        // proxy, which is what failed the build job. The GCS mirror serves the
+        // same immutable Maven artifacts, so try it before the plugin portal.
+        maven {
+            url "https://maven-central.storage-download.googleapis.com/maven2/"
+        }
+        gradlePluginPortal()
+    }
+}
+
 rootProject.name = 'conductor'
 
 include 'ai'

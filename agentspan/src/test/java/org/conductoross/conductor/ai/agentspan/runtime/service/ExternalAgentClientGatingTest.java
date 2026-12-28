@@ -53,12 +53,13 @@ class ExternalAgentClientGatingTest {
 
     @Test
     void clientsAreAbsentWhenAiIntegrationIsDisabled() {
-        runner.run(
-                ctx -> {
-                    assertThat(ctx).doesNotHaveBean(BedrockAgentClient.class);
-                    assertThat(ctx).doesNotHaveBean(AzureFoundryAgentClient.class);
-                    assertThat(ctx).doesNotHaveBean(CredentialResolutionService.class);
-                });
+        runner.withPropertyValues("conductor.integrations.ai.enabled=false")
+                .run(
+                        ctx -> {
+                            assertThat(ctx).doesNotHaveBean(BedrockAgentClient.class);
+                            assertThat(ctx).doesNotHaveBean(AzureFoundryAgentClient.class);
+                            assertThat(ctx).doesNotHaveBean(CredentialResolutionService.class);
+                        });
     }
 
     @Test

@@ -126,6 +126,12 @@ public class PullWorkflowMessages extends WorkflowSystemTask {
         return true;
     }
 
+    /** With claims, running this task twice returns the same messages, so a re-run is safe. */
+    @Override
+    public boolean isExecuteIdempotent() {
+        return dao.supportsClaims();
+    }
+
     @Override
     public Optional<Long> getEvaluationOffset(TaskModel taskModel, long maxOffset) {
         // Poll every 1 second while waiting for messages.

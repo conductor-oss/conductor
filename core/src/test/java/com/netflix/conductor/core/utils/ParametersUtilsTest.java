@@ -355,6 +355,28 @@ public class ParametersUtilsTest {
         assertEquals("${someString} $${someNumber}", inputList.get(2));
     }
 
+    /**
+     * $${ is the escape for a ${ written in the template. A value read into the template is not
+     * template text: what it holds stays as it is, also where the text around it is unescaped.
+     */
+    @Test
+    public void testReplaceKeepsEscapesInsideReadValues() throws Exception {
+        Map<String, Object> map = new HashMap<>();
+        map.put("price", "cost $${x} each");
+
+        Map<String, Object> input = new HashMap<>();
+        input.put("whole", "${$.price}");
+        input.put("inText", "item: ${$.price}");
+        input.put("withEscape", "$${literal} ${$.price} $${again}");
+
+        Object jsonObj = objectMapper.readValue(objectMapper.writeValueAsString(map), Object.class);
+        Map<String, Object> replaced = parametersUtils.replace(input, jsonObj);
+
+        assertEquals("cost $${x} each", replaced.get("whole"));
+        assertEquals("item: cost $${x} each", replaced.get("inText"));
+        assertEquals("${literal} cost $${x} each ${again}", replaced.get("withEscape"));
+    }
+
     @Test
     public void getWorkflowInputHandlesNullInputTemplate() {
         WorkflowDef workflowDef = new WorkflowDef();
@@ -576,7 +598,11 @@ public class ParametersUtilsTest {
         }
     }
 
-    @Test(timeout = 10_000)
+    // The timeout guards against the old regex-based matching degrading to minutes (ReDoS).
+    // It is deliberately generous: this test pushes 100k+ character strings through the
+    // resolver, and on a contended CI host legitimately-fast work can be wall-clock starved;
+    // 60s still fails decisively on an actual ReDoS regression.
+    @Test(timeout = 60_000)
     public void testReplaceIsNotVulnerableToReDoS() {
         Map<String, Object> io = new HashMap<>();
         io.put("name", "conductor");

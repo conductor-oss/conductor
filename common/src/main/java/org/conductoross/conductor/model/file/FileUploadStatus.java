@@ -18,6 +18,6 @@ public enum FileUploadStatus {
     PENDING,
     UPLOADING,
     UPLOADED,
-    /** Set by the background audit when an {@link #UPLOADING} record remains stale. */
+    /** Set when a server-side write fails. */
     FAILED
 }

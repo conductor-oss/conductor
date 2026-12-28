@@ -17,6 +17,7 @@ import java.util.Locale;
 import java.util.Objects;
 
 import org.conductoross.conductor.ai.model.ChatCompletion;
+import org.conductoross.conductor.ai.providers.TestModels;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -98,7 +99,7 @@ class PerplexityAITest {
         @Test
         void testChatCompletion() {
             ChatCompletion input = new ChatCompletion();
-            input.setModel("sonar");
+            input.setModel(TestModels.envOrDefault("PERPLEXITY_MODEL", "sonar"));
             input.setMaxTokens(100);
             input.setTemperature(0.7);
 
@@ -127,7 +128,7 @@ class PerplexityAITest {
                             .readAllBytes();
 
             ChatCompletion input = new ChatCompletion();
-            input.setModel("sonar");
+            input.setModel(TestModels.envOrDefault("PERPLEXITY_MODEL", "sonar"));
             input.setMaxTokens(100);
 
             UserMessage userMsg =

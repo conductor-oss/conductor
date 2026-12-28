@@ -40,7 +40,10 @@ import lombok.RequiredArgsConstructor;
 @RestController
 @RequestMapping({"/api/agent"})
 @RequiredArgsConstructor
-@ConditionalOnProperty(name = "conductor.integrations.ai.enabled", havingValue = "true")
+@ConditionalOnProperty(
+        name = "conductor.integrations.ai.enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 public class AgentController {
 
     private final AgentService agentService;

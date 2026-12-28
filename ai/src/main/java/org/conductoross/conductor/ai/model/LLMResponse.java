@@ -43,6 +43,9 @@ public class LLMResponse {
     private String reasoning;
     private Integer reasoningTokens;
 
+    /** Pages the provider's built-in web search returned or cited; null without web search. */
+    private List<WebSource> webSources;
+
     public boolean hasToolCalls() {
         return toolCalls != null && !toolCalls.isEmpty();
     }

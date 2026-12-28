@@ -12,12 +12,15 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.compiler;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.junit.jupiter.api.Test;
 
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.events.ScriptEvaluator;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -99,6 +102,91 @@ class GuardrailCompilerTest {
         assertThat(results.get(0).getTasks().get(1).getType()).isEqualTo("INLINE");
     }
 
+    // ── An LLM check of a tool result shows the policy, not the judge's reason ──
+
+    private static GuardrailConfig llmGuardrail(String position) {
+        return GuardrailConfig.builder()
+                .name("no_pii")
+                .guardrailType("llm")
+                .position(position)
+                .model("openai/gpt-4o")
+                .policy("Tool output must not contain personal information.")
+                .onFail("retry")
+                .build();
+    }
+
+    private static String parserScript(GuardrailCompiler.GuardrailTaskResult result) {
+        return (String) result.getTasks().get(1).getInputParameters().get("expression");
+    }
+
+    @Test
+    void llmCheckOfAToolResultFailsWithThePolicyNotTheJudgesReason() {
+        var results =
+                new GuardrailCompiler()
+                        .compileToolGuardrailTasks(
+                                List.of(llmGuardrail("output")), "agent", "${ref}");
+
+        assertThat(parserScript(results.get(0)))
+                .contains(
+                        "var fail_message = \"the result breaks this policy: Tool output must not"
+                                + " contain personal information.\";");
+    }
+
+    @Test
+    void llmCheckOfAToolCallKeepsTheJudgesReason() {
+        GuardrailCompiler gc = new GuardrailCompiler();
+        for (String position : java.util.Arrays.asList("input", null)) {
+            var results =
+                    gc.compileToolGuardrailTasks(
+                            List.of(llmGuardrail(position)), "agent", "${ref}");
+            assertThat(parserScript(results.get(0)))
+                    .as("position %s", position)
+                    .contains("var fail_message = null;");
+        }
+    }
+
+    @Test
+    void agentLevelLlmCheckKeepsTheJudgesReason() {
+        var results =
+                new GuardrailCompiler()
+                        .compileGuardrailTasks(List.of(llmGuardrail("output")), "agent", "${ref}");
+
+        assertThat(parserScript(results.get(0))).contains("var fail_message = null;");
+    }
+
+    /**
+     * An LLM judge gets only its own messages: the policy and the content. In the agent loop, the
+     * history mapper otherwise adds the judge's earlier verdicts, and a retry judges the wrong
+     * text.
+     */
+    @Test
+    void everyLlmJudgeCallGetsNoConversationHistory() {
+        GuardrailCompiler gc = new GuardrailCompiler();
+        var agentOutput =
+                gc.compileGuardrailTasks(List.of(llmGuardrail("output")), "agent", "${ref}");
+        var toolCall =
+                gc.compileToolGuardrailTasks(List.of(llmGuardrail("input")), "agent", "${ref}");
+        var toolResult =
+                gc.compileToolGuardrailTasks(List.of(llmGuardrail("output")), "agent", "${ref}");
+
+        for (var result : List.of(agentOutput.get(0), toolCall.get(0), toolResult.get(0))) {
+            assertThat(result.getTasks().get(0).getType()).isEqualTo("LLM_CHAT_COMPLETE");
+            assertThat(result.getTasks().get(0).getInputParameters())
+                    .containsEntry(
+                            org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder
+                                    .NO_HISTORY,
+                            true);
+        }
+    }
+
+    @Test
+    void toolResultFailMessageWithoutAPolicy() {
+        GuardrailConfig noPolicy =
+                GuardrailConfig.builder().name("g").guardrailType("llm").policy(" ").build();
+        assertThat(GuardrailCompiler.toolResultFailMessage(noPolicy))
+                .isEqualTo("the result breaks the guardrail's policy");
+    }
+
     @Test
     void testCustomGuardrail() {
         GuardrailConfig g =
@@ -115,13 +203,15 @@ class GuardrailCompilerTest {
 
         assertThat(results).hasSize(1);
         assertThat(results.get(0).isInline()).isTrue();
-        assertThat(results.get(0).getTasks()).hasSize(2);
-        assertThat(results.get(0).getTasks().get(0).getType()).isEqualTo("SIMPLE");
-        assertThat(results.get(0).getTasks().get(1).getType()).isEqualTo("INLINE");
+        // retry count (INLINE), worker (SIMPLE), normalize (INLINE)
+        assertThat(results.get(0).getTasks()).hasSize(3);
+        assertThat(results.get(0).getTasks().get(0).getType()).isEqualTo("INLINE");
+        assertThat(results.get(0).getTasks().get(1).getType()).isEqualTo("SIMPLE");
+        assertThat(results.get(0).getTasks().get(2).getType()).isEqualTo("INLINE");
     }
 
     @Test
-    void testCustomGuardrailNormalizeWiresLiveIterationAndMaxRetriesForEscalation() {
+    void testCustomGuardrailNormalizeWiresRetryCountAndMaxRetriesForEscalation() {
         GuardrailConfig g =
                 GuardrailConfig.builder()
                         .name("custom_check")
@@ -135,12 +225,11 @@ class GuardrailCompilerTest {
         GuardrailCompiler gc = new GuardrailCompiler();
         var results = gc.compileGuardrailTasks(List.of(g), "agent", "${ref}");
 
-        WorkflowTask normalize = results.get(0).getTasks().get(1);
+        WorkflowTask normalize = results.get(0).getTasks().get(2);
         assertThat(normalize.getType()).isEqualTo("INLINE");
-        // - must read from DO_WHILE task's OUTPUT: ${<loop>.output.iteration}
-        // - bare ${<loop>.iteration} = null mid-loop -> escalation silently disabled
+        // iteration is the number of retries this guardrail caused, not the loop turn
         assertThat((String) normalize.getInputParameters().get("iteration"))
-                .isEqualTo("${agent_loop.output.iteration}");
+                .isEqualTo("${agent_output_guardrail_custom_check_retries.output.result}");
         assertThat(normalize.getInputParameters().get("max_retries")).isEqualTo(3);
         // normalize script: same retry->raise coercion as regex/llm scripts
         assertThat((String) normalize.getInputParameters().get("expression"))
@@ -164,7 +253,7 @@ class GuardrailCompilerTest {
         GuardrailCompiler gc = new GuardrailCompiler();
         var results = gc.compileGuardrailTasks(List.of(g), "agent", "${ref}");
 
-        WorkflowTask workerTask = results.get(0).getTasks().get(0);
+        WorkflowTask workerTask = results.get(0).getTasks().get(1);
         assertThat(workerTask.getInputParameters())
                 .containsEntry("content", "${ref}")
                 .containsEntry("input", "${ref}")
@@ -223,6 +312,107 @@ class GuardrailCompilerTest {
         assertThat(routing.getSwitchTask().getType()).isEqualTo("SWITCH");
         assertThat(routing.getSwitchTask().getDecisionCases()).containsKey("retry");
         assertThat(routing.getRetryRef()).isEqualTo("agent_guardrail_retry");
+    }
+
+    /**
+     * An output guardrail of an agent loop: on the last turn that the loop allows, {@code retry}
+     * routes to {@code raise}, because no turn is left for the retry. Before that, it retries.
+     */
+    @Test
+    void retryOnTheLastTurnOfTheLoopRoutesToRaise() {
+        GuardrailConfig g =
+                GuardrailConfig.builder()
+                        .name("test")
+                        .guardrailType("custom")
+                        .taskName("test_worker")
+                        .position("output")
+                        .onFail("retry")
+                        .build();
+
+        WorkflowTask sw =
+                new GuardrailCompiler()
+                        .compileGuardrailRouting(
+                                g,
+                                "guard_ref",
+                                "${content}",
+                                "agent",
+                                "",
+                                false,
+                                null,
+                                "${agent_loop.output.iteration}",
+                                3,
+                                "${agent_llm.taskId}")
+                        .getSwitchTask();
+
+        assertThat(sw.getEvaluatorType()).isEqualTo("graaljs");
+        assertThat(sw.getInputParameters())
+                .containsEntry("switchCaseValue", "${guard_ref.output.on_fail}")
+                .containsEntry("turn", "${agent_loop.output.iteration}")
+                .containsEntry("maxTurns", 3);
+        assertThat(route(sw, "retry", 1)).isEqualTo("retry");
+        assertThat(route(sw, "retry", 2)).isEqualTo("retry");
+        assertThat(route(sw, "retry", 3)).isEqualTo("raise");
+        assertThat(route(sw, "raise", 3)).isEqualTo("raise");
+        assertThat(route(sw, "pass", 3)).isEqualTo("pass");
+        assertThat(sw.getDecisionCases()).containsKeys("retry", "raise");
+    }
+
+    @Test
+    void raiseGuardrailOfAnAgentLoopKeepsTheValueSwitch() {
+        GuardrailConfig g =
+                GuardrailConfig.builder()
+                        .name("test")
+                        .guardrailType("regex")
+                        .position("output")
+                        .onFail("raise")
+                        .build();
+
+        WorkflowTask sw =
+                new GuardrailCompiler()
+                        .compileGuardrailRouting(
+                                g,
+                                "guard_ref",
+                                "${content}",
+                                "agent",
+                                "",
+                                true,
+                                null,
+                                "${agent_loop.output.iteration}",
+                                3,
+                                "${agent_llm.taskId}")
+                        .getSwitchTask();
+
+        assertThat(sw.getEvaluatorType()).isEqualTo("value-param");
+        assertThat(sw.getInputParameters()).doesNotContainKey("turn");
+    }
+
+    @Test
+    void toolGuardrailRetryRoutingHasNoTurnLimit() {
+        GuardrailConfig g =
+                GuardrailConfig.builder()
+                        .name("test")
+                        .guardrailType("regex")
+                        .position("input")
+                        .onFail("retry")
+                        .build();
+
+        WorkflowTask sw =
+                new GuardrailCompiler()
+                        .compileToolGuardrailRouting(
+                                g, "guard_ref", "${content}", "agent", "", true)
+                        .getSwitchTask();
+
+        assertThat(sw.getEvaluatorType()).isEqualTo("value-param");
+        assertThat(sw.getInputParameters()).doesNotContainKey("turn");
+    }
+
+    /** The case that the switch picks for this verdict on this turn. */
+    private static Object route(WorkflowTask sw, String onFail, int turn) {
+        Map<String, Object> input = new HashMap<>();
+        input.put("switchCaseValue", onFail);
+        input.put("turn", turn);
+        input.put("maxTurns", sw.getInputParameters().get("maxTurns"));
+        return ScriptEvaluator.eval(sw.getExpression(), input);
     }
 
     @Test
@@ -293,11 +483,11 @@ class GuardrailCompilerTest {
     }
 
     @Test
-    void testToolGuardrailIterationUsesLiveLoopCounterForAllTypes() {
-        // - compileToolGuardrailTasks used to pass constant "1", not live DoWhile counter
-        // - silently disabled retry->raise escalation for every tool-guardrail type
-        // - must resolve to ${<agent>_loop.output.iteration} (agent-level expression)
-        // - never literal "1", never bare (pre-cc025ed0) ${<agent>_loop.iteration}
+    void testGuardrailIterationIsTheRetryCountOfTheGuardrailForAllTypes() {
+        // - iteration used to be the agent loop turn: a guardrail that first failed in turn
+        //   maxRetries or later raised with no retry
+        // - now: the retries this guardrail caused, from its own workflow variable
+        // - workers get it as an integer (the Python SDK falls back to the loop turn otherwise)
         GuardrailConfig customGuard =
                 GuardrailConfig.builder()
                         .name("custom_check")
@@ -331,15 +521,23 @@ class GuardrailCompilerTest {
                         List.of(customGuard, regexGuard, llmGuard), "agent", "${ref}");
         assertThat(results).hasSize(3);
 
-        // custom: iteration lands on the SIMPLE worker task (index 0)
-        assertThat((String) results.get(0).getTasks().get(0).getInputParameters().get("iteration"))
-                .isEqualTo("${agent_loop.output.iteration}");
+        // custom: the retry count task (index 0) reads the variable; the worker (index 1) gets it
+        assertThat(results.get(0).getTasks().get(0).getInputParameters())
+                .containsEntry(
+                        "retries",
+                        "${workflow.variables._guardrail_retries_agent_tool_output_guardrail_custom_check}");
+        assertThat((String) results.get(0).getTasks().get(1).getInputParameters().get("iteration"))
+                .isEqualTo("${agent_tool_output_guardrail_custom_check_retries.output.result}");
         // regex: single INLINE task
         assertThat((String) results.get(1).getTasks().get(0).getInputParameters().get("iteration"))
-                .isEqualTo("${agent_loop.output.iteration}");
+                .isEqualTo(
+                        "${workflow.variables._guardrail_retries_agent_tool_regex_guardrail_regex_check}");
         // llm: iteration lands on the parser INLINE task (index 1)
         assertThat((String) results.get(2).getTasks().get(1).getInputParameters().get("iteration"))
-                .isEqualTo("${agent_loop.output.iteration}");
+                .isEqualTo(
+                        "${workflow.variables._guardrail_retries_agent_tool_llm_guardrail_llm_check}");
+        // never the loop turn
+        assertThat(String.valueOf(results)).doesNotContain("_loop.output.iteration");
     }
 
     // ── Reachable-cases-only emission tests ───────────────────────────
@@ -416,5 +614,34 @@ class GuardrailCompilerTest {
                         .compileGuardrailRouting(g, "guard_ref", "${content}", "agent", "", true);
 
         assertThat(routing.getSwitchTask().getDecisionCases()).containsOnlyKeys("human", "raise");
+    }
+
+    @Test
+    void retryCaseCountsTheRetryOfTheGuardrail() {
+        GuardrailConfig g =
+                GuardrailConfig.builder()
+                        .name("no_sql")
+                        .guardrailType("regex")
+                        .onFail("retry")
+                        .maxRetries(3)
+                        .patterns(List.of("DROP"))
+                        .mode("block")
+                        .build();
+        GuardrailCompiler gc = new GuardrailCompiler();
+        var gr = gc.compileToolGuardrailTasks(List.of(g), "agent", "${ref}").get(0);
+
+        var routing =
+                gc.compileGuardrailRouting(g, gr.getRefName(), "${ref}", "agent", "_tg", true);
+        List<WorkflowTask> retryCase = routing.getSwitchTask().getDecisionCases().get("retry");
+
+        assertThat(retryCase)
+                .extracting(WorkflowTask::getType)
+                .containsExactly("INLINE", "INLINE", "SET_VARIABLE");
+        assertThat(retryCase.get(0).getTaskReferenceName()).isEqualTo(routing.getRetryRef());
+        String variable = "_guardrail_retries_" + gr.getRefName();
+        assertThat(retryCase.get(1).getInputParameters())
+                .containsEntry("retries", "${workflow.variables." + variable + "}");
+        assertThat(retryCase.get(2).getInputParameters())
+                .containsEntry(variable, "${agent_guardrail_retry_count_tg.output.result}");
     }
 }

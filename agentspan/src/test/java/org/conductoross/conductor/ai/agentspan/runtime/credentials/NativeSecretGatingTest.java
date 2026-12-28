@@ -36,7 +36,13 @@ class NativeSecretGatingTest {
 
     @Test
     void nativeResolutionIsAbsentWhenAiIntegrationIsDisabled() {
-        runner.run(ctx -> assertThat(ctx).doesNotHaveBean(CredentialResolutionService.class));
+        runner.withPropertyValues("conductor.integrations.ai.enabled=false")
+                .run(ctx -> assertThat(ctx).doesNotHaveBean(CredentialResolutionService.class));
+    }
+
+    @Test
+    void nativeResolutionIsPresentByDefault() {
+        runner.run(ctx -> assertThat(ctx).hasSingleBean(CredentialResolutionService.class));
     }
 
     @Test

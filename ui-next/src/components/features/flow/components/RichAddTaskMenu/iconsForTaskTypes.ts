@@ -94,7 +94,6 @@ export const iconForTaskTypeMap = {
   [TaskType.GET_WORKFLOW]: CloudArrowDown,
   [TaskType.LLM_CHAT_COMPLETE]: LlmChatComplete,
   [TaskType.GRPC]: Globe,
-  [TaskType.INTEGRATION]: MCPIcon,
   [TaskType.CHUNK_TEXT]: RowsIcon,
   [TaskType.LIST_FILES]: FilesIcon,
   [TaskType.PARSE_DOCUMENT]: FileMagnifyingGlass,

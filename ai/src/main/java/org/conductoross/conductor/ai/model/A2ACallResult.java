@@ -49,6 +49,18 @@ public class A2ACallResult {
     /** Latest or final text produced by either agent type. */
     private String text;
 
+    /** Source turns in first-seen order, each containing the events published for that turn. */
+    private List<Map<String, Object>> turns;
+
+    /** Journal entries published without a source turn ID. */
+    private List<Map<String, Object>> turnEvents;
+
+    /** Last sequence consumed from the negotiated remote turn history. */
+    private Long traceCursor;
+
+    /** Latest user-facing status text received while polling a remote A2A task. */
+    private String progress;
+
     /** Direct reply or current status message returned by either agent type. */
     private A2AMessage agentMessage;
 

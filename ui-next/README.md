@@ -391,3 +391,5 @@ When consuming as a library, the following must be provided by the host app:
 - `react-router` / `react-router-dom` ^7
 - `@mui/material`, `@mui/icons-material`, `@mui/system`, `@mui/x-date-pickers`
 - `@emotion/react`, `@emotion/styled`
+
+<!-- CI UI pipeline validation trigger: merged ci-ui workflow, first live run. -->

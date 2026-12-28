@@ -18,6 +18,7 @@ import java.util.Objects;
 
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.EmbeddingGenRequest;
+import org.conductoross.conductor.ai.providers.TestModels;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -100,7 +101,9 @@ class BedrockTest {
         @Test
         void testChatCompletion() {
             ChatCompletion input = new ChatCompletion();
-            input.setModel("us.anthropic.claude-haiku-4-5-20251001-v1:0");
+            input.setModel(
+                    TestModels.envOrDefault(
+                            "BEDROCK_MODEL", "us.anthropic.claude-haiku-4-5-20251001-v1:0"));
             input.setMaxTokens(100);
             input.setTemperature(0.7);
 
@@ -168,7 +171,9 @@ class BedrockTest {
             // Inference-profile id (bare model ids are rejected for on-demand
             // throughput), on a current model: claude-3-haiku is marked Legacy by the
             // provider and Bedrock blocks it after 30 days of inactivity.
-            input.setModel("us.anthropic.claude-haiku-4-5-20251001-v1:0");
+            input.setModel(
+                    TestModels.envOrDefault(
+                            "BEDROCK_MODEL", "us.anthropic.claude-haiku-4-5-20251001-v1:0"));
             input.setMaxTokens(100);
 
             UserMessage userMsg =

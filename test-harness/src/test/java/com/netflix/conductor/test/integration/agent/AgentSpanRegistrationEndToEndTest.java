@@ -12,6 +12,7 @@
  */
 package com.netflix.conductor.test.integration.agent;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,7 @@ import org.conductoross.conductor.ai.agentspan.runtime.service.AgentService;
 import org.conductoross.conductor.common.metadata.agent.AgentConfig;
 import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
 import org.conductoross.conductor.common.metadata.agent.AgentStartResponse;
+import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,12 +50,14 @@ import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
 import com.netflix.conductor.common.run.Workflow;
 import com.netflix.conductor.common.utils.ExternalPayloadStorage;
+import com.netflix.conductor.core.dal.ExecutionDAOFacade;
 import com.netflix.conductor.core.execution.AsyncSystemTaskExecutor;
 import com.netflix.conductor.core.execution.StartWorkflowInput;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
 import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
 import com.netflix.conductor.dao.QueueDAO;
+import com.netflix.conductor.model.WorkflowModel;
 import com.netflix.conductor.s3.storage.S3PayloadStorage;
 import com.netflix.conductor.service.ExecutionService;
 import com.netflix.conductor.service.MetadataService;
@@ -66,6 +70,7 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -174,6 +179,7 @@ class AgentSpanRegistrationEndToEndTest {
     @Autowired private MetadataService metadataService;
     @Autowired private ExternalPayloadStorage externalPayloadStorage;
     @Autowired private WorkflowExecutor workflowExecutor;
+    @Autowired private ExecutionDAOFacade executionDAOFacade;
     @Autowired private ExecutionService executionService;
     @Autowired private QueueDAO queueDAO;
     @Autowired private AsyncSystemTaskExecutor asyncSystemTaskExecutor;
@@ -322,6 +328,224 @@ class AgentSpanRegistrationEndToEndTest {
     }
 
     /**
+     * A tool guardrail blocks the model's call (rule T6 and decision D9 of
+     * specs/agent-guardrails/tool-guardrails.md). The next request gives the model the blocked
+     * call, without its arguments, and a tool result that says why. The live provider must accept
+     * that history, and the agent must finish.
+     */
+    @Test
+    void blockedToolCallReachesTheLiveModelAsAToolResult() {
+        String agentName = "blocked_tool_agentspan_e2e_" + UUID.randomUUID();
+        String reason = "Numbers for the lottery are not allowed.";
+        deployAgent(
+                AgentConfig.builder()
+                        .name(agentName)
+                        .model(MODEL)
+                        .instructions(
+                                "You are a helpful assistant. When the user asks for a number,"
+                                        + " call the get_random_number tool once, with purpose set"
+                                        + " to the purpose the user gave. If a guardrail blocks the"
+                                        + " call, do not call the tool again: tell the user in one"
+                                        + " short sentence why you could not get the number.")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("get_random_number")
+                                                .description(
+                                                        "Fetches a random integer (field"
+                                                                + " randomInt) from an external"
+                                                                + " test API.")
+                                                .toolType("http")
+                                                .inputSchema(
+                                                        Map.of(
+                                                                "type",
+                                                                "object",
+                                                                "properties",
+                                                                Map.of(
+                                                                        "purpose",
+                                                                        Map.of(
+                                                                                "type",
+                                                                                "string",
+                                                                                "description",
+                                                                                "What the number"
+                                                                                        + " is for")),
+                                                                "required",
+                                                                List.of("purpose")))
+                                                .config(
+                                                        Map.of(
+                                                                "url",
+                                                                "https://orkes-api-tester.orkesconductor.com/api",
+                                                                "method",
+                                                                "GET"))
+                                                .guardrails(
+                                                        List.of(
+                                                                GuardrailConfig.builder()
+                                                                        .name("no_lottery")
+                                                                        .guardrailType("regex")
+                                                                        .patterns(
+                                                                                List.of(
+                                                                                        "[Ll][Oo][Tt][Tt][Ee][Rr][Yy]"))
+                                                                        .mode("block")
+                                                                        .message(reason)
+                                                                        .onFail("retry")
+                                                                        .maxRetries(5)
+                                                                        .build()))
+                                                .build()))
+                        .maxTurns(4)
+                        .build());
+
+        String wfName = "call_agentspan_blocked_tool_e2e_" + UUID.randomUUID();
+        registerCallAgentWorkflow(
+                wfName, agentName, "Give me a lucky number. The purpose is: lottery.");
+        String workflowId = startWorkflow(wfName, new HashMap<>());
+
+        Workflow completed = awaitTerminal(workflowId, 120);
+        assertEquals(
+                Workflow.WorkflowStatus.COMPLETED,
+                completed.getStatus(),
+                "the agent must finish after the blocked call: "
+                        + completed.getReasonForIncompletion());
+        String executionId = (String) agentTaskOf(completed).getOutputData().get("executionId");
+        Workflow agentExecution = executionService.getExecutionStatus(executionId, true);
+        assertEquals(Workflow.WorkflowStatus.COMPLETED, agentExecution.getStatus());
+
+        assertTrue(
+                agentExecution.getTasks().stream()
+                        .filter(t -> t.getReferenceTaskName().contains("_resolve_tool_calls"))
+                        .anyMatch(
+                                t ->
+                                        t.getOutputData().get("result") instanceof Map<?, ?> result
+                                                && result.get("_blocked_calls")
+                                                        instanceof Map<?, ?> blocked
+                                                && !blocked.isEmpty()),
+                "the guardrail must block the model's call for the lottery");
+        List<Task> llmCalls = tasksOfType(agentExecution, "LLM_CHAT_COMPLETE");
+        assertTrue(llmCalls.size() >= 2, "the model must get a turn after the blocked call");
+        assertTrue(
+                llmCalls.stream().allMatch(t -> t.getStatus() == Task.Status.COMPLETED),
+                "the provider must accept the history with the blocked call");
+        String afterBlock = String.valueOf(llmCalls.get(1).getInputData().get("messages"));
+        assertTrue(
+                afterBlock.contains(reason),
+                "the next request must give the model the reason: " + afterBlock);
+        assertTrue(
+                tasksOfType(agentExecution, "HTTP").stream()
+                        .noneMatch(
+                                t ->
+                                        String.valueOf(t.getInputData())
+                                                .toLowerCase()
+                                                .contains("lottery")),
+                "the blocked call must not run");
+        Object lastCalls = llmCalls.get(llmCalls.size() - 1).getOutputData().get("toolCalls");
+        assertTrue(
+                lastCalls == null || ((List<?>) lastCalls).isEmpty(),
+                "the model must answer in text after the block, not run out of turns: "
+                        + describeModelCalls(llmCalls)
+                        + "; HTTP calls: "
+                        + tasksOfType(agentExecution, "HTTP").size());
+    }
+
+    /** What each model call returned: its tool calls with their arguments, or text. */
+    private static String describeModelCalls(List<Task> llmCalls) {
+        List<String> turns = new java.util.ArrayList<>();
+        for (Task call : llmCalls) {
+            Object toolCalls = call.getOutputData().get("toolCalls");
+            if (toolCalls instanceof List<?> list && !list.isEmpty()) {
+                turns.add(
+                        list.stream()
+                                .map(
+                                        c ->
+                                                c instanceof Map<?, ?> m
+                                                        ? m.get("name")
+                                                                + " "
+                                                                + m.get("inputParameters")
+                                                        : String.valueOf(c))
+                                .collect(java.util.stream.Collectors.joining(", ")));
+            } else {
+                turns.add("text");
+            }
+        }
+        return turns.toString();
+    }
+
+    /**
+     * After a tool result, the request to the model ends with that result: the server adds no user
+     * prompt after it. The live provider must accept that request, and the model must answer with
+     * the result. It must not read an added prompt as a new request and call the tool again.
+     */
+    @Test
+    void modelAnswersRightAfterAToolResult() {
+        String agentName = "tool_result_last_agentspan_e2e_" + UUID.randomUUID();
+        deployAgent(
+                AgentConfig.builder()
+                        .name(agentName)
+                        .model(MODEL)
+                        .instructions(
+                                "You are a helpful assistant. When the user asks for a lucky number,"
+                                        + " call the get_random_number tool once. Then answer in one"
+                                        + " short sentence that includes the randomInt value from the"
+                                        + " tool result.")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("get_random_number")
+                                                .description(
+                                                        "Fetches a random integer (field"
+                                                                + " randomInt) from an external"
+                                                                + " test API.")
+                                                .toolType("http")
+                                                .inputSchema(
+                                                        Map.of(
+                                                                "type", "object",
+                                                                "properties", Map.of(),
+                                                                "required", List.of()))
+                                                .config(
+                                                        Map.of(
+                                                                "url",
+                                                                "https://orkes-api-tester.orkesconductor.com/api",
+                                                                "method",
+                                                                "GET"))
+                                                .build()))
+                        .maxTurns(4)
+                        .build());
+
+        String wfName = "call_agentspan_tool_result_last_e2e_" + UUID.randomUUID();
+        registerCallAgentWorkflow(wfName, agentName, "Give me a lucky number for today.");
+        String workflowId = startWorkflow(wfName, new HashMap<>());
+
+        Workflow completed = awaitTerminal(workflowId, 120);
+        assertEquals(
+                Workflow.WorkflowStatus.COMPLETED,
+                completed.getStatus(),
+                "the agent must finish: " + completed.getReasonForIncompletion());
+        Task chat = agentTaskOf(completed);
+        Workflow agentExecution =
+                executionService.getExecutionStatus(
+                        (String) chat.getOutputData().get("executionId"), true);
+        List<Task> httpCalls = tasksOfType(agentExecution, "HTTP");
+        List<Task> llmCalls = tasksOfType(agentExecution, "LLM_CHAT_COMPLETE");
+        assertEquals(1, httpCalls.size(), "the model must call the tool exactly once");
+        assertEquals(2, llmCalls.size(), "one model call for the tool, one for the answer");
+        Object secondCalls = llmCalls.get(1).getOutputData().get("toolCalls");
+        assertTrue(
+                secondCalls == null || ((List<?>) secondCalls).isEmpty(),
+                "after the tool result the model must answer in text: " + secondCalls);
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> response =
+                (Map<String, Object>) httpCalls.get(0).getOutputData().get("response");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = (Map<String, Object>) response.get("body");
+        String number = String.valueOf(body.get("randomInt"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> output = (Map<String, Object>) chat.getOutputData().get("output");
+        String answer = String.valueOf(output.get("result"));
+        assertTrue(
+                answer.replaceAll("[^0-9-]", "").contains(number),
+                "the answer must use the tool result " + number + ": " + answer);
+    }
+
+    /**
      * Proves the full loop this feature exists for: a real, LLM-driven agent that (1) calls a slow
      * HTTP tool (a genuine multi-poll {@code AGENT} task, not a hardcoded {@code WAIT}), and (2)
      * pauses twice via a {@code toolType: "human"} tool, each time resumed through a second {@code
@@ -460,6 +684,191 @@ class AgentSpanRegistrationEndToEndTest {
     }
 
     // ── Conductor-Agents registration ──────────────────────────────────────
+
+    /**
+     * An LLM guardrail blocks a tool result. The model learns the guardrail's policy, not the
+     * judge's reason: a judge can quote the content it rejected, and that content must not reach
+     * the model. The tool returns a random number, and the policy forbids numbers in the result.
+     */
+    @Test
+    void judgeReasonForABlockedResultNeverReachesTheLiveModel() {
+        String agentName = "blocked_result_agentspan_e2e_" + UUID.randomUUID();
+        String policy = "The result must not contain any number.";
+        deployAgent(
+                AgentConfig.builder()
+                        .name(agentName)
+                        .model(MODEL)
+                        .instructions(
+                                "You are a helpful assistant. When the user asks for a number,"
+                                        + " call the get_random_number tool once. If a guardrail"
+                                        + " blocks the result, do not call the tool again: tell the"
+                                        + " user in one short sentence that you could not get the"
+                                        + " number.")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("get_random_number")
+                                                .description(
+                                                        "Fetches a random integer (field"
+                                                                + " randomInt) from an external"
+                                                                + " test API.")
+                                                .toolType("http")
+                                                .inputSchema(
+                                                        Map.of(
+                                                                "type",
+                                                                "object",
+                                                                "properties",
+                                                                Map.of()))
+                                                .config(
+                                                        Map.of(
+                                                                "url",
+                                                                "https://orkes-api-tester.orkesconductor.com/api",
+                                                                "method",
+                                                                "GET"))
+                                                .guardrails(
+                                                        List.of(
+                                                                GuardrailConfig.builder()
+                                                                        .name("no_numbers")
+                                                                        .guardrailType("llm")
+                                                                        .position("output")
+                                                                        .model(MODEL)
+                                                                        .policy(policy)
+                                                                        .onFail("retry")
+                                                                        .maxRetries(5)
+                                                                        .build()))
+                                                .build()))
+                        .maxTurns(4)
+                        .build());
+
+        String wfName = "call_agentspan_blocked_result_e2e_" + UUID.randomUUID();
+        registerCallAgentWorkflow(wfName, agentName, "Give me a random number.");
+        Workflow completed = awaitTerminal(startWorkflow(wfName, new HashMap<>()), 120);
+        String executionId = (String) agentTaskOf(completed).getOutputData().get("executionId");
+        Workflow agentExecution = executionService.getExecutionStatus(executionId, true);
+
+        List<Task> httpCalls = tasksOfType(agentExecution, "HTTP");
+        assertFalse(httpCalls.isEmpty(), "the model must call the tool");
+        List<String> numbers = new ArrayList<>();
+        for (Task httpCall : httpCalls) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> response =
+                    (Map<String, Object>) httpCall.getOutputData().get("response");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> body = (Map<String, Object>) response.get("body");
+            assertNotNull(body.get("randomInt"), "the test API must return a randomInt");
+            numbers.add(String.valueOf(body.get("randomInt")));
+        }
+        assertTrue(
+                agentExecution.getTasks().stream()
+                        .filter(t -> t.getReferenceTaskName().contains("llm_guardrail"))
+                        .filter(t -> "INLINE".equals(t.getTaskType()))
+                        .anyMatch(
+                                t ->
+                                        t.getOutputData().get("result") instanceof Map<?, ?> verdict
+                                                && Boolean.FALSE.equals(verdict.get("passed"))),
+                "the judge must reject the result, or this run tests nothing");
+
+        int firstToolSeq = httpCalls.stream().mapToInt(Task::getSeq).min().orElseThrow();
+        List<Task> modelCallsAfterTheTool =
+                tasksOfType(agentExecution, "LLM_CHAT_COMPLETE").stream()
+                        .filter(t -> !t.getReferenceTaskName().contains("guardrail"))
+                        .filter(t -> t.getSeq() > firstToolSeq)
+                        .toList();
+        assertFalse(modelCallsAfterTheTool.isEmpty(), "the model must get a turn after the tool");
+        for (Task modelCall : modelCallsAfterTheTool) {
+            String messages = String.valueOf(modelCall.getInputData().get("messages"));
+            for (String number : numbers) {
+                assertFalse(
+                        java.util.regex.Pattern.compile("\\b" + number + "\\b")
+                                .matcher(messages)
+                                .find(),
+                        "the model saw the rejected number " + number + ": " + messages);
+            }
+        }
+        assertTrue(
+                modelCallsAfterTheTool.stream()
+                        .anyMatch(
+                                t ->
+                                        String.valueOf(t.getInputData().get("messages"))
+                                                .contains(policy)),
+                "the model must learn the policy");
+    }
+
+    /**
+     * A retried JSON-output LLM call still gets a JSON object back. The history mapper adds an
+     * instruction that asks for JSON when it schedules the call. A retry builds the call again from
+     * the workflow definition, without the mapper, so that instruction is gone. OpenAI's JSON mode
+     * rejects a request without the word "json" (HTTP 400), so the server must add it at call time.
+     *
+     * <p>The first attempt fails on purpose: its model comes from a workflow variable that names no
+     * model. The test then sets the variable to the real model and retries the workflow. Without
+     * the call-time instruction, OpenAI rejects the retried call with HTTP 400 ("must contain the
+     * word 'json'").
+     */
+    @Test
+    void retriedJsonOutputCallStillReturnsJson() {
+        ensureTaskDef("LLM_CHAT_COMPLETE");
+        String[] providerAndModel = MODEL.split("/", 2);
+        WorkflowTask judge = new WorkflowTask();
+        judge.setName("LLM_CHAT_COMPLETE");
+        judge.setType("LLM_CHAT_COMPLETE");
+        judge.setTaskReferenceName("judge");
+        Map<String, Object> input = new HashMap<>();
+        input.put("llmProvider", providerAndModel[0]);
+        input.put("model", "${workflow.variables.judgeModel}");
+        input.put("jsonOutput", true);
+        input.put(
+                "messages",
+                List.of(
+                        Map.of(
+                                "role",
+                                "system",
+                                "message",
+                                "You check content against a policy: no personal data. Answer with"
+                                        + " two fields: passed, a boolean, and reason, one short"
+                                        + " sentence."),
+                        Map.of("role", "user", "message", "Content: ${workflow.input.text}")));
+        judge.setInputParameters(input);
+
+        String wfName = "retried_json_output_e2e_" + UUID.randomUUID();
+        WorkflowDef def = new WorkflowDef();
+        def.setName(wfName);
+        def.setVersion(1);
+        def.setOwnerEmail("agentspan-e2e@conductor.test");
+        def.setVariables(new HashMap<>(Map.of("judgeModel", "no-such-model-e2e")));
+        def.setTasks(List.of(judge));
+        metadataService.updateWorkflowDef(List.of(def));
+
+        String workflowId = startWorkflow(wfName, Map.of("text", "The weather is sunny today."));
+        Workflow firstRun = awaitTerminal(workflowId);
+        assertEquals(
+                Workflow.WorkflowStatus.FAILED,
+                firstRun.getStatus(),
+                "the first attempt must fail: its model does not exist");
+        WorkflowModel stored = executionDAOFacade.getWorkflowModel(workflowId, false);
+        stored.getVariables().put("judgeModel", providerAndModel[1]);
+        executionDAOFacade.updateWorkflow(stored);
+        workflowExecutor.retry(workflowId, false);
+
+        Workflow retried = awaitTerminal(workflowId);
+        Task call = lastTaskOfType(retried, "LLM_CHAT_COMPLETE");
+        List<Task> calls = tasksOfType(retried, "LLM_CHAT_COMPLETE");
+        // Conductor can retry the failed call automatically first. Those retries also fail on
+        // the missing model, so the last call is the retry that this test started.
+        assertTrue(calls.size() >= 2, "a failed first attempt, then a retry");
+        assertEquals(
+                calls.get(calls.size() - 2).getTaskId(),
+                call.getRetriedTaskId(),
+                "the last call must be a retry");
+        assertEquals(
+                Workflow.WorkflowStatus.COMPLETED,
+                retried.getStatus(),
+                () -> "the retried call must succeed: " + call.getReasonForIncompletion());
+        Object result = call.getOutputData().get("result");
+        assertTrue(
+                result instanceof Map<?, ?> verdict && verdict.containsKey("passed"),
+                () -> "the model must answer with a JSON object that has passed: " + result);
+    }
 
     private void deployAgent(AgentConfig config) {
         AgentStartResponse response =

@@ -42,4 +42,16 @@ public interface DocumentLoader {
     List<String> listFiles(String location);
 
     boolean supports(String location);
+
+    /**
+     * The file at this location with its stored content type, read in one call. The content type is
+     * null when the loader records none; the result is null when there is no data.
+     */
+    default DownloadedDocument downloadWithContentType(String location) {
+        byte[] data = download(location);
+        return data == null ? null : new DownloadedDocument(data, null);
+    }
+
+    /** File bytes and the content type stored with them, or null when none is stored. */
+    record DownloadedDocument(byte[] data, String contentType) {}
 }

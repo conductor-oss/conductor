@@ -11,7 +11,7 @@
 
 services:
   mock-openai:
-    image: node:20-slim
+    image: node:22-slim
     command: ["node", "/mock/server.mjs"]
     volumes:
       - ./e2e/integration/mock-openai:/mock:ro
@@ -82,7 +82,7 @@ services:
         max-file: "3"
 
   app:
-    image: node:20-slim
+    image: node:22-slim
     working_dir: /app
     volumes:
       - .:/app

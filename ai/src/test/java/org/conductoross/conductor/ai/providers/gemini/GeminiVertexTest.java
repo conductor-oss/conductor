@@ -18,6 +18,7 @@ import java.util.Objects;
 
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.EmbeddingGenRequest;
+import org.conductoross.conductor.ai.providers.TestModels;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -177,7 +178,7 @@ class GeminiVertexTest {
         @Test
         void testChatCompletion() {
             ChatCompletion input = new ChatCompletion();
-            input.setModel("gemini-2.5-flash");
+            input.setModel(TestModels.envOrDefault("GEMINI_MODEL", "gemini-2.5-flash"));
             input.setMaxTokens(100);
             input.setTemperature(0.7);
 
@@ -227,7 +228,7 @@ class GeminiVertexTest {
         @Test
         void testChatCompletion() {
             ChatCompletion input = new ChatCompletion();
-            input.setModel("gemini-2.5-flash");
+            input.setModel(TestModels.envOrDefault("GEMINI_MODEL", "gemini-2.5-flash"));
             input.setMaxTokens(100);
             input.setTemperature(0.7);
 
@@ -255,7 +256,7 @@ class GeminiVertexTest {
                             .readAllBytes();
 
             ChatCompletion input = new ChatCompletion();
-            input.setModel("gemini-2.5-flash");
+            input.setModel(TestModels.envOrDefault("GEMINI_MODEL", "gemini-2.5-flash"));
             input.setMaxTokens(100);
 
             UserMessage userMsg =

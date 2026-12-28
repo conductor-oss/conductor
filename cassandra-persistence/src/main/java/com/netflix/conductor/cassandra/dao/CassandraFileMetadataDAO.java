@@ -17,10 +17,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.conductoross.conductor.dao.FileMetadataDAO;
+import org.conductoross.conductor.dao.UploadedFilesPage;
 import org.conductoross.conductor.model.FileModel;
 import org.conductoross.conductor.model.file.FileUploadStatus;
 
 import com.netflix.conductor.cassandra.config.CassandraProperties;
+import com.netflix.conductor.common.run.SearchResult;
 
 import com.datastax.driver.core.*;
 import tools.jackson.databind.ObjectMapper;
@@ -49,47 +51,42 @@ public class CassandraFileMetadataDAO extends CassandraBaseDAO implements FileMe
         this.readConsistency = properties.getReadConsistencyLevel();
         this.writeConsistency = properties.getWriteConsistencyLevel();
 
+        // The session has no default keyspace, so qualify each table, as the other DAOs do.
+        String keyspace = properties.getKeyspace();
+        String files = "%s.%s".formatted(keyspace, TABLE_FILE_METADATA);
+        String filesByWorkflow = "%s.%s".formatted(keyspace, TABLE_FILE_METADATA_BY_WORKFLOW);
+        String filesByTask = "%s.%s".formatted(keyspace, TABLE_FILE_METADATA_BY_TASK);
+
         insertStmt =
                 session.prepare(
-                                "INSERT INTO "
-                                        + TABLE_FILE_METADATA
-                                        + " (file_id, workflow_id, task_id, json_data)"
-                                        + " VALUES (?, ?, ?, ?)")
+                                "INSERT INTO %s (file_id, workflow_id, task_id, json_data) VALUES (?, ?, ?, ?)"
+                                        .formatted(files))
                         .setConsistencyLevel(writeConsistency);
 
         insertByWorkflowStmt =
                 session.prepare(
-                                "INSERT INTO "
-                                        + TABLE_FILE_METADATA_BY_WORKFLOW
-                                        + " (workflow_id, file_id) VALUES (?, ?)")
+                                "INSERT INTO %s (workflow_id, file_id) VALUES (?, ?)"
+                                        .formatted(filesByWorkflow))
                         .setConsistencyLevel(writeConsistency);
 
         insertByTaskStmt =
                 session.prepare(
-                                "INSERT INTO "
-                                        + TABLE_FILE_METADATA_BY_TASK
-                                        + " (task_id, file_id) VALUES (?, ?)")
+                                "INSERT INTO %s (task_id, file_id) VALUES (?, ?)"
+                                        .formatted(filesByTask))
                         .setConsistencyLevel(writeConsistency);
 
         selectByIdStmt =
-                session.prepare(
-                                "SELECT json_data FROM "
-                                        + TABLE_FILE_METADATA
-                                        + " WHERE file_id = ?")
+                session.prepare("SELECT json_data FROM %s WHERE file_id = ?".formatted(files))
                         .setConsistencyLevel(readConsistency);
 
         selectIdsByWorkflowStmt =
                 session.prepare(
-                                "SELECT file_id FROM "
-                                        + TABLE_FILE_METADATA_BY_WORKFLOW
-                                        + " WHERE workflow_id = ?")
+                                "SELECT file_id FROM %s WHERE workflow_id = ?"
+                                        .formatted(filesByWorkflow))
                         .setConsistencyLevel(readConsistency);
 
         selectIdsByTaskStmt =
-                session.prepare(
-                                "SELECT file_id FROM "
-                                        + TABLE_FILE_METADATA_BY_TASK
-                                        + " WHERE task_id = ?")
+                session.prepare("SELECT file_id FROM %s WHERE task_id = ?".formatted(filesByTask))
                         .setConsistencyLevel(readConsistency);
     }
 
@@ -153,6 +150,15 @@ public class CassandraFileMetadataDAO extends CassandraBaseDAO implements FileMe
     @Override
     public List<FileModel> getFilesByTaskId(String taskId) {
         return getFileModels(session.execute(selectIdsByTaskStmt.bind(taskId)));
+    }
+
+    /**
+     * The by-workflow index holds only file ids, with no order on creation time, so this reads the
+     * workflow's files and cuts the page in memory.
+     */
+    @Override
+    public SearchResult<FileModel> searchUploadedFiles(String workflowId, int start, int size) {
+        return UploadedFilesPage.of(getFilesByWorkflowId(workflowId), start, size);
     }
 
     /**
