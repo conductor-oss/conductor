@@ -486,7 +486,7 @@ The tests in this table run the real engine in `AgentToolGuardrailContractEndToE
 | A tripwire output with `tripwire_triggered: "false"` ends the run before the tool runs, also with `on_fail: retry`: `tripwireVerdictAsTextEndsTheRunBeforeTheToolRuns` (`AgentToolGuardrailContractEndToEndTest`) | D10, M28 | review PR (item 2) |
 | The normalizer of the second human review gets the reviewer's answer only, not its first answer or the agent's turns: `humanReviewNormalizerReadsOnlyTheReviewersAnswer` (`AgentGuardrailCompositionEndToEndTest`) | M33 | review PR (item 12) |
 
-Unit tests. The first three are known-defect tests in #1978, for the PRs that are not guardrail changes; #2049 has the test in the class of the "In #2049" column. They call the mapper and the retry code directly.
+Unit tests. The first three are known-defect tests in #1978, for the PRs that are not guardrail changes; #2049 has the test in the class of the "In #2049" column. They call the mapper and the retry code directly. Since 2026-12-28, #1978 no longer has these classes: their tests pass on `main` since #2049, and #1978 keeps only `AgentGuardrailUnfixedDefectsEndToEndTest`, the defects that are still open.
 
 | Test | Class in #1978 | In #2049 | Checks | Green after |
 |---|---|---|---|---|
