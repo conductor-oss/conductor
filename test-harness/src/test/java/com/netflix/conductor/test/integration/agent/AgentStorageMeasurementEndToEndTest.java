@@ -49,8 +49,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
@@ -134,6 +134,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 @Tag("agentspan-deterministic-e2e")
 @EnabledIfEnvironmentVariable(named = "AGENTSPAN_MEASURE", matches = "true")
 @SpringBootTest(classes = ConductorTestApp.class)
+@Import(AgentStorageMeasurementEndToEndTest.CountServerIo.class)
 @TestPropertySource(
         locations = "classpath:application-integrationtest.properties",
         properties = {
@@ -186,8 +187,11 @@ class AgentStorageMeasurementEndToEndTest {
                 () -> "redis://localhost:" + REDIS.getFirstMappedPort());
     }
 
-    /** Counts the server's calls to the execution DAO and the external payload storage. */
-    @TestConfiguration
+    /**
+     * Counts the server's calls to the execution DAO and the external payload storage. Not a
+     * {@code @TestConfiguration}: {@code ConductorTestApp} scans the test sources too, so it would
+     * install the proxies in every test context of the harness. Only this test imports it.
+     */
     static class CountServerIo {
         @Bean
         static BeanPostProcessor countServerIoProxies() {
