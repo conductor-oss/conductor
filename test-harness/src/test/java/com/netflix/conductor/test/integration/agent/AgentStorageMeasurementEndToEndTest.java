@@ -15,6 +15,8 @@ package com.netflix.conductor.test.integration.agent;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -90,7 +92,13 @@ import static org.junit.jupiter.api.Assertions.fail;
  *     --tests '*AgentStorageMeasurementEndToEndTest' --rerun
  * </pre>
  *
- * <p>The report is in {@code test-harness/build/agent-storage-measurement/<label>-<size>kb.json}.
+ * <p>The reports are in {@code test-harness/build/agent-storage-measurement/}: {@code
+ * <label>-<size>kb.json} for each measured size, {@code <label>-limit-<size>kb.json} for each run
+ * to the limit. {@code AGENTSPAN_MEASURE_KB} lists the measured sizes (default {@code 2,24}) and
+ * {@code AGENTSPAN_MEASURE_LIMIT_KB} the sizes of the runs to the limit (default {@code
+ * 128,256,512,768}); an empty list skips them. A run near the limit holds a large workflow in the
+ * heap of the test JVM (2 GB), as the server does on each decision: run those sizes one JVM at a
+ * time, for example {@code AGENTSPAN_MEASURE_KB= AGENTSPAN_MEASURE_LIMIT_KB=512}.
  *
  * <p>The scenario: one agent, 8 turns, four tools. {@code db} has call guardrails (a regex that
  * blocks, a custom fix). {@code lookup} has result guardrails (a regex that blocks, a custom fix,
@@ -114,8 +122,13 @@ import static org.junit.jupiter.api.Assertions.fail;
  *       (status checks, the downloads of a worker's input) are not counted. Bytes are the JSON size
  *       of the task or workflow that the server writes or reads; a workflow is written without its
  *       tasks, as the Redis DAO stores it.
- *   <li>Time: three more runs of the scenario without byte counting, wall-clock. The driver of the
- *       test runs in the same thread, so the times are indicative only.
+ *   <li>Time: three more runs of the scenario without byte counting: the wall-clock time, and the
+ *       CPU time of the thread that runs the engine (the test drives the engine in its own thread).
+ *       The driver of the test runs in that thread too, so the times are indicative only.
+ *   <li>The payload limit: one more run for each larger result size, with the default limit of 10
+ *       MB for a task's input and output. It reports how far the run got, why it ended, and the
+ *       largest task input and output. A run that fails in the test JVM (for example out of heap)
+ *       is reported as {@code TEST-ERROR}, and the runs to the limit stop.
  * </ul>
  */
 @Tag("agentspan-deterministic-e2e")
@@ -210,17 +223,40 @@ class AgentStorageMeasurementEndToEndTest {
         File dir = new File("build/agent-storage-measurement");
         Files.createDirectories(dir.toPath());
         StringBuilder summary = new StringBuilder();
-        for (int resultKb : new int[] {2, 24}) {
+        for (int resultKb : sizes("AGENTSPAN_MEASURE_KB", "2,24")) {
             Map<String, Object> report = measure(resultKb);
             report.put("label", label);
             File file = new File(dir, label + "-" + resultKb + "kb.json");
             Files.writeString(
                     file.toPath(),
                     MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(report));
+            System.out.println(summarize(label, report));
             summary.append(summarize(label, report)).append('\n');
         }
-        Files.writeString(new File(dir, label + "-summary.txt").toPath(), summary.toString());
-        System.out.println(summary);
+        if (summary.length() > 0) {
+            Files.writeString(new File(dir, label + "-summary.txt").toPath(), summary.toString());
+        }
+        // Each size of the limit runs writes its own report: a run near the limit holds a large
+        // workflow in memory, so each size can run in a JVM of its own.
+        for (int resultKb : sizes("AGENTSPAN_MEASURE_LIMIT_KB", "128,256,512,768")) {
+            Map<String, Object> run = runToTheLimit(resultKb);
+            Files.writeString(
+                    new File(dir, label + "-limit-" + resultKb + "kb.json").toPath(),
+                    MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(run));
+            System.out.println(summarizeLimit(label, run));
+            if (String.valueOf(run.get("status")).startsWith("TEST-ERROR")) {
+                break;
+            }
+        }
+    }
+
+    /** The result sizes in KB that {@code variable} lists, or {@code defaults}. */
+    private static int[] sizes(String variable, String defaults) {
+        return java.util.Arrays.stream(System.getenv().getOrDefault(variable, defaults).split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .mapToInt(Integer::parseInt)
+                .toArray();
     }
 
     // ── Measuring ──────────────────────────────────────────────────────────────
@@ -239,25 +275,74 @@ class AgentStorageMeasurementEndToEndTest {
         report.put("status", status);
         report.put("turnsReached", scenario.turnsReached);
         report.put("countedRunMs", countedMs);
-        report.putAll(Io.paused(() -> measureStoredData(scenario)));
+        report.putAll(Io.paused(() -> measureStoredData(scenario, true)));
         report.put("serverIo", Io.snapshot());
 
         Io.countBytes = false;
+        ThreadMXBean threads = ManagementFactory.getThreadMXBean();
         List<Long> times = new ArrayList<>();
+        List<Long> cpuTimes = new ArrayList<>();
         for (int i = 0; i < TIMED_RUNS; i++) {
             Io.reset();
             Scenario timed = new Scenario(resultKb * 1024);
             long t0 = System.nanoTime();
+            long cpu0 = threads.getCurrentThreadCpuTime();
             timed.run();
+            cpuTimes.add(TimeUnit.NANOSECONDS.toMillis(threads.getCurrentThreadCpuTime() - cpu0));
             times.add(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0));
         }
         report.put("timedRunsMs", times);
-        report.put("timedRunsMedianMs", times.stream().sorted().toList().get(times.size() / 2));
+        report.put("timedRunsMedianMs", median(times));
+        report.put("timedRunsCpuMs", cpuTimes);
+        report.put("timedRunsCpuMedianMs", median(cpuTimes));
         return report;
     }
 
-    /** The stored data of the run: bytes and copies, in total and for each task. */
-    private Map<String, Object> measureStoredData(Scenario s) {
+    /**
+     * Runs the scenario once with results of {@code resultKb}, without byte counting: how far it
+     * gets under the payload limit, why it ends, and its largest task input and output.
+     */
+    private Map<String, Object> runToTheLimit(int resultKb) {
+        Io.countBytes = false;
+        Io.reset();
+        Scenario scenario = new Scenario(resultKb * 1024);
+        long start = System.nanoTime();
+        String status;
+        Throwable error = null;
+        try {
+            status = scenario.run();
+        } catch (Throwable e) {
+            // For example the heap of the test JVM: the run is reported, and the sweep stops.
+            error = e;
+            status = "TEST-ERROR " + e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
+        Map<String, Object> run = new LinkedHashMap<>();
+        run.put("resultKb", resultKb);
+        run.put("status", status);
+        run.put("turnsReached", scenario.turnsReached);
+        run.put("runMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+        if (error != null) {
+            run.put("stored", Map.of());
+            run.put("largest", Map.of());
+            run.put("ended", Map.of("reason", status, "failedTasks", List.of()));
+            return run;
+        }
+        Map<String, Object> stored = Io.paused(() -> measureStoredData(scenario, false));
+        run.put("stored", stored.get("stored"));
+        run.put("largest", stored.get("largest"));
+        run.put("ended", stored.get("ended"));
+        return run;
+    }
+
+    private static long median(List<Long> values) {
+        return values.stream().sorted().toList().get(values.size() / 2);
+    }
+
+    /**
+     * The stored data of the run: bytes and, with {@code withCopies}, copies, in total and for each
+     * task.
+     */
+    private Map<String, Object> measureStoredData(Scenario s, boolean withCopies) {
         Workflow workflow = executionService.getExecutionStatus(s.run, true);
         Map<String, long[]> byRef = new TreeMap<>();
         Map<String, long[]> byType = new TreeMap<>();
@@ -265,15 +350,51 @@ class AgentStorageMeasurementEndToEndTest {
         long external = 0;
         long resultCopies = 0;
         long argumentCopies = 0;
+        Map<String, Long> perResult = new LinkedHashMap<>();
+        Map<String, Object> largestInput = Map.of("bytes", 0L);
+        Map<String, Object> largestOutput = Map.of("bytes", 0L);
+        List<Map<String, Object>> failed = new ArrayList<>();
         for (Task task : workflow.getTasks()) {
-            Stored in = stored(task.getInputData(), task.getExternalInputPayloadStoragePath());
-            Stored out = stored(task.getOutputData(), task.getExternalOutputPayloadStoragePath());
+            Stored in =
+                    stored(
+                            task.getInputData(),
+                            task.getExternalInputPayloadStoragePath(),
+                            withCopies);
+            Stored out =
+                    stored(
+                            task.getOutputData(),
+                            task.getExternalOutputPayloadStoragePath(),
+                            withCopies);
+            String ref = s.normalize(task.getReferenceTaskName());
+            if (in.bytes() > ((Number) largestInput.get("bytes")).longValue()) {
+                largestInput = Map.of("task", ref, "bytes", in.bytes());
+            }
+            if (out.bytes() > ((Number) largestOutput.get("bytes")).longValue()) {
+                largestOutput = Map.of("task", ref, "bytes", out.bytes());
+            }
+            if (task.getStatus() != null
+                    && task.getStatus().isTerminal()
+                    && !task.getStatus().isSuccessful()) {
+                failed.add(
+                        Map.of(
+                                "task",
+                                ref,
+                                "status",
+                                String.valueOf(task.getStatus()),
+                                "reason",
+                                String.valueOf(task.getReasonForIncompletion())));
+            }
             String text = in.text + out.text;
             long results = s.countResultCopies(text);
             long arguments = s.countArgumentCopies(text);
             inline += in.inlineBytes + out.inlineBytes;
             external += in.externalBytes + out.externalBytes;
             resultCopies += results;
+            if (withCopies) {
+                for (String marker : s.resultMarkers) {
+                    perResult.merge(marker, (long) countOccurrences(text, marker), Long::sum);
+                }
+            }
             argumentCopies += arguments;
             long[] row = {
                 1,
@@ -286,9 +407,9 @@ class AgentStorageMeasurementEndToEndTest {
             add(byType, s.normalize(task.getTaskType()), row);
         }
         Stored workflowInput =
-                stored(workflow.getInput(), workflow.getExternalInputPayloadStoragePath());
+                stored(workflow.getInput(), workflow.getExternalInputPayloadStoragePath(), true);
         Stored workflowOutput =
-                stored(workflow.getOutput(), workflow.getExternalOutputPayloadStoragePath());
+                stored(workflow.getOutput(), workflow.getExternalOutputPayloadStoragePath(), true);
         long variables = json(workflow.getVariables());
         String workflowText =
                 workflowInput.text + workflowOutput.text + String.valueOf(workflow.getVariables());
@@ -309,12 +430,29 @@ class AgentStorageMeasurementEndToEndTest {
         copies.put("argumentMarkers", s.argumentMarkers.size());
         copies.put("argumentCopiesInTasks", argumentCopies);
         copies.put("argumentCopiesInWorkflow", s.countArgumentCopies(workflowText));
+        // Each result on its own: "<tool> turn N call M" -> copies in the tasks.
+        Map<String, Long> eachResult = new LinkedHashMap<>();
+        perResult.forEach(
+                (marker, n) ->
+                        eachResult.put(
+                                s.toolOfResult.get(marker)
+                                        + " "
+                                        + marker.replace("RESULT-T", "turn ")
+                                                .replace("-C", " call ")
+                                                .replace("-MARK", ""),
+                                n));
+        copies.put("eachResult", eachResult);
 
         Map<String, Object> report = new LinkedHashMap<>();
         report.put("stored", stored);
         report.put("copies", copies);
         report.put("byTaskType", rows(byType));
         report.put("byReference", rows(byRef));
+        report.put("largest", Map.of("input", largestInput, "output", largestOutput));
+        Map<String, Object> ended = new LinkedHashMap<>();
+        ended.put("reason", String.valueOf(workflow.getReasonForIncompletion()));
+        ended.put("failedTasks", failed);
+        report.put("ended", ended);
         return report;
     }
 
@@ -325,12 +463,12 @@ class AgentStorageMeasurementEndToEndTest {
         }
     }
 
-    private Stored stored(Map<String, Object> data, String externalPath) {
+    private Stored stored(Map<String, Object> data, String externalPath, boolean withText) {
         if (externalPath != null && (data == null || data.isEmpty())) {
             Map<String, Object> payload = externalPayloadStorageUtils.downloadPayload(externalPath);
-            return new Stored(String.valueOf(payload), 0, json(payload));
+            return new Stored(withText ? String.valueOf(payload) : "", 0, json(payload));
         }
-        return new Stored(String.valueOf(data), json(data), 0);
+        return new Stored(withText ? String.valueOf(data) : "", json(data), 0);
     }
 
     private static void add(Map<String, long[]> rows, String key, long[] row) {
@@ -367,7 +505,8 @@ class AgentStorageMeasurementEndToEndTest {
                         + " external %s, workflow %s, variables %s); copies of a result %s, of the"
                         + " arguments %s; dao calls %s, bytes written %s (data %s), read %s (data"
                         + " %s); storage uploads"
-                        + " %s (%s bytes), downloads %s (%s bytes); time median %s ms %s",
+                        + " %s (%s bytes), downloads %s (%s bytes); time median %s ms %s, CPU"
+                        + " median %s ms %s",
                 label,
                 report.get("resultKb"),
                 report.get("status"),
@@ -390,7 +529,29 @@ class AgentStorageMeasurementEndToEndTest {
                 calls.getOrDefault("storage.download", 0L),
                 bytes.getOrDefault("storage.download", 0L),
                 report.get("timedRunsMedianMs"),
-                report.get("timedRunsMs"));
+                report.get("timedRunsMs"),
+                report.get("timedRunsCpuMedianMs"),
+                report.get("timedRunsCpuMs"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String summarizeLimit(String label, Map<String, Object> run) {
+        Map<String, Object> largest = (Map<String, Object>) run.get("largest");
+        Map<String, Object> ended = (Map<String, Object>) run.get("ended");
+        Map<String, Object> stored = (Map<String, Object>) run.get("stored");
+        return String.format(
+                "[limit] %s, results %s KB: %s after %s of 8 turns in %s ms; stored %s bytes;"
+                        + " largest input %s, largest output %s; ended: %s %s",
+                label,
+                run.get("resultKb"),
+                run.get("status"),
+                run.get("turnsReached"),
+                run.get("runMs"),
+                stored.get("totalBytes"),
+                largest.get("input"),
+                largest.get("output"),
+                ended.get("reason"),
+                ended.get("failedTasks"));
     }
 
     private static String ratio(Object copies, Object markers) {
@@ -435,6 +596,7 @@ class AgentStorageMeasurementEndToEndTest {
                 new LinkedHashMap<>();
         private final List<String> argumentMarkers = new ArrayList<>();
         private final List<String> resultMarkers = new ArrayList<>();
+        private final Map<String, String> toolOfResult = new LinkedHashMap<>();
         private String run;
 
         Scenario(int resultBytes) {
@@ -547,6 +709,7 @@ class AgentStorageMeasurementEndToEndTest {
             String marker = "ARGS-T" + turn + "-C" + n + "-MARK";
             argumentMarkers.add(marker);
             resultMarkers.add("RESULT-T" + turn + "-C" + n + "-MARK");
+            toolOfResult.put("RESULT-T" + turn + "-C" + n + "-MARK", roles.get(tool));
             return Map.of(
                     "taskReferenceName",
                     "call_" + turn + "_" + n,
@@ -625,7 +788,7 @@ class AgentStorageMeasurementEndToEndTest {
          * call. Returns that call, or null when the run ends first.
          */
         private Task advance() {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(600);
             String last = "";
             while (System.nanoTime() < deadline) {
                 drainAsyncSystemTasksExceptLlm();
