@@ -398,9 +398,12 @@ public final class ToolGuardrailContent {
      * entry for each call of the turn, or for each result of a tool with result guardrails: {@code
      * ref} (the call reference, or the key in the JOIN output), {@code tool}, {@code outcome}
      * ({@code ran}, {@code fixed} or {@code blocked} for a call; {@code kept}, {@code fixed} or
-     * {@code blocked} for a result) and, for a fix or a block, {@code by}: the {@code guardrail}
-     * that fixed or blocked it, and the {@code task} that holds its verdict or the reviewer's edit.
-     * It holds no arguments, results or messages: they stay in the tasks that it names.
+     * {@code blocked} for a result; {@code no_result}, with the call reference, for a call of such
+     * a tool that ran with no result in the JOIN output: it failed or returned nothing, and
+     * CCOR-13881 is to tell the two apart) and, for a fix or a block, {@code by}: the {@code
+     * guardrail} that fixed or blocked it, and the {@code task} that holds its verdict or the
+     * reviewer's edit. It holds no arguments, results or messages: they stay in the tasks that it
+     * names.
      */
     public static final String DECISIONS = "decisions";
 

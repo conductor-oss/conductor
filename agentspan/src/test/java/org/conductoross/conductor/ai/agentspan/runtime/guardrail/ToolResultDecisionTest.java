@@ -211,6 +211,33 @@ class ToolResultDecisionTest {
                                         List.of(Map.of("guardrail", "redact", "task", "g0")))));
     }
 
+    /**
+     * A call that ran but has no result in the JOIN output: it failed, or it returned nothing. The
+     * summary shows it after the results (CCOR-13881 is to tell the two apart).
+     */
+    @Test
+    void summaryShowsACallThatGaveNoResult() {
+        addTask("agent_llm", Map.of("toolCalls", List.of(dbCall("call_1"), dbCall("call_2"))));
+        addTask("agent_join", Map.of("call_1_0", Map.of("result", "row 1")));
+        addTask("g0", Map.of("result", Map.of("passed", true)));
+
+        assertThat(apply().get(ToolGuardrailContent.DECISIONS))
+                .isEqualTo(
+                        List.of(
+                                Map.of("ref", "call_1_0", "tool", "db", "outcome", "kept"),
+                                Map.of("ref", "call_2", "tool", "db", "outcome", "no_result")));
+    }
+
+    @Test
+    void summaryShowsTheOnlyCallOfAToolThatGaveNoResult() {
+        addTask("agent_llm", Map.of("toolCalls", List.of(dbCall("call_1"))));
+        addTask("agent_join", Map.of());
+        addTask("g0", Map.of("result", Map.of("passed", true)));
+
+        assertThat(apply().get(ToolGuardrailContent.DECISIONS))
+                .isEqualTo(List.of(Map.of("ref", "call_1", "tool", "db", "outcome", "no_result")));
+    }
+
     @Test
     void decisionTaskStoresTheSummary() {
         turnWithResult("row 1", Map.of("passed", true));
@@ -246,6 +273,10 @@ class ToolResultDecisionTest {
                                         Map.of("q", "SELECT 1")))));
         addTask("agent_join", Map.of("call_1_0", Map.of("result", result)));
         addTask("g0", Map.of("result", verdict));
+    }
+
+    private static Map<String, Object> dbCall(String ref) {
+        return Map.of("taskReferenceName", ref, "name", "db", "inputParameters", Map.of());
     }
 
     private static Input input() {

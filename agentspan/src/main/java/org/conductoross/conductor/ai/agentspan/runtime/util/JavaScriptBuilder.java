@@ -904,8 +904,10 @@ public class JavaScriptBuilder {
      * Output: {@code {joinOutput, decisions, _tool_result_overrides}}: the JOIN output with the
      * replacements, one entry for each result of a tool with result guardrails ({@code {ref, tool,
      * outcome, group, by}}: {@code kept}, {@code fixed} or {@code blocked}, as in {@link
-     * #resolveToolCallsScript()}), and a map from tool task reference name to its replacement text,
-     * for the history mapper (see {@link #TOOL_RESULT_OVERRIDES}).
+     * #resolveToolCallsScript()}), then one entry {@code no_result} for each call of such a tool
+     * that ran with no result in the JOIN output (it failed, or it returned nothing; CCOR-13881),
+     * and a map from tool task reference name to its replacement text, for the history mapper (see
+     * {@link #TOOL_RESULT_OVERRIDES}).
      */
     public static String applyToolResultsScript() {
         return iife(
@@ -916,7 +918,18 @@ public class JavaScriptBuilder {
                         + "  var calls = toPlain($.toolCalls) || [];"
                         + "  var groups = toPlain($.groups) || [];"
                         + "  var overrides = {};"
-                        + "  var decisions = [];"
+                        + "  var decisions = [], noResults = [];"
+                        + "  function callsWithoutResult(tool) {"
+                        + "    var refs = [];"
+                        + "    for (var c = 0; c < calls.length; c++) {"
+                        + "      if (!calls[c] || calls[c].name !== tool) continue;"
+                        + "      var ref = String(calls[c].taskReferenceName || calls[c].name);"
+                        + "      var found = false;"
+                        + "      for (var k in jo) { if (k === ref || k.indexOf(ref + '_') === 0) { found = true; break; } }"
+                        + "      if (!found) refs.push(ref);"
+                        + "    }"
+                        + "    return refs;"
+                        + "  }"
                         + "  function decide(keys, tool, outcome, gi, by) {"
                         + "    for (var j = 0; j < keys.length; j++)"
                         + "      decisions.push({ref: keys[j], tool: tool, outcome: outcome, group: gi, by: by});"
@@ -942,6 +955,9 @@ public class JavaScriptBuilder {
                         + "  for (var gi = 0; gi < groups.length; gi++) {"
                         + "    var group = groups[gi] || {};"
                         + "    var keys = keysOfTool(jo, calls, group.tool);"
+                        + "    var missing = callsWithoutResult(group.tool);"
+                        + "    for (var m = 0; m < missing.length; m++)"
+                        + "      noResults.push({ref: missing[m], tool: group.tool, outcome: 'no_result', group: gi, by: []});"
                         + "    if (keys.length === 0) continue;"
                         + "    var verdicts = readVerdicts(group);"
                         + "    if (verdicts.blocked.length === 0 && group.changed === true) {"
@@ -965,7 +981,7 @@ public class JavaScriptBuilder {
                         + "      decide(keys, group.tool, 'kept', gi, []);"
                         + "    }"
                         + "  }"
-                        + "  var out = {joinOutput: jo, decisions: decisions};"
+                        + "  var out = {joinOutput: jo, decisions: decisions.concat(noResults)};"
                         + "  out['"
                         + TOOL_RESULT_OVERRIDES
                         + "'] = overrides;"

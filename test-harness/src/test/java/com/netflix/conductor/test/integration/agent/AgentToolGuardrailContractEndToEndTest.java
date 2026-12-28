@@ -1819,6 +1819,31 @@ class AgentToolGuardrailContractEndToEndTest {
         assertFalse(summaries.contains("[SSN]"), "the summary holds a fixed result: " + summaries);
     }
 
+    /**
+     * A call of a tool with a result guardrail that failed with no output has no result in the JOIN
+     * output. The summary of the result decision shows it as {@code no_result}, not as nothing
+     * (CCOR-13881 is to tell a failed call from an empty result).
+     */
+    @Test
+    void decisionsShowACallThatGaveNoResult() {
+        String db = makeName("db");
+        Workers workers = new Workers().addRetryableFailure(db, "db error");
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(db, noPasswordResults())), "Look in the database");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", db, Map.of("q", "select 1"))));
+        assertNotNull(runToNextLlmCall(run, workers, 60), "the model gets the next turn");
+
+        assertEquals(
+                List.of(Map.of("ref", "call_1", "tool", db, "outcome", "no_result")),
+                readDecisions(
+                        executionService.getExecutionStatus(run, true),
+                        ToolResultDecisionTask.TASK_TYPE));
+    }
+
     /** The summary of the decision task of {@code taskType} of the last turn. */
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> readDecisions(Workflow workflow, String taskType) {
