@@ -213,6 +213,54 @@ class StateMergeScriptTest {
                 .containsExactly("status=approved", "tags=[a, b]", "rows=[{id=1}]");
     }
 
+    /**
+     * After the result guardrails, the state merge reads the results that the apply task replaced,
+     * when it replaced some, and the JOIN output otherwise (CCOR-13900).
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void stateMergeReadsTheAppliedResultsWhenThereAreSome() {
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("currentState", Map.of());
+        input.put("joinOutput", Map.of("c1_0", toolOutput("lookup", "SECRET-1")));
+        input.put("appliedJoinOutput", Map.of("c1_0", toolOutput("lookup", "[blocked]")));
+
+        String merged =
+                String.valueOf(
+                        ((Map<String, Object>)
+                                        new GraalJSEvaluator()
+                                                .evaluate(
+                                                        JavaScriptBuilder.stateMergeScript(),
+                                                        input))
+                                .get("toolResults"));
+
+        assertThat(merged).contains("[blocked]").doesNotContain("SECRET-1");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void stateMergeReadsTheJoinOutputWhenTheApplyTaskReplacedNothing() {
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("currentState", Map.of());
+        input.put("joinOutput", Map.of("c1_0", toolOutput("lookup", "row 1")));
+        input.put("appliedJoinOutput", null);
+
+        String merged =
+                String.valueOf(
+                        ((Map<String, Object>)
+                                        new GraalJSEvaluator()
+                                                .evaluate(
+                                                        JavaScriptBuilder.stateMergeScript(),
+                                                        input))
+                                .get("toolResults"));
+
+        assertThat(merged).contains("row 1");
+    }
+
+    private static Map<String, Object> toolOutput(String tool, String result) {
+        return Map.of("_agent_tool_name", tool, "_agent_tool_output", Map.of("result", result));
+    }
+
     @Test
     void stateUpdatesMergeIntoTheCurrentState() {
         try (Context context = Context.newBuilder("js").allowAllAccess(true).build()) {

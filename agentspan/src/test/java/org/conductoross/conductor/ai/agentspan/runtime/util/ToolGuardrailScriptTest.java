@@ -156,6 +156,55 @@ class ToolGuardrailScriptTest {
                 .containsEntry("changed", false);
     }
 
+    /**
+     * The last carry of a tool ({@code dropUnchanged}): its only readers, the resolve and apply
+     * scripts, read the content only when a guardrail changed it. So it gives no content when none
+     * did (CCOR-13900, the fix that the ticket proposes).
+     */
+    @Test
+    void lastCarryGivesNoContentWhenNoGuardrailChangedIt() {
+        Map<String, Object> passed = lastCarry("a", false, passed());
+        assertThat(passed.get("content")).isNull();
+        assertThat(passed).containsEntry("changed", false);
+        assertThat(lastCarry("a", false, failed("no_sql", "retry", "no", null)).get("content"))
+                .isNull();
+    }
+
+    @Test
+    void lastCarryGivesTheContentThatAGuardrailChanged() {
+        assertThat(lastCarry("fixed earlier", true, passed()))
+                .containsEntry("content", "fixed earlier")
+                .containsEntry("changed", true);
+        assertThat(lastCarry("a", false, failed("pii", "fix", "pii", "b")))
+                .containsEntry("content", "b")
+                .containsEntry("changed", true);
+    }
+
+    /**
+     * The only carry of a tool gets no content as input: no guardrail before it changed the
+     * content, and a fix or an edit of its own comes from its verdict or its review.
+     */
+    @Test
+    void onlyCarryOfAToolNeedsNoContent() {
+        assertThat(lastCarry(null, false, failed("pii", "fix", "pii", "b")))
+                .containsEntry("content", "b")
+                .containsEntry("changed", true);
+        assertThat(lastCarry(null, false, passed()).get("content")).isNull();
+    }
+
+    private static Map<String, Object> lastCarry(
+            String content, boolean changed, Map<String, Object> verdict) {
+        Map<String, Object> input = new HashMap<>();
+        if (content != null) {
+            input.put("content", content);
+        }
+        input.put("changed", changed);
+        input.put("verdict", verdict);
+        input.put("human", "");
+        input.put("dropUnchanged", true);
+        return eval(JavaScriptBuilder.carryGuardrailContentScript(), input);
+    }
+
     // ── resolveToolCallsScript ─────────────────────────────────────────────────
 
     @Test
@@ -570,7 +619,9 @@ class ToolGuardrailScriptTest {
                                 List.of(failed("review", "human", "check it", null)),
                                 List.of(Map.of("action", "approve", "result", "", "reason", ""))));
 
-        assertThat(resultOf(out, "c1_0__1")).isEqualTo("fine data");
+        // Nothing replaced: the apply task gives no JOIN output, and the state merge reads the
+        // JOIN output itself (CCOR-13900).
+        assertThat(out.get("joinOutput")).isNull();
         assertThat(overridesOf(out)).isEmpty();
     }
 
@@ -582,7 +633,7 @@ class ToolGuardrailScriptTest {
                         List.of(callWithRef("c2", "stock")),
                         group("customers", failed("pii", "retry", "pii", null)));
 
-        assertThat(resultOf(out, "c2_0__1")).isEqualTo("inventory 42");
+        assertThat(out.get("joinOutput")).isNull();
         assertThat(overridesOf(out)).isEmpty();
     }
 

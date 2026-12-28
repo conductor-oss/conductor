@@ -1999,16 +1999,19 @@ public class ToolCompiler {
      */
     public List<WorkflowTask> buildStateMergeTasks(
             String agentName, String joinRef, String prefix) {
-        return buildStateMergeTasksFor(agentName, "${" + joinRef + ".output}", prefix);
+        return buildStateMergeTasksFor(agentName, "${" + joinRef + ".output}", null, prefix);
     }
 
     /**
      * Same as {@link #buildStateMergeTasks}, for the tool results at {@code joinOutputRef} (a
-     * {@code ${...}} expression for a JOIN output, or for the JOIN output after the result
-     * guardrails).
+     * {@code ${...}} expression for a JOIN output).
+     *
+     * @param appliedJoinOutputRef {@code ${...}} expression for the JOIN output after the result
+     *     guardrails, which the apply task gives only when it replaced a result; the state merge
+     *     reads it when it is there (CCOR-13900). Null without result guardrails.
      */
     private List<WorkflowTask> buildStateMergeTasksFor(
-            String agentName, String joinOutputRef, String prefix) {
+            String agentName, String joinOutputRef, String appliedJoinOutputRef, String prefix) {
         agentName = AgentCompiler.toRef(agentName);
         String p = (prefix != null && !prefix.isEmpty()) ? prefix : "";
 
@@ -2025,6 +2028,9 @@ public class ToolCompiler {
         // The results after the result guardrails: state, swarm handoff rules and
         // _last_tool_results never see a result that a guardrail rejected or replaced.
         mergeInput.put("joinOutput", joinOutputRef);
+        if (appliedJoinOutputRef != null) {
+            mergeInput.put("appliedJoinOutput", appliedJoinOutputRef);
+        }
         mergeInput.put("toolResultRules", "${workflow.variables._tool_result_rules}");
         mergeTask.setInputParameters(mergeInput);
 
@@ -2073,6 +2079,8 @@ public class ToolCompiler {
         Object changed = Boolean.FALSE;
         List<String> verdicts = new ArrayList<>();
         List<String> humanReviews = new ArrayList<>();
+        WorkflowTask lastCarry = null;
+        int carries = 0;
         for (int idx = 0; idx < guardrails.size(); idx++) {
             GuardrailConfig guardrail = guardrails.get(idx);
             // Compile one guardrail at a time: each one checks its own content. A guardrail with
@@ -2126,8 +2134,19 @@ public class ToolCompiler {
             carryInputs.put("human", human);
             carry.setInputParameters(carryInputs);
             block.add(carry);
+            lastCarry = carry;
+            carries++;
             contentRef = "${" + carryRef + ".output.result.content}";
             changed = "${" + carryRef + ".output.result.changed}";
+        }
+        if (lastCarry != null) {
+            // The last carry's only readers, the resolve and apply scripts, read the content only
+            // when a guardrail changed it: it drops unchanged content. A tool's only carry needs
+            // no content as input: no guardrail before it changed the content (CCOR-13900).
+            lastCarry.getInputParameters().put("dropUnchanged", true);
+            if (carries == 1) {
+                lastCarry.getInputParameters().remove("content");
+            }
         }
         group.put("guards", verdicts);
         group.put("humans", humanReviews);
@@ -2215,10 +2234,15 @@ public class ToolCompiler {
         applyTask.setInputParameters(applyInputs);
         tasks.add(applyTask);
 
-        // The state merge (and so _last_tool_results) reads the results after the guardrails.
+        // The state merge (and so _last_tool_results) reads the results after the guardrails:
+        // the results that the apply task replaced, or the JOIN output when it replaced none.
+        // The apply task gives the JOIN output only when it replaced a result (CCOR-13900).
         tasks.addAll(
                 buildStateMergeTasksFor(
-                        agentName, "${" + applyRef + ".output.result.joinOutput}", prefix));
+                        agentName,
+                        joinOutput,
+                        "${" + applyRef + ".output.result.joinOutput}",
+                        prefix));
         return tasks;
     }
 

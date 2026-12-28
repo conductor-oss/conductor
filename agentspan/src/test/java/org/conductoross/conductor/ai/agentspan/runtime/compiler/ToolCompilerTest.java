@@ -937,9 +937,22 @@ class ToolCompilerTest {
         assertThat(format.getInputParameters())
                 .containsEntry("tool", "customers")
                 .containsEntry("joinOutput", "${" + join.getTaskReferenceName() + ".output}");
+        // The apply task gives the JOIN output only when it replaced a result; the state merge
+        // reads the JOIN output otherwise (CCOR-13900).
         assertThat(findTaskByRef(toolCall, "agent_merge_state").getInputParameters())
+                .containsEntry("joinOutput", "${" + join.getTaskReferenceName() + ".output}")
                 .containsEntry(
-                        "joinOutput", "${agent_apply_tool_results.output.result.joinOutput}");
+                        "appliedJoinOutput",
+                        "${agent_apply_tool_results.output.result.joinOutput}");
+        // The only carry of the tool: it drops unchanged content, and gets no content as input.
+        WorkflowTask carry =
+                flatten(toolCall).stream()
+                        .filter(t -> t.getTaskReferenceName().endsWith("_carry_0"))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(carry.getInputParameters())
+                .containsEntry("dropUnchanged", true)
+                .doesNotContainKey("content");
         List<?> groups =
                 (List<?>)
                         findTaskByRef(toolCall, "agent_apply_tool_results")
@@ -1057,9 +1070,14 @@ class ToolCompilerTest {
         assertThat(polite.getInputParameters())
                 .containsEntry("content", "${agent_mailer_tool_carry_0.output.result.content}");
         assertThat(firstCarry.getInputParameters()).containsEntry("changed", false);
+        // The first carry passes the content on to the second guardrail, so it keeps it.
+        assertThat(firstCarry.getInputParameters()).doesNotContainKey("dropUnchanged");
+        // The last carry gets the content (the first guardrail can have changed it), and drops
+        // it from its output when no guardrail changed it (CCOR-13900).
         assertThat(lastCarry.getInputParameters())
                 .containsEntry("content", "${agent_mailer_tool_carry_0.output.result.content}")
-                .containsEntry("changed", "${agent_mailer_tool_carry_0.output.result.changed}");
+                .containsEntry("changed", "${agent_mailer_tool_carry_0.output.result.changed}")
+                .containsEntry("dropUnchanged", true);
 
         Map<?, ?> group =
                 (Map<?, ?>)

@@ -636,6 +636,12 @@ public class JavaScriptBuilder {
      * guardrail) and {@code $.human} (its human review result, or an empty value). A {@code fix}
      * passes on its {@code fixed_output}, a human edit passes on the edited text, and every other
      * verdict passes on the content unchanged. Output: {@code {content, changed}}.
+     *
+     * <p>With {@code $.dropUnchanged} (the last carry of a tool), the content is null when no
+     * guardrail changed it: the only readers of the last carry, the resolve and apply scripts, read
+     * the content only when {@code changed} is true. A tool's only carry gets no {@code $.content}:
+     * a fix or an edit comes from its verdict or its review (CCOR-13900, the fix that the ticket
+     * proposes).
      */
     public static String carryGuardrailContentScript() {
         return iife(
@@ -653,6 +659,7 @@ public class JavaScriptBuilder {
                         + "      content = toText(review.result); changed = true;"
                         + "    }"
                         + "  }"
+                        + "  if ($.dropUnchanged === true && !changed) content = null;"
                         + "  return {content: content, changed: changed};");
     }
 
@@ -872,7 +879,8 @@ public class JavaScriptBuilder {
      * <p>A replaced result keeps its {@code _state_updates}. Results of other tools do not change.
      * Output: {@code {joinOutput, _tool_result_overrides}}: the JOIN output with the replacements,
      * and a map from tool task reference name to its replacement text, for the history mapper (see
-     * {@link #TOOL_RESULT_OVERRIDES}).
+     * {@link #TOOL_RESULT_OVERRIDES}). {@code joinOutput} is there only when a result was replaced:
+     * otherwise the state merge reads the JOIN output itself (CCOR-13900).
      */
     public static String applyToolResultsScript() {
         return iife(
@@ -920,7 +928,8 @@ public class JavaScriptBuilder {
                         + "      for (var j = 0; j < keys.length; j++) replace(keys[j], message);"
                         + "    }"
                         + "  }"
-                        + "  var out = {joinOutput: jo};"
+                        + "  var out = {};"
+                        + "  for (var replacedKey in overrides) { out.joinOutput = jo; break; }"
                         + "  out['"
                         + TOOL_RESULT_OVERRIDES
                         + "'] = overrides;"
@@ -2347,7 +2356,9 @@ public class JavaScriptBuilder {
     public static String stateMergeScript() {
         return iife(
                 "  var base = $.currentState || {};"
-                        + "  var joinOutput = $.joinOutput || {};"
+                        // After result guardrails: the results that the apply task replaced, or the
+                        // JOIN output when it replaced none (CCOR-13900).
+                        + "  var joinOutput = ($.appliedJoinOutput != null ? $.appliedJoinOutput : $.joinOutput) || {};"
                         + "  var toolResults = [];"
                         + "  "
                         + TOOL_RESULT_TEXT_FUNCTION
