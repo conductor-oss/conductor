@@ -432,15 +432,19 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      has one run per pass of the outer loop. The first run of a loop is named after it, and the
      next ones `name_2`, `name_3`, …, as repeated calls are.
    - Each run becomes a `DO_WHILE` entry with that reference, whose `loopOver` holds the entries
-     the run made. It also gets a `DO_WHILE` task whose iterations are its passes (as many as
-     `metadata.loopItems` gives for a `forEach`, so a pass that called nothing is one): its
+     the run made. It also gets a `DO_WHILE` task whose iterations are its passes. A
+     `forEach` that ended has as many as `metadata.loopItems` gives, so a pass that called nothing
+     is one; one that failed, was stopped or still runs has the passes it reached. Its
      `iteration` is that count, a nested run's too, and its output for each pass (`outputData[n]`)
      names, by reference, what ran in it. The task of a nested run is a task of the outer run,
      named in the outer run's output for the pass it ran in.
    - Each task made in a run, and each entry nested in one (such as a fork's lane), gets that run
-     as its `parentTaskReferenceName` and the pass it ran in as its `iteration`. It is not marked
-     `loopOverTask`: that marks a task the server runs once per iteration under one reference,
-     and a call of the code runs once, under a reference of its own.
+     as its `parentTaskReferenceName` and the pass it ran in as its `iteration`. A loop the
+     server runs (a `forEach` of one task call, a `repeatUntil`) keeps its own `iteration`: the
+     iterations it made, not the pass it ran in.
+   - A call of the code is not marked `loopOverTask`: that marks a task the server runs once per
+     iteration under one reference, and a call runs once, under a reference of its own. The
+     server sets it on a loop it runs, so the page clears it there.
 
    The page sets these on the fetched tasks only. The server does not set
    `parentTaskReferenceName` on a native task: the chat-completion mappers
@@ -456,7 +460,9 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
    that pass called and nothing it skipped, nested loops included. A task opened by the page's
    link (`taskId`, `taskReferenceName`) or selected outside the diagram (the task list, the
    timeline) selects, in each such `DO_WHILE` around it, the iteration that draws it
-   (`iterationsHolding`), so the diagram shows it. The rule is not native-specific: a JSON loop's
+   (`iterationsHolding`), so the diagram shows it; a task in the body of a loop the server runs
+   selects those that draw that loop. In the panel's list, the last iteration has the loop's own
+   status, so the one a loop failed on is shown failed. The rule is not native-specific: a JSON loop's
    tasks name no parent, and draw every iteration's body as before.
 
    The count in a node's corner is iterations. A `DO_WHILE`'s is the iterations it ran, any

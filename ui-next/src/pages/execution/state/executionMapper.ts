@@ -610,6 +610,8 @@ const timesRanInLoops = (
         ];
         const bySite = new Map<string, TaskDef[]>();
         callsIn(entry.loopOver).forEach((e) => {
+          // a loop's count is its own iterations
+          if (e.type === TaskType.DO_WHILE) return;
           const site = (e as { metadata?: { site?: string } }).metadata?.site;
           if (!site) return;
           const key = `${e.type}@${site}`;
@@ -681,10 +683,21 @@ const withTimesRan = (
         } as TaskDefExecutionContext;
       });
 
+/** The loop whose body the server ran this task in, if the task names no parent itself. */
+const loopRunning = (executionTasks: ExecutionTask[], task: ExecutionTask) =>
+  executionTasks.find(
+    (t) =>
+      t.taskType === TaskType.DO_WHILE &&
+      (t.workflowTask as Partial<TaskDef>)?.loopOver?.some(
+        (e) => e.taskReferenceName === task.workflowTask?.taskReferenceName,
+      ),
+  );
+
 /**
  * The iterations to select so that a task drawn by `drawnInParents` is on the diagram: for each
  * DO_WHILE around it, outermost first, the iteration its output names the task (or the loop
- * inside it holding the task) in. Empty for a task every iteration draws.
+ * inside it holding the task) in. A task of a loop the server runs, which draws its body in every
+ * iteration, is where that loop is. Empty for a task every iteration draws.
  */
 export const iterationsHolding = (
   executionTasks: ExecutionTask[] = [],
@@ -692,7 +705,10 @@ export const iterationsHolding = (
 ): DoWhileSelection[] => {
   const selection: DoWhileSelection[] = [];
   const seen = new Set<string>();
-  let child = task;
+  let child =
+    task && !task.parentTaskReferenceName
+      ? (loopRunning(executionTasks, task) ?? task)
+      : task;
   while (child?.parentTaskReferenceName && !seen.has(child.referenceTaskName)) {
     seen.add(child.referenceTaskName);
     const parent = loopTaskOf(executionTasks, child.parentTaskReferenceName);

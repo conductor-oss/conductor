@@ -14,9 +14,11 @@ import { TaskStatus, TaskType } from "types";
  *   iterations are its passes, and whose output for each pass names what ran in it; a nested
  *   run's task is a task of the outer run, named in the outer run's output for its outer pass.
  * - each task made in a run, and each entry nested in one (a fork's lane), gets the run as its
- *   `parentTaskReferenceName` and its pass as its `iteration`. It is not a `loopOverTask`: that
- *   marks a task the server ran once per iteration under one reference, and a call of the code
- *   runs once, under a reference of its own.
+ *   `parentTaskReferenceName` and its pass as its `iteration`. A loop the server runs (a `forEach`
+ *   of one task call, a `repeatUntil`) keeps its own `iteration`, which is how many it made.
+ * - a call of the code is not a `loopOverTask`: that marks a task the server ran once per
+ *   iteration under one reference, and a call runs once, under a reference of its own. The server
+ *   sets it on a loop it runs too, and the page would list the iterations of another loop on it.
  *
  * The diagram then draws, in the iteration selected, only the tasks that ran in it
  * (`executionMapper`, `drawnInParents`). This is done once, when the execution is fetched; from
@@ -125,6 +127,7 @@ const statusOf = (statuses: TaskStatus[]): TaskStatus => {
   }
   for (const failed of [
     TaskStatus.FAILED,
+    TaskStatus.FAILED_WITH_TERMINAL_ERROR,
     TaskStatus.TIMED_OUT,
     TaskStatus.CANCELED,
   ]) {
@@ -183,16 +186,28 @@ export const withNativeGraph = <
   };
 
   // each task made in a run, in the iteration of the pass it ran in
-  const tasks: any[] = (execution.tasks ?? []).map((task) => {
+  const tasks: any[] = (execution.tasks ?? []).map((fetched) => {
+    const task =
+      fetched.loopOverTask && placeOf.has(fetched.referenceTaskName)
+        ? { ...fetched, loopOverTask: false }
+        : fetched;
     const at = places(task.referenceTaskName).at(-1);
     return at
       ? {
           ...task,
           parentTaskReferenceName: at.run.ref,
-          iteration: at.pass,
+          // a loop the server runs has its own count of iterations
+          iteration:
+            task.taskType === TaskType.DO_WHILE ? task.iteration : at.pass,
         }
       : task;
   });
+
+  /** Whether a task, or the loop the server runs it in, was called in a run. */
+  const ranIn = (task: any, run: Run): boolean =>
+    places(task.workflowTask?.taskReferenceName ?? task.referenceTaskName).some(
+      (p) => p.run === run,
+    );
 
   // a DO_WHILE task for each run, before the first task it ran
   const before = new Map<number, any[]>();
@@ -217,21 +232,32 @@ export const withNativeGraph = <
     members
       .filter((t) => t.parentTaskReferenceName === run.ref)
       .forEach((t) =>
-        add(t.iteration, t.referenceTaskName, t.outputData ?? {}),
+        add(
+          places(t.referenceTaskName).at(-1)!.pass,
+          t.referenceTaskName,
+          t.outputData ?? {},
+        ),
       );
     runs
       .filter((inner) => inner.outer === run && inner.outerPass !== undefined)
       .forEach((inner) => add(inner.outerPass!, inner.ref, {}));
 
-    // a forEach knows its passes beforehand: one per item, also those that called nothing
-    const items = members
-      .map((t) => t.workflowTask?.metadata?.loopItems?.[run.loop])
-      .filter((n) => typeof n === "number");
-    const count = Math.max(...passes, ...items);
     // a step retried after a failure is as its latest attempt
     const latest = new Map<string, any>();
     members.forEach((t) => latest.set(t.referenceTaskName, t));
     const status = statusOf([...latest.values()].map((t) => t.status));
+    // a forEach that ended made one pass per item, also those that called nothing; one that
+    // failed, was stopped or still runs made the passes seen so far
+    const ended =
+      status === TaskStatus.COMPLETED &&
+      ((execution as any).status === "COMPLETED" ||
+        tasks.slice(Math.max(...indexes) + 1).some((t) => !ranIn(t, run)));
+    const items = ended
+      ? members
+          .map((t) => t.workflowTask?.metadata?.loopItems?.[run.loop])
+          .filter((n) => typeof n === "number")
+      : [];
+    const count = Math.max(...passes, ...items);
     const first = Math.min(...indexes);
     const starts = members.map((t) => t.startTime).filter((x) => x > 0);
     const synthetic = {

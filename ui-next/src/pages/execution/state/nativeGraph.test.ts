@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { TaskStatus, TaskType } from "types";
-import { executionToWorkflowDef, iterationsHolding } from "./executionMapper";
+import {
+  executionTasksToStatusMap,
+  executionToWorkflowDef,
+  iterationsHolding,
+} from "./executionMapper";
 import { withNativeGraph } from "./nativeGraph";
 
 /**
@@ -502,6 +506,187 @@ describe("the count of a call in a case of a switch", () => {
     expect(parity.executionData.attempts).toBe(4);
     expect(parity.decisionCases.odd[0].executionData.attempts).toBe(2);
     expect(parity.decisionCases.even[0].executionData.attempts).toBe(0);
+  });
+});
+
+// conductor#2085 review: a forEach of one task call is a DO_WHILE the server runs. The server marks
+// it, and each task of its body, `loopOverTask`, and names no parent on them.
+const serverLoop = (ref: string, items: number, metadata = {}) => {
+  const body = entry(`${ref}_task`);
+  const loop = {
+    ...entry(ref, metadata),
+    type: TaskType.DO_WHILE,
+    loopOver: [body],
+  };
+  const passes = Array.from({ length: items }, (_, i) => i + 1);
+  return {
+    loop,
+    tasks: [
+      {
+        ...ran(loop, 0),
+        taskType: TaskType.DO_WHILE,
+        loopOverTask: true,
+        iteration: items,
+        outputData: {
+          iteration: items,
+          ...Object.fromEntries(
+            passes.map((n) => [n, { [`${ref}_task`]: {} }]),
+          ),
+        },
+      },
+      ...passes.map((n) => ({
+        ...ran(body, 0),
+        referenceTaskName: `${ref}_task__${n}`,
+        loopOverTask: true,
+        iteration: n,
+      })),
+    ],
+  };
+};
+
+const executionOf = (tasks: any[], entries: any[], status = "COMPLETED") => ({
+  ...nativeOf(entries),
+  status,
+  tasks: tasks.map((t, i) => ({ ...t, taskId: `t-${i + 1}`, seq: i + 1 })),
+});
+
+const byReference = (execution: any) =>
+  Object.fromEntries(
+    execution.tasks.map((t: any) => [t.referenceTaskName, t]),
+  ) as Record<string, any>;
+
+describe("a loop the server runs, in a loop of the code", () => {
+  const entries: any[] = [];
+  const tasks: any[] = [];
+  for (let o = 1; o <= 5; o++) {
+    const tag = { loops: ["outer"], passes: [o] };
+    const other = entry(o === 1 ? "other" : `other_${o}`, {
+      ...tag,
+      site: "W:24",
+    });
+    const items = serverLoop(o === 1 ? "items" : `items_${o}`, 2, {
+      ...tag,
+      site: "W:25",
+    });
+    entries.push(other, items.loop);
+    tasks.push(ran(other, 0), ...items.tasks);
+  }
+  const shown: any = withNativeGraph(executionOf(tasks, entries));
+  const byRef = byReference(shown);
+
+  it("keeps its own iterations, not the outer pass it ran in", () => {
+    for (const ref of ["items", "items_2", "items_5"]) {
+      expect(byRef[ref].iteration).toBe(2);
+      expect(byRef[ref].parentTaskReferenceName).toBe("outer");
+    }
+    expect(byRef.other_5.iteration).toBe(5);
+  });
+
+  it("is not a step of the loop around it, whose iterations the panel would list", () => {
+    const map: any = executionTasksToStatusMap(shown.tasks);
+    expect(map.items_5.parentLoop).toBeUndefined();
+    expect(map.items_5_task.parentLoop.referenceTaskName).toBe("items_5");
+  });
+
+  it("is drawn in the outer pass it ran in", () => {
+    for (const [selectedIteration, ref] of [
+      [1, "items"],
+      [2, "items_2"],
+      [5, "items_5"],
+    ] as const) {
+      const [def] = executionToWorkflowDef(
+        shown,
+        [],
+        [{ doWhileTaskReferenceName: "outer", selectedIteration }],
+      );
+      const drawn = find((def as any).tasks, ref);
+      expect(drawn.executionData.attempts).toBe(2);
+      expect(drawn.executionData.status).toBe(TaskStatus.COMPLETED);
+    }
+  });
+
+  it("a link to a task of its body selects the outer pass that draws it", () => {
+    expect(iterationsHolding(shown.tasks, byRef.items_2_task__1)).toEqual([
+      { doWhileTaskReferenceName: "outer", selectedIteration: 2 },
+    ]);
+  });
+});
+
+describe("two loops the server runs, one after the other", () => {
+  it("do not list each other's iterations", () => {
+    const first = serverLoop("first", 4);
+    const second = serverLoop("second", 2);
+    const shown: any = withNativeGraph(
+      executionOf([...first.tasks, ...second.tasks], [first.loop, second.loop]),
+    );
+    const map: any = executionTasksToStatusMap(shown.tasks);
+    expect(map.second.parentLoop).toBeUndefined();
+    expect(map.second_task.parentLoop.referenceTaskName).toBe("second");
+  });
+});
+
+describe("a forEach that did not reach every item", () => {
+  const item = (ref: string, pass: number) =>
+    entry(ref, {
+      loops: ["orders"],
+      passes: [pass],
+      loopItems: { orders: 5 },
+    });
+  const loopOf = (statuses: TaskStatus[], after: any[], status: string) => {
+    const entries = statuses.map((_, i) => item(`call_${i + 1}`, i + 1));
+    const tasks = entries.map((e, i) => ({
+      ...ran(e, 0),
+      status: statuses[i],
+    }));
+    return byReference(
+      withNativeGraph(
+        executionOf(
+          [...tasks, ...after.map((e) => ran(e, 0))],
+          [...entries, ...after],
+          status,
+        ),
+      ),
+    ).orders;
+  };
+  const { COMPLETED, IN_PROGRESS } = TaskStatus;
+
+  it.each([
+    TaskStatus.FAILED,
+    TaskStatus.FAILED_WITH_TERMINAL_ERROR,
+    TaskStatus.TIMED_OUT,
+    TaskStatus.CANCELED,
+  ])("is %s, with the passes it made", (failed) => {
+    const loop = loopOf([COMPLETED, failed], [], "FAILED");
+    expect(loop.status).toBe(failed);
+    expect(loop.iteration).toBe(2);
+    expect(loop.outputData.iteration).toBe(2);
+  });
+
+  it("has the passes it made while it runs", () => {
+    expect(loopOf([COMPLETED, IN_PROGRESS], [], "RUNNING").iteration).toBe(2);
+    // between two items
+    expect(loopOf([COMPLETED, COMPLETED], [], "RUNNING").iteration).toBe(2);
+  });
+
+  it("has the passes it made when the run was stopped between two items", () => {
+    expect(loopOf([COMPLETED], [], "TERMINATED").iteration).toBe(1);
+  });
+
+  it("has one per item once it ended, also those that called nothing", () => {
+    expect(loopOf([COMPLETED, COMPLETED], [], "COMPLETED").iteration).toBe(5);
+    expect(
+      loopOf([COMPLETED, COMPLETED], [entry("after")], "RUNNING").iteration,
+    ).toBe(5);
+  });
+
+  it("is completed when the code caught the failure", () => {
+    const loop = loopOf(
+      [COMPLETED, TaskStatus.COMPLETED_WITH_ERRORS, COMPLETED],
+      [],
+      "COMPLETED",
+    );
+    expect(loop.status).toBe(COMPLETED);
+    expect(loop.iteration).toBe(5);
   });
 });
 
