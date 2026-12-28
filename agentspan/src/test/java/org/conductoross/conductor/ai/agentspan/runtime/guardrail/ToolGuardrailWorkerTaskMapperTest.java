@@ -26,6 +26,7 @@ import com.netflix.conductor.common.config.ObjectMapperProvider;
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.exception.TerminateWorkflowException;
 import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
 import com.netflix.conductor.core.utils.ParametersUtils;
 import com.netflix.conductor.dao.MetadataDAO;
@@ -33,6 +34,7 @@ import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -99,6 +101,22 @@ class ToolGuardrailWorkerTaskMapperTest {
 
         assertThat(task.getTaskDefinition().orElseThrow().getRetryCount()).isEqualTo(7);
         assertThat(task.getResponseTimeoutSeconds()).isEqualTo(42);
+    }
+
+    /**
+     * A worker whose content cannot be found ends the run instead of checking nothing (CCOR-13900).
+     * Here the model output of turn 2 is not there.
+     */
+    @Test
+    void workerThatFindsNoCallOfItsTurnEndsTheRun() {
+        TaskMapperContext context = buildContext(buildWorker());
+        context.getWorkflowModel()
+                .getTasks()
+                .removeIf(t -> "agent_llm__2".equals(t.getReferenceTaskName()));
+
+        assertThatThrownBy(() -> mapper.getMappedTasks(context))
+                .isInstanceOf(TerminateWorkflowException.class)
+                .hasMessageContaining("turn 2");
     }
 
     @Test

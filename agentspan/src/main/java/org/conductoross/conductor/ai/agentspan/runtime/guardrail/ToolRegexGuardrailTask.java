@@ -15,7 +15,6 @@ package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 import java.util.HashMap;
 import java.util.Map;
 
-import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Content;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
@@ -70,12 +69,12 @@ public class ToolRegexGuardrailTask extends InlineByReferenceTask {
     @Override
     protected Object computeResult(WorkflowModel workflow, TaskModel task) {
         Map<String, Object> input = task.getInputData();
-        Pipeline pipeline = Pipeline.fromInput(input.get(PIPELINE));
-        Content content =
-                ToolGuardrailContent.computeContentBefore(
-                        pipeline, pipeline.checks().size(), TurnOutputs.of(workflow, task));
+        // Fails closed when the content is not there (CCOR-13900).
+        String content =
+                ToolGuardrailContent.computeCheckedContent(
+                        Pipeline.fromInput(input.get(PIPELINE)), TurnOutputs.of(workflow, task));
         Map<String, Object> checkInput = new HashMap<>();
-        checkInput.put("content", content.text());
+        checkInput.put("content", content);
         checkInput.put("iteration", input.get(ITERATION));
         return ToolGuardrailContent.evaluate(buildScript(input), checkInput);
     }

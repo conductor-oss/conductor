@@ -24,11 +24,13 @@ import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailCo
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
 import org.junit.jupiter.api.Test;
 
+import com.netflix.conductor.core.exception.TerminateWorkflowException;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.computeCheckedContent;
 import static org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.computeContentBefore;
 
 /**
@@ -155,6 +157,67 @@ class ToolGuardrailContentTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> computeContentBefore(pipeline, -1, turn::get))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // ── Data that is not there: the guardrails fail closed (CCOR-13900) ────────
+
+    /**
+     * The block of a tool runs only in a turn that calls the tool. A guardrail that finds no call
+     * of its tool read the wrong data, so it ends the run instead of passing content it never saw.
+     */
+    @Test
+    void guardrailThatFindsNoCallOfItsToolEndsTheRun() {
+        turn.put(LLM, Map.of("toolCalls", List.of(mailCall())));
+
+        assertThatThrownBy(() -> computeCheckedContent(callPipeline("db"), turn::get))
+                .isInstanceOf(TerminateWorkflowException.class)
+                .hasMessageContaining("db")
+                .hasMessageContaining("no calls of the tool");
+    }
+
+    @Test
+    void guardrailThatFindsNoOutputOfTheModelEndsTheRun() {
+        assertThatThrownBy(() -> computeCheckedContent(callPipeline("db"), turn::get))
+                .isInstanceOf(TerminateWorkflowException.class)
+                .hasMessageContaining(LLM + ".toolCalls");
+    }
+
+    @Test
+    void resultGuardrailThatFindsNoJoinOutputEndsTheRun() {
+        turn.put(LLM, Map.of("toolCalls", List.of(dbCall("SELECT 1"))));
+
+        assertThatThrownBy(() -> computeCheckedContent(resultPipeline("db"), turn::get))
+                .isInstanceOf(TerminateWorkflowException.class)
+                .hasMessageContaining(JOIN);
+    }
+
+    /**
+     * A call that failed without an output leaves no result in the JOIN (Join adds only outputs
+     * that are not empty). The result guardrail then has nothing to check, and the run goes on.
+     */
+    @Test
+    void resultGuardrailOfACallThatLeftNoResultChecksNothing() {
+        turn.put(LLM, Map.of("toolCalls", List.of(dbCall("SELECT 1"))));
+        turn.put(JOIN, Map.of());
+
+        assertThat(computeCheckedContent(resultPipeline("db"), turn::get)).isEmpty();
+    }
+
+    /** T8: the decision reads every guarded tool, also one that this turn does not call. */
+    @Test
+    void decisionReadsAToolThatThisTurnDoesNotCall() {
+        turn.put(LLM, Map.of("toolCalls", List.of(mailCall())));
+
+        Map<String, Object> group =
+                ToolGuardrailContent.readGroup(callPipeline("db", check("g0")), turn::get);
+
+        assertThat(group).containsEntry("content", "").containsEntry("changed", false);
+    }
+
+    @Test
+    void decisionThatFindsNoOutputOfTheModelEndsTheRun() {
+        assertThatThrownBy(() -> ToolGuardrailContent.readGroup(callPipeline("db"), turn::get))
+                .isInstanceOf(TerminateWorkflowException.class);
     }
 
     // ── The turn ───────────────────────────────────────────────────────────────

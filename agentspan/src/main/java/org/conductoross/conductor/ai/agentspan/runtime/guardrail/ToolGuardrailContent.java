@@ -23,6 +23,7 @@ import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 
 import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.utils.TaskUtils;
+import com.netflix.conductor.core.exception.TerminateWorkflowException;
 import com.netflix.conductor.core.execution.evaluators.GraalJSEvaluator;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
@@ -158,6 +159,11 @@ public final class ToolGuardrailContent {
          */
         Map<String, Object> outputOf(String ref);
 
+        /** The turn of these outputs, for messages: 0 outside the agent loop or when unknown. */
+        default int turn() {
+            return 0;
+        }
+
         /**
          * The outputs of the turn of {@code task}. In the agent loop, a reference name finds the
          * task of the same iteration only, never the task of an earlier turn.
@@ -171,11 +177,21 @@ public final class ToolGuardrailContent {
          * for a task that has no iteration yet: one that a task mapper is building.
          */
         static TurnOutputs of(WorkflowModel workflow, int iteration) {
-            return ref -> {
-                TaskModel found =
-                        workflow.getTaskByRefName(
-                                iteration > 0 ? TaskUtils.appendIteration(ref, iteration) : ref);
-                return found == null ? null : found.getOutputData();
+            return new TurnOutputs() {
+                @Override
+                public Map<String, Object> outputOf(String ref) {
+                    TaskModel found =
+                            workflow.getTaskByRefName(
+                                    iteration > 0
+                                            ? TaskUtils.appendIteration(ref, iteration)
+                                            : ref);
+                    return found == null ? null : found.getOutputData();
+                }
+
+                @Override
+                public int turn() {
+                    return iteration;
+                }
             };
         }
     }
@@ -195,7 +211,42 @@ public final class ToolGuardrailContent {
                             + ", which has "
                             + pipeline.checks().size());
         }
-        Content content = new Content(formatContent(pipeline, outputs), false);
+        return carryContent(pipeline, index, formatContent(pipeline, outputs).text(), outputs);
+    }
+
+    /**
+     * The content that the guardrail after the checks of {@code pipeline} checks, for that
+     * guardrail itself: its regex task, its worker, its LLM judge or its human review.
+     *
+     * <p>It fails closed (CCOR-13900). The block of a tool runs only in a turn that calls the tool,
+     * so a guardrail that finds no call of its tool read the wrong data: the run ends instead of
+     * passing content that no guardrail saw. A result guardrail may find no result: a call that
+     * failed without an output leaves none in the JOIN, and there is nothing to check.
+     *
+     * @throws TerminateWorkflowException when the calls or the results of the turn are not there,
+     *     or a call guardrail finds no call of its tool
+     */
+    public static String computeCheckedContent(Pipeline pipeline, TurnOutputs outputs) {
+        Formatted formatted = formatContent(pipeline, outputs);
+        if (pipeline.point() == CheckPoint.CALLS && formatted.count() == 0) {
+            throw new TerminateWorkflowException(
+                    "The guardrails of tool "
+                            + pipeline.tool()
+                            + " found no calls of the tool in turn "
+                            + outputs.turn()
+                            + " ("
+                            + describe(pipeline.calls())
+                            + "); the run fails so that no unchecked call runs");
+        }
+        return carryContent(pipeline, pipeline.checks().size(), formatted.text(), outputs).text();
+    }
+
+    /**
+     * The content after the first {@code index} guardrails, from the formatted calls or results.
+     */
+    private static Content carryContent(
+            Pipeline pipeline, int index, String formatted, TurnOutputs outputs) {
+        Content content = new Content(formatted, false);
         for (Check check : pipeline.checks().subList(0, index)) {
             content =
                     carryContent(
@@ -220,12 +271,9 @@ public final class ToolGuardrailContent {
      */
     public static String computeContentForMappedTask(
             Object contentSource, WorkflowModel workflow, String taskRef) {
-        Pipeline pipeline = Pipeline.fromInput(contentSource);
-        return computeContentBefore(
-                        pipeline,
-                        pipeline.checks().size(),
-                        TurnOutputs.of(workflow, findTurn(workflow, taskRef)))
-                .text();
+        return computeCheckedContent(
+                Pipeline.fromInput(contentSource),
+                TurnOutputs.of(workflow, findTurn(workflow, taskRef)));
     }
 
     /**
@@ -280,20 +328,55 @@ public final class ToolGuardrailContent {
         return value;
     }
 
+    /** The formatted calls or results of the tool, and how many there are. */
+    private record Formatted(String text, int count) {}
+
     /** The formatted calls or results of the tool: the content that the first guardrail checks. */
-    private static String formatContent(Pipeline pipeline, TurnOutputs outputs) {
+    private static Formatted formatContent(Pipeline pipeline, TurnOutputs outputs) {
         Map<String, Object> input = new HashMap<>();
         input.put("tool", pipeline.tool());
         Object formatted;
         if (pipeline.point() == CheckPoint.CALLS) {
-            input.put("tool_calls", readValue(pipeline.calls(), outputs));
+            input.put("tool_calls", readSource(pipeline, pipeline.calls(), "calls", outputs));
             formatted = EVALUATOR.evaluate(FORMAT_CALLS, input);
         } else {
-            input.put("joinOutput", readValue(pipeline.results(), outputs));
-            input.put("toolCalls", readValue(pipeline.calls(), outputs));
+            input.put("joinOutput", readSource(pipeline, pipeline.results(), "results", outputs));
+            input.put("toolCalls", readSource(pipeline, pipeline.calls(), "calls", outputs));
             formatted = EVALUATOR.evaluate(FORMAT_RESULTS, input);
         }
-        return readText(((Map<?, ?>) formatted).get("formatted"));
+        Map<?, ?> map = (Map<?, ?>) formatted;
+        return new Formatted(
+                readText(map.get("formatted")), ((Number) map.get("count")).intValue());
+    }
+
+    /**
+     * The calls or the results of the turn, where {@code location} says they are. A block or a
+     * decision of a tool runs only after the model's call and, for results, after the JOIN of the
+     * turn, so they are always there: a miss means that the lookup failed, and the run ends so that
+     * unchecked data does not pass (CCOR-13900).
+     */
+    private static Object readSource(
+            Pipeline pipeline, Location location, String what, TurnOutputs outputs) {
+        Object value = readValue(location, outputs);
+        if (value == null) {
+            throw new TerminateWorkflowException(
+                    "The guardrails of tool "
+                            + pipeline.tool()
+                            + " found no "
+                            + what
+                            + " in turn "
+                            + outputs.turn()
+                            + " ("
+                            + describe(location)
+                            + "); the run fails so that unchecked data does not pass");
+        }
+        return value;
+    }
+
+    private static String describe(Location location) {
+        return location.path() == null || location.path().isEmpty()
+                ? location.task()
+                : location.task() + "." + location.path();
     }
 
     /** The content after one guardrail: its fix, its human edit, or the content unchanged. */

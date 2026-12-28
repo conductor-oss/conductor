@@ -68,6 +68,21 @@ class ToolRegexGuardrailTaskTest {
         assertThat(String.valueOf(task.getOutputData())).doesNotContain("users");
     }
 
+    /**
+     * A regex guardrail that finds no call of its tool in its turn ends the run: it does not pass
+     * content it never saw (CCOR-13900). Here the model output of turn 2 is not there.
+     */
+    @Test
+    void guardrailThatFindsNoCallOfItsTurnEndsTheRun() {
+        addTask(LLM + "__1", 1, Map.of("toolCalls", List.of(dbCall("DROP TABLE users"))));
+        TaskModel task = buildRegexTask(2, callPipeline(), 0);
+
+        regexTask.execute(workflow, task, null);
+
+        assertThat(task.getStatus()).isEqualTo(TaskModel.Status.FAILED_WITH_TERMINAL_ERROR);
+        assertThat(task.getReasonForIncompletion()).contains("db").contains("turn 2");
+    }
+
     @Test
     void retryBecomesRaiseOnceTheGuardrailUsedItsRetries() {
         addTask(LLM + "__1", 1, Map.of("toolCalls", List.of(dbCall("DROP TABLE users"))));
