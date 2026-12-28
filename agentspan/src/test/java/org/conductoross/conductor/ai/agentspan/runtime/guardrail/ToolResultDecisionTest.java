@@ -24,10 +24,12 @@ import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecis
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.junit.jupiter.api.Test;
 
+import com.netflix.conductor.core.exception.TerminateWorkflowException;
 import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The results of a turn after the result guardrails, worked out from the data of the turn, and the
@@ -50,6 +52,32 @@ class ToolResultDecisionTest {
 
         assertThat(applied.get("joinOutput"))
                 .isEqualTo(Map.of("call_1_0", Map.of("result", "row 1")));
+        assertThat((Map<?, ?>) applied.get(JavaScriptBuilder.TOOL_RESULT_OVERRIDES)).isEmpty();
+    }
+
+    /** A tool that ran this turn without a verdict of its result guardrail ends the run. */
+    @Test
+    void toolThatRanWithoutAVerdictEndsTheRun() {
+        turnWithResult("row 1", Map.of("passed", true));
+        workflow.getTasks().removeIf(task -> "g0".equals(task.getReferenceTaskName()));
+
+        assertThatThrownBy(() -> ToolResultDecision.apply(input(), this::outputOf))
+                .isInstanceOf(TerminateWorkflowException.class)
+                .hasMessageContaining("db");
+    }
+
+    /** T8: a tool that did not run this turn has no verdict in this turn, and needs none. */
+    @Test
+    void toolThatDidNotRunNeedsNoVerdict() {
+        addTask(
+                "agent_llm",
+                Map.of(
+                        "toolCalls",
+                        List.of(Map.of("taskReferenceName", "call_2", "name", "mail"))));
+        addTask("agent_join", Map.of("call_2_0", Map.of("result", "sent")));
+
+        Map<String, Object> applied = ToolResultDecision.apply(input(), this::outputOf);
+
         assertThat((Map<?, ?>) applied.get(JavaScriptBuilder.TOOL_RESULT_OVERRIDES)).isEmpty();
     }
 

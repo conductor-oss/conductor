@@ -422,6 +422,52 @@ public final class ToolGuardrailContent {
     }
 
     /**
+     * The group of a tool for a decision, as {@link #readGroup}, with one more rule: when {@code
+     * calls}, the calls of the turn, include a call of the tool, each guardrail of the tool must
+     * have a verdict (CCOR-13900). The block of a tool runs all its guardrails in order, and only a
+     * TERMINATE skips the rest, so a missing verdict means that the lookup failed: the run ends,
+     * and no call or result of the tool passes unchecked. A tool that the turn does not call has no
+     * verdict in this turn and needs none (T8).
+     *
+     * @throws TerminateWorkflowException when a guardrail of a called tool has no verdict
+     */
+    static Map<String, Object> readGroupForDecision(
+            Pipeline pipeline, Object calls, TurnOutputs outputs) {
+        Map<String, Object> group = readGroup(pipeline, outputs);
+        if (!callsTool(calls, pipeline.tool())) {
+            return group;
+        }
+        List<?> guards = (List<?>) group.get("guards");
+        for (int i = 0; i < guards.size(); i++) {
+            if (guards.get(i) == null) {
+                throw new TerminateWorkflowException(
+                        "Guardrail "
+                                + (i + 1)
+                                + " of tool "
+                                + pipeline.tool()
+                                + " has no verdict in turn "
+                                + outputs.turn()
+                                + " ("
+                                + describe(pipeline.checks().get(i).verdict())
+                                + "); the run fails so that no unchecked data passes");
+            }
+        }
+        return group;
+    }
+
+    /** Whether {@code calls}, the calls of a turn, include a call of {@code tool}. */
+    private static boolean callsTool(Object calls, String tool) {
+        if (calls instanceof List<?> list) {
+            for (Object call : list) {
+                if (call instanceof Map<?, ?> map && tool.equals(map.get("name"))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * Runs {@code script} on {@code input} as an INLINE task with the {@code graaljs} evaluator
      * does: on a copy of the input, so that the script cannot change the stored data it reads.
      */

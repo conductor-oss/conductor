@@ -74,13 +74,14 @@ public final class ToolResultDecision {
      */
     @SuppressWarnings("unchecked")
     public static Map<String, Object> apply(Input input, TurnOutputs outputs) {
+        Object calls = ToolGuardrailContent.readValue(input.calls(), outputs);
         List<Map<String, Object>> groups = new ArrayList<>();
         for (Pipeline pipeline : input.pipelines()) {
-            groups.add(ToolGuardrailContent.readGroup(pipeline, outputs));
+            groups.add(ToolGuardrailContent.readGroupForDecision(pipeline, calls, outputs));
         }
         Map<String, Object> scriptInput = new HashMap<>();
         scriptInput.put("joinOutput", ToolGuardrailContent.readValue(input.results(), outputs));
-        scriptInput.put("toolCalls", ToolGuardrailContent.readValue(input.calls(), outputs));
+        scriptInput.put("toolCalls", calls);
         scriptInput.put("groups", groups);
         return (Map<String, Object>) ToolGuardrailContent.evaluate(APPLY, scriptInput);
     }
