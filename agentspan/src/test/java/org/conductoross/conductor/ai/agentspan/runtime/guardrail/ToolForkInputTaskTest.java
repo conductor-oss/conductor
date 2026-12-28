@@ -83,7 +83,7 @@ class ToolForkInputTaskTest {
         TaskModel task = new TaskModel();
         task.setReferenceTaskName("agent_enrich_tools__1");
         task.setIteration(1);
-        task.setInputData(input);
+        task.setInputData(ResolvedInputs.resolve(input, workflow));
 
         new ToolForkInputTask().execute(workflow, task, null);
 

@@ -69,8 +69,7 @@ public class ToolGuardrailReviewTaskMapper implements TaskMapper {
                         workflowTask.getInputParameters(), workflow, context.getTaskId(), null);
         input.put(
                 REVIEWED,
-                ToolGuardrailContent.computeContentForMappedTask(
-                        input.remove(PIPELINE), workflow, workflowTask.getTaskReferenceName()));
+                ToolGuardrailContent.computeContentForMappedTask(input.remove(PIPELINE), workflow));
 
         // As HumanTaskMapper.
         TaskModel review = context.createTaskModel();

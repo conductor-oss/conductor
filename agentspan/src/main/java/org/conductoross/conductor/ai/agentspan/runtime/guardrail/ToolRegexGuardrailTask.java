@@ -70,9 +70,10 @@ public class ToolRegexGuardrailTask extends InlineByReferenceTask {
     protected Object computeResult(WorkflowModel workflow, TaskModel task) {
         Map<String, Object> input = task.getInputData();
         // Fails closed when the content is not there (CCOR-13900).
+        Pipeline pipeline = Pipeline.fromInput(input.get(PIPELINE));
         String content =
                 ToolGuardrailContent.computeCheckedContent(
-                        Pipeline.fromInput(input.get(PIPELINE)), TurnOutputs.of(workflow, task));
+                        pipeline, TurnOutputs.of(workflow, pipeline));
         Map<String, Object> checkInput = new HashMap<>();
         checkInput.put("content", content);
         checkInput.put("iteration", input.get(ITERATION));

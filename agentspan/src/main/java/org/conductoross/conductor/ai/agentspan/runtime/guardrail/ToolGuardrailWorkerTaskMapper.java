@@ -83,8 +83,7 @@ public class ToolGuardrailWorkerTaskMapper implements TaskMapper {
                         taskDefinition,
                         context.getTaskId());
         String content =
-                ToolGuardrailContent.computeContentForMappedTask(
-                        input.remove(PIPELINE), workflow, workflowTask.getTaskReferenceName());
+                ToolGuardrailContent.computeContentForMappedTask(input.remove(PIPELINE), workflow);
         CONTENT_INPUTS.forEach(name -> input.put(name, content));
 
         // As SimpleTaskMapper.

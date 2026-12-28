@@ -15,7 +15,6 @@ package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 import java.util.HashMap;
 import java.util.Map;
 
-import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecision.Input;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.springframework.stereotype.Component;
@@ -48,9 +47,7 @@ public class ToolStateMergeTask extends InlineByReferenceTask {
     @Override
     protected Object computeResult(WorkflowModel workflow, TaskModel task) {
         Map<String, Object> input = task.getInputData();
-        Map<String, Object> applied =
-                ToolResultDecision.apply(
-                        Input.fromInput(input.get(DECISION)), TurnOutputs.of(workflow, task));
+        Map<String, Object> applied = ToolResultDecision.apply(input.get(DECISION), workflow);
         Map<String, Object> scriptInput = new HashMap<>(input);
         scriptInput.remove(DECISION);
         scriptInput.put("joinOutput", applied.get("joinOutput"));

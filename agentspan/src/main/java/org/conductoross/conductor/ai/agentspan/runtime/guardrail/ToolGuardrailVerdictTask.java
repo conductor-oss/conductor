@@ -14,8 +14,10 @@ package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.springframework.stereotype.Component;
@@ -35,7 +37,7 @@ public class ToolGuardrailVerdictTask extends InlineByReferenceTask {
 
     public static final String TASK_TYPE = "AGENT_TOOL_GUARDRAIL_VERDICT";
 
-    /** Input: the reference name of the guardrail worker task. */
+    /** Input: where the output of the guardrail worker task is ({@link Location#toInput()}). */
     public static final String WORKER = "worker";
 
     /** Input: the name of the guardrail. */
@@ -58,9 +60,11 @@ public class ToolGuardrailVerdictTask extends InlineByReferenceTask {
     protected Object computeResult(WorkflowModel workflow, TaskModel task) {
         Map<String, Object> input = task.getInputData();
         Map<String, Object> scriptInput = new HashMap<>();
+        Location worker = Location.fromInput(input.get(WORKER));
         scriptInput.put(
                 "worker_output",
-                TurnOutputs.of(workflow, task).outputOf(String.valueOf(input.get(WORKER))));
+                ToolGuardrailContent.readValue(
+                        worker, TurnOutputs.of(workflow, worker, List.of(worker))));
         scriptInput.put("guardrail_name", input.get(GUARDRAIL_NAME));
         scriptInput.put("default_on_fail", input.get(DEFAULT_ON_FAIL));
         scriptInput.put("iteration", input.get(ITERATION));

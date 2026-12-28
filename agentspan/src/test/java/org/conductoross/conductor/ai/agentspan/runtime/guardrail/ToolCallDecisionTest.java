@@ -237,7 +237,7 @@ class ToolCallDecisionTest {
                 new Input(CALLS, List.of(dbPipeline("g0"))).toInput());
         TaskModel task = new TaskModel();
         task.setReferenceTaskName("agent_resolve_tool_calls");
-        task.setInputData(input);
+        task.setInputData(ResolvedInputs.resolve(input, workflow));
         return task;
     }
 
@@ -255,8 +255,11 @@ class ToolCallDecisionTest {
         return (Map<String, Object>) task.getOutputData().get("result");
     }
 
+    /** Adds a task that ran, after the tasks of the workflow, with an id (see ResolvedInputs). */
     private void addTask(String ref, Map<String, Object> output) {
         TaskModel task = new TaskModel();
+        task.setTaskId(ref + "-id");
+        task.setSeq(workflow.getTasks().size() + 1);
         task.setReferenceTaskName(ref);
         task.setOutputData(new HashMap<>(output));
         workflow.getTasks().add(task);

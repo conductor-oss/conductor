@@ -97,6 +97,8 @@ class ToolGuardrailReviewTaskMapperTest {
         TaskModel llm = new TaskModel();
         llm.setReferenceTaskName("agent_llm__" + iteration);
         llm.setIteration(iteration);
+        llm.setTaskId("llm-" + iteration);
+        llm.setSeq(iteration + 1);
         llm.setOutputData(
                 new HashMap<>(
                         Map.of(

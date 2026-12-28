@@ -22,6 +22,8 @@ import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailCo
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 
+import com.netflix.conductor.model.WorkflowModel;
+
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -54,17 +56,40 @@ public final class ToolResultDecision {
         }
 
         /**
-         * This input as the value of a task input: maps and lists of task names and paths, with no
-         * {@code ${...}} expression (see {@link Pipeline#toInput()}).
+         * This input as the value of a task input: maps and lists of task names and paths, and an
+         * expression for the id of each task (see {@link Pipeline#toInput()}).
          */
         public Map<String, Object> toInput() {
-            return MAPPER.convertValue(this, new TypeReference<Map<String, Object>>() {});
+            Input withIds =
+                    new Input(
+                            ToolGuardrailContent.withId(calls),
+                            ToolGuardrailContent.withId(results),
+                            pipelines.stream().map(Pipeline::withIdExpressions).toList());
+            return MAPPER.convertValue(withIds, new TypeReference<Map<String, Object>>() {});
+        }
+
+        /** The outputs of the turn that this input reads, from its calls on (CCOR-13900). */
+        public TurnOutputs readTurn(WorkflowModel workflow) {
+            List<Location> locations = new ArrayList<>();
+            locations.add(calls);
+            locations.add(results);
+            pipelines.forEach(pipeline -> locations.addAll(pipeline.locations()));
+            return TurnOutputs.of(workflow, calls, locations);
         }
 
         /** The input in a task input value that {@link #toInput()} made. */
         public static Input fromInput(Object input) {
             return MAPPER.convertValue(input, Input.class);
         }
+    }
+
+    /**
+     * The results after the guardrails of {@code input}, a decision input of a resolved task input
+     * ({@link Input#toInput()}), in the turn that it reads.
+     */
+    public static Map<String, Object> apply(Object input, WorkflowModel workflow) {
+        Input decision = Input.fromInput(input);
+        return apply(decision, decision.readTurn(workflow));
     }
 
     /**

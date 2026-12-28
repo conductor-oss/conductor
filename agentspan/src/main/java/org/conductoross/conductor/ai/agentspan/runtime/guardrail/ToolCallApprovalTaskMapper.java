@@ -16,7 +16,6 @@ import java.util.List;
 import java.util.Map;
 
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecision.Input;
-import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
 import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
@@ -68,13 +67,9 @@ public class ToolCallApprovalTaskMapper implements TaskMapper {
         Map<String, Object> input =
                 parametersUtils.getTaskInputV2(
                         workflowTask.getInputParameters(), workflow, context.getTaskId(), null);
-        Input decision = Input.fromInput(input.remove(DECISION));
-        TurnOutputs turn =
-                TurnOutputs.of(
-                        workflow,
-                        ToolGuardrailContent.findTurn(
-                                workflow, workflowTask.getTaskReferenceName()));
-        input.put(TOOL_CALLS, ToolCallDecision.decide(decision, turn).get("toolCalls"));
+        input.put(
+                TOOL_CALLS,
+                ToolCallDecision.decide(input.remove(DECISION), workflow).get("toolCalls"));
 
         // As HumanTaskMapper.
         TaskModel approval = context.createTaskModel();

@@ -16,7 +16,6 @@ import java.util.HashMap;
 import java.util.Map;
 
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecision.Input;
-import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
 import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.model.TaskModel;
@@ -47,9 +46,7 @@ public class ToolForkInputTask extends InlineByReferenceTask {
     @Override
     protected Object computeResult(WorkflowModel workflow, TaskModel task) {
         Map<String, Object> input = task.getInputData();
-        Map<String, Object> decision =
-                ToolCallDecision.decide(
-                        Input.fromInput(input.get(DECISION)), TurnOutputs.of(workflow, task));
+        Map<String, Object> decision = ToolCallDecision.decide(input.get(DECISION), workflow);
         Map<String, Object> scriptInput = new HashMap<>(input);
         scriptInput.remove(DECISION);
         scriptInput.put("toolCalls", decision.get("toolCalls"));

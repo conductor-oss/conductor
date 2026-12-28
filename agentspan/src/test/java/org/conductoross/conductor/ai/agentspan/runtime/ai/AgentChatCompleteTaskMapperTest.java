@@ -23,6 +23,7 @@ import java.util.Optional;
 
 import org.conductoross.conductor.ai.AIModel;
 import org.conductoross.conductor.ai.AIModelProvider;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ResolvedInputs;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecision;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Check;
@@ -1170,6 +1171,8 @@ class AgentChatCompleteTaskMapperTest {
 
         WorkflowModel workflow = new WorkflowModel();
         workflow.setTasks(List.of(priorLlm, tool, join, verdict, apply));
+        // As the engine resolved the input of the decision task when it scheduled it.
+        apply.setInputData(ResolvedInputs.resolve(apply.getInputData(), workflow));
         TaskModel currentLlm = new TaskModel();
         currentLlm.setWorkflowTask(workflowTask("agent_llm"));
 
@@ -1259,6 +1262,8 @@ class AgentChatCompleteTaskMapperTest {
 
         WorkflowModel workflow = new WorkflowModel();
         workflow.setTasks(List.of(priorLlm, verdict, resolve, tool));
+        // As the engine resolved the input of the decision task when it scheduled it.
+        resolve.setInputData(ResolvedInputs.resolve(resolve.getInputData(), workflow));
         TaskModel currentLlm = new TaskModel();
         currentLlm.setWorkflowTask(workflowTask("agent_llm"));
 

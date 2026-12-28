@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.function.UnaryOperator;
 
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailVerdictTask;
@@ -358,7 +359,7 @@ public class GuardrailCompiler {
         verdict.setType(ToolGuardrailVerdictTask.TASK_TYPE);
         verdict.setTaskReferenceName(refName);
         Map<String, Object> verdictInputs = new LinkedHashMap<>();
-        verdictInputs.put(ToolGuardrailVerdictTask.WORKER, workerRef);
+        verdictInputs.put(ToolGuardrailVerdictTask.WORKER, new Location(workerRef, "").toInput());
         verdictInputs.put(ToolGuardrailVerdictTask.GUARDRAIL_NAME, guard.getName());
         verdictInputs.put(ToolGuardrailVerdictTask.DEFAULT_ON_FAIL, guard.getOnFail());
         verdictInputs.put(ToolGuardrailVerdictTask.ITERATION, iterationRef);

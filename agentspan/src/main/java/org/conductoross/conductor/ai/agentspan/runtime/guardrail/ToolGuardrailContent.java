@@ -13,6 +13,7 @@
 package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,8 +22,6 @@ import java.util.regex.Pattern;
 
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 
-import com.netflix.conductor.common.metadata.tasks.TaskType;
-import com.netflix.conductor.common.utils.TaskUtils;
 import com.netflix.conductor.core.exception.TerminateWorkflowException;
 import com.netflix.conductor.core.execution.evaluators.GraalJSEvaluator;
 import com.netflix.conductor.model.TaskModel;
@@ -46,6 +45,11 @@ import tools.jackson.databind.ObjectMapper;
  * JavaScriptBuilder#formatToolCallsScript()}, {@link JavaScriptBuilder#formatToolResultsScript()}
  * and {@link JavaScriptBuilder#carryGuardrailContentScript()}. So it gets the same content as those
  * tasks, and no task stores it.
+ *
+ * <p>It finds those tasks by the ids that the engine resolves into the input of each reader ({@link
+ * Location#id()}), and takes a task for the current turn only when it ran after the calls of the
+ * turn ({@link TurnOutputs#of(WorkflowModel, Location, java.util.Collection)}). It makes no name of
+ * its own for a task of a loop.
  */
 public final class ToolGuardrailContent {
 
@@ -75,8 +79,35 @@ public final class ToolGuardrailContent {
     /**
      * Where a value is: in the output of the task with the reference name {@code task}, at {@code
      * path} ({@code a.b} for a nested value; empty for the whole output).
+     *
+     * @param id the id of that task. In a task input it is {@code ${task.taskId}} ({@link
+     *     #withIdExpression()}): when the engine schedules the task that reads, it resolves it to
+     *     the task of that reference that ran last, as for any expression. The readers find the
+     *     task by this id, not by a name of their own, so they do not depend on how the engine
+     *     names the tasks of a loop (CCOR-13900). {@code null} before the input is resolved, and
+     *     when no task of that reference ran.
      */
-    public record Location(String task, String path) {
+    public record Location(String task, String path, String id) {
+
+        public Location(String task, String path) {
+            this(task, path, null);
+        }
+
+        /** This location with {@code ${task.taskId}} as its id, for a task input. */
+        public Location withIdExpression() {
+            return new Location(task, path, "${" + task + ".taskId}");
+        }
+
+        /** This location as the value of a task input, with the expression for its id. */
+        public Map<String, Object> toInput() {
+            return MAPPER.convertValue(
+                    withIdExpression(), new TypeReference<Map<String, Object>>() {});
+        }
+
+        /** The location in a task input value that {@link #toInput()} made. */
+        public static Location fromInput(Object input) {
+            return input == null ? null : MAPPER.convertValue(input, Location.class);
+        }
 
         /**
          * The location that a {@code ${task.output}} or {@code ${task.output.a.b}} expression
@@ -109,6 +140,16 @@ public final class ToolGuardrailContent {
         public Check(Location verdict, Location review) {
             this(verdict, review, null);
         }
+
+        /** This check with the expression for the id of each of its locations. */
+        Check withIdExpressions() {
+            return new Check(withId(verdict), withId(review), withId(fix));
+        }
+    }
+
+    /** {@code location} with the expression for its id; {@code null} stays {@code null}. */
+    static Location withId(Location location) {
+        return location == null ? null : location.withIdExpression();
     }
 
     /**
@@ -132,12 +173,38 @@ public final class ToolGuardrailContent {
             return new Pipeline(point, tool, calls, results, more);
         }
 
+        /** This pipeline with the expression for the id of each of its locations. */
+        public Pipeline withIdExpressions() {
+            return new Pipeline(
+                    point,
+                    tool,
+                    withId(calls),
+                    withId(results),
+                    checks.stream().map(Check::withIdExpressions).toList());
+        }
+
+        /** Every location that this pipeline reads: the calls, the results and each check. */
+        public List<Location> locations() {
+            List<Location> locations = new ArrayList<>();
+            locations.add(calls);
+            locations.add(results);
+            for (Check check : checks) {
+                locations.add(check.verdict());
+                locations.add(check.review());
+                locations.add(check.fix());
+            }
+            locations.removeIf(location -> location == null);
+            return locations;
+        }
+
         /**
-         * This pipeline as the value of a task input: maps and lists of task names and paths. It
-         * holds no {@code ${...}} expression: Conductor would resolve one into a copy of the data.
+         * This pipeline as the value of a task input: maps and lists of task names and paths, and
+         * an expression for the id of each task ({@link Location#withIdExpression()}). It holds no
+         * expression for the data of a task: Conductor would resolve one into a copy of the data.
          */
         public Map<String, Object> toInput() {
-            return MAPPER.convertValue(this, new TypeReference<Map<String, Object>>() {});
+            return MAPPER.convertValue(
+                    withIdExpressions(), new TypeReference<Map<String, Object>>() {});
         }
 
         /** The pipeline in a task input value that {@link #toInput()} made. */
@@ -159,40 +226,74 @@ public final class ToolGuardrailContent {
          */
         Map<String, Object> outputOf(String ref);
 
+        /**
+         * The output of the task {@code id}, of reference {@code ref}, when it ran in this turn;
+         * {@code null} otherwise. Without its own lookup by id, as {@link #outputOf(String)}.
+         */
+        default Map<String, Object> outputOf(String ref, String id) {
+            return outputOf(ref);
+        }
+
         /** The turn of these outputs, for messages: 0 outside the agent loop or when unknown. */
         default int turn() {
             return 0;
         }
 
         /**
-         * The outputs of the turn of {@code task}. In the agent loop, a reference name finds the
-         * task of the same iteration only, never the task of an earlier turn.
+         * The outputs that a reader of a tool guardrail block reads: the tasks of {@code
+         * locations}, found by their ids ({@link Location#id()}), which the engine resolved when it
+         * scheduled the reader (CCOR-13900).
+         *
+         * <p>A task counts for this turn only when it ran after the task of {@code anchor}: the
+         * calls of the model that started the turn, or the review whose answer the reader reads.
+         * The engine resolves an id to the task of that reference that ran last, which can be the
+         * task of an earlier turn when the task did not run in this one: for example the guardrail
+         * of a tool that this turn does not call (T8). The order of scheduling ({@code seq}) tells
+         * them apart, with no assumption about how the engine names the tasks of a loop.
          */
-        static TurnOutputs of(WorkflowModel workflow, TaskModel task) {
-            return of(workflow, task.getIteration());
-        }
-
-        /**
-         * The outputs of turn {@code iteration} of the agent loop (0: a workflow without a loop),
-         * for a task that has no iteration yet: one that a task mapper is building.
-         */
-        static TurnOutputs of(WorkflowModel workflow, int iteration) {
+        static TurnOutputs of(
+                WorkflowModel workflow, Location anchor, Collection<Location> locations) {
+            Map<String, TaskModel> tasksById = new HashMap<>();
+            for (TaskModel task : workflow.getTasks()) {
+                tasksById.put(task.getTaskId(), task);
+            }
+            Map<String, String> idsByRef = new HashMap<>();
+            for (Location location : locations) {
+                if (location != null && location.id() != null) {
+                    idsByRef.putIfAbsent(location.task(), location.id());
+                }
+            }
+            TaskModel anchorTask =
+                    anchor == null || anchor.id() == null ? null : tasksById.get(anchor.id());
             return new TurnOutputs() {
                 @Override
                 public Map<String, Object> outputOf(String ref) {
-                    TaskModel found =
-                            workflow.getTaskByRefName(
-                                    iteration > 0
-                                            ? TaskUtils.appendIteration(ref, iteration)
-                                            : ref);
-                    return found == null ? null : found.getOutputData();
+                    return outputOf(ref, null);
+                }
+
+                @Override
+                public Map<String, Object> outputOf(String ref, String id) {
+                    String taskId = id != null ? id : idsByRef.get(ref);
+                    TaskModel task = taskId == null ? null : tasksById.get(taskId);
+                    if (task == null
+                            || (anchorTask != null
+                                    && task != anchorTask
+                                    && task.getSeq() < anchorTask.getSeq())) {
+                        return null;
+                    }
+                    return task.getOutputData();
                 }
 
                 @Override
                 public int turn() {
-                    return iteration;
+                    return anchorTask == null ? 0 : anchorTask.getIteration();
                 }
             };
+        }
+
+        /** The outputs that the guardrails of {@code pipeline} read, from its calls on. */
+        static TurnOutputs of(WorkflowModel workflow, Pipeline pipeline) {
+            return of(workflow, pipeline.calls(), pipeline.locations());
         }
     }
 
@@ -232,8 +333,8 @@ public final class ToolGuardrailContent {
             throw new TerminateWorkflowException(
                     "The guardrails of tool "
                             + pipeline.tool()
-                            + " found no calls of the tool in turn "
-                            + outputs.turn()
+                            + " found no calls of the tool"
+                            + inTurn(outputs)
                             + " ("
                             + describe(pipeline.calls())
                             + "); the run fails so that no unchecked call runs");
@@ -266,30 +367,12 @@ public final class ToolGuardrailContent {
 
     /**
      * The content that the guardrail of a task that a mapper is building checks: the content after
-     * the guardrails of {@code contentSource} ({@link Pipeline#toInput()}), in the current turn of
-     * the agent loop that runs the task {@code taskRef}.
+     * the guardrails of {@code contentSource}, a pipeline in a resolved task input ({@link
+     * Pipeline#toInput()}).
      */
-    public static String computeContentForMappedTask(
-            Object contentSource, WorkflowModel workflow, String taskRef) {
-        return computeCheckedContent(
-                Pipeline.fromInput(contentSource),
-                TurnOutputs.of(workflow, findTurn(workflow, taskRef)));
-    }
-
-    /**
-     * The current turn of the agent loop that runs the task {@code ref}, or 0 when no loop runs it.
-     * Conductor gives a task of a loop its iteration only after the mapper built the task.
-     */
-    static int findTurn(WorkflowModel workflow, String ref) {
-        int turn = 0;
-        for (TaskModel task : workflow.getTasks()) {
-            if (TaskType.TASK_TYPE_DO_WHILE.equals(task.getTaskType())
-                    && task.getWorkflowTask() != null
-                    && task.getWorkflowTask().has(ref)) {
-                turn = task.getIteration();
-            }
-        }
-        return turn;
+    public static String computeContentForMappedTask(Object contentSource, WorkflowModel workflow) {
+        Pipeline pipeline = Pipeline.fromInput(contentSource);
+        return computeCheckedContent(pipeline, TurnOutputs.of(workflow, pipeline));
     }
 
     /**
@@ -315,7 +398,7 @@ public final class ToolGuardrailContent {
         if (location == null) {
             return null;
         }
-        Object value = outputs.outputOf(location.task());
+        Object value = outputs.outputOf(location.task(), location.id());
         if (location.path() == null || location.path().isEmpty()) {
             return value;
         }
@@ -364,13 +447,17 @@ public final class ToolGuardrailContent {
                             + pipeline.tool()
                             + " found no "
                             + what
-                            + " in turn "
-                            + outputs.turn()
+                            + inTurn(outputs)
                             + " ("
                             + describe(location)
                             + "); the run fails so that unchecked data does not pass");
         }
         return value;
+    }
+
+    /** " in turn N", or " in this turn" when the turn is not known. */
+    private static String inTurn(TurnOutputs outputs) {
+        return outputs.turn() > 0 ? " in turn " + outputs.turn() : " in this turn";
     }
 
     private static String describe(Location location) {
@@ -445,8 +532,8 @@ public final class ToolGuardrailContent {
                                 + (i + 1)
                                 + " of tool "
                                 + pipeline.tool()
-                                + " has no verdict in turn "
-                                + outputs.turn()
+                                + " has no verdict"
+                                + inTurn(outputs)
                                 + " ("
                                 + describe(pipeline.checks().get(i).verdict())
                                 + "); the run fails so that no unchecked data passes");

@@ -186,7 +186,7 @@ class ToolResultDecisionTest {
         input.put(ToolResultDecisionTask.DECISION, input().toInput());
         TaskModel task = new TaskModel();
         task.setReferenceTaskName(ref);
-        task.setInputData(input);
+        task.setInputData(ResolvedInputs.resolve(input, workflow));
         return task;
     }
 

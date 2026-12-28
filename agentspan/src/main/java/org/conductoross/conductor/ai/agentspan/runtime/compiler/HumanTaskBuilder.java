@@ -14,6 +14,7 @@ package org.conductoross.conductor.ai.agentspan.runtime.compiler;
 
 import java.util.*;
 
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReview;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewProcessTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewValidateTask;
@@ -401,7 +402,7 @@ public class HumanTaskBuilder {
             if (answerByReference) {
                 validateTask.setType(ToolGuardrailReviewValidateTask.TASK_TYPE);
                 validateTask.setName(ToolGuardrailReviewValidateTask.TASK_TYPE);
-                valInputs.put(ToolGuardrailReview.REVIEW, refPrefix);
+                valInputs.put(ToolGuardrailReview.REVIEW, new Location(refPrefix, "").toInput());
             } else {
                 valInputs.put("evaluatorType", "graaljs");
                 valInputs.put("expression", validateScript);
@@ -439,7 +440,9 @@ public class HumanTaskBuilder {
                     normInputs.put(
                             "messages",
                             List.of(Map.of("role", "system", "message", normalizerPrompt)));
-                    normInputs.put(ToolGuardrailReview.ANSWER_SOURCE, refPrefix);
+                    normInputs.put(
+                            ToolGuardrailReview.ANSWER_SOURCE,
+                            new Location(refPrefix, "").toInput());
                 } else {
                     normInputs.put(
                             "messages",
@@ -483,8 +486,11 @@ public class HumanTaskBuilder {
                 if (answerByReference) {
                     processTask.setType(ToolGuardrailReviewProcessTask.TASK_TYPE);
                     processTask.setName(ToolGuardrailReviewProcessTask.TASK_TYPE);
-                    procInputs.put(ToolGuardrailReview.REVIEW, refPrefix);
-                    procInputs.put(ToolGuardrailReview.NORMALIZER, normalizerRef);
+                    procInputs.put(
+                            ToolGuardrailReview.REVIEW, new Location(refPrefix, "").toInput());
+                    procInputs.put(
+                            ToolGuardrailReview.NORMALIZER,
+                            new Location(normalizerRef, "").toInput());
                 } else {
                     procInputs.put("evaluatorType", "graaljs");
                     procInputs.put("expression", processScript);

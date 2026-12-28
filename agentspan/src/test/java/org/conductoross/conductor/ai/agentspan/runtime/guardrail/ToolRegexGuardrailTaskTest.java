@@ -69,18 +69,20 @@ class ToolRegexGuardrailTaskTest {
     }
 
     /**
-     * A regex guardrail that finds no call of its tool in its turn ends the run: it does not pass
-     * content it never saw (CCOR-13900). Here the model output of turn 2 is not there.
+     * A regex guardrail that cannot find the calls it checks ends the run: it does not pass content
+     * it never saw (CCOR-13900). Here no model output is there, so the engine resolves no id.
      */
     @Test
-    void guardrailThatFindsNoCallOfItsTurnEndsTheRun() {
-        addTask(LLM + "__1", 1, Map.of("toolCalls", List.of(dbCall("DROP TABLE users"))));
-        TaskModel task = buildRegexTask(2, callPipeline(), 0);
+    void guardrailThatFindsNoCallsEndsTheRun() {
+        TaskModel task = buildRegexTask(1, callPipeline(), 0);
 
         regexTask.execute(workflow, task, null);
 
         assertThat(task.getStatus()).isEqualTo(TaskModel.Status.FAILED_WITH_TERMINAL_ERROR);
-        assertThat(task.getReasonForIncompletion()).contains("db").contains("turn 2");
+        assertThat(task.getReasonForIncompletion())
+                .contains("db")
+                .contains("found no calls")
+                .contains(LLM + ".toolCalls");
     }
 
     @Test
@@ -152,7 +154,8 @@ class ToolRegexGuardrailTaskTest {
     /**
      * A regex task in turn {@code iteration} that blocks "DROP TABLE" and retries up to 2 times.
      */
-    private static TaskModel buildRegexTask(int iteration, Pipeline pipeline, int retries) {
+    /** A regex task of turn {@code iteration}, with its input as the engine resolves it now. */
+    private TaskModel buildRegexTask(int iteration, Pipeline pipeline, int retries) {
         Map<String, Object> input = new HashMap<>();
         input.put(ToolRegexGuardrailTask.PIPELINE, pipeline.toInput());
         input.put(ToolRegexGuardrailTask.PATTERNS, List.of("DROP TABLE"));
@@ -165,7 +168,7 @@ class ToolRegexGuardrailTaskTest {
         TaskModel task = new TaskModel();
         task.setReferenceTaskName("agent_db_tool_regex_guardrail_no_drops__" + iteration);
         task.setIteration(iteration);
-        task.setInputData(input);
+        task.setInputData(ResolvedInputs.resolve(input, workflow));
         return task;
     }
 

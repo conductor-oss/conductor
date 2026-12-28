@@ -105,18 +105,18 @@ class ToolGuardrailWorkerTaskMapperTest {
 
     /**
      * A worker whose content cannot be found ends the run instead of checking nothing (CCOR-13900).
-     * Here the model output of turn 2 is not there.
+     * Here no model output is there, so the engine resolves no id for the calls.
      */
     @Test
-    void workerThatFindsNoCallOfItsTurnEndsTheRun() {
+    void workerThatFindsNoCallsEndsTheRun() {
         TaskMapperContext context = buildContext(buildWorker());
         context.getWorkflowModel()
                 .getTasks()
-                .removeIf(t -> "agent_llm__2".equals(t.getReferenceTaskName()));
+                .removeIf(t -> t.getReferenceTaskName().startsWith("agent_llm"));
 
         assertThatThrownBy(() -> mapper.getMappedTasks(context))
                 .isInstanceOf(TerminateWorkflowException.class)
-                .hasMessageContaining("turn 2");
+                .hasMessageContaining("found no calls");
     }
 
     @Test
@@ -177,6 +177,8 @@ class ToolGuardrailWorkerTaskMapperTest {
         TaskModel llm = new TaskModel();
         llm.setReferenceTaskName("agent_llm__" + iteration);
         llm.setIteration(iteration);
+        llm.setTaskId("llm-" + iteration);
+        llm.setSeq(iteration + 1);
         llm.setOutputData(
                 new HashMap<>(
                         Map.of(

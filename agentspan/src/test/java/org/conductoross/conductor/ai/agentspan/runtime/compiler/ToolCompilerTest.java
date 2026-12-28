@@ -499,25 +499,27 @@ class ToolCompilerTest {
                         "${workflow.variables._guardrail_retries_agent_run_command_tool_regex_guardrail_no_rm}");
         input.entrySet().stream()
                 .filter(e -> !ToolRegexGuardrailTask.ITERATION.equals(e.getKey()))
-                .forEach(e -> assertThat(String.valueOf(e.getValue())).doesNotContain("${"));
+                .forEach(e -> assertOnlyTaskIdExpressions(e.getValue()));
         assertThat(Pipeline.fromInput(input.get(ToolRegexGuardrailTask.PIPELINE)))
                 .isEqualTo(
                         new Pipeline(
-                                CheckPoint.CALLS,
-                                "run_command",
-                                new Location("agent_llm", "toolCalls"),
-                                null,
-                                List.of(
-                                        new Check(
-                                                new Location(
-                                                        "agent_run_command_tool_output_guardrail_pii",
-                                                        "result"),
-                                                null,
-                                                // The custom guardrail's fix stays in its worker
-                                                // output.
-                                                new Location(
-                                                        "agent_run_command_tool_output_guardrail_pii_worker",
-                                                        "")))));
+                                        CheckPoint.CALLS,
+                                        "run_command",
+                                        new Location("agent_llm", "toolCalls"),
+                                        null,
+                                        List.of(
+                                                new Check(
+                                                        new Location(
+                                                                "agent_run_command_tool_output_guardrail_pii",
+                                                                "result"),
+                                                        null,
+                                                        // The custom guardrail's fix stays in its
+                                                        // worker
+                                                        // output.
+                                                        new Location(
+                                                                "agent_run_command_tool_output_guardrail_pii_worker",
+                                                                ""))))
+                                .withIdExpressions());
     }
 
     @Test
@@ -1063,7 +1065,8 @@ class ToolCompilerTest {
                 Pipeline.fromInput(
                         worker.getInputParameters().get(ToolGuardrailWorkerTaskMapper.PIPELINE));
         assertThat(checked.tool()).isEqualTo("customers");
-        assertThat(checked.results()).isEqualTo(new Location(join.getTaskReferenceName(), ""));
+        assertThat(checked.results())
+                .isEqualTo(new Location(join.getTaskReferenceName(), "").withIdExpression());
         // The decision and the state merge read the results after the guardrails by reference,
         // from the same description; neither gets a copy of the results (CCOR-13900).
         WorkflowTask decisionTask = findTaskByRef(toolCall, "agent_apply_tool_results");
@@ -1078,7 +1081,8 @@ class ToolCompilerTest {
         ToolResultDecision.Input decision =
                 ToolResultDecision.Input.fromInput(
                         decisionTask.getInputParameters().get(ToolResultDecisionTask.DECISION));
-        assertThat(decision.results()).isEqualTo(new Location(join.getTaskReferenceName(), ""));
+        assertThat(decision.results())
+                .isEqualTo(new Location(join.getTaskReferenceName(), "").withIdExpression());
         assertThat(decision.pipelines()).extracting(Pipeline::tool).containsExactly("customers");
     }
 
@@ -1187,8 +1191,11 @@ class ToolCompilerTest {
         // pii checks the calls; polite checks them as pii left them: its content goes through the
         // verdict and the fix of pii. Both work it out by reference, so no task formats or passes
         // on the content (CCOR-13900).
-        Location piiVerdict = new Location("agent_mailer_tool_output_guardrail_pii", "result");
-        Location piiFix = new Location("agent_mailer_tool_output_guardrail_pii_worker", "");
+        Location piiVerdict =
+                new Location("agent_mailer_tool_output_guardrail_pii", "result").withIdExpression();
+        Location piiFix =
+                new Location("agent_mailer_tool_output_guardrail_pii_worker", "")
+                        .withIdExpression();
         assertThat(readWorkerPipeline(pii).checks()).isEmpty();
         assertThat(readWorkerPipeline(polite).checks())
                 .containsExactly(new Check(piiVerdict, null, piiFix));
@@ -1265,7 +1272,7 @@ class ToolCompilerTest {
                     .containsEntry(
                             ToolForkInputTask.DECISION,
                             decision.getInputParameters().get(ToolCallDecisionTask.DECISION));
-            assertThat(String.valueOf(decision.getInputParameters())).doesNotContain("${");
+            assertOnlyTaskIdExpressions(decision.getInputParameters());
         }
     }
 
@@ -1343,20 +1350,16 @@ class ToolCompilerTest {
                             assertThat(worker.getInputParameters())
                                     .containsOnlyKeys(
                                             ToolGuardrailWorkerTaskMapper.PIPELINE, "iteration");
-                            assertThat(
-                                            String.valueOf(
-                                                    worker.getInputParameters()
-                                                            .get(
-                                                                    ToolGuardrailWorkerTaskMapper
-                                                                            .PIPELINE)))
-                                    .doesNotContain("${");
+                            assertOnlyTaskIdExpressions(
+                                    worker.getInputParameters()
+                                            .get(ToolGuardrailWorkerTaskMapper.PIPELINE));
                         });
         WorkflowTask verdict = findTaskByRef(all, "agent_db_tool_output_guardrail_pii");
         assertThat(verdict.getType()).isEqualTo(ToolGuardrailVerdictTask.TASK_TYPE);
         assertThat(verdict.getInputParameters())
                 .containsEntry(
                         ToolGuardrailVerdictTask.WORKER,
-                        "agent_db_tool_output_guardrail_pii_worker");
+                        new Location("agent_db_tool_output_guardrail_pii_worker", "").toInput());
         assertThat(all)
                 .filteredOn(t -> "SWITCH".equals(t.getType()))
                 .filteredOn(t -> t.getDecisionCases().containsKey("fix"))
@@ -1540,13 +1543,18 @@ class ToolCompilerTest {
                             assertThat(validate.getType())
                                     .isEqualTo(ToolGuardrailReviewValidateTask.TASK_TYPE);
                             assertThat(validate.getInputParameters())
-                                    .isEqualTo(Map.of(ToolGuardrailReview.REVIEW, reviewRef));
+                                    .isEqualTo(
+                                            Map.of(
+                                                    ToolGuardrailReview.REVIEW,
+                                                    new Location(reviewRef, "").toInput()));
                         });
         assertThat(findTaskByRef(all, reviewRef + "_normalizer"))
                 .satisfies(
                         normalizer -> {
                             assertThat(normalizer.getInputParameters())
-                                    .containsEntry(ToolGuardrailReview.ANSWER_SOURCE, reviewRef);
+                                    .containsEntry(
+                                            ToolGuardrailReview.ANSWER_SOURCE,
+                                            new Location(reviewRef, "").toInput());
                             assertThat((List<?>) normalizer.getInputParameters().get("messages"))
                                     .hasSize(1);
                         });
@@ -1559,9 +1567,10 @@ class ToolCompilerTest {
                                     .isEqualTo(
                                             Map.of(
                                                     ToolGuardrailReview.REVIEW,
-                                                    reviewRef,
+                                                    new Location(reviewRef, "").toInput(),
                                                     ToolGuardrailReview.NORMALIZER,
-                                                    reviewRef + "_normalizer"));
+                                                    new Location(reviewRef + "_normalizer", "")
+                                                            .toInput()));
                         });
         Matcher reads =
                 Pattern.compile("\\$\\{(" + Pattern.quote(reviewRef) + "[^}]*)}")
@@ -1573,12 +1582,33 @@ class ToolCompilerTest {
         while (reads.find()) {
             expressions.add(reads.group(1));
         }
-        assertThat(expressions)
+        assertThat(expressions.stream().filter(e -> !e.endsWith(".taskId")))
                 .as("the steps after the review are read for the action only, not for the answer")
                 .containsExactlyInAnyOrder(
                         reviewRef + "_validate.output.result.needs_normalize",
                         reviewRef + "_process.output.result.action",
                         reviewRef + "_process.output.result.reason");
+        // The readers name the review, the normalizer and the process step by the ids of their
+        // tasks, which are not data (CCOR-13900).
+        assertThat(expressions.stream().filter(e -> e.endsWith(".taskId")))
+                .containsExactlyInAnyOrder(
+                        reviewRef + ".taskId",
+                        reviewRef + "_normalizer.taskId",
+                        reviewRef + "_process.taskId");
+    }
+
+    /**
+     * {@code value}, part of a task input, holds no {@code ${...}} expression but the id of a task
+     * ({@code ${ref.taskId}}): the readers of a tool guardrail block name the tasks they read, and
+     * an expression for the data of a task would make Conductor copy the data (CCOR-13900).
+     */
+    private static void assertOnlyTaskIdExpressions(Object value) {
+        Matcher expressions = Pattern.compile("\\$\\{[^}]*}").matcher(String.valueOf(value));
+        while (expressions.find()) {
+            assertThat(expressions.group())
+                    .as("an expression in %s", value)
+                    .matches("\\$\\{[A-Za-z0-9_]+\\.taskId}");
+        }
     }
 
     /** Where the worker of a guardrail reads its content. */

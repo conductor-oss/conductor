@@ -173,11 +173,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                         new ChatMessage(
                                 ChatMessage.Role.user,
                                 ToolGuardrailContent.computeContentForMappedTask(
-                                        contentSource,
-                                        workflowModel,
-                                        taskMapperContext
-                                                .getWorkflowTask()
-                                                .getTaskReferenceName())));
+                                        contentSource, workflowModel)));
             }
             // The normalizer of the review of a tool guardrail gets the answer of the reviewer by
             // reference (CCOR-13900).
@@ -187,11 +183,7 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                         new ChatMessage(
                                 ChatMessage.Role.user,
                                 ToolGuardrailReview.computeAnswerTextForMappedTask(
-                                        answerSource,
-                                        workflowModel,
-                                        taskMapperContext
-                                                .getWorkflowTask()
-                                                .getTaskReferenceName())));
+                                        answerSource, workflowModel)));
             }
             // A call marked NO_HISTORY (an LLM guardrail judge) gets only its own messages.
             if (!Boolean.TRUE.equals(taskModel.getInputData().get(JavaScriptBuilder.NO_HISTORY))) {

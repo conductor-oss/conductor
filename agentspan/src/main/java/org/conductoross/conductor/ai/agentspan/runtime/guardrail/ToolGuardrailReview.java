@@ -12,8 +12,10 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
@@ -42,22 +44,22 @@ public final class ToolGuardrailReview {
 
     /**
      * Input of the validate and process steps, and of the normalizer ({@link #ANSWER_SOURCE}): the
-     * reference name of the review.
+     * review, as a {@link Location} with the id of its task ({@link Location#toInput()}).
      */
     public static final String REVIEW = "review";
 
-    /** Input of the process step: the reference name of the normalizer. */
+    /** Input of the process step: the normalizer, as a {@link Location} with its id. */
     public static final String NORMALIZER = "normalizer";
 
     /**
-     * Input key of the normalizer: the reference name of the review whose answer it normalizes. The
-     * LLM task mapper adds the text of the answer as the user message.
+     * Input key of the normalizer: the review whose answer it normalizes, as a {@link Location}
+     * with its id. The LLM task mapper adds the text of the answer as the user message.
      */
     public static final String ANSWER_SOURCE = "_guardrail_review_answer_source";
 
     /**
      * Output key under {@code result} of the process step, for the action {@code edit}: where the
-     * edited text is, as a {@link Location} (a map of {@code task} and {@code path}).
+     * edited text is, as a {@link Location} (a map of {@code task}, {@code path} and {@code id}).
      */
     public static final String EDIT = "edit";
 
@@ -70,12 +72,28 @@ public final class ToolGuardrailReview {
     private ToolGuardrailReview() {}
 
     /**
-     * Whether the answer of the review {@code reviewRef} in the turn needs the normalizer: the
-     * output of the validate step.
+     * The outputs that the steps after a review read: the answer of {@code review} and the output
+     * of {@code normalizer} (may be {@code null}), by the ids of their tasks. The normalizer counts
+     * only when it ran after the review, so the steps never read its answer of an earlier turn.
      */
-    static Map<String, Object> computeValidation(String reviewRef, TurnOutputs turn) {
+    static TurnOutputs readTurn(WorkflowModel workflow, Location review, Location normalizer) {
+        List<Location> locations = new ArrayList<>();
+        locations.add(review);
+        if (normalizer != null) {
+            locations.add(normalizer);
+        }
+        return TurnOutputs.of(workflow, review, locations);
+    }
+
+    /**
+     * Whether the answer of {@code review} in the turn needs the normalizer: the output of the
+     * validate step.
+     */
+    static Map<String, Object> computeValidation(Location review, TurnOutputs turn) {
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put(NEEDS_NORMALIZE, needsNormalize(validate(turn.outputOf(reviewRef))));
+        result.put(
+                NEEDS_NORMALIZE,
+                needsNormalize(validate(ToolGuardrailContent.readValue(review, turn))));
         return result;
     }
 
@@ -84,20 +102,20 @@ public final class ToolGuardrailReview {
      * step, with {@link #EDIT} in place of the edited text.
      */
     static Map<String, Object> computeAction(
-            String reviewRef, String normalizerRef, TurnOutputs turn) {
-        Map<String, Object> validated = validate(turn.outputOf(reviewRef));
+            Location review, Location normalizer, TurnOutputs turn) {
+        Map<String, Object> validated = validate(ToolGuardrailContent.readValue(review, turn));
         boolean normalized = needsNormalize(validated);
         Location editedText =
                 normalized
-                        ? new Location(normalizerRef, "result.edited_output")
-                        : new Location(reviewRef, "edited_output");
+                        ? new Location(normalizer.task(), "result.edited_output", normalizer.id())
+                        : new Location(review.task(), "edited_output", review.id());
         Map<String, Object> input = new HashMap<>();
         input.put("validated", validated);
         input.put(
                 "normalized",
                 normalized
                         ? ToolGuardrailContent.readValue(
-                                new Location(normalizerRef, "result"), turn)
+                                new Location(normalizer.task(), "result", normalizer.id()), turn)
                         : null);
         Map<?, ?> processed = (Map<?, ?>) ToolGuardrailContent.evaluate(PROCESS, input);
 
@@ -114,14 +132,14 @@ public final class ToolGuardrailReview {
 
     /**
      * The text of the answer that the normalizer of a review gets: the {@code raw_text} that the
-     * validate script makes of the answer. {@code reviewRef} is the review, and {@code taskRef} the
-     * normalizer that a task mapper is building, in the current turn of its agent loop.
+     * validate script makes of the answer. {@code answerSource} is the review in the resolved input
+     * of the normalizer, with the id of its task.
      */
     public static String computeAnswerTextForMappedTask(
-            Object reviewRef, WorkflowModel workflow, String taskRef) {
-        TurnOutputs turn =
-                TurnOutputs.of(workflow, ToolGuardrailContent.findTurn(workflow, taskRef));
-        Object text = validate(turn.outputOf(String.valueOf(reviewRef))).get("raw_text");
+            Object answerSource, WorkflowModel workflow) {
+        Location review = Location.fromInput(answerSource);
+        Object answer = ToolGuardrailContent.readValue(review, readTurn(workflow, review, null));
+        Object text = validate(answer).get("raw_text");
         return text == null ? "" : String.valueOf(text);
     }
 

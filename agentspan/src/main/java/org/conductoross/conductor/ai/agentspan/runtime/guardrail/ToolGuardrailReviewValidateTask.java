@@ -12,7 +12,7 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 
-import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.springframework.stereotype.Component;
 
@@ -36,8 +36,8 @@ public class ToolGuardrailReviewValidateTask extends InlineByReferenceTask {
 
     @Override
     protected Object computeResult(WorkflowModel workflow, TaskModel task) {
+        Location review = Location.fromInput(task.getInputData().get(ToolGuardrailReview.REVIEW));
         return ToolGuardrailReview.computeValidation(
-                (String) task.getInputData().get(ToolGuardrailReview.REVIEW),
-                TurnOutputs.of(workflow, task));
+                review, ToolGuardrailReview.readTurn(workflow, review, null));
     }
 }

@@ -19,7 +19,6 @@ import java.util.List;
 import java.util.Map;
 
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecision.Input;
-import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,9 +61,7 @@ public class ToolCallDecisionTask extends InlineByReferenceTask {
     @Override
     protected Object computeResult(WorkflowModel workflow, TaskModel task) {
         Map<String, Object> decision =
-                ToolCallDecision.decide(
-                        Input.fromInput(task.getInputData().get(DECISION)),
-                        TurnOutputs.of(workflow, task));
+                ToolCallDecision.decide(task.getInputData().get(DECISION), workflow);
         Map<String, Object> result = new LinkedHashMap<>(decision);
         // The calls and the fixed arguments stay where the model and the guardrails stored them
         // (CCOR-13900).
@@ -88,9 +85,7 @@ public class ToolCallDecisionTask extends InlineByReferenceTask {
         }
         try {
             Map<String, Object> decision =
-                    ToolCallDecision.decide(
-                            Input.fromInput(task.getInputData().get(DECISION)),
-                            TurnOutputs.of(workflow, task));
+                    ToolCallDecision.decide(task.getInputData().get(DECISION), workflow);
             Map<String, Object> calls = new HashMap<>();
             if (decision.get(JavaScriptBuilder.TOOL_CALL_OVERRIDES) instanceof Map<?, ?> map) {
                 map.forEach((ref, arguments) -> calls.put(String.valueOf(ref), arguments));

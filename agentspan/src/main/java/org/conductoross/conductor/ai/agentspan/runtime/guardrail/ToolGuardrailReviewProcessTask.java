@@ -14,7 +14,7 @@ package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 
 import java.util.Map;
 
-import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.springframework.stereotype.Component;
 
@@ -40,9 +40,9 @@ public class ToolGuardrailReviewProcessTask extends InlineByReferenceTask {
     @Override
     protected Object computeResult(WorkflowModel workflow, TaskModel task) {
         Map<String, Object> input = task.getInputData();
+        Location review = Location.fromInput(input.get(ToolGuardrailReview.REVIEW));
+        Location normalizer = Location.fromInput(input.get(ToolGuardrailReview.NORMALIZER));
         return ToolGuardrailReview.computeAction(
-                (String) input.get(ToolGuardrailReview.REVIEW),
-                (String) input.get(ToolGuardrailReview.NORMALIZER),
-                TurnOutputs.of(workflow, task));
+                review, normalizer, ToolGuardrailReview.readTurn(workflow, review, normalizer));
     }
 }

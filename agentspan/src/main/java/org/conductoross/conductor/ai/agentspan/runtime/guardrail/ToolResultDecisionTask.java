@@ -17,7 +17,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.TurnOutputs;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecision.Input;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.slf4j.Logger;
@@ -65,9 +64,7 @@ public class ToolResultDecisionTask extends InlineByReferenceTask {
     @Override
     protected Object computeResult(WorkflowModel workflow, TaskModel task) {
         Map<String, Object> applied =
-                ToolResultDecision.apply(
-                        Input.fromInput(task.getInputData().get(DECISION)),
-                        TurnOutputs.of(workflow, task));
+                ToolResultDecision.apply(task.getInputData().get(DECISION), workflow);
         Map<String, Object> result = new LinkedHashMap<>();
         Object replaced = applied.get(JavaScriptBuilder.TOOL_RESULT_OVERRIDES);
         result.put(
@@ -94,9 +91,7 @@ public class ToolResultDecisionTask extends InlineByReferenceTask {
         Map<String, Object> texts = new HashMap<>();
         try {
             Map<String, Object> applied =
-                    ToolResultDecision.apply(
-                            Input.fromInput(task.getInputData().get(DECISION)),
-                            TurnOutputs.of(workflow, task));
+                    ToolResultDecision.apply(task.getInputData().get(DECISION), workflow);
             if (applied.get(JavaScriptBuilder.TOOL_RESULT_OVERRIDES) instanceof Map<?, ?> map) {
                 map.forEach((key, text) -> texts.put(String.valueOf(key), text));
             }

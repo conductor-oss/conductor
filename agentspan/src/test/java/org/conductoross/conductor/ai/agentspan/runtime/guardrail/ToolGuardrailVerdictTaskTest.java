@@ -77,36 +77,47 @@ class ToolGuardrailVerdictTaskTest {
                 new Pipeline(
                         CheckPoint.CALLS,
                         "db",
-                        new Location("agent_llm", "toolCalls"),
+                        new Location("agent_llm", "toolCalls", idOf("agent_llm")),
                         null,
                         List.of(
                                 new Check(
-                                        new Location(VERDICT, "result"),
+                                        new Location(VERDICT, "result", idOf(VERDICT)),
                                         null,
-                                        new Location(WORKER, ""))));
+                                        new Location(WORKER, "", idOf(WORKER)))));
 
         Content content =
                 ToolGuardrailContent.computeContentBefore(
-                        afterPii, 1, ToolGuardrailContent.TurnOutputs.of(workflow, 0));
+                        afterPii, 1, ToolGuardrailContent.TurnOutputs.of(workflow, afterPii));
 
         assertThat(content).isEqualTo(new Content(FIXED_CALL, true));
     }
 
     private TaskModel buildVerdictTask() {
         Map<String, Object> input = new HashMap<>();
-        input.put(ToolGuardrailVerdictTask.WORKER, WORKER);
+        // As the engine resolves the input: the worker with the id of its task.
+        input.put(
+                ToolGuardrailVerdictTask.WORKER,
+                Map.of("task", WORKER, "path", "", "id", idOf(WORKER)));
         input.put(ToolGuardrailVerdictTask.GUARDRAIL_NAME, "pii");
         input.put(ToolGuardrailVerdictTask.DEFAULT_ON_FAIL, "fix");
         input.put(ToolGuardrailVerdictTask.ITERATION, 0);
         input.put(ToolGuardrailVerdictTask.MAX_RETRIES, 3);
         TaskModel task = new TaskModel();
+        task.setTaskId(idOf(VERDICT));
+        task.setSeq(workflow.getTasks().size() + 1);
         task.setReferenceTaskName(VERDICT);
         task.setInputData(input);
         return task;
     }
 
+    private static String idOf(String ref) {
+        return ref + "-id";
+    }
+
     private void addTask(String ref, Map<String, Object> output) {
         TaskModel task = new TaskModel();
+        task.setTaskId(idOf(ref));
+        task.setSeq(workflow.getTasks().size() + 1);
         task.setReferenceTaskName(ref);
         task.setOutputData(new HashMap<>(output));
         workflow.getTasks().add(task);
