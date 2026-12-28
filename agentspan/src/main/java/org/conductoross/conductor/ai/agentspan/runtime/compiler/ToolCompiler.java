@@ -435,7 +435,8 @@ public class ToolCompiler {
      */
     public Object[] buildEnrichTask(
             String agentName, String llmRef, List<ToolConfig> tools, String prefix) {
-        return buildEnrichTaskForCalls(agentName, toolCallsOf(llmRef), tools, prefix);
+        return buildEnrichTaskForCalls(
+                agentName, new ForkCalls(toolCallsOf(llmRef), null), tools, prefix);
     }
 
     /**
@@ -443,7 +444,7 @@ public class ToolCompiler {
      * ${...}} expression).
      */
     private Object[] buildEnrichTaskForCalls(
-            String agentName, String toolCallsRef, List<ToolConfig> tools, String prefix) {
+            String agentName, ForkCalls calls, List<ToolConfig> tools, String prefix) {
         agentName = AgentCompiler.toRef(agentName);
         String p = (prefix != null && !prefix.isEmpty()) ? prefix : "";
 
@@ -595,17 +596,10 @@ public class ToolCompiler {
 
         String enrichRef = agentName + "_" + p + "enrich_tools";
 
-        WorkflowTask enrichTask = new WorkflowTask();
-        enrichTask.setTaskReferenceName(enrichRef);
-        enrichTask.setType("INLINE");
-
-        Map<String, Object> enrichInput = new LinkedHashMap<>();
-        enrichInput.put("evaluatorType", "graaljs");
-        enrichInput.put("expression", script);
-        enrichInput.put("toolCalls", toolCallsRef);
-        enrichInput.put("agentState", "${workflow.variables._agent_state}");
-        enrichInput.put("userPrompt", "${workflow.input.prompt}");
-        enrichTask.setInputParameters(enrichInput);
+        Map<String, Object> otherInputs = new LinkedHashMap<>();
+        otherInputs.put("agentState", "${workflow.variables._agent_state}");
+        otherInputs.put("userPrompt", "${workflow.input.prompt}");
+        WorkflowTask enrichTask = buildForkInputTask(enrichRef, script, calls, otherInputs);
 
         // InlineTask output is at output.result.*
         String outputRef = "${" + enrichRef + ".output.result.dynamicTasks}";
@@ -703,8 +697,8 @@ public class ToolCompiler {
         String p = (prefix != null && !prefix.isEmpty()) ? prefix + "_" : "";
         String toolCallsRef = calls.expression();
 
-        Object[] enrichResult = buildEnrichTaskForCalls(agentName, toolCallsRef, tools, p);
-        WorkflowTask enrichTask = readDecidedCalls((WorkflowTask) enrichResult[0], calls);
+        Object[] enrichResult = buildEnrichTaskForCalls(agentName, calls, tools, p);
+        WorkflowTask enrichTask = (WorkflowTask) enrichResult[0];
         String dynamicTasksRef = (String) enrichResult[1];
 
         WorkflowTask forkTask = buildDynamicFork(agentName, dynamicTasksRef, p);
@@ -1712,8 +1706,8 @@ public class ToolCompiler {
 
         Object[] enrichResult =
                 buildEnrichTaskDynamicForCalls(
-                        agentName, toolCallsRef, tools, p, mcpConfigRef, apiConfigRef);
-        WorkflowTask enrichTask = readDecidedCalls((WorkflowTask) enrichResult[0], calls);
+                        agentName, calls, tools, p, mcpConfigRef, apiConfigRef);
+        WorkflowTask enrichTask = (WorkflowTask) enrichResult[0];
         String dynamicTasksRef = (String) enrichResult[1];
 
         WorkflowTask forkTask = buildDynamicFork(agentName, dynamicTasksRef, p);
@@ -1753,7 +1747,12 @@ public class ToolCompiler {
             String mcpConfigRef,
             String apiConfigRef) {
         return buildEnrichTaskDynamicForCalls(
-                agentName, toolCallsOf(llmRef), tools, p, mcpConfigRef, apiConfigRef);
+                agentName,
+                new ForkCalls(toolCallsOf(llmRef), null),
+                tools,
+                p,
+                mcpConfigRef,
+                apiConfigRef);
     }
 
     /**
@@ -1762,7 +1761,7 @@ public class ToolCompiler {
      */
     private Object[] buildEnrichTaskDynamicForCalls(
             String agentName,
-            String toolCallsRef,
+            ForkCalls calls,
             List<ToolConfig> tools,
             String p,
             String mcpConfigRef,
@@ -1865,21 +1864,14 @@ public class ToolCompiler {
 
         String enrichRef = agentName + "_" + p + "enrich_tools";
 
-        WorkflowTask enrichTask = new WorkflowTask();
-        enrichTask.setTaskReferenceName(enrichRef);
-        enrichTask.setType("INLINE");
-
-        Map<String, Object> enrichInput = new LinkedHashMap<>();
-        enrichInput.put("evaluatorType", "graaljs");
-        enrichInput.put("expression", script);
-        enrichInput.put("toolCalls", toolCallsRef);
-        enrichInput.put("mcpConfig", mcpConfigRef);
+        Map<String, Object> otherInputs = new LinkedHashMap<>();
+        otherInputs.put("mcpConfig", mcpConfigRef);
         if (apiConfigRef != null) {
-            enrichInput.put("apiConfig", apiConfigRef);
+            otherInputs.put("apiConfig", apiConfigRef);
         }
-        enrichInput.put("agentState", "${workflow.variables._agent_state}");
-        enrichInput.put("userPrompt", "${workflow.input.prompt}");
-        enrichTask.setInputParameters(enrichInput);
+        otherInputs.put("agentState", "${workflow.variables._agent_state}");
+        otherInputs.put("userPrompt", "${workflow.input.prompt}");
+        WorkflowTask enrichTask = buildForkInputTask(enrichRef, script, calls, otherInputs);
 
         String outputRef = "${" + enrichRef + ".output.result.dynamicTasks}";
         return new Object[] {enrichTask, outputRef};
@@ -2063,23 +2055,23 @@ public class ToolCompiler {
         String mergeRef = agentName + "_" + p + "merge_state";
         WorkflowTask mergeTask = new WorkflowTask();
         mergeTask.setTaskReferenceName(mergeRef);
-        mergeTask.setType("INLINE");
-
         Map<String, Object> mergeInput = new LinkedHashMap<>();
-        mergeInput.put("evaluatorType", "graaljs");
-        mergeInput.put("expression", JavaScriptBuilder.stateMergeScript());
-        mergeInput.put("currentState", "${workflow.variables._agent_state}");
-        // The results after the result guardrails: state, swarm handoff rules and
-        // _last_tool_results never see a result that a guardrail rejected or replaced.
-        mergeInput.put("joinOutput", joinOutputRef);
-        mergeInput.put("toolResultRules", "${workflow.variables._tool_result_rules}");
-        if (decision != null) {
+        if (decision == null) {
+            mergeTask.setType("INLINE");
+            mergeInput.put("evaluatorType", "graaljs");
+            mergeInput.put("expression", JavaScriptBuilder.stateMergeScript());
+            mergeInput.put("joinOutput", joinOutputRef);
+        } else {
+            // The results after the result guardrails, worked out by reference: state, swarm
+            // handoff rules and _last_tool_results never see a result that a guardrail rejected
+            // or replaced, and the task gets no copy of the results (CCOR-13900).
             mergeTask.setName(ToolStateMergeTask.TASK_TYPE);
             mergeTask.setType(ToolStateMergeTask.TASK_TYPE);
-            mergeInput.remove("evaluatorType");
-            mergeInput.remove("joinOutput");
+            mergeInput.put(ToolStateMergeTask.EXPRESSION, JavaScriptBuilder.stateMergeScript());
             mergeInput.put(ToolStateMergeTask.DECISION, decision.toInput());
         }
+        mergeInput.put("currentState", "${workflow.variables._agent_state}");
+        mergeInput.put("toolResultRules", "${workflow.variables._tool_result_rules}");
         mergeTask.setInputParameters(mergeInput);
 
         // 2. SET_VARIABLE to persist merged state
@@ -2398,22 +2390,32 @@ public class ToolCompiler {
     private record ForkCalls(String expression, ToolCallDecision.Input decision) {}
 
     /**
-     * The task that builds the fork input for {@code calls}: {@code enrichTask} as built, or, when
-     * the call guardrails decided which calls run, the same task as a {@link ToolForkInputTask},
-     * which works out the calls by reference (CCOR-13900).
+     * The task that builds the input of the tool fork: an INLINE task that runs {@code script} on
+     * the calls at {@code calls.expression()}, or, when the call guardrails decide which calls run
+     * ({@code calls.decision()}), a {@link ToolForkInputTask} that runs the same script on the
+     * calls that it works out by reference. That task gets no copy of the calls (CCOR-13900).
+     *
+     * @param otherInputs the other inputs of the script, after the calls
      */
-    private static WorkflowTask readDecidedCalls(WorkflowTask enrichTask, ForkCalls calls) {
+    private static WorkflowTask buildForkInputTask(
+            String ref, String script, ForkCalls calls, Map<String, Object> otherInputs) {
+        WorkflowTask task = new WorkflowTask();
+        task.setTaskReferenceName(ref);
+        Map<String, Object> input = new LinkedHashMap<>();
         if (calls.decision() == null) {
-            return enrichTask;
+            task.setType("INLINE");
+            input.put("evaluatorType", "graaljs");
+            input.put("expression", script);
+            input.put("toolCalls", calls.expression());
+        } else {
+            task.setName(ToolForkInputTask.TASK_TYPE);
+            task.setType(ToolForkInputTask.TASK_TYPE);
+            input.put(ToolForkInputTask.EXPRESSION, script);
+            input.put(ToolForkInputTask.DECISION, calls.decision().toInput());
         }
-        enrichTask.setName(ToolForkInputTask.TASK_TYPE);
-        enrichTask.setType(ToolForkInputTask.TASK_TYPE);
-        Map<String, Object> inputs = new LinkedHashMap<>(enrichTask.getInputParameters());
-        inputs.remove("evaluatorType");
-        inputs.remove("toolCalls");
-        inputs.put(ToolForkInputTask.DECISION, calls.decision().toInput());
-        enrichTask.setInputParameters(inputs);
-        return enrichTask;
+        input.putAll(otherInputs);
+        task.setInputParameters(input);
+        return task;
     }
 
     /**

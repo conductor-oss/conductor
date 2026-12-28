@@ -34,6 +34,7 @@ import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailRe
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewProcessTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewValidateTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailTaskTypes;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailVerdictTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailWorkerTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolRegexGuardrailTask;
@@ -1609,6 +1610,154 @@ class ToolCompilerTest {
                     .as("an expression in %s", value)
                     .matches("\\$\\{[A-Za-z0-9_]+\\.taskId}");
         }
+    }
+
+    /**
+     * No reader of a tool guardrail block gets the calls or the results of the turn, or any other
+     * data of the turn, as an input expression, whatever builds the reader (CCOR-13900): Conductor
+     * would store a copy. The per-task payload tests cannot catch a new copy that a run without
+     * guardrails has too. A reader may get the ids of the tasks it reads, workflow variables and
+     * input (agent state, prompt, retry counts), the count of a retry task, the name and message of
+     * a guardrail (the review form shows them), and the dynamic tool config.
+     */
+    @Test
+    void readersOfAGuardedBlockGetNoExpressionForTheDataOfTheTurn() {
+        Pattern allowed =
+                Pattern.compile(
+                        "\\$\\{("
+                                + "[A-Za-z0-9_]+\\.taskId"
+                                + "|workflow\\.(variables|input)\\.[A-Za-z0-9_.]+"
+                                + "|[A-Za-z0-9_]+_retries\\.output\\.result"
+                                + "|[A-Za-z0-9_]+\\.output\\.result\\.(guardrail_name|message)"
+                                + "|mcp\\.output|api\\.output"
+                                + ")}");
+        List<WorkflowTask> readers =
+                compileEveryGuardedShape().stream()
+                        .filter(ToolCompilerTest::readsByReference)
+                        .toList();
+
+        assertThat(readers)
+                .extracting(WorkflowTask::getType)
+                .as("every kind of reader is in the scenarios")
+                .containsAll(ToolGuardrailTaskTypes.SYSTEM_TASK_TYPES)
+                .contains(
+                        ToolGuardrailWorkerTaskMapper.TASK_TYPE,
+                        ToolGuardrailReviewTaskMapper.TASK_TYPE,
+                        ToolCallApprovalTaskMapper.TASK_TYPE,
+                        "LLM_CHAT_COMPLETE");
+        for (WorkflowTask reader : readers) {
+            Matcher expressions =
+                    Pattern.compile("\\$\\{[^}]*}")
+                            .matcher(String.valueOf(reader.getInputParameters()));
+            while (expressions.find()) {
+                assertThat(expressions.group())
+                        .as("an input expression of %s", reader.getTaskReferenceName())
+                        .matches(allowed);
+            }
+        }
+    }
+
+    /**
+     * The tasks of the tool call routing for each shape of tool guardrail: a call and a result
+     * guardrail of each type (regex, custom, external, LLM judge, human review), with and without
+     * an approval gate, in the static and the dynamic routing.
+     */
+    private static List<WorkflowTask> compileEveryGuardedShape() {
+        GuardrailConfig regexCall =
+                GuardrailConfig.builder()
+                        .name("no_drop")
+                        .guardrailType("regex")
+                        .position("input")
+                        .patterns(List.of("DROP"))
+                        .mode("block")
+                        .onFail("retry")
+                        .build();
+        GuardrailConfig customCall = guardrailAt("pii", "input", "fix");
+        GuardrailConfig llmCall =
+                GuardrailConfig.builder()
+                        .name("policy")
+                        .guardrailType("llm")
+                        .position("input")
+                        .model("openai/gpt-4o-mini")
+                        .policy("No secrets.")
+                        .onFail("human")
+                        .build();
+        GuardrailConfig externalResult =
+                GuardrailConfig.builder()
+                        .name("remote")
+                        .guardrailType("external")
+                        .taskName("remote_check")
+                        .position("output")
+                        .onFail("retry")
+                        .build();
+        GuardrailConfig customResult = guardrailAt("redact", "output", "fix");
+        GuardrailConfig regexResultHuman =
+                GuardrailConfig.builder()
+                        .name("no_ssn")
+                        .guardrailType("regex")
+                        .position("output")
+                        .patterns(List.of("SSN"))
+                        .mode("block")
+                        .onFail("human")
+                        .model("openai/gpt-4o-mini")
+                        .build();
+        List<ToolConfig> tools =
+                List.of(
+                        workerTool("db", regexCall, customCall, customResult),
+                        workerTool("mail", llmCall, externalResult, regexResultHuman));
+        List<ToolConfig> approvalTools =
+                tools.stream()
+                        .map(
+                                tool ->
+                                        ToolConfig.builder()
+                                                .name(tool.getName())
+                                                .description(tool.getDescription())
+                                                .inputSchema(tool.getInputSchema())
+                                                .toolType("worker")
+                                                .guardrails(tool.getGuardrails())
+                                                .approvalRequired(true)
+                                                .build())
+                        .toList();
+        ToolCompiler tc = new ToolCompiler();
+        List<WorkflowTask> all = new ArrayList<>();
+        for (List<ToolConfig> set : List.of(tools, approvalTools)) {
+            boolean approval = set == approvalTools;
+            all.addAll(
+                    flatten(
+                            List.of(
+                                    tc.buildToolCallRoutingWithResult(
+                                                    "agent",
+                                                    "agent_llm",
+                                                    set,
+                                                    approval,
+                                                    "openai/gpt-4o")
+                                            .getRouterTask())));
+            all.addAll(
+                    flatten(
+                            List.of(
+                                    tc.buildToolCallRoutingDynamicWithResult(
+                                                    "agent",
+                                                    "agent_llm",
+                                                    set,
+                                                    approval,
+                                                    "openai/gpt-4o",
+                                                    "${mcp.output}",
+                                                    "${api.output}")
+                                            .getRouterTask())));
+        }
+        return all;
+    }
+
+    /** Whether {@code task} is one that reads the data of the turn by reference (CCOR-13900). */
+    private static boolean readsByReference(WorkflowTask task) {
+        Map<String, Object> input = task.getInputParameters();
+        return ToolGuardrailTaskTypes.SYSTEM_TASK_TYPES.contains(task.getType())
+                || ToolGuardrailWorkerTaskMapper.TASK_TYPE.equals(task.getType())
+                || ToolGuardrailReviewTaskMapper.TASK_TYPE.equals(task.getType())
+                || ToolCallApprovalTaskMapper.TASK_TYPE.equals(task.getType())
+                || (input != null
+                        && (input.containsKey(ToolGuardrailContent.JUDGE_CONTENT_SOURCE)
+                                || input.containsKey(ToolGuardrailReview.ANSWER_SOURCE)));
     }
 
     /** Where the worker of a guardrail reads its content. */
