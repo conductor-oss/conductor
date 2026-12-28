@@ -18,6 +18,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.conductoross.conductor.ai.agentspan.runtime.compiler.ToolCompiler;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailTaskTypes;
 import org.conductoross.conductor.ai.agentspan.runtime.util.AgentExecutionTokenUsageAggregator;
 import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.AgentWorkflowEndCheckTask;
 import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.AgentWorkflowEndWaitTask;
@@ -429,6 +430,11 @@ public class AgentEventListener implements TaskStatusListener, WorkflowStatusLis
                 || AgentWorkflowEndWaitTask.TASK_TYPE.equals(taskType)) {
             // The per-turn token check and the workflow tool end-of-run tasks are the loop's own
             // machinery.
+            return false;
+        }
+        if (ToolGuardrailTaskTypes.SYSTEM_TASK_TYPES.contains(taskType)) {
+            // The tasks of a tool guardrail block (CCOR-13900). Their types are not TaskType
+            // constants, so the custom-type check below would take them for tools.
             return false;
         }
         if (TaskType.TASK_TYPE_FORK.equals(taskType)) {
