@@ -2425,6 +2425,31 @@ public class TestDeciderService {
         assertEquals("stale", retried.getInputData().get("built"));
     }
 
+    /**
+     * A mapper that ends the run when it schedules a task ends it on a retry too. Resolving the
+     * parameters instead would give the retry an input without what the mapper adds: for an LLM
+     * guardrail judge, without the content that it judges (CCOR-13900).
+     */
+    @Test
+    public void retryEndsTheRunWhenTheRebuildEndsIt() {
+        InputBuildingMapper mapper =
+                new InputBuildingMapper(
+                        true, new TerminateWorkflowException("the content is not there"));
+        WorkflowModel workflow = createDefaultWorkflow();
+        TaskModel failed = failedInputBuildingTask(workflow);
+        DeciderService decider = deciderWith(mapper);
+
+        TerminateWorkflowException thrown =
+                assertThrows(
+                        TerminateWorkflowException.class,
+                        () ->
+                                decider.retry(
+                                        new TaskDef(), failed.getWorkflowTask(), failed, workflow));
+
+        assertEquals("the content is not there", thrown.getMessage());
+        assertEquals(1, mapper.calls);
+    }
+
     @Test
     public void aRepeatedRebuildGivesTheSameInput() {
         // The decider can handle the same failed task twice (at-least-once delivery).

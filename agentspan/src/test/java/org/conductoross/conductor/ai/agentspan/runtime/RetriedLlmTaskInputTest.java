@@ -25,6 +25,11 @@ import java.util.Optional;
 
 import org.conductoross.conductor.ai.agentspan.runtime.ai.AgentChatCompleteTaskMapper;
 import org.conductoross.conductor.ai.agentspan.runtime.compiler.AgentCompiler;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.CheckPoint;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
+import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.common.metadata.agent.AgentConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.junit.jupiter.api.Test;
@@ -33,6 +38,7 @@ import com.netflix.conductor.common.config.ObjectMapperProvider;
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.exception.TerminateWorkflowException;
 import com.netflix.conductor.core.execution.DeciderService;
 import com.netflix.conductor.core.execution.mapper.TaskMapper;
 import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
@@ -43,6 +49,7 @@ import com.netflix.conductor.model.TaskModel;
 import com.netflix.conductor.model.WorkflowModel;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -128,6 +135,72 @@ class RetriedLlmTaskInputTest {
         assertThat(String.valueOf(retried.getInputData().get("messages")))
                 .as("messages of the retried turn-2 call")
                 .contains("ORDER-42-SHIPPED");
+    }
+
+    /**
+     * A tool guardrail judge gets the content that it judges from the mapper, not from its input
+     * parameters (CCOR-13900). When the mapper cannot work out that content on a retry, the run
+     * ends: resolving the parameters instead would give the judge nothing to judge, and it could
+     * pass.
+     */
+    @Test
+    void retriedToolGuardrailJudgeWithoutItsContentEndsTheRun() throws Exception {
+        WorkflowTask judge = new WorkflowTask();
+        judge.setName(LLM_CHAT_COMPLETE);
+        judge.setType(LLM_CHAT_COMPLETE);
+        judge.setTaskReferenceName("agent_db_tool_output_guardrail_judge");
+        judge.setInputParameters(
+                new LinkedHashMap<>(
+                        Map.of(
+                                "llmProvider",
+                                "openai",
+                                "model",
+                                "gpt-4o",
+                                "messages",
+                                List.of(
+                                        Map.of(
+                                                "role",
+                                                "system",
+                                                "message",
+                                                "Decide if the call follows the policy.")),
+                                JavaScriptBuilder.NO_HISTORY,
+                                true,
+                                ToolGuardrailContent.JUDGE_CONTENT_SOURCE,
+                                new Pipeline(
+                                                CheckPoint.CALLS,
+                                                "db",
+                                                new Location("agent_llm", "toolCalls"),
+                                                null,
+                                                List.of())
+                                        .toInput())));
+        WorkflowModel workflow = workflow(judge, Map.of());
+        TaskModel llm =
+                task(
+                        "agent_llm",
+                        new WorkflowTask(),
+                        Map.of(
+                                "toolCalls",
+                                List.of(
+                                        Map.of(
+                                                "taskReferenceName",
+                                                "call_1",
+                                                "name",
+                                                "db",
+                                                "inputParameters",
+                                                Map.of("q", "DROP TABLE users")))));
+        workflow.getTasks().add(llm);
+
+        TaskModel first = map(judge, workflow);
+        assertThat(userMessages(first))
+                .as("first attempt (precondition)")
+                .anyMatch(m -> m.contains("DROP TABLE users"));
+
+        workflow.getTasks().remove(llm);
+
+        assertThatThrownBy(() -> retryAfterFailure(first, judge, workflow))
+                .hasCauseInstanceOf(TerminateWorkflowException.class)
+                .cause()
+                .hasMessageContaining("db");
     }
 
     /** The failed attempt is in the workflow when the retry is mapped. It is not a turn. */
