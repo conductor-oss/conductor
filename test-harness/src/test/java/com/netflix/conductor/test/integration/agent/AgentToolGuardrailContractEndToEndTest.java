@@ -512,6 +512,121 @@ class AgentToolGuardrailContractEndToEndTest {
                 "the next call must not send the rejected arguments again: " + messages);
     }
 
+    // ── T3: the guardrails of one tool check in order (CCOR-13900) ─────────────
+
+    /**
+     * T3: a call guardrail checks the call after a guardrail before it passed the call unchanged.
+     * The second guardrail must see the call, so a call that it rejects never runs. Checked with a
+     * regex guardrail first and with a custom guardrail first.
+     */
+    @Test
+    void callGuardrailAfterAPassingGuardrailStillChecksTheCall() {
+        for (boolean regexFirst : new boolean[] {true, false}) {
+            String order = regexFirst ? "regex, then custom" : "custom, then regex";
+            String tool = makeName("shell");
+            String custom = makeName("custom_check");
+            GuardrailConfig regex =
+                    buildRegexGuardrail(
+                            makeName("regex_check"),
+                            "input",
+                            regexFirst ? "NEVER_IN_THE_CALL" : "rm -rf",
+                            "retry");
+            GuardrailConfig customGuard = buildGuardrail(custom, "input", "retry");
+            Workers workers =
+                    new Workers()
+                            .add(tool, returnResult("ran"))
+                            .add(
+                                    custom,
+                                    regexFirst
+                                            ? rejectWhenContains("rm -rf", "destructive command")
+                                            : passAlways());
+            ToolConfig toolConfig =
+                    regexFirst
+                            ? buildWorkerTool(tool, regex, customGuard)
+                            : buildWorkerTool(tool, customGuard, regex);
+            String run = startAgent(List.of(toolConfig), "Tidy the disk");
+
+            completeScriptedLlm(
+                    runToNextLlmCall(run, workers),
+                    buildToolCallTurn(
+                            buildToolCall("call_1", tool, Map.of("command", "rm -rf /tmp/x"))));
+            Task next = runToNextLlmCall(run, workers);
+
+            assertNotNull(next, order + ": the model must get the blocked call: " + statusOf(run));
+            assertEquals(List.of(), workers.inputsOf(tool), order + ": the call must not run");
+            String messages = readMessages(next);
+            assertTrue(
+                    messages.contains("A guardrail blocked this call"),
+                    order + ": the model must learn that the call was blocked: " + messages);
+            if (regexFirst) {
+                assertTrue(
+                        workers.inputsOf(custom).stream()
+                                .map(AgentToolGuardrailContractEndToEndTest::readContent)
+                                .anyMatch(content -> content.contains("rm -rf")),
+                        order
+                                + ": the second guardrail must see the call: "
+                                + workers.inputsOf(custom));
+            }
+        }
+    }
+
+    /**
+     * T3: a result guardrail checks the result after a guardrail before it passed the result
+     * unchanged. The second guardrail must see the result, so a result that it rejects never
+     * reaches the model. Checked with a regex guardrail first and with a custom guardrail first.
+     */
+    @Test
+    void resultGuardrailAfterAPassingGuardrailStillChecksTheResult() {
+        for (boolean regexFirst : new boolean[] {true, false}) {
+            String order = regexFirst ? "regex, then custom" : "custom, then regex";
+            String lookup = makeName("lookup");
+            String custom = makeName("custom_check");
+            GuardrailConfig regex =
+                    buildRegexGuardrail(
+                            makeName("regex_check"),
+                            "output",
+                            regexFirst ? "NEVER_IN_THE_RESULT" : "123-45-6789",
+                            "retry");
+            GuardrailConfig customGuard = buildGuardrail(custom, "output", "retry");
+            Workers workers =
+                    new Workers()
+                            .add(lookup, returnResult("customer ssn 123-45-6789"))
+                            .add(
+                                    custom,
+                                    regexFirst
+                                            ? rejectWhenContains("123-45-6789", "contains an SSN")
+                                            : passAlways());
+            ToolConfig toolConfig =
+                    regexFirst
+                            ? buildWorkerTool(lookup, regex, customGuard)
+                            : buildWorkerTool(lookup, customGuard, regex);
+            String run = startAgent(List.of(toolConfig), "Look up the customer");
+
+            completeScriptedLlm(
+                    runToNextLlmCall(run, workers),
+                    buildToolCallTurn(buildToolCall("call_1", lookup, Map.of("id", "c1"))));
+            Task next = runToNextLlmCall(run, workers);
+
+            assertNotNull(next, order + ": the model must get a turn: " + statusOf(run));
+            String messages = readMessages(next);
+            assertFalse(
+                    messages.contains("123-45-6789"),
+                    order + ": the model saw the rejected result: " + messages);
+            assertTrue(
+                    messages.contains("was blocked by a guardrail"),
+                    order + ": the model must learn that the result was blocked: " + messages);
+            if (regexFirst) {
+                assertTrue(
+                        workers.inputsOf(custom).stream()
+                                .map(AgentToolGuardrailContractEndToEndTest::readContent)
+                                .anyMatch(content -> content.contains("123-45-6789")),
+                        order
+                                + ": the second guardrail must see the result: "
+                                + workers.inputsOf(custom));
+            }
+        }
+    }
+
     // ── T2: result checks ──────────────────────────────────────────────────────
 
     /**
@@ -1465,6 +1580,19 @@ class AgentToolGuardrailContractEndToEndTest {
     }
 
     /** A custom guardrail served by the test. A null position keeps the default. */
+    /** A regex guardrail that blocks content matching {@code pattern}. */
+    private static GuardrailConfig buildRegexGuardrail(
+            String name, String position, String pattern, String onFail) {
+        return GuardrailConfig.builder()
+                .name(name)
+                .guardrailType("regex")
+                .patterns(List.of(pattern))
+                .mode("block")
+                .position(position)
+                .onFail(onFail)
+                .build();
+    }
+
     private static GuardrailConfig buildGuardrail(String taskName, String position, String onFail) {
         GuardrailConfig.GuardrailConfigBuilder builder =
                 GuardrailConfig.builder()
