@@ -430,11 +430,21 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
    - A run of the loop is a stretch of entries tagged with it. A new run starts where the pass of
      a loop around it changes, or where its own pass goes back down. So a loop nested in another
      has one run per pass of the outer loop. The first run of a loop is named after it, and the
-     next ones `name_2`, `name_3`, …, as repeated calls are.
+     next ones `name_2`, `name_3`, …, as repeated calls are. The entries do not say where a run
+     starts, so two runs in a row of one loop, with no entry between them, are drawn as one when
+     the second does not start at a lower pass than the first ended at (each made one pass, say).
+   - A run has ended when its own lane went on: an entry outside it follows in the lane's list,
+     the lane is done (`continuation.done` on a task of it), or the execution completed. Another
+     lane going on says nothing, nor does a fork's `JOIN`, whose entry is there while the lanes
+     run. A run is as the tasks in it when one failed or is in progress; else it is completed when
+     it ended (`COMPLETED_WITH_ERRORS` when its last step failed and the code caught it, in the
+     body or around the loop), in progress while the execution runs, and canceled when the
+     execution stopped first.
    - Each run becomes a `DO_WHILE` entry with that reference, whose `loopOver` holds the entries
      the run made. It also gets a `DO_WHILE` task whose iterations are its passes. A
-     `forEach` that ended has as many as `metadata.loopItems` gives, so a pass that called nothing
-     is one; one that failed, was stopped or still runs has the passes it reached. Its
+     completed `forEach` has as many as `metadata.loopItems` gives, so a pass that called nothing
+     is one, with an empty output; one that failed, was stopped or still runs has the passes it
+     reached. Its
      `iteration` is that count, a nested run's too, and its output for each pass (`outputData[n]`)
      names, by reference, what ran in it. The task of a nested run is a task of the outer run,
      named in the outer run's output for the pass it ran in.
@@ -442,9 +452,9 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      as its `parentTaskReferenceName` and the pass it ran in as its `iteration`. A loop the
      server runs (a `forEach` of one task call, a `repeatUntil`) keeps its own `iteration`: the
      iterations it made, not the pass it ran in.
-   - A call of the code is not marked `loopOverTask`: that marks a task the server runs once per
-     iteration under one reference, and a call runs once, under a reference of its own. The
-     server sets it on a loop it runs, so the page clears it there.
+   - A call of the code runs once, under a reference of its own, so the panel lists its runs as
+     attempts. Only a task in the body of a loop the server runs is listed by iteration, of the
+     loop whose definition holds it (`loopsByBody` in `executionMapper.ts`), native or JSON.
 
    The page sets these on the fetched tasks only. The server does not set
    `parentTaskReferenceName` on a native task: the chat-completion mappers
@@ -455,7 +465,7 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
    of any workflow. `metadata.native.graph` is not read.
 
    A `DO_WHILE` whose `loopOver` entries are tasks that name it as their `parentTaskReferenceName`
-   draws, in the iteration selected (the last one by default), only the entries its task's output
+   draws, in the iteration selected (the last that ran something by default), only the entries its task's output
    for that iteration names (`drawnInParents` in `executionMapper.ts`). So an iteration shows what
    that pass called and nothing it skipped, nested loops included. A task opened by the page's
    link (`taskId`, `taskReferenceName`) or selected outside the diagram (the task list, the

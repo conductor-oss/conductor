@@ -4,7 +4,9 @@ import {
   executionTasksToStatusMap,
   executionToWorkflowDef,
   iterationsHolding,
+  lastPassOf,
 } from "./executionMapper";
+import { isIterationSummarized } from "../RightPanel/doWhileIterationHelpers";
 import { withNativeGraph } from "./nativeGraph";
 
 /**
@@ -665,7 +667,9 @@ describe("a forEach that did not reach every item", () => {
   it("has the passes it made while it runs", () => {
     expect(loopOf([COMPLETED, IN_PROGRESS], [], "RUNNING").iteration).toBe(2);
     // between two items
-    expect(loopOf([COMPLETED, COMPLETED], [], "RUNNING").iteration).toBe(2);
+    const between = loopOf([COMPLETED, COMPLETED], [], "RUNNING");
+    expect(between.iteration).toBe(2);
+    expect(between.status).toBe(IN_PROGRESS);
   });
 
   it("has the passes it made when the run was stopped between two items", () => {
@@ -687,6 +691,267 @@ describe("a forEach that did not reach every item", () => {
     );
     expect(loop.status).toBe(COMPLETED);
     expect(loop.iteration).toBe(5);
+  });
+});
+
+describe("a forEach that failed, with the failure caught around it", () => {
+  it("has the passes it made, and completed with errors", () => {
+    const tag = (pass: number) => ({
+      loops: ["orders"],
+      passes: [pass],
+      loopItems: { orders: 5 },
+    });
+    const entries = [
+      entry("step", tag(1)),
+      entry("boom", tag(2)),
+      entry("after"),
+    ];
+    const loop = byReference(
+      withNativeGraph(
+        executionOf(
+          entries.map((e, i) => ({
+            ...ran(e, 0),
+            status:
+              i === 1 ? TaskStatus.COMPLETED_WITH_ERRORS : TaskStatus.COMPLETED,
+          })),
+          entries,
+        ),
+      ),
+    ).orders;
+    expect(loop.status).toBe(TaskStatus.COMPLETED_WITH_ERRORS);
+    expect(loop.iteration).toBe(2);
+  });
+});
+
+describe("a loop's end is known from its own lane", () => {
+  const lane = (id: string, more = {}) => ({ lane: id, ...more });
+  const item = (ref: string, pass: number, id: string) =>
+    entry(
+      ref,
+      lane(id, { loops: ["orders"], passes: [pass], loopItems: { orders: 5 } }),
+    );
+  const run = (over: any, status = "RUNNING") => {
+    const a = [item("a1", 1, "fork_1.0"), item("a2", 2, "fork_1.0")];
+    const b = [entry("b1", lane("fork_1.1")), entry("b2", lane("fork_1.1"))];
+    const fork = {
+      ...entry("fork", lane("main")),
+      type: TaskType.FORK_JOIN,
+      forkTasks: [a, b],
+    };
+    const join = { ...entry("fork_join", lane("main")), type: TaskType.JOIN };
+    return byReference(
+      withNativeGraph(
+        executionOf(
+          [
+            ran(fork, 0),
+            ran(a[0], 0),
+            { ...ran(join, 0), status: TaskStatus.IN_PROGRESS },
+            { ...ran(a[1], 0), ...over },
+            ran(b[0], 0),
+            ran(b[1], 0),
+          ],
+          [fork, join],
+          status,
+        ),
+      ),
+    ).orders;
+  };
+
+  it("not from another lane going on, nor from the fork's JOIN", () => {
+    const loop = run({});
+    expect(loop.iteration).toBe(2);
+    expect(loop.status).toBe(TaskStatus.IN_PROGRESS);
+    expect(loop.endTime).toBe(0);
+  });
+
+  it("from the server's mark that the lane is done", () => {
+    const loop = run({ continuation: { endTime: 5, done: true } });
+    expect(loop.iteration).toBe(5);
+    expect(loop.status).toBe(TaskStatus.COMPLETED);
+  });
+
+  it("is canceled when the execution stopped it between two items", () => {
+    expect(run({}, "TERMINATED").status).toBe(TaskStatus.CANCELED);
+  });
+
+  it("not from a lane its body started being done", () => {
+    const tag = { loops: ["orders"], passes: [1], loopItems: { orders: 5 } };
+    const inner = entry("in_lane", lane("fork_1.0", tag));
+    const fork = {
+      ...entry("fork", lane("main", tag)),
+      type: TaskType.FORK_JOIN,
+      forkTasks: [[inner]],
+    };
+    const loop = byReference(
+      withNativeGraph(
+        executionOf(
+          [
+            ran(fork, 0),
+            { ...ran(inner, 0), continuation: { endTime: 1, done: true } },
+          ],
+          [fork],
+          "RUNNING",
+        ),
+      ),
+    ).orders;
+    expect(loop.iteration).toBe(1);
+    expect(loop.status).toBe(TaskStatus.IN_PROGRESS);
+  });
+});
+
+describe("a pass that called nothing", () => {
+  const item = (ref: string, pass: number) =>
+    entry(ref, { loops: ["orders"], passes: [pass], loopItems: { orders: 5 } });
+  const entries = [item("one", 1), item("three", 3)];
+  const shown: any = withNativeGraph(nativeOf(entries));
+  const loop = byReference(shown).orders;
+
+  it("is an iteration with an empty output, not one whose data was pruned", () => {
+    for (const n of [2, 4, 5]) {
+      expect(loop.outputData[n]).toEqual({});
+      expect(isIterationSummarized(n, loop.outputData, false)).toBe(false);
+    }
+  });
+
+  it("draws nothing when selected, and is not the one shown at first", () => {
+    const drawn = (selection: any[]) => {
+      const [def, map] = executionToWorkflowDef(shown, [], selection);
+      return [refs(find((def as any).tasks, "orders").loopOver), map] as const;
+    };
+    expect(drawn([])[0]).toEqual(["three"]);
+    expect(lastPassOf(shown.tasks, "orders")).toBe(3);
+    const [empty, map] = drawn([
+      { doWhileTaskReferenceName: "orders", selectedIteration: 4 },
+    ]);
+    expect(empty).toEqual([]);
+    expect(map.orders.status).toBe(TaskStatus.COMPLETED);
+  });
+});
+
+describe("a step retried in a loop", () => {
+  it("is as its latest attempt, its iteration selected or not", () => {
+    const steps = [inLoop("flaky", 1), inLoop("flaky_2", 2)];
+    const shown: any = withNativeGraph(
+      executionOf(
+        [
+          ran(steps[0], 0),
+          { ...ran(steps[1], 0), status: TaskStatus.FAILED, retryCount: 0 },
+          { ...ran(steps[1], 0), retryCount: 1 },
+        ],
+        steps,
+      ),
+    );
+    for (const selection of [
+      [],
+      [{ doWhileTaskReferenceName: "transfers", selectedIteration: 2 }],
+    ]) {
+      const [def] = executionToWorkflowDef(shown, [], selection);
+      expect(find((def as any).tasks, "flaky_2").executionData.status).toBe(
+        TaskStatus.COMPLETED,
+      );
+    }
+  });
+});
+
+describe("the loop a task is in", () => {
+  const loopTask = (ref: string, loopOver: any[], more = {}) => {
+    const e = { ...entry(ref), type: TaskType.DO_WHILE, loopOver };
+    return {
+      ...ran(e, 0),
+      taskType: TaskType.DO_WHILE,
+      loopOverTask: true,
+      iteration: 2,
+      ...more,
+    };
+  };
+  const inBody = (e: any, n = 1) => ({
+    ...ran(e, 0),
+    taskType: e.type,
+    referenceTaskName: `${e.taskReferenceName}__${n}`,
+    loopOverTask: true,
+    iteration: n,
+  });
+  const parents = (tasks: any[]) => {
+    const map: any = executionTasksToStatusMap(tasks);
+    return Object.fromEntries(
+      Object.keys(map).map((k) => [k, map[k].parentLoop?.referenceTaskName]),
+    );
+  };
+
+  it("is the one whose body holds it, not the loop before it", () => {
+    const [a, b] = [entry("a"), entry("b")];
+    expect(
+      parents([
+        loopTask("one", [a]),
+        inBody(a),
+        loopTask("two", [b]),
+        inBody(b),
+      ]),
+    ).toEqual({ one: undefined, a: "one", two: undefined, b: "two" });
+  });
+
+  it("is found through forks, switches, dynamic forks and nested loops", () => {
+    const [w, x, y, z] = ["w", "x", "y", "z"].map((r) => entry(r));
+    const sw = {
+      ...entry("sw"),
+      type: TaskType.SWITCH,
+      decisionCases: { yes: [w] },
+      defaultCase: [x],
+    };
+    const fork = {
+      ...entry("fork"),
+      type: TaskType.FORK_JOIN,
+      forkTasks: [[sw], [entry("side")]],
+    };
+    const dyn = { ...entry("dyn"), type: TaskType.FORK_JOIN_DYNAMIC };
+    const inner = {
+      ...entry("inner"),
+      type: TaskType.DO_WHILE,
+      loopOver: [y],
+    };
+    const outer = loopTask("outer", [fork, dyn, inner]);
+    const innerTask = { ...inBody(inner), taskType: TaskType.DO_WHILE };
+    const found = parents([
+      outer,
+      inBody(w),
+      inBody(x),
+      {
+        ...inBody(dyn),
+        inputData: { forkedTaskDefs: [z], forkedTasks: ["z"] },
+      },
+      inBody(z),
+      innerTask,
+      inBody(y),
+    ]);
+    expect(found).toMatchObject({
+      w: "outer",
+      x: "outer",
+      z: "outer",
+      inner: "outer",
+      y: "inner__1",
+    });
+  });
+
+  it("a link selects the outer pass for a task deep in a server loop's body", () => {
+    const deep = entry("deep");
+    const sw = {
+      ...entry("sw"),
+      type: TaskType.SWITCH,
+      decisionCases: { yes: [deep] },
+    };
+    const tag = { loops: ["outer"], passes: [1] };
+    const loop = loopTask("srv", [sw], { outputData: { 1: { deep: {} } } });
+    Object.assign(loop.workflowTask, { metadata: tag });
+    const later = entry("later", { loops: ["outer"], passes: [2] });
+    const shown: any = withNativeGraph(
+      executionOf(
+        [loop, inBody(sw), inBody(deep), ran(later, 0)],
+        [loop.workflowTask, later],
+      ),
+    );
+    expect(iterationsHolding(shown.tasks, byReference(shown).deep__1)).toEqual([
+      { doWhileTaskReferenceName: "outer", selectedIteration: 1 },
+    ]);
   });
 });
 

@@ -48,6 +48,55 @@ export const relatedNamesToTaskDef = (
   return taskWithSiblings;
 };
 
+const refOf = (task?: ExecutionTask) => task?.workflowTask?.taskReferenceName;
+
+/**
+ * The reference of the DO_WHILE whose body holds each task, by the task's reference in the
+ * definition: in it directly, or in its forks (dynamic ones too) and switches. A task of a loop
+ * nested in it is in the nested one. This is what the definition says, so it does not depend on
+ * which loops ran before the task.
+ */
+const loopsByBody = (executionTasks: ExecutionTask[] = []) => {
+  const holder = new Map<string, string>();
+  const forkOf = new Map<string, string>();
+  const read = new Set<string>();
+  const hold = (list: TaskDef[] = [], loop: string) =>
+    list.forEach((entry) => {
+      holder.set(entry.taskReferenceName, loop);
+      const body = entry as Partial<TaskDef>;
+      (body.forkTasks ?? []).forEach((lane) => hold(lane as TaskDef[], loop));
+      Object.values(body.decisionCases ?? {}).forEach((c) =>
+        hold(c as TaskDef[], loop),
+      );
+      hold(body.defaultCase, loop);
+      if (entry.type === TaskType.DO_WHILE) {
+        hold(body.loopOver, entry.taskReferenceName);
+      }
+    });
+  executionTasks.forEach((task) => {
+    const ref = refOf(task);
+    if (!ref) return;
+    if (task.taskType === TaskType.DO_WHILE && !read.has(ref)) {
+      read.add(ref);
+      hold((task.workflowTask as Partial<TaskDef>).loopOver, ref);
+    }
+    if (task.workflowTask.type === TaskType.FORK_JOIN_DYNAMIC) {
+      (task.inputData?.forkedTaskDefs ?? []).forEach((d: TaskDef) =>
+        forkOf.set(d.taskReferenceName, ref),
+      );
+    }
+  });
+  return (ref?: string): string | undefined => {
+    const seen = new Set<string>();
+    let at = ref;
+    while (at && !holder.has(at) && !seen.has(at)) {
+      seen.add(at);
+      at = forkOf.get(at);
+    }
+    return at ? holder.get(at) : undefined;
+  };
+};
+
 type StatusMapTupleAcumulator = [
   StatusMap,
   Record<string, DynamicForkRelations>,
@@ -57,11 +106,13 @@ export const executionTasksToStatusMap = (
   // not started running any tasks yet); treat that as an empty list.
   executionTasks: ExecutionTask[] = [],
 ) => {
+  const loopHolding = loopsByBody(executionTasks);
+  // the latest run so far of each loop: a loop nested in another runs once per iteration of it
+  const loopTasks = new Map<string, ExecutionTask>();
   const [statusMap] = executionTasks.reduce(
     (
       [acc, related]: StatusMapTupleAcumulator,
       task: ExecutionTask,
-      idx: number,
     ): StatusMapTupleAcumulator => {
       const loopOver = acc[task.workflowTask.taskReferenceName]?.loopOver || [];
       let newRelated = related;
@@ -76,7 +127,12 @@ export const executionTasksToStatusMap = (
         };
       }
 
-      const targetSlice = executionTasks?.slice(0, idx);
+      const parentLoop = loopTasks.get(
+        loopHolding(task.workflowTask.taskReferenceName) ?? "",
+      );
+      if (task.taskType === TaskType.DO_WHILE) {
+        loopTasks.set(task.workflowTask.taskReferenceName, task);
+      }
 
       return [
         {
@@ -85,9 +141,7 @@ export const executionTasksToStatusMap = (
             ...task,
             loopOver: loopOver.concat(task),
             related: related[task.workflowTask.taskReferenceName],
-            parentLoop: task.loopOverTask
-              ? _findLast(targetSlice, (t) => t.taskType === TaskType.DO_WHILE)
-              : undefined,
+            parentLoop: task.loopOverTask ? parentLoop : undefined,
           },
         } as Record<string, TypeStatusMap>,
         newRelated,
@@ -383,9 +437,14 @@ export const doWhileSelectionForStatusMap = (
             ),
           );
 
+          // an iteration known to have run nothing has an empty output
+          const ranNothing =
+            outputData?.[item?.selectedIteration] != null &&
+            taskReferencesForIteration.length === 0;
+
           // if tasksReferencesForIteration is there, use it. if not, we have get the tasks of currentIteration from the statusMap using getTasksOfCurrentIteration()
           const updatedTaskReferenceForIteration =
-            taskReferencesForIteration && taskReferencesForIteration.length > 0
+            ranNothing || taskReferencesForIteration.length > 0
               ? taskReferencesForIteration
               : getTasksOfCurrentIteration(
                   item?.selectedIteration,
@@ -400,13 +459,16 @@ export const doWhileSelectionForStatusMap = (
               const loopOverForAssociatedTask = currentAssociatedTask?.loopOver;
               const maybeParentLoop = currentAssociatedTask?.parentLoop;
               // the task of this iteration; or, when the iteration's output names a task by its
-              // own reference (a loop of code's, whose `iteration` is its own count), that task
+              // own reference (a loop of code's, whose `iteration` is its own count), that task;
+              // the latest of its attempts
               const taskForIterationNumber =
-                loopOverForAssociatedTask?.find(
+                _findLast(
+                  loopOverForAssociatedTask,
                   (task: Partial<TaskDef>) =>
                     task.iteration === item?.selectedIteration,
                 ) ??
-                loopOverForAssociatedTask?.find(
+                _findLast(
+                  loopOverForAssociatedTask,
                   (task: Partial<ExecutionTask>) =>
                     task.referenceTaskName === taskReferenceName,
                 );
@@ -498,18 +560,21 @@ const loopTaskOf = (executionTasks: ExecutionTask[] = [], ref: string) =>
     (t) => t.taskType === TaskType.DO_WHILE && t.referenceTaskName === ref,
   );
 
-/** The iteration a DO_WHILE drawn by `drawnInParents` shows when none is selected: its last. */
+/** The last pass that ran something. */
+const lastRan = (passes?: Map<number, string[]>): number | undefined => {
+  const ran = [...(passes ?? [])].filter(([, refs]) => refs.length > 0);
+  return ran.length > 0 ? Math.max(...ran.map(([pass]) => pass)) : undefined;
+};
+
+/** The iteration a DO_WHILE drawn by `drawnInParents` shows when none is selected. */
 export const lastPassOf = (
   executionTasks: ExecutionTask[] = [],
   ref: string,
-): number | undefined => {
-  const passes = passesOf(loopTaskOf(executionTasks, ref));
-  return passes.size > 0 ? Math.max(...passes.keys()) : undefined;
-};
+): number | undefined => lastRan(passesOf(loopTaskOf(executionTasks, ref)));
 
 /**
  * A DO_WHILE whose `loopOver` entries are tasks that name it as their parent
- * (`parentTaskReferenceName`) draws, in the iteration selected (the last one when none is), only
+ * (`parentTaskReferenceName`) draws, in the iteration selected (the last that ran something when none is), only
  * the entries whose task ran in that iteration, as its task's output for the iteration names
  * them: a pass of a loop of code runs what its code called, not a fixed body. A loop nested in it
  * is such an entry too, in the iteration it ran in, and draws its own iteration selected the same
@@ -537,8 +602,7 @@ const drawnInParents = (
       const selected =
         doWhileSelection.find(
           (s) => s.doWhileTaskReferenceName === entry.taskReferenceName,
-        )?.selectedIteration ??
-        (passes && passes.size > 0 ? Math.max(...passes.keys()) : undefined);
+        )?.selectedIteration ?? lastRan(passes);
       const ranInSelected = new Set(
         selected === undefined ? [] : (passes?.get(selected) ?? []),
       );
@@ -683,16 +747,6 @@ const withTimesRan = (
         } as TaskDefExecutionContext;
       });
 
-/** The loop whose body the server ran this task in, if the task names no parent itself. */
-const loopRunning = (executionTasks: ExecutionTask[], task: ExecutionTask) =>
-  executionTasks.find(
-    (t) =>
-      t.taskType === TaskType.DO_WHILE &&
-      (t.workflowTask as Partial<TaskDef>)?.loopOver?.some(
-        (e) => e.taskReferenceName === task.workflowTask?.taskReferenceName,
-      ),
-  );
-
 /**
  * The iterations to select so that a task drawn by `drawnInParents` is on the diagram: for each
  * DO_WHILE around it, outermost first, the iteration its output names the task (or the loop
@@ -705,10 +759,17 @@ export const iterationsHolding = (
 ): DoWhileSelection[] => {
   const selection: DoWhileSelection[] = [];
   const seen = new Set<string>();
-  let child =
-    task && !task.parentTaskReferenceName
-      ? (loopRunning(executionTasks, task) ?? task)
-      : task;
+  let child = task;
+  // out of the loops the server runs, to the one a loop of code called
+  const loopHolding = loopsByBody(executionTasks);
+  while (child && !child.parentTaskReferenceName) {
+    const loop = loopHolding(refOf(child));
+    child = loop
+      ? executionTasks.find(
+          (t) => t.taskType === TaskType.DO_WHILE && refOf(t) === loop,
+        )
+      : undefined;
+  }
   while (child?.parentTaskReferenceName && !seen.has(child.referenceTaskName)) {
     seen.add(child.referenceTaskName);
     const parent = loopTaskOf(executionTasks, child.parentTaskReferenceName);

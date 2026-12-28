@@ -60,6 +60,25 @@ export function pageStartForIteration(
   return Math.floor(index / pageSize) * pageSize;
 }
 
+/**
+ * What a list of a task's runs numbers: its iterations when a loop repeats the task, else its
+ * attempts. A step of a native workflow's loop runs once, under its own reference, so its runs are
+ * attempts, though it has the pass it ran in as its `iteration`.
+ */
+export const optionNumber = (
+  task: { iteration?: number; retryCount?: number },
+  repeatedByLoop: boolean,
+): number =>
+  repeatedByLoop && (task.iteration ?? 0) > 0
+    ? task.iteration!
+    : (task.retryCount ?? 0);
+
+export const optionLabel = (
+  task: { iteration?: number; retryCount?: number },
+  repeatedByLoop: boolean,
+): string =>
+  `${repeatedByLoop && (task.iteration ?? 0) > 0 ? "Iteration " : "Attempt #"}${optionNumber(task, repeatedByLoop)}`;
+
 // ---------------------------------------------------------------------------
 // Placeholder filling for pruned iterations
 // ---------------------------------------------------------------------------
