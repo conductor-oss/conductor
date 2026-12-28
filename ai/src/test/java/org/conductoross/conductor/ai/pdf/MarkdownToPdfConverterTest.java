@@ -17,7 +17,10 @@ import java.util.List;
 import java.util.Map;
 
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSArray;
+import org.apache.pdfbox.cos.COSNumber;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.conductoross.conductor.ai.document.DocumentLoader;
 import org.conductoross.conductor.ai.model.MarkdownToPdfRequest;
@@ -405,6 +408,53 @@ class MarkdownToPdfConverterTest {
                 assertTrue(text.contains("New York"));
                 assertTrue(text.contains("Bob"));
                 assertTrue(text.contains("San Francisco"));
+            }
+        }
+
+        @Test
+        void testTableRendersInlineFormattingAndWrapsLongCells() throws IOException {
+            String md =
+                    """
+                    | Company | Summary |
+                    |---------|---------|
+                    | **CoreWeave** | Operates large GPU clusters with substantial contracted power and active power across multiple regions. |
+                    """;
+            try (PDDocument doc = convertAndLoad(md)) {
+                String text = extractText(doc);
+                assertFalse(text.contains("**"), "Raw bold markdown should not appear: " + text);
+                assertFalse(
+                        text.contains("| Company"),
+                        "Raw pipe separator should not appear: " + text);
+                assertFalse(
+                        text.contains("..."),
+                        "Long cell should wrap instead of truncating: " + text);
+                assertTrue(text.contains("CoreWeave"), "Expected cell text missing: " + text);
+                assertTrue(
+                        text.contains("contracted power"),
+                        "Expected wrapped text missing: " + text);
+                assertTrue(
+                        text.contains("active power"),
+                        "Expected end of wrapped cell missing: " + text);
+            }
+        }
+
+        @Test
+        void testLinkAnnotationMergedPerLineWithNoBorder() throws IOException {
+            String md = "See [the Q3 release from 10 Nov 2026](https://example.com).";
+            try (PDDocument doc = convertAndLoad(md)) {
+                List<PDAnnotationLink> links =
+                        doc.getPage(0).getAnnotations().stream()
+                                .filter(PDAnnotationLink.class::isInstance)
+                                .map(PDAnnotationLink.class::cast)
+                                .toList();
+                assertEquals(
+                        1,
+                        links.size(),
+                        "Contiguous link words on one line should share one annotation");
+                COSArray border = links.get(0).getBorder();
+                assertNotNull(border);
+                assertTrue(border.size() >= 3);
+                assertEquals(0f, ((COSNumber) border.getObject(2)).floatValue());
             }
         }
     }

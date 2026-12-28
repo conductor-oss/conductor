@@ -1,0 +1,128 @@
+{
+  "schemaVersion" : 3,
+  "request" : {
+    "messages" : [ {
+      "role" : "system",
+      "text" : "You can reverse strings and format reports. When asked to reverse a string, use reverse_string first, then format_report with the result.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    }, {
+      "role" : "user",
+      "text" : "Reverse the string 'hello world' and add 33 and 21 append the result to that string, then write a report with the result.",
+      "toolCalls" : [ ],
+      "toolResults" : [ ]
+    } ],
+    "tools" : [ {
+      "name" : "format_report",
+      "description" : "Format a title and body into a structured report.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "title" : {
+            "type" : "string"
+          },
+          "body" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "title", "body" ]
+      }
+    }, {
+      "name" : "math_add",
+      "description" : "Add two numbers and return the sum.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "a" : {
+            "type" : "number"
+          },
+          "b" : {
+            "type" : "number"
+          }
+        },
+        "required" : [ "a", "b" ]
+      }
+    }, {
+      "name" : "string_reverse",
+      "description" : "Reverse a string.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "text" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "text" ]
+      }
+    }, {
+      "name" : "string_join",
+      "description" : "Join a list of strings with a delimiter.",
+      "inputSchema" : {
+        "type" : "object",
+        "properties" : {
+          "delimiter" : {
+            "type" : "string"
+          },
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        },
+        "required" : [ "items", "delimiter" ]
+      }
+    } ],
+    "jsonOutput" : false,
+    "outputSchema" : null,
+    "generationOptions" : {
+      "maxTokens" : 16384,
+      "thinkingTokenLimit" : 0
+    }
+  },
+  "response" : {
+    "metadata" : {
+      "id" : "resp_005b4aaba559c072006b219bcdd07087d0b73dd76d9d94275e",
+      "model" : "gpt-5.6-luna",
+      "usage" : {
+        "promptTokens" : 195,
+        "completionTokens" : 111,
+        "totalTokens" : 306,
+        "nativeUsage" : null
+      },
+      "rateLimit" : {
+        "requestsLimit" : 0,
+        "requestsRemaining" : 0,
+        "requestsReset" : "PT0S",
+        "tokensLimit" : 0,
+        "tokensRemaining" : 0,
+        "tokensReset" : "PT0S"
+      },
+      "promptMetadata" : [ ],
+      "properties" : {
+        "response_id" : "resp_005b4aaba559c072006b219bcdd07087d0b73dd76d9d94275e",
+        "reasoning_tokens" : 90
+      }
+    },
+    "results" : [ {
+      "output" : {
+        "text" : "",
+        "metadata" : {
+          "messageType" : "ASSISTANT"
+        },
+        "toolCalls" : [ {
+          "id" : "call_4a9233a28b834dda9308f309b4c5785e",
+          "type" : "function",
+          "name" : "string_reverse",
+          "arguments" : "{\"text\":\"hello world\"}"
+        } ],
+        "media" : [ ]
+      },
+      "metadata" : {
+        "finishReason" : "TOOL_CALLS",
+        "contentFilters" : [ ],
+        "properties" : { }
+      }
+    } ]
+  }
+}

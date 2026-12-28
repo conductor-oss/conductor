@@ -15,6 +15,7 @@ package org.conductoross.conductor.ai.agentspan.runtime.util;
 import java.util.*;
 
 import org.apache.commons.lang3.StringUtils;
+import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.StartedWorkflowResults;
 import org.conductoross.conductor.ai.model.LLMResponse;
 import org.conductoross.conductor.ai.tasks.mapper.WebSearchTaskMapper;
 import org.slf4j.Logger;
@@ -31,7 +32,8 @@ import com.netflix.conductor.model.WorkflowModel;
 import com.netflix.conductor.service.WorkflowService;
 
 /**
- * Aggregates LLM token usage across an execution and its sub-workflow tree.
+ * Aggregates LLM token usage across an execution and its sub-workflow tree. A workflow that a
+ * workflow tool started is part of the tree too, although it is not a sub-workflow.
  *
  * <p>A sub-workflow in a terminal state does not change, so its subtotal (with its own
  * sub-workflows) is cached. A later aggregation reads only the workflow without its tasks to check
@@ -123,7 +125,10 @@ public final class AgentExecutionTokenUsageAggregator {
         return tokenUsage;
     }
 
-    /** Adds one task's own token usage and the usage of the sub-workflow it started, if any. */
+    /**
+     * Adds one task's own token usage and the usage of the workflow it started, if any: a
+     * sub-workflow, or a workflow that a workflow tool call started.
+     */
     private void addTask(
             AggregateTokenUsage total,
             String taskType,
@@ -132,6 +137,12 @@ public final class AgentExecutionTokenUsageAggregator {
             Walk walk) {
         addTaskTokenUsage(total, taskType, output);
         add(total, subWorkflowTokenUsage(subWorkflowId, walk));
+        add(total, subWorkflowTokenUsage(startedWorkflowId(taskType, output), walk));
+    }
+
+    /** The id of the workflow a workflow tool call started, or null for any other task. */
+    private static String startedWorkflowId(String taskType, Map<String, Object> output) {
+        return StartedWorkflowResults.startedWorkflowId(taskType, output);
     }
 
     /** Whether a task of this type reports the tokens of an LLM call in its output. */

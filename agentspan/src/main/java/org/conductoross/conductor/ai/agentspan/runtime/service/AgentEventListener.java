@@ -19,6 +19,8 @@ import java.util.regex.Pattern;
 
 import org.conductoross.conductor.ai.agentspan.runtime.compiler.ToolCompiler;
 import org.conductoross.conductor.ai.agentspan.runtime.util.AgentExecutionTokenUsageAggregator;
+import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.AgentWorkflowEndCheckTask;
+import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.AgentWorkflowEndWaitTask;
 import org.conductoross.conductor.common.metadata.agent.AgentSSEEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -422,8 +424,16 @@ public class AgentEventListener implements TaskStatusListener, WorkflowStatusLis
         if (task.getReferenceTaskName() != null && task.getReferenceTaskName().startsWith("_fw_")) {
             return false;
         }
-        if (AgentTokenCheckTask.TASK_TYPE.equals(taskType)) {
-            // The per-turn token check is the loop's own machinery.
+        if (AgentTokenCheckTask.TASK_TYPE.equals(taskType)
+                || AgentWorkflowEndCheckTask.TASK_TYPE.equals(taskType)
+                || AgentWorkflowEndWaitTask.TASK_TYPE.equals(taskType)) {
+            // The per-turn token check and the workflow tool end-of-run tasks are the loop's own
+            // machinery.
+            return false;
+        }
+        if (TaskType.TASK_TYPE_FORK.equals(taskType)) {
+            // The dynamic fork that runs a turn's tool calls. Its runtime type FORK is not a
+            // TaskType constant, so the custom-type check below would take it for a tool.
             return false;
         }
         Map<String, Object> input = task.getInputData();

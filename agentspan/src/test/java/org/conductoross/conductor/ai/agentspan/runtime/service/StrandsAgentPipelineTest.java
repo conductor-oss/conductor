@@ -26,6 +26,7 @@ import org.conductoross.conductor.ai.agentspan.runtime.compiler.AgentCompiler;
 import org.conductoross.conductor.ai.agentspan.runtime.normalizer.NormalizerRegistry;
 import org.conductoross.conductor.ai.agentspan.runtime.normalizer.StrandsNormalizer;
 import org.conductoross.conductor.ai.agentspan.runtime.util.AgentExecutionTokenUsageAggregator;
+import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.WorkflowToolResolver;
 import org.conductoross.conductor.common.metadata.agent.AgentConfig;
 import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
 import org.conductoross.conductor.common.metadata.agent.AgentStartResponse;
@@ -120,7 +121,8 @@ class StrandsAgentPipelineTest {
                         engine,
                         mock(AgentStreamRegistry.class),
                         mock(SkillRegistryService.class),
-                        writesStraightTo(metadataStore));
+                        writesStraightTo(metadataStore),
+                        mock(WorkflowToolResolver.class));
     }
 
     /**

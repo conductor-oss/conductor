@@ -2911,4 +2911,114 @@ class MultiAgentCompilerTest {
         assertThat(continueCase1).hasSize(1);
         assertThat(continueCase1.get(0).getTaskReferenceName()).contains("c");
     }
+
+    /** A tool guardrail of a swarm agent adds no user message: a blocked call's result says why. */
+    @Test
+    void swarmAgentToolGuardrailAddsNoUserMessage() {
+        ToolConfig guardedTool =
+                ToolConfig.builder()
+                        .name("db")
+                        .description("Query the database")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .guardrails(
+                                List.of(
+                                        GuardrailConfig.builder()
+                                                .name("no_sql")
+                                                .guardrailType("custom")
+                                                .taskName("no_sql_worker")
+                                                .position("input")
+                                                .onFail("retry")
+                                                .build()))
+                        .build();
+        AgentConfig withTool =
+                AgentConfig.builder()
+                        .name("agent_a")
+                        .model("openai/gpt-4o")
+                        .instructions("Handle A")
+                        .tools(List.of(guardedTool))
+                        .build();
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("swarm")
+                        .model("openai/gpt-4o")
+                        .instructions("Triage requests")
+                        .strategy(AgentConfig.Strategy.SWARM)
+                        .agents(List.of(withTool, simpleSubAgent("agent_b", "Handle B")))
+                        .build();
+
+        WorkflowDef wf = compiler.compile(config);
+
+        WorkflowTask agentA =
+                walk(wf.getTasks()).stream()
+                        .filter(t -> "SUB_WORKFLOW".equals(t.getType()))
+                        .filter(t -> t.getSubWorkflowParam().getWorkflowDef() != null)
+                        .filter(
+                                t ->
+                                        walk(t.getSubWorkflowParam().getWorkflowDef().getTasks())
+                                                .stream()
+                                                .anyMatch(
+                                                        x ->
+                                                                "agent_a_resolve_tool_calls"
+                                                                        .equals(
+                                                                                x
+                                                                                        .getTaskReferenceName())))
+                        .findFirst()
+                        .orElseThrow();
+        WorkflowTask llm =
+                walk(agentA.getSubWorkflowParam().getWorkflowDef().getTasks()).stream()
+                        .filter(t -> "LLM_CHAT_COMPLETE".equals(t.getType()))
+                        .filter(t -> "agent_a_llm".equals(t.getTaskReferenceName()))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(llm.getInputParameters()).doesNotContainKey("participants");
+    }
+
+    /** All tasks of a task list, with the tasks nested in SWITCH cases and loops. */
+    private static List<WorkflowTask> walk(List<WorkflowTask> tasks) {
+        List<WorkflowTask> all = new java.util.ArrayList<>();
+        if (tasks == null) return all;
+        for (WorkflowTask t : tasks) {
+            all.add(t);
+            if (t.getDecisionCases() != null) {
+                t.getDecisionCases().values().forEach(c -> all.addAll(walk(c)));
+            }
+            all.addAll(walk(t.getDefaultCase()));
+            all.addAll(walk(t.getLoopOver()));
+        }
+        return all;
+    }
+
+    @Test
+    void planExecuteRejectsToolResultGuardrails() {
+        ToolConfig tool =
+                ToolConfig.builder()
+                        .name("lookup")
+                        .description("Look up")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .guardrails(
+                                List.of(
+                                        GuardrailConfig.builder()
+                                                .name("pii")
+                                                .guardrailType("custom")
+                                                .taskName("pii_worker")
+                                                .position("output")
+                                                .onFail("raise")
+                                                .build()))
+                        .build();
+        AgentConfig harness =
+                AgentConfig.builder()
+                        .name("pae_result_check")
+                        .model("openai/gpt-4o-mini")
+                        .strategy(AgentConfig.Strategy.PLAN_EXECUTE)
+                        .planner(simpleSubAgent("planner", "Write a plan"))
+                        .tools(List.of(tool))
+                        .build();
+
+        assertThatThrownBy(() -> new MultiAgentCompiler(compiler).compile(harness))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("position=output")
+                .hasMessageContaining("lookup:pii");
+    }
 }

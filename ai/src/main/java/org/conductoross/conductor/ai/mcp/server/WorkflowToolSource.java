@@ -12,7 +12,6 @@
  */
 package org.conductoross.conductor.ai.mcp.server;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -21,11 +20,12 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import org.conductoross.conductor.ai.mcp.MCPCallException;
 import org.conductoross.conductor.ai.mcp.MCPHeaderParams;
+import org.conductoross.conductor.ai.workflow.WorkflowToolDefinitions;
+import org.conductoross.conductor.ai.workflow.WorkflowToolDefinitions.SchemaLookup;
 import org.conductoross.conductor.service.SchemaService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.netflix.conductor.common.metadata.SchemaDef;
 import com.netflix.conductor.common.metadata.workflow.StartWorkflowRequest;
 import com.netflix.conductor.common.metadata.workflow.WorkflowClassifier;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
@@ -33,7 +33,6 @@ import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.service.MetadataService;
 import com.netflix.conductor.service.WorkflowService;
 
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -53,9 +52,9 @@ public class WorkflowToolSource implements MCPToolSource {
 
     private final MetadataService metadataService;
     private final WorkflowService workflowService;
-    private final SchemaService schemaService;
     private final MCPServerProperties properties;
     private final ObjectMapper mapper;
+    private final WorkflowToolDefinitions definitions;
 
     public WorkflowToolSource(
             MetadataService metadataService,
@@ -65,15 +64,15 @@ public class WorkflowToolSource implements MCPToolSource {
             ObjectMapper mapper) {
         this.metadataService = metadataService;
         this.workflowService = workflowService;
-        this.schemaService = schemaService;
         this.properties = properties;
         this.mapper = mapper;
+        this.definitions = new WorkflowToolDefinitions(schemaService, mapper);
     }
 
     /** The exposed workflows; registered schemas are read once for the whole listing. */
     @Override
     public List<MCPTool> listTools() {
-        SchemaLookup schemas = new ListingSchemas();
+        SchemaLookup schemas = definitions.cachingLookup();
         return metadataService.getWorkflowDefsLatestVersions().stream()
                 .filter(this::isExposed)
                 .map(def -> toTool(def, schemas))
@@ -92,7 +91,7 @@ public class WorkflowToolSource implements MCPToolSource {
     public Optional<MCPTool> findTool(String name) {
         return Optional.ofNullable(latest(name))
                 .filter(this::isExposed)
-                .map(def -> toTool(def, this::registeredSchema))
+                .map(def -> toTool(def, definitions::registeredSchema))
                 .filter(this::hasValidHeaderAnnotations);
     }
 
@@ -171,105 +170,11 @@ public class WorkflowToolSource implements MCPToolSource {
     }
 
     private MCPTool toTool(WorkflowDef def, SchemaLookup schemas) {
-        String description =
-                def.getDescription() != null && !def.getDescription().isBlank()
-                        ? def.getDescription()
-                        : MCPTool.defaultDescription(def.getName());
         return new MCPTool(
                 def.getName(),
-                description,
-                inputSchema(def, schemas),
-                objectSchema(def.getOutputSchema(), schemas),
+                WorkflowToolDefinitions.description(def),
+                definitions.inputSchema(def, schemas),
+                definitions.outputSchema(def, schemas),
                 MCPTool.Kind.WORKFLOW);
-    }
-
-    /**
-     * The JSON schema in {@code inputSchema} (inline, or the registered schema it names); else an
-     * object with one property per {@code inputParameters} entry; else {@code {"type":"object"}}.
-     */
-    private JsonNode inputSchema(WorkflowDef def, SchemaLookup schemas) {
-        JsonNode registered = objectSchema(def.getInputSchema(), schemas);
-        if (registered != null) {
-            return registered;
-        }
-        ObjectNode schema = mapper.createObjectNode();
-        schema.put("type", "object");
-        List<String> parameters = def.getInputParameters();
-        if (parameters != null && !parameters.isEmpty()) {
-            ObjectNode properties = schema.putObject("properties");
-            parameters.forEach(properties::putObject);
-        }
-        return schema;
-    }
-
-    /**
-     * A workflow's {@code inputSchema} or {@code outputSchema} as an MCP object schema: an inline
-     * schema (one with {@code data}) as it is, else the registered schema it names, as in {@code
-     * SchemaService}. Null when it is absent, not JSON, or not an object schema. The engine
-     * validates the input against the input schema and, when the workflow completes, the output
-     * against the output schema (both only with {@code enforceSchema}).
-     */
-    private JsonNode objectSchema(SchemaDef ref, SchemaLookup schemas) {
-        if (ref == null) {
-            return null;
-        }
-        SchemaDef schemaDef;
-        if (ref.getData() != null) {
-            schemaDef = ref;
-        } else if (ref.getExternalRef() != null) {
-            // The engine refuses external references, so there is no schema to list.
-            return null;
-        } else if (ref.getName() == null || ref.getName().isBlank()) {
-            return null;
-        } else {
-            schemaDef = schemas.find(ref.getName(), ref.getVersion());
-        }
-        if (schemaDef == null
-                || schemaDef.getType() != SchemaDef.Type.JSON
-                || schemaDef.getData() == null) {
-            return null;
-        }
-        JsonNode schema = mapper.valueToTree(schemaDef.getData());
-        if (!(schema instanceof ObjectNode object)) {
-            return null;
-        }
-        // An MCP inputSchema or outputSchema is an object schema. Add the type when the schema
-        // leaves it out; a schema of any other type is not usable.
-        JsonNode type = object.get("type");
-        if (type == null) {
-            object.put("type", "object");
-            return object;
-        }
-        return type.isString() && "object".equals(type.asString()) ? object : null;
-    }
-
-    /** A registered schema by name: that version, or the latest when the version is 0 or less. */
-    @FunctionalInterface
-    private interface SchemaLookup {
-        SchemaDef find(String name, int version);
-    }
-
-    /** One schema from the registry, for a single tool lookup. */
-    private SchemaDef registeredSchema(String name, int version) {
-        return version > 0
-                ? schemaService.getSchemaByNameAndVersion(name, version)
-                : schemaService.getSchemaByNameWithLatestVersion(name);
-    }
-
-    /**
-     * Schemas for one listing: each schema a tool names is read once, however many tools name it.
-     * The registry is read by name, so a listing reads only the schemas its tools use.
-     */
-    private final class ListingSchemas implements SchemaLookup {
-
-        private final Map<String, Optional<SchemaDef>> found = new HashMap<>();
-
-        @Override
-        public SchemaDef find(String name, int version) {
-            return found.computeIfAbsent(
-                            name + ":" + version,
-                            key -> Optional.ofNullable(registeredSchema(name, version)))
-                    .orElse(null);
-        }
     }
 }

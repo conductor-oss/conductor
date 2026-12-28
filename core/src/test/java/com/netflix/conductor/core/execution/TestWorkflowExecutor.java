@@ -182,6 +182,8 @@ public class TestWorkflowExecutor {
 
     @Autowired private Map<String, Evaluator> evaluators;
 
+    private Map<String, TaskMapper> taskMappers;
+
     @Before
     public void init() {
         executionDAOFacade = mock(ExecutionDAOFacade.class);
@@ -194,7 +196,7 @@ public class TestWorkflowExecutor {
 
         ParametersUtils parametersUtils = new ParametersUtils(objectMapper);
         IDGenerator idGenerator = new IDGenerator();
-        Map<String, TaskMapper> taskMappers = new HashMap<>();
+        taskMappers = new HashMap<>();
         taskMappers.put(DECISION.name(), new DecisionTaskMapper());
         taskMappers.put(SWITCH.name(), new SwitchTaskMapper(evaluators));
         taskMappers.put(DYNAMIC.name(), new DynamicTaskMapper(parametersUtils, metadataDAO));
@@ -5832,6 +5834,76 @@ public class TestWorkflowExecutor {
             workflow.getNativeState().getMarkers().remove(task.getTaskId());
         } else {
             workflow.getNativeState().getMarkers().put(task.getTaskId(), marker);
+        }
+    }
+
+    @Test
+    public void retryRebuildsTheInputOfATaskWhoseMapperBuildsIt() {
+        taskMappers.put(InputBuildingMapper.TYPE, new InputBuildingMapper());
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("testRetryRebuildsInput");
+        WorkflowDef workflowDef = new WorkflowDef();
+        workflowDef.setName("testRetryRebuildsInput");
+        workflowDef.setVersion(1);
+        workflow.setWorkflowDefinition(workflowDef);
+        workflow.setInput(new HashMap<>(Map.of("requestId", "r-1")));
+        workflow.setStatus(WorkflowModel.Status.FAILED);
+
+        WorkflowTask workflowTask = new WorkflowTask();
+        workflowTask.setName("build");
+        workflowTask.setType(InputBuildingMapper.TYPE);
+        workflowTask.setTaskReferenceName("build");
+        workflowTask.getInputParameters().put("request", "${workflow.input.requestId}");
+        TaskModel failed = new TaskModel();
+        failed.setTaskId(UUID.randomUUID().toString());
+        failed.setSeq(1);
+        failed.setTaskType(InputBuildingMapper.TYPE);
+        failed.setTaskDefName("build");
+        failed.setReferenceTaskName("build");
+        failed.setWorkflowTask(workflowTask);
+        failed.setStatus(TaskModel.Status.FAILED);
+        failed.getInputData().put("request", "r-1");
+        failed.getInputData().put("built", "stale");
+        failed.setExternalInputPayloadStoragePath("input/failed.json");
+        workflow.getTasks().add(failed);
+
+        when(executionDAOFacade.getWorkflowModel(anyString(), anyBoolean())).thenReturn(workflow);
+        when(metadataDAO.getWorkflowDef(anyString(), anyInt()))
+                .thenReturn(Optional.of(new WorkflowDef()));
+
+        workflowExecutor.retry(workflow.getWorkflowId(), false);
+
+        TaskModel retried =
+                workflow.getTasks().stream()
+                        .filter(t -> failed.getTaskId().equals(t.getRetriedTaskId()))
+                        .findFirst()
+                        .orElseThrow();
+        assertEquals("built for " + retried.getTaskId(), retried.getInputData().get("built"));
+        assertEquals("r-1", retried.getInputData().get("request"));
+        assertNull(retried.getExternalInputPayloadStoragePath());
+    }
+
+    /** Maps one task: its parameters plus a value the mapper builds, as an LLM mapper does. */
+    private static final class InputBuildingMapper implements TaskMapper {
+        static final String TYPE = "INPUT_BUILDING";
+
+        @Override
+        public String getTaskType() {
+            return TYPE;
+        }
+
+        @Override
+        public List<TaskModel> getMappedTasks(TaskMapperContext context) {
+            TaskModel task = context.createTaskModel();
+            Map<String, Object> input = new HashMap<>(context.getTaskInput());
+            input.put("built", "built for " + context.getTaskId());
+            task.setInputData(input);
+            return List.of(task);
+        }
+
+        @Override
+        public boolean rebuildsInputOnRetry() {
+            return true;
         }
     }
 }

@@ -12,6 +12,7 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.compiler;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -167,16 +168,158 @@ class AgentCompilerTest {
 
         WorkflowDef wf = compiler.compile(config);
 
-        // Should wrap in DoWhile + resolve_output
-        assertThat(wf.getTasks()).hasSize(2);
+        // Should wrap in DoWhile + the check of a rejected answer (D14) + resolve_output
+        assertThat(wf.getTasks()).hasSize(3);
         WorkflowTask loop = wf.getTasks().get(0);
         assertThat(loop.getType()).isEqualTo("DO_WHILE");
-        WorkflowTask resolve = wf.getTasks().get(1);
+        assertRejectedAnswerCheck(wf.getTasks().get(1), "guarded_agent", 1);
+        WorkflowTask resolve = wf.getTasks().get(2);
         assertThat(resolve.getType()).isEqualTo("INLINE");
         assertThat(resolve.getTaskReferenceName()).isEqualTo("guarded_agent_resolve_output");
 
         // Loop should have LLM + guardrail + guardrail_route
         assertThat(loop.getLoopOver().size()).isGreaterThanOrEqualTo(3);
+    }
+
+    /**
+     * D14: an agent with tools checks the verdict of the last turn after its loop, before the
+     * after_agent callback and the output: a termination condition or stop_when can end the loop on
+     * a turn where an output guardrail asked for a retry.
+     */
+    @Test
+    void agentWithToolsChecksForARejectedAnswerAfterItsLoop() {
+        GuardrailConfig first =
+                GuardrailConfig.builder()
+                        .name("no_secret")
+                        .guardrailType("regex")
+                        .position("output")
+                        .onFail("retry")
+                        .patterns(List.of("SECRET-\\d+"))
+                        .mode("block")
+                        .build();
+        GuardrailConfig second =
+                GuardrailConfig.builder()
+                        .name("no_pii")
+                        .guardrailType("regex")
+                        .position("output")
+                        .onFail("retry")
+                        .patterns(List.of("\\d{3}-\\d{2}-\\d{4}"))
+                        .mode("block")
+                        .build();
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("tool_agent")
+                        .model("openai/gpt-4o")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("lookup")
+                                                .description("Lookup")
+                                                .toolType("worker")
+                                                .build()))
+                        .guardrails(List.of(first, second))
+                        .callbacks(
+                                List.of(
+                                        CallbackConfig.builder()
+                                                .position("after_agent")
+                                                .taskName("tool_agent_after_agent")
+                                                .build()))
+                        .termination(
+                                TerminationConfig.builder()
+                                        .type("text_mention")
+                                        .text("DONE")
+                                        .build())
+                        .build();
+
+        List<WorkflowTask> tasks = compiler.compile(config).getTasks();
+
+        int loop = indexOfType(tasks, "DO_WHILE");
+        int check = indexOfRef(tasks, "tool_agent_guardrail_final_check");
+        int afterAgent = indexOfRefContaining(tasks, "after_agent");
+        int resolve = indexOfRef(tasks, "tool_agent_resolve_output");
+        assertThat(check).isEqualTo(loop + 1);
+        assertThat(afterAgent).isGreaterThan(check);
+        assertThat(resolve).isGreaterThan(check);
+        assertRejectedAnswerCheck(tasks.get(check), "tool_agent", 2);
+    }
+
+    @Test
+    void agentWithoutOutputGuardrailsHasNoRejectedAnswerCheck() {
+        AgentConfig config =
+                AgentConfig.builder()
+                        .name("plain_agent")
+                        .model("openai/gpt-4o")
+                        .tools(
+                                List.of(
+                                        ToolConfig.builder()
+                                                .name("lookup")
+                                                .description("Lookup")
+                                                .toolType("worker")
+                                                .build()))
+                        .build();
+
+        assertThat(compiler.compile(config).getTasks())
+                .noneMatch(t -> t.getTaskReferenceName().contains("guardrail_final"));
+    }
+
+    /**
+     * The check routes to a TERMINATE (FAILED, with the guardrail's message) for each guardrail
+     * whose last verdict asked for a retry, and to nothing otherwise.
+     */
+    private static void assertRejectedAnswerCheck(
+            WorkflowTask check, String agent, int guardrails) {
+        assertThat(check.getType()).isEqualTo("SWITCH");
+        assertThat(check.getTaskReferenceName()).isEqualTo(agent + "_guardrail_final_check");
+        assertThat(check.getEvaluatorType()).isEqualTo("graaljs");
+        assertThat(check.getDefaultCase()).isEmpty();
+        assertThat(check.getDecisionCases()).hasSize(guardrails);
+        for (int i = 0; i < guardrails; i++) {
+            assertThat(String.valueOf(check.getInputParameters().get("retry" + i)))
+                    .endsWith(".should_continue}");
+            List<WorkflowTask> terminate = check.getDecisionCases().get("retry" + i);
+            assertThat(terminate).hasSize(1);
+            assertThat(terminate.get(0).getType()).isEqualTo("TERMINATE");
+            assertThat(terminate.get(0).getInputParameters())
+                    .containsEntry("terminationStatus", "FAILED");
+            assertThat(
+                            String.valueOf(
+                                    terminate.get(0).getInputParameters().get("terminationReason")))
+                    .endsWith(".message}");
+        }
+        // The expression picks the first guardrail whose verdict asked for a retry.
+        for (int i = 0; i < guardrails; i++) {
+            Map<String, Object> input = new LinkedHashMap<>();
+            for (int j = 0; j < guardrails; j++) {
+                input.put("retry" + j, j == i);
+            }
+            assertThat(ScriptEvaluator.eval(check.getExpression(), input)).isEqualTo("retry" + i);
+        }
+        Map<String, Object> noRetry = new LinkedHashMap<>();
+        for (int j = 0; j < guardrails; j++) {
+            noRetry.put("retry" + j, j == 0 ? null : false);
+        }
+        assertThat(ScriptEvaluator.eval(check.getExpression(), noRetry)).isEqualTo("none");
+    }
+
+    private static int indexOfType(List<WorkflowTask> tasks, String type) {
+        for (int i = 0; i < tasks.size(); i++) {
+            if (type.equals(tasks.get(i).getType())) return i;
+        }
+        throw new AssertionError("no " + type + " task in " + tasks);
+    }
+
+    private static int indexOfRef(List<WorkflowTask> tasks, String ref) {
+        for (int i = 0; i < tasks.size(); i++) {
+            if (ref.equals(tasks.get(i).getTaskReferenceName())) return i;
+        }
+        throw new AssertionError("no task " + ref);
+    }
+
+    private static int indexOfRefContaining(List<WorkflowTask> tasks, String part) {
+        for (int i = 0; i < tasks.size(); i++) {
+            if (tasks.get(i).getTaskReferenceName().contains(part)) return i;
+        }
+        throw new AssertionError("no task with " + part);
     }
 
     @Test
@@ -2393,6 +2536,80 @@ class AgentCompilerTest {
                 .as("compile must not mutate the declared tool list")
                 .hasSize(1);
         assertThat(wf.toString()).doesNotContain("ocg_agent").doesNotContain("_ocg_agent");
+    }
+
+    // ── Tool guardrails in the agent loop ────────────────────────────────────
+
+    private static AgentConfig agentWithGuardedTool(CallbackConfig... callbacks) {
+        GuardrailConfig guard =
+                GuardrailConfig.builder()
+                        .name("no_sql")
+                        .guardrailType("custom")
+                        .taskName("no_sql_worker")
+                        .position("input")
+                        .onFail("retry")
+                        .build();
+        ToolConfig tool =
+                ToolConfig.builder()
+                        .name("db")
+                        .description("Query the database")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .guardrails(List.of(guard))
+                        .build();
+        return AgentConfig.builder()
+                .name("guarded_agent")
+                .model("openai/gpt-4o")
+                .instructions("You are helpful.")
+                .tools(List.of(tool))
+                .callbacks(List.of(callbacks))
+                .build();
+    }
+
+    @Test
+    void toolGuardrailResultsStayOutOfTheLoopCondition() {
+        WorkflowDef wf = compiler.compile(agentWithGuardedTool());
+        WorkflowTask loop =
+                walkAllTasks(wf).stream()
+                        .filter(t -> "DO_WHILE".equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow();
+
+        // A tool guardrail runs only in tool-call turns. In a later turn without tool calls the
+        // condition would read a stale verdict from an earlier turn.
+        assertThat(loop.getLoopCondition()).doesNotContain("no_sql");
+        assertThat(loop.getInputParameters().keySet()).noneMatch(k -> k.contains("no_sql"));
+    }
+
+    @Test
+    void toolGuardrailsAddNoUserMessageToTheLlmCall() {
+        WorkflowDef wf = compiler.compile(agentWithGuardedTool());
+
+        // The model learns about a blocked call from the result of that call.
+        assertThat(findLlmTask(wf).getInputParameters()).doesNotContainKey("participants");
+    }
+
+    @Test
+    void afterToolCallbackRunsOnlyWhenTheToolsRan() {
+        WorkflowDef wf =
+                compiler.compile(
+                        agentWithGuardedTool(
+                                CallbackConfig.builder()
+                                        .position("after_tool")
+                                        .taskName("audit_tool")
+                                        .build()));
+        WorkflowTask runSwitch =
+                walkAllTasks(wf).stream()
+                        .filter(
+                                t ->
+                                        "guarded_agent_run_tool_calls"
+                                                .equals(t.getTaskReferenceName()))
+                        .findFirst()
+                        .orElseThrow();
+
+        List<WorkflowTask> run = runSwitch.getDecisionCases().get("run");
+        assertThat(run.get(run.size() - 1).getName()).isEqualTo("audit_tool");
+        assertThat(runSwitch.getDefaultCase()).noneMatch(t -> "audit_tool".equals(t.getName()));
     }
 
     @Test

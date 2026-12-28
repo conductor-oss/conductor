@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -401,6 +402,26 @@ public class LLMHelperTest {
         assertEquals(2, messages.size());
         assertInstanceOf(UserMessage.class, messages.getLast());
         assertEquals("Hello", messages.getLast().getText());
+    }
+
+    @Test
+    void testEnsureLastMessageIsFromUser_noChangeWhenLastIsToolResult() {
+        List<Message> messages = new ArrayList<>();
+        messages.add(new UserMessage("Fetch the order"));
+        messages.add(
+                ToolResponseMessage.builder()
+                        .responses(
+                                List.of(
+                                        new ToolResponseMessage.ToolResponse(
+                                                "call_1", "fetch", "ORDER-42")))
+                        .build());
+
+        llm.ensureLastMessageIsFromUser(messages);
+
+        // A tool result is a valid last message for every provider. A continuation prompt after
+        // it reads as a new user request.
+        assertEquals(2, messages.size());
+        assertInstanceOf(ToolResponseMessage.class, messages.getLast());
     }
 
     @Test

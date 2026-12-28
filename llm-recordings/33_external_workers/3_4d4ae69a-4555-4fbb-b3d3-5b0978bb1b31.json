@@ -92,11 +92,6 @@
           "status" : "cancelled"
         }
       } ]
-    }, {
-      "role" : "user",
-      "text" : "Please continue where you left off.",
-      "toolCalls" : [ ],
-      "toolResults" : [ ]
     } ],
     "tools" : [ {
       "name" : "format_response",

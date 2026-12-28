@@ -663,13 +663,26 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
 
         // perform parameter replacement for retried task
         if (taskToBeRetried.getWorkflowTask() != null) {
-            Map<String, Object> taskInput =
-                    parametersUtils.getTaskInput(
-                            taskToBeRetried.getWorkflowTask().getInputParameters(),
+            Optional<Map<String, Object>> rebuilt =
+                    deciderService.rebuildInputForRetry(
                             workflow,
+                            taskToBeRetried.getWorkflowTask(),
                             taskToBeRetried.getWorkflowTask().getTaskDefinition(),
-                            taskToBeRetried.getTaskId());
-            taskToBeRetried.getInputData().putAll(taskInput);
+                            taskToBeRetried);
+            if (rebuilt.isPresent()) {
+                // As for a newly scheduled task: the mapper gives the whole input, and a large
+                // input goes to external storage again when the task is created.
+                taskToBeRetried.setInputData(rebuilt.get());
+                taskToBeRetried.setExternalInputPayloadStoragePath(null);
+            } else {
+                Map<String, Object> taskInput =
+                        parametersUtils.getTaskInput(
+                                taskToBeRetried.getWorkflowTask().getInputParameters(),
+                                workflow,
+                                taskToBeRetried.getWorkflowTask().getTaskDefinition(),
+                                taskToBeRetried.getTaskId());
+                taskToBeRetried.getInputData().putAll(taskInput);
+            }
         }
         clearLegacySubWorkflowId(taskToBeRetried);
 

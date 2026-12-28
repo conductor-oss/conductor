@@ -1676,9 +1676,10 @@ public class MultiAgentCompiler {
                                         transferToolNames(transferTools))));
 
         // Tool call routing (the transfer detector makes this a no-op for a transfer turn).
-        WorkflowTask toolRouter =
-                tc.buildToolCallRouting(
+        ToolCompiler.ToolCallRoutingResult toolRouting =
+                tc.buildToolCallRoutingWithResult(
                         agent.getName(), llmRef, allTools, hasApproval, agent.getModel());
+        WorkflowTask toolRouter = toolRouting.getRouterTask();
         toolRouter
                 .getInputParameters()
                 .put("isTransfer", ref(checkTransferRef + ".output.result.is_transfer"));
@@ -1695,6 +1696,27 @@ public class MultiAgentCompiler {
         String notTransfer = String.format("($.%s.result.is_transfer != true)", checkTransferRef);
         String continueAfterToolCalls =
                 returnAfterToolResults ? "false" : "(" + hasToolCalls + " && " + notTransfer + ")";
+
+        // A workflow tool gets the same end-of-run check as in a standalone agent: the reminder
+        // keeps the loop going while a started workflow runs, and the wait after the loop holds
+        // the agent until its started workflows end.
+        boolean hasWorkflowTool = WorkflowToolEndCompiler.applies(agent);
+        WorkflowToolEndCompiler.EndCheck endCheck =
+                hasWorkflowTool
+                        ? WorkflowToolEndCompiler.buildCheck(agent.getName(), llmRef)
+                        : null;
+        if (endCheck != null) {
+            List<String[]> endCheckRefs =
+                    List.<String[]>of(new String[] {endCheck.checkRef(), "false"});
+            continueAfterToolCalls =
+                    continueAfterToolCalls
+                            + " || ("
+                            + agentCompiler.buildGuardrailContinue(endCheckRefs)
+                            + ")";
+            Map<String, Object> participants = new LinkedHashMap<>();
+            participants.put(endCheck.reminderRef(), "user");
+            llmTask.getInputParameters().put("participants", participants);
+        }
         String termCondition =
                 String.format(
                         "if ( $.%s['iteration'] < %d && ($.%s['finishReason'] == 'LENGTH' || $.%s['finishReason'] == 'MAX_TOKENS' || %s) ) { true; } else { false; }",
@@ -1712,12 +1734,15 @@ public class MultiAgentCompiler {
         loopInputs.put(loopRef, "${" + loopRef + "}");
         loopInputs.put(llmRef, "${" + llmRef + "}");
         loopInputs.put(checkTransferRef, "${" + checkTransferRef + "}");
+        List<WorkflowTask> loopTasks =
+                new ArrayList<>(List.of(ctxInject, llmTask, checkTransferTask));
+        if (endCheck != null) {
+            loopInputs.put(endCheck.checkRef(), "${" + endCheck.checkRef() + "}");
+            loopTasks.addAll(endCheck.tasks());
+        }
+        loopTasks.add(toolRouter);
         WorkflowTask loop =
-                agentCompiler.buildDoWhile(
-                        loopRef,
-                        termCondition,
-                        List.of(ctxInject, llmTask, checkTransferTask, toolRouter),
-                        loopInputs);
+                agentCompiler.buildDoWhile(loopRef, termCondition, loopTasks, loopInputs);
 
         // Initialize _agent_state for ToolContext.state from the caller-provided context
         // (the swarm parent passes ${workflow.variables._agent_state}) — null-coalesced so a
@@ -1768,7 +1793,12 @@ public class MultiAgentCompiler {
         WorkflowDef subWf = agentCompiler.createWorkflow(agent);
         subWf.setName(agent.getName() + "_swarm_wf");
         subWf.setDescription("Swarm agent: " + agent.getName());
-        subWf.setTasks(List.of(ctxResolve, initState, loop, transferMsg));
+        List<WorkflowTask> subWfTasks = new ArrayList<>(List.of(ctxResolve, initState, loop));
+        if (hasWorkflowTool) {
+            subWfTasks.add(WorkflowToolEndCompiler.buildWait(agent.getName(), loop));
+        }
+        subWfTasks.add(transferMsg);
+        subWf.setTasks(subWfTasks);
         Map<String, Object> swarmAgentOutputs = new LinkedHashMap<>();
         swarmAgentOutputs.put("result", ref(llmRef + ".output.result"));
         swarmAgentOutputs.put("finishReason", ref(llmRef + ".output.finishReason"));
@@ -1779,6 +1809,11 @@ public class MultiAgentCompiler {
         // swarm parent merges this back into its own _agent_state after each turn.
         swarmAgentOutputs.put("context", "${workflow.variables._agent_state}");
         swarmAgentOutputs.put("tool_results", "${workflow.variables._last_tool_results}");
+        if (hasWorkflowTool) {
+            swarmAgentOutputs.put(
+                    "startedWorkflows",
+                    WorkflowToolEndCompiler.startedWorkflowsOutput(agent.getName()));
+        }
         subWf.setOutputParameters(swarmAgentOutputs);
         // Backfill task.name on system tasks (SET_VARIABLE, DO_WHILE, INLINE)
         // so Conductor's WorkflowSweeper doesn't trip on "TaskDef name cannot
@@ -2673,6 +2708,28 @@ public class MultiAgentCompiler {
         // (if any). Empty/null degrades gracefully — no allowlist check, no
         // guardrail wrapping; the recommended shape always sets tools.
         List<ToolConfig> parentTools = config.getTools() != null ? config.getTools() : List.of();
+
+        // Plan mode checks every tool guardrail before its tool runs (PlanAndCompileTask), so a
+        // tool guardrail with position ``output`` would check the call instead of the result.
+        List<String> resultChecks = new ArrayList<>();
+        for (ToolConfig t : parentTools) {
+            if (t.getGuardrails() == null) continue;
+            for (GuardrailConfig g : t.getGuardrails()) {
+                if ("output".equals(g.getPosition())) {
+                    resultChecks.add(t.getName() + ":" + g.getName());
+                }
+            }
+        }
+        if (!resultChecks.isEmpty()) {
+            throw new IllegalStateException(
+                    "PLAN_EXECUTE harness '"
+                            + config.getName()
+                            + "' has tool guardrails with position=output: "
+                            + String.join(", ", resultChecks)
+                            + ". On a tool, position output checks the result of the tool, and plan"
+                            + " mode does not support result checks yet. To check the call before"
+                            + " the tool runs, use position input.");
+        }
 
         // Warn when a tool's guardrail uses a non-RAISE on_fail and there's
         // no fallback agent to recover. In plan mode, RETRY/FIX/HUMAN all

@@ -230,6 +230,34 @@ class AgentGuardrailRetryBudgetEndToEndTest {
         assertRunFailedWithoutTheRejectedAnswer(run, "draft two");
     }
 
+    /** As above, for an agent with tools: its loop and its final result are built differently. */
+    @Test
+    void outputGuardrailThatRejectsTheLastAllowedTurnOfAnAgentWithToolsEndsTheRun() {
+        String ping = makeName("ping");
+        String answerCheck = makeName("answer_check");
+        Workers workers =
+                new Workers()
+                        .add(answerCheck, rejectWhenContains("draft", "not a final answer"))
+                        .add(ping, returnResult("pong"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(ping)),
+                        List.of(retryCheck(answerCheck, 3)),
+                        "Answer it",
+                        3);
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("ping_1", ping, Map.of("n", 1))));
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("draft one"));
+        Task lastTurn = runToNextLlmCall(run, workers);
+        assertNotNull(lastTurn, "the first rejection must be retried");
+        completeScriptedLlm(lastTurn, buildTextTurn("draft two"));
+
+        assertNull(runToNextLlmCall(run, workers), "maxTurns leaves no turn for another retry");
+        assertRunFailedWithoutTheRejectedAnswer(run, "draft two");
+    }
+
     // ── D14: any end of the loop on a retry turn fails the run ─────────────────
 
     /**
@@ -326,6 +354,42 @@ class AgentGuardrailRetryBudgetEndToEndTest {
 
         assertNull(runToNextLlmCall(run, workers), "the stop request ends the loop");
         assertRunFailedWithoutTheRejectedAnswer(run, "SECRET-42");
+    }
+
+    /** D14 changes nothing for an accepted answer: the termination condition completes the run. */
+    @Test
+    void terminationOnAnAcceptedTurnCompletesTheRun() {
+        String agent = makeName("agent");
+        String tool = makeName("noop");
+        String answerCheck = makeName("answer_check");
+        Workers workers =
+                new Workers()
+                        .add(tool, returnResult("ok"))
+                        .add(answerCheck, rejectWhenContains("SECRET-42", "no secrets"))
+                        .add(agent + "_termination", continueUntil("DONE"));
+        String run =
+                deployAndStart(
+                        AgentConfig.builder()
+                                .name(agent)
+                                .model(MODEL)
+                                .tools(List.of(buildWorkerTool(tool)))
+                                .guardrails(List.of(retryCheck(answerCheck, 3)))
+                                .termination(
+                                        TerminationConfig.builder()
+                                                .type("text_mention")
+                                                .text("DONE")
+                                                .build())
+                                .maxTurns(10)
+                                .build(),
+                        "Tell me the code");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers), buildTextTurn("The code is ready. DONE"));
+
+        assertNull(runToNextLlmCall(run, workers), "the termination condition ends the loop");
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(Workflow.WorkflowStatus.COMPLETED, workflow.getStatus());
+        assertEquals("The code is ready. DONE", workflow.getOutput().get("result"));
     }
 
     /**

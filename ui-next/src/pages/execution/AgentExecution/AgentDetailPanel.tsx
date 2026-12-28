@@ -17,6 +17,7 @@ import { pluginRegistry } from "plugins/registry";
 import { AgentDefinitionDetails } from "components/features/agents/AgentSnapshotDetails";
 import { ContentView, JsonView } from "./ContentViews";
 import { PromptPreview } from "./PromptPreview";
+import { FileDownloads } from "../RightPanel/FileDownloads";
 import { hasPromptMessages } from "./promptPreviewModel";
 import {
   AgentEvent,
@@ -2215,6 +2216,14 @@ export function AgentDetailPanel({
                 Task output
               </Typography>
             </Box>
+            {/* The server JSON has workflowInstanceId; ExecutionTask does not type it. */}
+            <FileDownloads
+              workflowId={
+                (backingTask as { workflowInstanceId?: string } | undefined)
+                  ?.workflowInstanceId
+              }
+              output={outputValue}
+            />
             <Box sx={{ flex: 1, minHeight: 0 }}>
               {outputValue == null ? (
                 <Typography variant="body2" color="text.disabled" sx={{ p: 2 }}>

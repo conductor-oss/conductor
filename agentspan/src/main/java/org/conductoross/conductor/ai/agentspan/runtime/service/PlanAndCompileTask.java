@@ -19,14 +19,18 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 import org.conductoross.conductor.ai.agentspan.runtime.compiler.GuardrailCompiler;
+import org.conductoross.conductor.ai.agentspan.runtime.compiler.ToolCompiler;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.ai.agentspan.runtime.util.SafeConditionInterpreter;
 import org.conductoross.conductor.ai.agentspan.runtime.util.SafeConditionParseException;
 import org.conductoross.conductor.ai.agentspan.runtime.util.WorkflowTaskUtils;
+import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.AgentWorkflowToolTask;
+import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.WorkflowToolInputs;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.slf4j.Logger;
@@ -79,6 +83,7 @@ public class PlanAndCompileTask extends WorkflowSystemTask {
 
     private static final Logger logger = LoggerFactory.getLogger(PlanAndCompileTask.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String PLAN_WORKFLOW_END_WAIT_REF = "plan_workflow_end_wait";
 
     /** Keys that imply an LLM emitted a real JSON Schema instead of an instance shape. */
     private static final List<String> SCHEMA_LIKE_KEYS =
@@ -532,6 +537,19 @@ public class PlanAndCompileTask extends WorkflowSystemTask {
         // Validation block tasks.
         emitValidationTasks(plan, validations, ctx, tasks, result.warnings);
 
+        // The plan does not end while a workflow it started still runs. The plan workflow's own
+        // timeout bounds this wait.
+        boolean startsWorkflows = containsTaskType(tasks, "AGENT_WORKFLOW_TOOL");
+        if (startsWorkflows) {
+            Map<String, Object> endWait = new LinkedHashMap<>();
+            endWait.put("name", PLAN_WORKFLOW_END_WAIT_REF);
+            endWait.put("taskReferenceName", PLAN_WORKFLOW_END_WAIT_REF);
+            endWait.put("type", "AGENT_WORKFLOW_END_WAIT");
+            endWait.put("inputParameters", new LinkedHashMap<>());
+            endWait.put("taskDefinition", inlineTaskDefinition(PLAN_WORKFLOW_END_WAIT_REF));
+            tasks.add(endWait);
+        }
+
         // outputParameters: prefer validation aggregator, else last op's
         // terminal ref. Empty fallback if neither (unreachable in practice).
         Map<String, Object> outputParameters = new LinkedHashMap<>();
@@ -543,6 +561,11 @@ public class PlanAndCompileTask extends WorkflowSystemTask {
         outputParameters.put(
                 "status",
                 ctx.lastAggRef != null ? "${" + ctx.lastAggRef + ".output.result}" : "completed");
+        if (startsWorkflows) {
+            outputParameters.put(
+                    "startedWorkflows",
+                    "${" + PLAN_WORKFLOW_END_WAIT_REF + ".output.startedWorkflows}");
+        }
 
         Map<String, Object> wfDef = new LinkedHashMap<>();
         wfDef.put("name", workflowName);
@@ -1718,6 +1741,9 @@ public class PlanAndCompileTask extends WorkflowSystemTask {
      *       tool config (the resolved {@code llmProvider} and {@code model}) is merged with the op
      *       args, like the rag tools
      *   <li>{@code pull_workflow_messages} → {@code PULL_WORKFLOW_MESSAGES}
+     *   <li>{@code workflow} → {@code AGENT_WORKFLOW_TOOL}; the op args become {@code
+     *       workflowInput}. The companion tools map to {@code AGENT_WORKFLOW_STATUS}, {@code
+     *       AGENT_WORKFLOW_WAIT}, {@code AGENT_WORKFLOW_CANCEL} and {@code AGENT_WORKFLOW_RETRY}
      * </ul>
      *
      * <p>Before this method existed, every plan op compiled to a {@code SIMPLE} regardless of
@@ -1752,6 +1778,32 @@ public class PlanAndCompileTask extends WorkflowSystemTask {
         task.put("taskReferenceName", taskRef);
 
         switch (toolType) {
+            case "workflow":
+            case "workflow_status":
+            case "workflow_wait":
+            case "workflow_cancel":
+            case "workflow_retry":
+                {
+                    String taskType = ToolCompiler.taskTypeOf(toolType);
+                    String name = taskType.toLowerCase(Locale.ROOT);
+                    task.put("name", name);
+                    task.put("type", taskType);
+                    Map<String, Object> inputs;
+                    if ("workflow".equals(toolType)) {
+                        // Only the op's own arguments reach the started workflow.
+                        inputs = WorkflowToolInputs.callInputs(cfg);
+                        inputs.put(AgentWorkflowToolTask.WORKFLOW_INPUT, stripAmbient(args));
+                    } else {
+                        inputs = stripAmbient(args);
+                    }
+                    // Names the tool in tool call events, as the dispatch scripts do.
+                    inputs.put("_agent_tool_name", toolName);
+                    task.put("inputParameters", inputs);
+                    // A retry of the call task would start the workflow again.
+                    task.put("retryCount", 0);
+                    task.put("taskDefinition", inlineTaskDefinition(name));
+                    return task;
+                }
             case "agent_tool":
                 {
                     String workflowName =
@@ -2021,5 +2073,27 @@ public class PlanAndCompileTask extends WorkflowSystemTask {
             return new HashSet<>();
         }
         return names;
+    }
+
+    /** True when a task of this type is anywhere in the tasks, nested tasks included. */
+    private static boolean containsTaskType(Object node, String type) {
+        if (node instanceof Map<?, ?> map) {
+            if (type.equals(map.get("type"))) {
+                return true;
+            }
+            return map.values().stream().anyMatch(value -> containsTaskType(value, type));
+        }
+        if (node instanceof List<?> list) {
+            return list.stream().anyMatch(item -> containsTaskType(item, type));
+        }
+        return false;
+    }
+
+    /** Inline definition: a workflow tool system task needs no registered task definition. */
+    private static Map<String, Object> inlineTaskDefinition(String name) {
+        Map<String, Object> def = new LinkedHashMap<>();
+        def.put("name", name);
+        def.put("retryCount", 0);
+        return def;
     }
 }

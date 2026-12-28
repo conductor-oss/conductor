@@ -14,15 +14,14 @@ package org.conductoross.conductor.ai.agentspan.runtime.service;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.stream.LongStream;
 
+import org.conductoross.conductor.ai.agentspan.runtime.util.ExecutionClock;
 import org.conductoross.conductor.ai.agentspan.runtime.util.ExecutionLimits;
 import org.conductoross.conductor.ai.agentspan.runtime.util.RootWorkflowResolver;
 import org.conductoross.conductor.ai.agentspan.runtime.util.TokenUsageSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.netflix.conductor.common.metadata.tasks.Task;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.run.AggregateTokenUsage;
 import com.netflix.conductor.common.run.Workflow;
@@ -204,7 +203,7 @@ public class AgentTokenCheckTask extends WorkflowSystemTask {
             ExecutionLimits rootLimits,
             ExecutionLimits ownLimits) {
         if (isRoot) {
-            return elapsedSecondsSince(startOf(workflow));
+            return elapsedSecondsSince(ExecutionClock.startOf(workflow));
         }
         if (!needsUsage && !hasTimeLimit(rootLimits) && !hasTimeLimit(ownLimits)) {
             return null;
@@ -231,33 +230,10 @@ public class AgentTokenCheckTask extends WorkflowSystemTask {
         return startTime <= 0 ? 0 : Math.max(0, (System.currentTimeMillis() - startTime) / 1000);
     }
 
-    /**
-     * The start of the run: the earliest start of a task the root still has. A restart or a rerun
-     * of the whole workflow removes every task, so the time starts again; a rerun from a task keeps
-     * the tasks before it, and a retry keeps all, so the time goes on. A workflow with no started
-     * task yet starts at its creation.
-     */
-    private static long startOf(WorkflowModel workflow) {
-        return earliest(
-                workflow.getTasks().stream().mapToLong(TaskModel::getStartTime),
-                workflow.getCreateTime());
-    }
-
-    /** {@link #startOf(WorkflowModel)} of the root, read on every call: a rerun changes it. */
+    /** The start of the root, read on every call: a rerun changes it. */
     private long rootStart(String rootId) {
         Workflow root = workflowService.getExecutionStatus(rootId, true);
-        if (root == null) {
-            return 0;
-        }
-        return earliest(
-                root.getTasks().stream().mapToLong(Task::getStartTime), root.getCreateTime());
-    }
-
-    private static long earliest(LongStream taskStarts, Long createTime) {
-        return taskStarts
-                .filter(start -> start > 0)
-                .min()
-                .orElse(createTime == null ? 0 : createTime);
+        return root == null ? 0 : ExecutionClock.startOf(root);
     }
 
     /**
@@ -270,10 +246,7 @@ public class AgentTokenCheckTask extends WorkflowSystemTask {
     }
 
     private static ExecutionLimits limitsOf(WorkflowDef def) {
-        if (def == null || def.getMetadata() == null) {
-            return null;
-        }
-        return ExecutionLimits.fromMap(def.getMetadata().get(ExecutionLimits.METADATA_KEY));
+        return ExecutionClock.limitsOf(def);
     }
 
     static Map<String, Object> toOutput(AggregateTokenUsage usage) {

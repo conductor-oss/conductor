@@ -13,6 +13,7 @@
 package com.netflix.conductor.test.integration.agent;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -121,6 +122,49 @@ class AgentToolGuardrailContractEndToEndTest {
     @Qualifier(SystemTaskRegistry.ASYNC_SYSTEM_TASKS_QUALIFIER)
     private Set<WorkflowSystemTask> asyncSystemTasks;
 
+    // ── D1: input and no position are call checks ──────────────────────────────
+
+    /**
+     * D1: a tool guardrail with position {@code input} or without a position checks the call before
+     * the tool runs. A rejected call never reaches the tool.
+     */
+    @Test
+    void toolGuardrailWithTheDefaultPositionChecksTheCallBeforeTheToolRuns() {
+        for (String position : Arrays.asList(null, "input")) {
+            String tool = makeName("shell");
+            String guard = makeName("no_destructive");
+            Workers workers =
+                    new Workers()
+                            .add(guard, rejectWhenContains("rm -rf", "destructive command"))
+                            .add(tool, returnResult("ran"));
+            String run =
+                    startAgent(
+                            List.of(
+                                    buildWorkerTool(
+                                            tool, buildGuardrail(guard, position, "raise"))),
+                            "Tidy the disk");
+
+            completeScriptedLlm(
+                    runToNextLlmCall(run, workers),
+                    buildToolCallTurn(
+                            buildToolCall("call_1", tool, Map.of("command", "rm -rf /"))));
+
+            String label = "position " + position + ": ";
+            assertNull(runToNextLlmCall(run, workers), label + "the run must end");
+            Workflow workflow = executionService.getExecutionStatus(run, false);
+            assertEquals(Workflow.WorkflowStatus.FAILED, workflow.getStatus(), label + "status");
+            assertTrue(
+                    String.valueOf(workflow.getReasonForIncompletion())
+                            .contains("destructive command"),
+                    label + "reason: " + workflow.getReasonForIncompletion());
+            assertEquals(List.of(), workers.inputsOf(tool), label + "the tool must not run");
+            assertEquals(1, workers.inputsOf(guard).size(), label + "guardrail runs");
+            assertTrue(
+                    readContent(workers.inputsOf(guard).get(0)).contains("rm -rf"),
+                    label + "the guardrail must check the call");
+        }
+    }
+
     /**
      * A call guardrail checks nested arguments too. The call text had {@code {}} for each nested
      * map under the restricted host access of the server, so a guardrail did not see a value in a
@@ -171,6 +215,34 @@ class AgentToolGuardrailContractEndToEndTest {
     }
 
     // ── D10: a verdict is true or false ────────────────────────────────────────
+
+    /**
+     * D10: a custom guardrail that returns no verdict (an empty output) ends the run before the
+     * tool runs. Its call must not get through (#2049 defect 8, #2006).
+     */
+    @Test
+    void customGuardrailWithoutAVerdictEndsTheRun() {
+        String tool = makeName("db");
+        String guard = makeName("no_verdict");
+        Workers workers = new Workers().add(guard, input -> Map.of()).add(tool, returnResult("ok"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "retry"))),
+                        "Clean up the database");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("q", "DROP TABLE users"))));
+
+        assertNull(runToNextLlmCall(run, workers), "the run must end");
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(Workflow.WorkflowStatus.FAILED, workflow.getStatus());
+        assertTrue(
+                String.valueOf(workflow.getReasonForIncompletion()).contains("returned no verdict"),
+                "the run must say that the guardrail returned no verdict: "
+                        + workflow.getReasonForIncompletion());
+        assertEquals(List.of(), workers.inputsOf(tool), "the call must not run");
+    }
 
     /**
      * D10: an LLM judge passes a call only with {@code passed} as the boolean {@code true}. The
@@ -592,6 +664,42 @@ class AgentToolGuardrailContractEndToEndTest {
                 executionService.getExecutionStatus(run, false).getStatus());
     }
 
+    /** T8: a verdict from an earlier turn does not stop a call in a later turn. */
+    @Test
+    void verdictOfAnEarlierTurnDoesNotStopACallInALaterTurn() {
+        String guarded = makeName("db");
+        String other = makeName("report");
+        String guard = makeName("no_drop");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("DROP TABLE", "no destructive SQL"))
+                        .add(guarded, returnResult("ok"))
+                        .add(other, returnResult("report ready"));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(guarded, buildGuardrail(guard, null, "retry")),
+                                buildWorkerTool(other)),
+                        "Clean up and report");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", guarded, Map.of("q", "DROP TABLE users"))));
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_2", other, Map.of("period", "today"))));
+        Task third = runToNextLlmCall(run, workers);
+
+        assertNotNull(third, "the model must get a third turn");
+        assertEquals(
+                1,
+                workers.inputsOf(other).size(),
+                "an earlier verdict must not stop a call in a later turn");
+        completeScriptedLlm(third, buildTextTurn("Done."));
+        assertNull(runToNextLlmCall(run, workers), "the run must end");
+    }
+
     // ── T6: what the model is told ─────────────────────────────────────────────
 
     /**
@@ -754,6 +862,65 @@ class AgentToolGuardrailContractEndToEndTest {
                 results.contains("[A guardrail changed the arguments of this call before it ran.]"),
                 "the tool result that the provider gets must say that a guardrail changed the call: "
                         + results);
+    }
+
+    // ── T4, T7: human review ───────────────────────────────────────────────────
+
+    /**
+     * T4: a reviewer approves a call that a guardrail flagged. The call runs as the model sent it.
+     */
+    @Test
+    void approvedToolCallRunsAsTheModelSentIt() {
+        String tool = makeName("payments");
+        String guard = makeName("review");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("refund", "a refund needs review"))
+                        .add(tool, returnResult("paid"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "human"))),
+                        "Refund the order");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("note", "refund 50"))));
+        answerHumanReview(runToHumanReview(run, workers), Map.of("approved", true));
+
+        assertNotNull(runToNextLlmCall(run, workers), "the model must get the result");
+        assertEquals(1, workers.inputsOf(tool).size(), "the approved call must run once");
+        assertEquals("refund 50", workers.inputsOf(tool).get(0).get("note"));
+    }
+
+    /** T4: a reviewer rejects a call. The run ends as FAILED, and the call never runs. */
+    @Test
+    void rejectedToolCallEndsTheRunBeforeTheToolRuns() {
+        String tool = makeName("payments");
+        String guard = makeName("review");
+        Workers workers =
+                new Workers()
+                        .add(guard, rejectWhenContains("refund", "a refund needs review"))
+                        .add(tool, returnResult("paid"));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "human"))),
+                        "Refund the order");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("note", "refund 50"))));
+        answerHumanReview(
+                runToHumanReview(run, workers),
+                Map.of("approved", false, "reason", "refunds are closed"));
+
+        assertNull(runToNextLlmCall(run, workers), "the run must end");
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(Workflow.WorkflowStatus.FAILED, workflow.getStatus());
+        assertTrue(
+                String.valueOf(workflow.getReasonForIncompletion()).contains("refunds are closed"),
+                "the run must end with the reason of the reviewer: "
+                        + workflow.getReasonForIncompletion());
+        assertEquals(List.of(), workers.inputsOf(tool), "the rejected call must not run");
     }
 
     /**
@@ -1020,34 +1187,22 @@ class AgentToolGuardrailContractEndToEndTest {
                 "the model must learn that the call failed: " + results);
     }
 
-    // ── D10: an output without a verdict ───────────────────────────────────────
-
-    /**
-     * D10: a custom guardrail that returns no verdict (an empty output) ends the run before the
-     * tool runs. Its call must not get through.
-     */
+    /** D15: a tool without a result guardrail keeps the error text of its failed attempts. */
     @Test
-    void customGuardrailWithoutAVerdictEndsTheRun() {
-        String tool = makeName("db");
-        String guard = makeName("no_verdict");
-        Workers workers = new Workers().add(guard, input -> Map.of()).add(tool, returnResult("ok"));
-        String run =
-                startAgent(
-                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "retry"))),
-                        "Clean up the database");
+    void failedAttemptsOfAToolWithoutAResultGuardrailKeepTheirErrorText() {
+        String db = makeName("db");
+        Workers workers = new Workers().addRetryableFailure(db, "db error code 42");
+        String run = startAgent(List.of(buildWorkerTool(db)), "Do the job");
 
         completeScriptedLlm(
                 runToNextLlmCall(run, workers),
-                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("q", "DROP TABLE users"))));
+                buildToolCallTurn(buildToolCall("call_1", db, Map.of("q", "select 1"))));
+        Task next = runToNextLlmCall(run, workers, 60);
 
-        assertNull(runToNextLlmCall(run, workers), "the run must end");
-        Workflow workflow = executionService.getExecutionStatus(run, false);
-        assertEquals(Workflow.WorkflowStatus.FAILED, workflow.getStatus());
-        assertTrue(
-                String.valueOf(workflow.getReasonForIncompletion()).contains("returned no verdict"),
-                "the run must say that the guardrail returned no verdict: "
-                        + workflow.getReasonForIncompletion());
-        assertEquals(List.of(), workers.inputsOf(tool), "the call must not run");
+        assertNotNull(next, "the model gets the next turn: " + statusOf(run));
+        String results = String.valueOf(readToolResultsForProvider(next));
+        assertTrue(results.contains("db error code 42"), "the error text must stay: " + results);
+        assertFalse(results.contains(TOOL_FAILED), "no generic text for this tool: " + results);
     }
 
     // ── Scenarios ──────────────────────────────────────────────────────────────

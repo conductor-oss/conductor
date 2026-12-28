@@ -54,6 +54,7 @@ import com.netflix.conductor.core.dal.ExecutionDAOFacade;
 import com.netflix.conductor.core.exception.TerminateWorkflowException;
 import com.netflix.conductor.core.execution.DeciderService.DeciderOutcome;
 import com.netflix.conductor.core.execution.mapper.TaskMapper;
+import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
 import com.netflix.conductor.core.execution.tasks.SubWorkflow;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
 import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
@@ -2362,5 +2363,172 @@ public class TestDeciderService {
         entry.getMetadata().put("lane", "main");
         entry.getMetadata().put("continuation", continuation);
         return entry;
+    }
+
+    // ── A retry runs a mapper that builds part of the task's input again ────────
+
+    @Test
+    public void retryRebuildsTheInputWhenTheMapperBuildsIt() {
+        InputBuildingMapper mapper = new InputBuildingMapper(true, null);
+        WorkflowModel workflow = createDefaultWorkflow();
+        TaskModel failed = failedInputBuildingTask(workflow);
+        failed.setExternalInputPayloadStoragePath("input/t1.json");
+
+        TaskModel retried =
+                deciderWith(mapper)
+                        .retry(new TaskDef(), failed.getWorkflowTask(), failed, workflow)
+                        .orElseThrow();
+
+        assertEquals(1, mapper.calls);
+        assertEquals(retried.getTaskId(), retried.getInputData().get("task_id"));
+        assertEquals("request id 001", retried.getInputData().get("request"));
+        assertEquals(
+                "built from " + workflow.getTasks().size() + " tasks for " + retried.getTaskId(),
+                retried.getInputData().get("built"));
+        // the whole input comes from the mapper, as for a newly scheduled task
+        assertFalse(retried.getInputData().containsKey("added_by_first_attempt"));
+        assertNull(retried.getExternalInputPayloadStoragePath());
+    }
+
+    @Test
+    public void retryResolvesTheParametersWhenTheMapperDoesNotRebuild() {
+        InputBuildingMapper mapper = new InputBuildingMapper(false, null);
+        WorkflowModel workflow = createDefaultWorkflow();
+        TaskModel failed = failedInputBuildingTask(workflow);
+
+        TaskModel retried =
+                deciderWith(mapper)
+                        .retry(new TaskDef(), failed.getWorkflowTask(), failed, workflow)
+                        .orElseThrow();
+
+        assertEquals(0, mapper.calls);
+        assertEquals(retried.getTaskId(), retried.getInputData().get("task_id"));
+        assertEquals("stale", retried.getInputData().get("built"));
+        assertEquals(true, retried.getInputData().get("added_by_first_attempt"));
+    }
+
+    @Test
+    public void retryResolvesTheParametersWhenTheRebuildFails() {
+        InputBuildingMapper mapper =
+                new InputBuildingMapper(true, new IllegalStateException("mapper failed"));
+        WorkflowModel workflow = createDefaultWorkflow();
+        TaskModel failed = failedInputBuildingTask(workflow);
+
+        TaskModel retried =
+                deciderWith(mapper)
+                        .retry(new TaskDef(), failed.getWorkflowTask(), failed, workflow)
+                        .orElseThrow();
+
+        assertEquals(1, mapper.calls);
+        assertEquals(TaskModel.Status.SCHEDULED, retried.getStatus());
+        assertEquals(retried.getTaskId(), retried.getInputData().get("task_id"));
+        assertEquals("stale", retried.getInputData().get("built"));
+    }
+
+    @Test
+    public void aRepeatedRebuildGivesTheSameInput() {
+        // The decider can handle the same failed task twice (at-least-once delivery).
+        InputBuildingMapper mapper = new InputBuildingMapper(true, null);
+        DeciderService decider = deciderWith(mapper);
+        WorkflowModel workflow = createDefaultWorkflow();
+        TaskModel failed = failedInputBuildingTask(workflow);
+
+        TaskModel retried =
+                decider.retry(new TaskDef(), failed.getWorkflowTask(), failed, workflow)
+                        .orElseThrow();
+        Map<String, Object> again =
+                decider.rebuildInputForRetry(
+                                workflow, failed.getWorkflowTask(), new TaskDef(), retried)
+                        .orElseThrow();
+
+        assertEquals(retried.getInputData(), again);
+    }
+
+    private TaskModel failedInputBuildingTask(WorkflowModel workflow) {
+        workflow.getWorkflowDefinition().setSchemaVersion(2);
+        WorkflowTask workflowTask = new WorkflowTask();
+        workflowTask.setName("build");
+        workflowTask.setType(InputBuildingMapper.TYPE);
+        workflowTask.setTaskReferenceName("build");
+        workflowTask.getInputParameters().put("task_id", "${CPEWF_TASK_ID}");
+        workflowTask.getInputParameters().put("request", "${workflow.input.requestId}");
+        TaskModel task = new TaskModel();
+        task.setTaskId("t1");
+        task.setTaskType(InputBuildingMapper.TYPE);
+        task.setReferenceTaskName("build");
+        task.setWorkflowTask(workflowTask);
+        task.setStatus(TaskModel.Status.FAILED);
+        task.getInputData().put("task_id", "t1");
+        task.getInputData().put("request", "request id 001");
+        task.getInputData().put("built", "stale");
+        task.getInputData().put("added_by_first_attempt", true);
+        workflow.getTasks().add(task);
+        return task;
+    }
+
+    private DeciderService deciderWith(TaskMapper mapper) {
+        Map<String, TaskMapper> mappers = new HashMap<>(taskMappers);
+        mappers.put(mapper.getTaskType(), mapper);
+        return new DeciderService(
+                new IDGenerator(),
+                parametersUtils,
+                metadataDAO,
+                externalPayloadStorageUtils,
+                systemTaskRegistry,
+                WorkflowDriversFixture.drivers(
+                        parametersUtils,
+                        externalPayloadStorageUtils,
+                        WorkflowDriversFixture.nativeContinuationService(
+                                objectMapper, new ConductorProperties(), metadataDAO, mappers),
+                        metadataDAO,
+                        mock(ExecutionDAOFacade.class),
+                        mock(QueueDAO.class),
+                        systemTaskRegistry),
+                mappers,
+                new HashMap<>(),
+                Duration.ofMinutes(60));
+    }
+
+    /**
+     * Maps one task: its parameters plus a value built from the workflow, as an LLM mapper does.
+     */
+    private static final class InputBuildingMapper implements TaskMapper {
+        static final String TYPE = "INPUT_BUILDING";
+        private final boolean rebuilds;
+        private final RuntimeException failure;
+        private int calls;
+
+        InputBuildingMapper(boolean rebuilds, RuntimeException failure) {
+            this.rebuilds = rebuilds;
+            this.failure = failure;
+        }
+
+        @Override
+        public String getTaskType() {
+            return TYPE;
+        }
+
+        @Override
+        public List<TaskModel> getMappedTasks(TaskMapperContext context) {
+            calls++;
+            if (failure != null) {
+                throw failure;
+            }
+            TaskModel task = context.createTaskModel();
+            Map<String, Object> input = new HashMap<>(context.getTaskInput());
+            input.put(
+                    "built",
+                    "built from "
+                            + context.getWorkflowModel().getTasks().size()
+                            + " tasks for "
+                            + context.getTaskId());
+            task.setInputData(input);
+            return List.of(task);
+        }
+
+        @Override
+        public boolean rebuildsInputOnRetry() {
+            return rebuilds;
+        }
     }
 }

@@ -16,6 +16,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -320,6 +321,40 @@ class AgentGuardrailCompositionEndToEndTest {
                 executionService.getExecutionStatus(run, false).getStatus());
     }
 
+    // ── Several calls to one tool ──────────────────────────────────────────────
+
+    /** T4, T6: two calls to one tool pass the guardrail. Both run, and each gets its result. */
+    @Test
+    void twoCallsToOneToolBothRunWhenTheGuardrailPasses() {
+        String tool = makeName("search");
+        String guard = makeName("check");
+        Workers workers =
+                new Workers().add(guard, passAlways()).add(tool, echoQuery("result for "));
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(guard, null, "retry"))),
+                        "Search twice");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", tool, Map.of("q", "one")),
+                        buildToolCall("call_2", tool, Map.of("q", "two"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get the results");
+        assertEquals(
+                Set.of("one", "two"),
+                queriesOf(workers.inputsOf(tool)),
+                "both calls must run, once each");
+        List<Object> results = readToolResultsForProvider(next);
+        assertEquals(2, results.size(), "each call must get one result: " + results);
+        assertTrue(
+                String.valueOf(results).contains("result for one")
+                        && String.valueOf(results).contains("result for two"),
+                "the provider must get both results: " + results);
+    }
+
     /**
      * T4: a fix with two calls to one tool cannot map back to one call, so the server blocks both.
      * Each call still gets a tool result, and the fixed-away text never comes back.
@@ -433,6 +468,84 @@ class AgentGuardrailCompositionEndToEndTest {
                 2,
                 results.stream().filter(r -> String.valueOf(r).contains(BLOCKED)).count(),
                 "two results must say that the call was blocked: " + results);
+    }
+
+    /** T6: two calls finish in the reverse order. Each result stays with its own call. */
+    @Test
+    void resultsThatFinishInReverseOrderStayWithTheirCalls() {
+        String tool = makeName("fetch");
+        Workers workers =
+                new Workers().add(tool, echoQuery("result for ")).finishInReverseOrder(tool, 2);
+        String run = startAgent(List.of(buildWorkerTool(tool)), "Fetch both");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", tool, Map.of("q", "first")),
+                        buildToolCall("call_2", tool, Map.of("q", "second"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get the results");
+        assertEquals(
+                List.of("second", "first"),
+                workers.inputsOf(tool).stream().map(i -> String.valueOf(i.get("q"))).toList(),
+                "the test must finish the second call first");
+        Map<String, String> queryOfCall = new HashMap<>();
+        Map<String, String> resultOfCall = new HashMap<>();
+        for (Map<String, Object> message : readMessageList(next)) {
+            for (Map<String, Object> call : readToolCalls(message)) {
+                String ref = String.valueOf(call.get("taskReferenceName"));
+                if ("tool_call".equals(String.valueOf(message.get("role")))) {
+                    Object args = call.get("inputParameters");
+                    if (args instanceof Map<?, ?> map) {
+                        queryOfCall.put(ref, String.valueOf(map.get("q")));
+                    }
+                } else if ("tool".equals(String.valueOf(message.get("role")))) {
+                    resultOfCall.put(ref, String.valueOf(call.get("output")));
+                }
+            }
+        }
+        assertEquals(2, queryOfCall.size(), "the history must show both calls: " + queryOfCall);
+        assertEquals(queryOfCall.keySet(), resultOfCall.keySet(), "each call must get a result");
+        queryOfCall.forEach(
+                (ref, query) ->
+                        assertTrue(
+                                resultOfCall.get(ref).contains("result for " + query),
+                                "call " + ref + " got the result " + resultOfCall.get(ref)));
+    }
+
+    // ── Fail closed after a fix ────────────────────────────────────────────────
+
+    /**
+     * D6: a guardrail worker fails after an earlier guardrail fixed the call. The call never runs.
+     */
+    @Test
+    void aGuardrailWorkerThatFailsAfterAFixStopsTheCall() {
+        String tool = makeName("process");
+        String fixer = makeName("safety");
+        String broken = makeName("broken");
+        Workers workers =
+                new Workers()
+                        .add(fixer, fixByReplacing("DANGER", "SAFE"))
+                        .addFailing(broken)
+                        .add(tool, echoQuery("processed "));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(
+                                        tool,
+                                        buildGuardrail(fixer, null, "fix"),
+                                        buildGuardrail(broken, null, "retry"))),
+                        "Process it");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("q", "DANGER zone"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertEquals(List.of(), workers.inputsOf(tool), "a failed guardrail must not let it run");
+        assertNull(next, "the run must end: " + statusOf(run));
+        assertEquals(Workflow.WorkflowStatus.FAILED, statusOf(run));
     }
 
     /**
@@ -560,6 +673,26 @@ class AgentGuardrailCompositionEndToEndTest {
      */
     private static String resultForAGuardrail(String tail) {
         return "row ".repeat(320) + tail;
+    }
+
+    /** #1930: a long result reaches the model, but no workflow variable holds it. */
+    @Test
+    void aLargeResultReachesTheModelButStaysOutOfTheWorkflowVariables() {
+        String tool = makeName("files");
+        Workers workers = new Workers().add(tool, returnResult(largeResult("END-OF-FILE")));
+        String run = startAgent(List.of(buildWorkerTool(tool)), "Read the file");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("path", "a.txt"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the run must go on: " + statusOf(run));
+        assertTrue(
+                readMessages(next).contains("END-OF-FILE"), "the model must get the whole result");
+        assertFalse(
+                variablesOf(run).contains("END-OF-FILE"),
+                "no workflow variable may hold the result: " + variablesOf(run));
     }
 
     /**
@@ -760,6 +893,39 @@ class AgentGuardrailCompositionEndToEndTest {
                 String.valueOf(workflows.stream().map(Workflow::getVariables).toList())
                         .contains("123-45-6789"),
                 "a workflow variable holds the rejected result");
+    }
+
+    /**
+     * A result guardrail fixes a swarm member's tool result. The handoff rule reads the fixed text:
+     * it still matches, the swarm hands off, and no model call gets the removed value.
+     */
+    @Test
+    void aFixedResultHandsOffOnItsFixedText() {
+        String tool = makeName("crm");
+        String guard = makeName("ssn");
+        String analyst = makeName("analyst");
+        Workers workers =
+                new Workers()
+                        .add(guard, fixByReplacing("123-45-6789", "[REDACTED]"))
+                        .add(tool, returnResult("Customer SSN: 123-45-6789"));
+        String run =
+                startSwarm(
+                        buildWorkerTool(tool, buildGuardrail(guard, "output", "fix")),
+                        analyst,
+                        "Customer SSN",
+                        "Look up the customer");
+
+        completeScriptedLlm(
+                runToNextLlmCallInRun(run, workers),
+                buildToolCallTurn(buildToolCall("call_1", tool, Map.of("id", "c-1"))));
+        Task next = runToNextLlmCallInRun(run, workers);
+
+        assertNotNull(next, "the swarm must go on: " + statusOf(run));
+        assertTrue(
+                next.getReferenceTaskName().contains(analyst),
+                "the fixed result must still hand off: " + next.getReferenceTaskName());
+        assertFalse(
+                llmInputsOfRun(run).contains("123-45-6789"), "a model call got the removed value");
     }
 
     // ── T9: every compile path ─────────────────────────────────────────────────
@@ -1208,6 +1374,22 @@ class AgentGuardrailCompositionEndToEndTest {
         assertTrue(
                 String.valueOf(workflow.getReasonForIncompletion()).contains("no secrets"),
                 "reason: " + workflow.getReasonForIncompletion());
+    }
+
+    /** A fix of the last turn is still the final answer. */
+    @Test
+    void aFixOfTheLastTurnIsTheFinalAnswer() {
+        String tool = makeName("lookup");
+        String guard = makeName("phone");
+        Workers workers = new Workers().add(guard, fixPhone()).add(tool, returnResult("ok"));
+        String run =
+                deployAndStart(
+                        agentWithOutputGuardrails(tool, buildGuardrail(guard, "output", "fix")),
+                        "Go");
+
+        completeScriptedLlm(runToNextLlmCall(run, workers), buildTextTurn("call PHONE 555"));
+
+        assertCompletedWith(run, workers, "[FIXED]");
     }
 
     private void assertCompletedWith(String run, Workers workers, String result) {

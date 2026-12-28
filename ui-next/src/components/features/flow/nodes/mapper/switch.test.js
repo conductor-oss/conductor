@@ -189,7 +189,7 @@ describe("switchTaskToNode", () => {
         height: 2,
         side: "SOUTH",
         disabled: true,
-        index: 0,
+        index: 4,
       },
       {
         id: "loan_type_[key=education]-south-port",
@@ -197,7 +197,7 @@ describe("switchTaskToNode", () => {
         height: 2,
         side: "SOUTH",
         disabled: true,
-        index: 1,
+        index: 3,
       },
       {
         id: "loan_type_[key=property]-south-port",
@@ -213,7 +213,7 @@ describe("switchTaskToNode", () => {
         height: 2,
         side: "SOUTH",
         disabled: true,
-        index: 3,
+        index: 1,
       },
       {
         id: "loan_type_[key=defaultCase]-south-port",
@@ -221,7 +221,7 @@ describe("switchTaskToNode", () => {
         height: 2,
         side: "SOUTH",
         disabled: true,
-        index: 4,
+        index: 0,
       },
     ]);
     expect(fakeNodeForSwitch.ports).toEqual([
@@ -239,7 +239,7 @@ describe("switchTaskToNode", () => {
         side: "NORTH",
         disabled: true,
         hidden: true,
-        index: 4,
+        index: 0,
       },
       {
         id: "loan_type_switch_join-to-join-to=[key=education]-north-port",
@@ -248,7 +248,7 @@ describe("switchTaskToNode", () => {
         side: "NORTH",
         disabled: true,
         hidden: true,
-        index: 3,
+        index: 1,
       },
       {
         id: "loan_type_switch_join-to-join-to=[key=property]-north-port",
@@ -266,7 +266,7 @@ describe("switchTaskToNode", () => {
         side: "NORTH",
         disabled: true,
         hidden: true,
-        index: 1,
+        index: 3,
       },
       {
         id: "loan_type_switch_join-to-join-to=[key=defaultCase]-north-port",
@@ -275,7 +275,7 @@ describe("switchTaskToNode", () => {
         side: "NORTH",
         disabled: true,
         hidden: true,
-        index: 0,
+        index: 4,
       },
     ]);
   });
