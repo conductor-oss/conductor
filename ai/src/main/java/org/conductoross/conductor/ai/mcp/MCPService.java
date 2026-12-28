@@ -734,9 +734,6 @@ public class MCPService {
         SessionState state = new SessionState();
         try {
             state.current = performHandshake(serverUrl, headers);
-        } catch (InitializationUnsupportedException e) {
-            logHandshakeFallback(serverUrl, e);
-            return withoutHandshakeCall.get();
         } catch (MCPRequestException e) {
             if (isFatalInitializationFailure(e)) {
                 throw failure.apply(e);
@@ -746,8 +743,9 @@ public class MCPService {
         } catch (TransportException e) {
             throw failure.apply(e);
         } catch (RuntimeException e) {
-            // An answer the client cannot read says nothing about the kind of server either, so
-            // the next request form is tried before the failure is reported.
+            // Also covers the stateless-negotiation signal from performHandshake and answers the
+            // client cannot read: neither says the operation failed, so the next request form is
+            // tried before any failure is reported.
             logHandshakeFallback(serverUrl, e);
             return withoutHandshakeCall.get();
         }
@@ -884,22 +882,7 @@ public class MCPService {
             }
 
             JsonNode result = responseJson.get(MCPFields.JsonRpc.RESULT);
-            JsonNode toolsNode = result.get(MCPFields.Tool.TOOLS);
-
-            if (toolsNode == null || !toolsNode.isArray()) {
-                throw new RuntimeException(
-                        "Invalid response: 'tools' field is missing or not an array");
-            }
-            ExternalDataLimits.validateStructure(objectMapper.convertValue(result, Object.class));
-
-            // Convert to McpSchema.Tool list
-            // Use Jackson to deserialize tools directly (same pattern as stdio implementation)
-            List<McpSchema.Tool> tools =
-                    objectMapper.convertValue(
-                            toolsNode,
-                            objectMapper
-                                    .getTypeFactory()
-                                    .constructCollectionType(List.class, McpSchema.Tool.class));
+            List<McpSchema.Tool> tools = toTools(result);
 
             log.debug(
                     "Successfully listed {} tools via direct JSON-RPC from {}",
@@ -1183,7 +1166,8 @@ public class MCPService {
                             + serverUrl
                             + ": missing or invalid 'result' field");
         }
-        ExternalDataLimits.validateStructure(objectMapper.convertValue(result, Object.class));
+        // Conversion against the external-data limits is left to the caller: toTools/toResultMap
+        // validate the shapes they return, and an initialize result is only read for its version.
         return result;
     }
 
@@ -1201,6 +1185,9 @@ public class MCPService {
      * one this client does not name, gets the header.
      */
     private static final LocalDate VERSION_HEADER_SINCE = LocalDate.of(2025, 6, 18);
+
+    /** Exclusive upper bound of the HTTP {@code 5xx} server-error status range. */
+    private static final int HTTP_SERVER_ERROR_BOUND = 600;
 
     /** Strict {@code yyyy-MM-dd} parsing; anything else is not a readable protocol date. */
     private static final DateTimeFormatter PROTOCOL_DATE =
@@ -1235,7 +1222,8 @@ public class MCPService {
     private static boolean isFatalInitializationFailure(MCPRequestException error) {
         int status = error.getHttpStatus();
         return error.isAuthRejection()
-                || (status >= HttpURLConnection.HTTP_INTERNAL_ERROR && status < 600);
+                || (status >= HttpURLConnection.HTTP_INTERNAL_ERROR
+                        && status < HTTP_SERVER_ERROR_BOUND);
     }
 
     /** Removes caller-supplied values for headers owned by the protocol implementation. */
