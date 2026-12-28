@@ -61,15 +61,53 @@ class RegexGuardrailContentTest {
         assertThat(check("No marker here.").get("passed")).isEqualTo(true);
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * Every verdict says how many characters the guardrail tested ({@code checked_chars}): a
+     * guardrail that reads its content by reference does not store it, so this shows that it saw
+     * the content (CCOR-13900).
+     */
+    @Test
+    void everyVerdictSaysHowManyCharactersItChecked() {
+        assertThat(checkedChars(check("No marker here."))).isEqualTo("No marker here.".length());
+        assertThat(checkedChars(check("The marker value is MARKER42.")))
+                .isEqualTo("The marker value is MARKER42.".length());
+        // Content that is not a string is tested as its JSON text.
+        assertThat(checkedChars(check(Map.of("result", "No marker here."))))
+                .isEqualTo("{\"result\":\"No marker here.\"}".length());
+    }
+
+    /** An output guardrail does not judge a tool-call turn: it checked nothing. */
+    @Test
+    void toolCallTurnChecksNoCharacters() {
+        Map<String, Object> input = new HashMap<>();
+        input.put("content", "");
+        input.put("iteration", 0);
+        input.put("toolCalls", List.of(Map.of("name", "db")));
+
+        Map<String, Object> verdict = evaluate(input);
+
+        assertThat(verdict.get("passed")).isEqualTo(true);
+        assertThat(checkedChars(verdict)).isZero();
+    }
+
+    private static int checkedChars(Map<String, Object> verdict) {
+        assertThat(verdict).containsKey("checked_chars");
+        return ((Number) verdict.get("checked_chars")).intValue();
+    }
+
     private static Map<String, Object> check(Object content) {
-        String script =
-                JavaScriptBuilder.regexGuardrailScript(
-                        BLOCK_MARKER, "block", "raise", "Contains a marker.", 3, "no_marker");
         Map<String, Object> input = new HashMap<>();
         input.put("content", content);
         input.put("iteration", 0);
         input.put("toolCalls", List.of());
+        return evaluate(input);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> evaluate(Map<String, Object> input) {
+        String script =
+                JavaScriptBuilder.regexGuardrailScript(
+                        BLOCK_MARKER, "block", "raise", "Contains a marker.", 3, "no_marker");
         return (Map<String, Object>) ScriptEvaluator.eval(script, input);
     }
 }

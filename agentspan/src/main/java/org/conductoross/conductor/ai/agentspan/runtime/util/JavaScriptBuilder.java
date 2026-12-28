@@ -483,7 +483,8 @@ public class JavaScriptBuilder {
                 "  var __toolCalls = $.toolCalls;"
                         + "  if (__toolCalls && __toolCalls.length > 0) {"
                         + "    return {passed: true, message: '', on_fail: 'pass',"
-                        + "            fixed_output: null, guardrail_name: '', should_continue: false};"
+                        + "            fixed_output: null, guardrail_name: '', should_continue: false,"
+                        + "            checked_chars: 0};"
                         + "  }"
                         + "  var content = $.content;"
                         // An answer that is valid JSON arrives parsed (a Java Map or List). Test
@@ -493,6 +494,9 @@ public class JavaScriptBuilder {
                         + "    try { content = JSON.stringify(toPlain(content)); }"
                         + "    catch (e) { content = String(content); }"
                         + "  }"
+                        // How much text the guardrail tested: a guardrail that reads its content
+                        // by reference does not store it (CCOR-13900).
+                        + "  var checked_chars = content == null ? 0 : String(content).length;"
                         + "  var iteration = $.iteration;"
                         + "  var patterns = "
                         + patternsJson
@@ -519,14 +523,16 @@ public class JavaScriptBuilder {
                         + "  var failed = (mode === 'block' && matched) || (mode === 'allow' && !matched);"
                         + "  if (!failed) {"
                         + "    return {passed: true, message: '', on_fail: 'pass',"
-                        + "            fixed_output: null, guardrail_name: '', should_continue: false};"
+                        + "            fixed_output: null, guardrail_name: '', should_continue: false,"
+                        + "            checked_chars: checked_chars};"
                         + "  }"
                         + "  var actual_fail = on_fail;"
                         + "  if (on_fail === 'retry' && iteration >= max_retries) actual_fail = 'raise';"
                         + "  if (on_fail === 'fix') actual_fail = 'raise';"
                         + "  return {passed: false, message: message, on_fail: actual_fail,"
                         + "          fixed_output: null, guardrail_name: guardrail_name,"
-                        + "          should_continue: actual_fail === 'retry'};");
+                        + "          should_continue: actual_fail === 'retry',"
+                        + "          checked_chars: checked_chars};");
     }
 
     /** Build the LLM guardrail parser JavaScript. */
