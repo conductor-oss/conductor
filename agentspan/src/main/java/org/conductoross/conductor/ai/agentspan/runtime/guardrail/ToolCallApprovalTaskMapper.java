@@ -12,20 +12,18 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecision.Input;
 import org.springframework.stereotype.Component;
 
-import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.execution.mapper.HumanTaskMapper;
 import com.netflix.conductor.core.execution.mapper.TaskMapper;
 import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
 import com.netflix.conductor.core.utils.ParametersUtils;
 import com.netflix.conductor.model.TaskModel;
-import com.netflix.conductor.model.WorkflowModel;
-
-import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_HUMAN;
 
 /**
  * Maps the approval of the tool calls that the call guardrails of a turn let run (CCOR-13900).
@@ -49,10 +47,10 @@ public class ToolCallApprovalTaskMapper implements TaskMapper {
     /** The input under which the reviewer gets the calls to approve. */
     public static final String TOOL_CALLS = "tool_calls";
 
-    private final ParametersUtils parametersUtils;
+    private final HumanTaskMapper humanTaskMapper;
 
     public ToolCallApprovalTaskMapper(ParametersUtils parametersUtils) {
-        this.parametersUtils = parametersUtils;
+        this.humanTaskMapper = new HumanTaskMapper(parametersUtils);
     }
 
     @Override
@@ -60,23 +58,19 @@ public class ToolCallApprovalTaskMapper implements TaskMapper {
         return TASK_TYPE;
     }
 
+    /**
+     * The task as {@link HumanTaskMapper} maps it, with the calls that run in its input in place of
+     * what the decision reads.
+     */
     @Override
     public List<TaskModel> getMappedTasks(TaskMapperContext context) {
-        WorkflowTask workflowTask = context.getWorkflowTask();
-        WorkflowModel workflow = context.getWorkflowModel();
-        Map<String, Object> input =
-                parametersUtils.getTaskInputV2(
-                        workflowTask.getInputParameters(), workflow, context.getTaskId(), null);
+        TaskModel approval = humanTaskMapper.getMappedTasks(context).get(0);
+        Map<String, Object> input = new HashMap<>(approval.getInputData());
         input.put(
                 TOOL_CALLS,
-                ToolCallDecision.decide(input.remove(DECISION), workflow).get("toolCalls"));
-
-        // As HumanTaskMapper.
-        TaskModel approval = context.createTaskModel();
-        approval.setTaskType(TASK_TYPE_HUMAN);
+                ToolCallDecision.decide(input.remove(DECISION), context.getWorkflowModel())
+                        .get("toolCalls"));
         approval.setInputData(input);
-        approval.setStartTime(System.currentTimeMillis());
-        approval.setStatus(TaskModel.Status.IN_PROGRESS);
         return List.of(approval);
     }
 }

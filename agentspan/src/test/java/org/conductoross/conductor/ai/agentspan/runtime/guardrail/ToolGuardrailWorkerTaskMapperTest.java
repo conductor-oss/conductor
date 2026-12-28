@@ -27,6 +27,7 @@ import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
 import com.netflix.conductor.core.exception.TerminateWorkflowException;
+import com.netflix.conductor.core.execution.mapper.SimpleTaskMapper;
 import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
 import com.netflix.conductor.core.utils.ParametersUtils;
 import com.netflix.conductor.dao.MetadataDAO;
@@ -117,6 +118,26 @@ class ToolGuardrailWorkerTaskMapperTest {
         assertThatThrownBy(() -> mapper.getMappedTasks(context))
                 .isInstanceOf(TerminateWorkflowException.class)
                 .hasMessageContaining("found no calls");
+    }
+
+    /**
+     * Everything but the input is as SimpleTaskMapper maps the task: the mapper delegates to it.
+     */
+    @Test
+    void workerTaskIsTheSimpleTaskOfCoreWithTheContentAsInput() {
+        TaskMapperContext context = buildContext(buildWorker());
+
+        TaskModel task = mapper.getMappedTasks(context).get(0);
+
+        assertThat(task)
+                .usingRecursiveComparison()
+                .ignoringFields("inputData", "inputPayload", "scheduledTime")
+                .isEqualTo(
+                        new SimpleTaskMapper(
+                                        new ParametersUtils(
+                                                new ObjectMapperProvider().getObjectMapper()))
+                                .getMappedTasks(context)
+                                .get(0));
     }
 
     @Test

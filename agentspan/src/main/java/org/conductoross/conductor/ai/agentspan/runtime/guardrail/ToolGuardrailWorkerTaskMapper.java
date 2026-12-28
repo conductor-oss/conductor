@@ -12,6 +12,7 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -20,12 +21,12 @@ import org.springframework.stereotype.Component;
 
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.execution.mapper.SimpleTaskMapper;
 import com.netflix.conductor.core.execution.mapper.TaskMapper;
 import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
 import com.netflix.conductor.core.utils.ParametersUtils;
 import com.netflix.conductor.dao.MetadataDAO;
 import com.netflix.conductor.model.TaskModel;
-import com.netflix.conductor.model.WorkflowModel;
 
 /**
  * Maps the worker task of a custom or external guardrail of a tool (CCOR-13900).
@@ -51,11 +52,11 @@ public class ToolGuardrailWorkerTaskMapper implements TaskMapper {
     public static final List<String> CONTENT_INPUTS =
             List.of("content", "input", "input_text", "output", "agentOutput", "agent_output");
 
-    private final ParametersUtils parametersUtils;
+    private final SimpleTaskMapper simpleTaskMapper;
     private final MetadataDAO metadataDAO;
 
     public ToolGuardrailWorkerTaskMapper(ParametersUtils parametersUtils, MetadataDAO metadataDAO) {
-        this.parametersUtils = parametersUtils;
+        this.simpleTaskMapper = new SimpleTaskMapper(parametersUtils);
         this.metadataDAO = metadataDAO;
     }
 
@@ -70,34 +71,21 @@ public class ToolGuardrailWorkerTaskMapper implements TaskMapper {
         return true;
     }
 
+    /**
+     * The task as {@link SimpleTaskMapper} maps it, with the definition that a {@code SIMPLE} task
+     * gets, and with the content in its input in place of the pipeline.
+     */
     @Override
     public List<TaskModel> getMappedTasks(TaskMapperContext context) {
-        WorkflowTask workflowTask = context.getWorkflowTask();
-        WorkflowModel workflow = context.getWorkflowModel();
-        TaskDef taskDefinition = giveSimpleTaskDefinition(workflowTask);
+        giveSimpleTaskDefinition(context.getWorkflowTask());
+        TaskModel task = simpleTaskMapper.getMappedTasks(context).get(0);
 
-        Map<String, Object> input =
-                parametersUtils.getTaskInput(
-                        workflowTask.getInputParameters(),
-                        workflow,
-                        taskDefinition,
-                        context.getTaskId());
+        Map<String, Object> input = new HashMap<>(task.getInputData());
         String content =
-                ToolGuardrailContent.computeContentForMappedTask(input.remove(PIPELINE), workflow);
+                ToolGuardrailContent.computeContentForMappedTask(
+                        input.remove(PIPELINE), context.getWorkflowModel());
         CONTENT_INPUTS.forEach(name -> input.put(name, content));
-
-        // As SimpleTaskMapper.
-        TaskModel task = context.createTaskModel();
-        task.setTaskType(workflowTask.getName());
-        task.setStartDelayInSeconds(workflowTask.getStartDelay());
         task.setInputData(input);
-        task.setStatus(TaskModel.Status.SCHEDULED);
-        task.setRetryCount(context.getRetryCount());
-        task.setCallbackAfterSeconds(workflowTask.getStartDelay());
-        task.setResponseTimeoutSeconds(taskDefinition.getResponseTimeoutSeconds());
-        task.setRetriedTaskId(context.getRetryTaskId());
-        task.setRateLimitPerFrequency(taskDefinition.getRateLimitPerFrequency());
-        task.setRateLimitFrequencyInSeconds(taskDefinition.getRateLimitFrequencyInSeconds());
         return List.of(task);
     }
 

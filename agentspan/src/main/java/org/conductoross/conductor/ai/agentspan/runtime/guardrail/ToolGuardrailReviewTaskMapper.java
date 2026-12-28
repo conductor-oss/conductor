@@ -12,20 +12,18 @@
  */
 package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
 import org.springframework.stereotype.Component;
 
-import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.execution.mapper.HumanTaskMapper;
 import com.netflix.conductor.core.execution.mapper.TaskMapper;
 import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
 import com.netflix.conductor.core.utils.ParametersUtils;
 import com.netflix.conductor.model.TaskModel;
-import com.netflix.conductor.model.WorkflowModel;
-
-import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_HUMAN;
 
 /**
  * Maps the human review of a tool guardrail (CCOR-13900).
@@ -49,10 +47,10 @@ public class ToolGuardrailReviewTaskMapper implements TaskMapper {
     /** The input under which the reviewer gets the content that the guardrail checked. */
     public static final String REVIEWED = "llm_output";
 
-    private final ParametersUtils parametersUtils;
+    private final HumanTaskMapper humanTaskMapper;
 
     public ToolGuardrailReviewTaskMapper(ParametersUtils parametersUtils) {
-        this.parametersUtils = parametersUtils;
+        this.humanTaskMapper = new HumanTaskMapper(parametersUtils);
     }
 
     @Override
@@ -60,23 +58,19 @@ public class ToolGuardrailReviewTaskMapper implements TaskMapper {
         return TASK_TYPE;
     }
 
+    /**
+     * The task as {@link HumanTaskMapper} maps it, with the content that the guardrail checked in
+     * its input in place of the pipeline.
+     */
     @Override
     public List<TaskModel> getMappedTasks(TaskMapperContext context) {
-        WorkflowTask workflowTask = context.getWorkflowTask();
-        WorkflowModel workflow = context.getWorkflowModel();
-        Map<String, Object> input =
-                parametersUtils.getTaskInputV2(
-                        workflowTask.getInputParameters(), workflow, context.getTaskId(), null);
+        TaskModel review = humanTaskMapper.getMappedTasks(context).get(0);
+        Map<String, Object> input = new HashMap<>(review.getInputData());
         input.put(
                 REVIEWED,
-                ToolGuardrailContent.computeContentForMappedTask(input.remove(PIPELINE), workflow));
-
-        // As HumanTaskMapper.
-        TaskModel review = context.createTaskModel();
-        review.setTaskType(TASK_TYPE_HUMAN);
+                ToolGuardrailContent.computeContentForMappedTask(
+                        input.remove(PIPELINE), context.getWorkflowModel()));
         review.setInputData(input);
-        review.setStartTime(System.currentTimeMillis());
-        review.setStatus(TaskModel.Status.IN_PROGRESS);
         return List.of(review);
     }
 }

@@ -28,6 +28,7 @@ import com.netflix.conductor.common.config.ObjectMapperProvider;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
 import com.netflix.conductor.core.exception.TerminateWorkflowException;
+import com.netflix.conductor.core.execution.mapper.HumanTaskMapper;
 import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
 import com.netflix.conductor.core.utils.ParametersUtils;
 import com.netflix.conductor.model.TaskModel;
@@ -170,17 +171,17 @@ class ToolCallDecisionTest {
         approval.setType(ToolCallApprovalTaskMapper.TASK_TYPE);
         approval.setInputParameters(inputs);
 
+        ParametersUtils parametersUtils =
+                new ParametersUtils(new ObjectMapperProvider().getObjectMapper());
+        TaskMapperContext context =
+                TaskMapperContext.newBuilder()
+                        .withWorkflowModel(workflow)
+                        .withWorkflowTask(approval)
+                        .withTaskInput(new HashMap<>())
+                        .withTaskId("task-1")
+                        .build();
         TaskModel task =
-                new ToolCallApprovalTaskMapper(
-                                new ParametersUtils(new ObjectMapperProvider().getObjectMapper()))
-                        .getMappedTasks(
-                                TaskMapperContext.newBuilder()
-                                        .withWorkflowModel(workflow)
-                                        .withWorkflowTask(approval)
-                                        .withTaskInput(new HashMap<>())
-                                        .withTaskId("task-1")
-                                        .build())
-                        .get(0);
+                new ToolCallApprovalTaskMapper(parametersUtils).getMappedTasks(context).get(0);
 
         assertThat(task.getTaskType()).isEqualTo("HUMAN");
         assertThat(task.getStatus()).isEqualTo(TaskModel.Status.IN_PROGRESS);
@@ -189,6 +190,11 @@ class ToolCallDecisionTest {
                         ToolCallApprovalTaskMapper.TOOL_CALLS,
                         List.of(dbCall("SELECT 1"), mailCall()))
                 .doesNotContainKey(ToolCallApprovalTaskMapper.DECISION);
+        // Everything but the input is as HumanTaskMapper maps the task: the mapper delegates to it.
+        assertThat(task)
+                .usingRecursiveComparison()
+                .ignoringFields("inputData", "inputPayload", "scheduledTime", "startTime")
+                .isEqualTo(new HumanTaskMapper(parametersUtils).getMappedTasks(context).get(0));
     }
 
     @Test
