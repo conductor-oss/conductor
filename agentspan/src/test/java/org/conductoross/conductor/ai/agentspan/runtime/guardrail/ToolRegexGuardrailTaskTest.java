@@ -55,7 +55,12 @@ class ToolRegexGuardrailTaskTest {
 
     @Test
     void callThatMatchesFailsWithTheOnFailOfTheGuardrail() {
-        addTask(LLM + "__1", 1, Map.of("toolCalls", List.of(dbCall("DROP TABLE users"))));
+        addTask(
+                LLM + "__1",
+                1,
+                Map.of(
+                        "toolCalls",
+                        List.of(dbCall("DROP TABLE users" + " and more".repeat(20) + " FARAWAY"))));
         TaskModel task = buildRegexTask(1, callPipeline(), 0);
 
         regexTask.execute(workflow, task, null);
@@ -65,7 +70,12 @@ class ToolRegexGuardrailTaskTest {
                 .containsEntry("passed", false)
                 .containsEntry("on_fail", "retry")
                 .containsEntry("message", "No drops.");
-        assertThat(String.valueOf(task.getOutputData())).doesNotContain("users");
+        // Of the content, the verdict stores only the excerpt that says where it matched (review
+        // doc change 2): the match masked, and the text around it up to its context, no farther.
+        assertThat(String.valueOf(task.getOutputData()))
+                .contains("[match: 10 chars] users and more")
+                .doesNotContain("DROP TABLE")
+                .doesNotContain("FARAWAY");
     }
 
     /**

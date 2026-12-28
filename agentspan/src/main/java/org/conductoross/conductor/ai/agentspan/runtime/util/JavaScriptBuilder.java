@@ -469,7 +469,130 @@ public class JavaScriptBuilder {
                         + "return parts.join('\\n\\n');");
     }
 
-    /** Build the regex guardrail JavaScript. */
+    /** Characters of context on each side of the match in the excerpt of a regex verdict. */
+    public static final int REGEX_EXCERPT_CONTEXT = 80;
+
+    /** The longest excerpt of a regex verdict, with its masks and its {@code ...}. */
+    public static final int REGEX_EXCERPT_MAX = 200;
+
+    /** Characters of the text in the excerpt of a failed {@code allow} check. */
+    public static final int REGEX_EXCERPT_ALLOW = 160;
+
+    /**
+     * The most matches of one pattern that the excerpt looks at before its end. With more, the
+     * excerpt gives the masked match only: a match that it did not look at could show unmasked.
+     */
+    static final int REGEX_EXCERPT_MATCH_LIMIT = 10000;
+
+    /**
+     * JavaScript {@code regexExcerpt(text, patterns)}: where the first of the block {@code
+     * patterns} that matches {@code text} matches it (CCOR-13900). Returns {@code {pattern, at,
+     * length, excerpt}}: the index of the pattern, and the index and the length of its first match.
+     * {@code excerpt} is the text from {@link #REGEX_EXCERPT_CONTEXT} characters before the match
+     * to as many after it, with each match of each pattern in it masked as {@code [match: <length>
+     * chars]}, the match itself too. A match that runs over the edge of the context is masked
+     * whole. {@code ...} marks text before or after the excerpt. The excerpt is cut to {@link
+     * #REGEX_EXCERPT_MAX} characters at most; a mask is never cut.
+     *
+     * <p>It matches with the same engine as the check: a match in Java could differ (lookbehind,
+     * flags, Unicode classes).
+     */
+    private static final String REGEX_EXCERPT_JS =
+            "function regexExcerpt(text, patterns) {"
+                    + "  function mask(length) { return '[match: ' + length + ' chars]'; }"
+                    + "  var primary = null;"
+                    + "  for (var p = 0; p < patterns.length && primary === null; p++) {"
+                    + "    var first = new RegExp(patterns[p]).exec(text);"
+                    + "    if (first !== null) primary = {pattern: p, at: first.index, length: first[0].length};"
+                    + "  }"
+                    + "  if (primary === null) return {pattern: null, excerpt: ''};"
+                    + "  var start = Math.max(0, primary.at - "
+                    + REGEX_EXCERPT_CONTEXT
+                    + ");"
+                    + "  var end = Math.min(text.length, primary.at + primary.length + "
+                    + REGEX_EXCERPT_CONTEXT
+                    + ");"
+                    + "  var spans = [[primary.at, primary.at + primary.length]];"
+                    + "  for (var q = 0; q < patterns.length; q++) {"
+                    + "    var re = new RegExp(patterns[q], 'g'), found, n = 0;"
+                    + "    while ((found = re.exec(text)) !== null && found.index < end) {"
+                    + "      if (++n > "
+                    + REGEX_EXCERPT_MATCH_LIMIT
+                    + ") {"
+                    + "        return {pattern: primary.pattern, at: primary.at, length: primary.length,"
+                    + "                excerpt: (primary.at > 0 ? '...' : '') + mask(primary.length)"
+                    + "                  + (primary.at + primary.length < text.length ? '...' : '')};"
+                    + "      }"
+                    + "      if (found[0].length === 0) { re.lastIndex++; continue; }"
+                    + "      if (found.index + found[0].length > start) spans.push([found.index, found.index + found[0].length]);"
+                    + "    }"
+                    + "  }"
+                    + "  spans.sort(function(a, b) { return a[0] - b[0] || a[1] - b[1]; });"
+                    + "  var merged = [];"
+                    + "  for (var s = 0; s < spans.length; s++) {"
+                    + "    var last = merged[merged.length - 1];"
+                    + "    if (last && spans[s][0] <= last[1]) { if (spans[s][1] > last[1]) last[1] = spans[s][1]; }"
+                    + "    else merged.push([spans[s][0], spans[s][1]]);"
+                    + "  }"
+                    + "  var tokens = [], pos = start, pi = -1;"
+                    + "  for (var k = 0; k < merged.length; k++) {"
+                    + "    var sp = merged[k];"
+                    + "    var isPrimary = sp[0] <= primary.at && primary.at + primary.length <= sp[1];"
+                    + "    if (!isPrimary && (sp[1] <= start || sp[0] >= end)) continue;"
+                    + "    if (sp[0] > pos) tokens.push({text: text.substring(pos, sp[0])});"
+                    + "    if (isPrimary) pi = tokens.length;"
+                    + "    tokens.push({from: sp[0], to: sp[1]});"
+                    + "    pos = Math.max(pos, sp[1]);"
+                    + "  }"
+                    + "  if (pos < end) tokens.push({text: text.substring(pos, end)});"
+                    + "  function shown(t) { return t.text !== undefined ? t.text : mask(t.to - t.from); }"
+                    + "  var head = tokens[0], tail = tokens[tokens.length - 1];"
+                    + "  var lead = head.text !== undefined ? start > 0 : head.from > 0;"
+                    + "  var trail = tail.text !== undefined ? end < text.length : tail.to < text.length;"
+                    + "  function size() {"
+                    + "    var n = (lead ? 3 : 0) + (trail ? 3 : 0);"
+                    + "    for (var i = 0; i < tokens.length; i++) n += shown(tokens[i]).length;"
+                    + "    return n;"
+                    + "  }"
+                    + "  while (size() > "
+                    + REGEX_EXCERPT_MAX
+                    + ") {"
+                    + "    var excess = size() - "
+                    + REGEX_EXCERPT_MAX
+                    + ";"
+                    + "    var before = 0, after = 0;"
+                    + "    for (var b = 0; b < pi; b++) before += shown(tokens[b]).length;"
+                    + "    for (var a = pi + 1; a < tokens.length; a++) after += shown(tokens[a]).length;"
+                    + "    if (before === 0 && after === 0) break;"
+                    + "    if (before >= after) {"
+                    + "      lead = true;"
+                    + "      if (tokens[0].text !== undefined && tokens[0].text.length > excess)"
+                    + "        tokens[0].text = tokens[0].text.substring(excess);"
+                    + "      else { tokens.shift(); pi--; }"
+                    + "    } else {"
+                    + "      trail = true;"
+                    + "      var lt = tokens[tokens.length - 1];"
+                    + "      if (lt.text !== undefined && lt.text.length > excess)"
+                    + "        lt.text = lt.text.substring(0, lt.text.length - excess);"
+                    + "      else tokens.pop();"
+                    + "    }"
+                    + "  }"
+                    + "  var parts = [];"
+                    + "  for (var r = 0; r < tokens.length; r++) parts.push(shown(tokens[r]));"
+                    + "  return {pattern: primary.pattern, at: primary.at, length: primary.length,"
+                    + "          excerpt: (lead ? '...' : '') + parts.join('') + (trail ? '...' : '')};"
+                    + "}";
+
+    /**
+     * Build the regex guardrail JavaScript.
+     *
+     * <p>A failed verdict has {@code match}: where the check failed, for the execution record
+     * (CCOR-13900). In {@code block} mode it is {@code regexExcerpt} ({@link #REGEX_EXCERPT_JS});
+     * in {@code allow} mode, where nothing matched, {@code {pattern: null, excerpt}} with the first
+     * {@link #REGEX_EXCERPT_ALLOW} characters of the text. The model never gets {@code match}: the
+     * retry feedback, the routing and the decision scripts read the other fields of the verdict
+     * only. A passing verdict has no {@code match}.
+     */
     public static String regexGuardrailScript(
             String patternsJson,
             String mode,
@@ -531,13 +654,21 @@ public class JavaScriptBuilder {
                         + "            fixed_output: null, guardrail_name: '', should_continue: false,"
                         + "            checked_chars: checked_chars};"
                         + "  }"
+                        + REGEX_EXCERPT_JS
+                        + "  var text = String(content);"
+                        + "  var match = mode === 'block' ? regexExcerpt(text, patterns)"
+                        + "    : {pattern: null, excerpt: text.length > "
+                        + REGEX_EXCERPT_ALLOW
+                        + " ? text.substring(0, "
+                        + REGEX_EXCERPT_ALLOW
+                        + ") + '...' : text};"
                         + "  var actual_fail = on_fail;"
                         + "  if (on_fail === 'retry' && iteration >= max_retries) actual_fail = 'raise';"
                         + "  if (on_fail === 'fix') actual_fail = 'raise';"
                         + "  return {passed: false, message: message, on_fail: actual_fail,"
                         + "          fixed_output: null, guardrail_name: guardrail_name,"
                         + "          should_continue: actual_fail === 'retry',"
-                        + "          checked_chars: checked_chars};");
+                        + "          checked_chars: checked_chars, match: match};");
     }
 
     /** Build the LLM guardrail parser JavaScript. */

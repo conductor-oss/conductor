@@ -29,6 +29,7 @@ import java.util.function.Function;
 import org.awaitility.Awaitility;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolRegexGuardrailTask;
 import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecisionTask;
 import org.conductoross.conductor.ai.agentspan.runtime.service.AgentService;
 import org.conductoross.conductor.common.metadata.agent.AgentConfig;
@@ -1842,6 +1843,63 @@ class AgentToolGuardrailContractEndToEndTest {
                 readDecisions(
                         executionService.getExecutionStatus(run, true),
                         ToolResultDecisionTask.TASK_TYPE));
+    }
+
+    /**
+     * A failed regex verdict says where it matched, with an excerpt in which the match is masked
+     * (CCOR-13900, review doc change 2). The excerpt is for the execution record only: the next LLM
+     * call gets neither the match nor the text around it. Checked for a call and for a result.
+     */
+    @Test
+    void regexVerdictShowsWhereItMatchedAndTheModelNeverGetsIt() {
+        String text = "LEFTSIDE MARKER42 RIGHTSIDE";
+        for (String position : List.of("input", "output")) {
+            String label = position + ": ";
+            boolean result = "output".equals(position);
+            String tool = makeName("lookup");
+            Workers workers = new Workers().add(tool, returnResult(result ? text : "fine"));
+            String run =
+                    startAgent(
+                            List.of(
+                                    buildWorkerTool(
+                                            tool,
+                                            buildRegexGuardrail(
+                                                    makeName("no_marker"),
+                                                    position,
+                                                    "MARKER\\d+",
+                                                    "retry"))),
+                            "Look it up");
+
+            completeScriptedLlm(
+                    runToNextLlmCall(run, workers),
+                    buildToolCallTurn(
+                            buildToolCall("call_1", tool, Map.of("q", result ? "c1" : text))));
+            Task next = runToNextLlmCall(run, workers);
+
+            assertNotNull(next, label + "the model must get another turn: " + statusOf(run));
+            String excerpt = String.valueOf(readRegexMatch(run).get("excerpt"));
+            assertTrue(excerpt.contains("LEFTSIDE [match: 8 chars] RIGHTSIDE"), label + excerpt);
+            assertFalse(excerpt.contains("MARKER42"), label + excerpt);
+            String input = String.valueOf(readInputData(next));
+            for (String hidden : List.of("MARKER42", "LEFTSIDE", "RIGHTSIDE", "[match:")) {
+                assertFalse(
+                        input.contains(hidden),
+                        label + "the next LLM call has " + hidden + ": " + input);
+            }
+        }
+    }
+
+    /** The {@code match} of the last regex verdict of a tool guardrail in the run. */
+    private Map<?, ?> readRegexMatch(String run) {
+        Task regex =
+                executionService.getExecutionStatus(run, true).getTasks().stream()
+                        .filter(t -> ToolRegexGuardrailTask.TASK_TYPE.equals(t.getTaskType()))
+                        .reduce((first, last) -> last)
+                        .orElseThrow(() -> new AssertionError("no regex guardrail task"));
+        Map<?, ?> verdict = (Map<?, ?>) regex.getOutputData().get("result");
+        assertEquals(false, verdict.get("passed"), String.valueOf(verdict));
+        assertNotNull(verdict.get("match"), "a failed verdict says where: " + verdict);
+        return (Map<?, ?>) verdict.get("match");
     }
 
     /** The summary of the decision task of {@code taskType} of the last turn. */
