@@ -708,36 +708,10 @@ public class GuardrailCompiler {
 
     /**
      * Same as {@link #compileGuardrailRouting(GuardrailConfig, String, String, String, String,
-     * boolean)}, for a guardrail on a tool. A tool guardrail checks tool calls, not the agent's
-     * answer, so its {@code fix} case and its human {@code edit} case do not write {@code
-     * _fixed_output} or {@code _human_edited_output}: the resolve step of {@link ToolCompiler}
-     * applies them to the tool calls instead.
-     */
-    public GuardrailRoutingResult compileToolGuardrailRouting(
-            GuardrailConfig guard,
-            String guardrailRef,
-            String contentRef,
-            String agentName,
-            String suffix,
-            boolean isInline) {
-        return compileRouting(
-                guard,
-                guardrailRef,
-                contentRef,
-                null,
-                agentName,
-                suffix,
-                isInline,
-                null,
-                true,
-                null,
-                0,
-                null);
-    }
-
-    /**
-     * Same as {@link #compileToolGuardrailRouting(GuardrailConfig, String, String, String, String,
-     * boolean)}, for a guardrail in the guardrail pipeline of a tool: its human review gets the
+     * boolean)}, for a guardrail in the guardrail pipeline of a tool. A tool guardrail checks tool
+     * calls or results, not the agent's answer, so its {@code fix} case and its human {@code edit}
+     * case do not write {@code _fixed_output} or {@code _human_edited_output}: the decision tasks
+     * of {@link ToolCompiler} apply them to the calls or results instead. Its human review gets the
      * content by reference (see {@link ToolGuardrailReviewTaskMapper}). {@code contentSource} holds
      * the guardrails of the tool before this one (CCOR-13900).
      */

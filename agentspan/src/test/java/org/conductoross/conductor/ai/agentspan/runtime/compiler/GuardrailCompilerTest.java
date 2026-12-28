@@ -16,6 +16,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.CheckPoint;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.junit.jupiter.api.Test;
 
@@ -399,7 +402,17 @@ class GuardrailCompilerTest {
         WorkflowTask sw =
                 new GuardrailCompiler()
                         .compileToolGuardrailRouting(
-                                g, "guard_ref", "${content}", "agent", "", true)
+                                g,
+                                "guard_ref",
+                                new Pipeline(
+                                        CheckPoint.CALLS,
+                                        "db",
+                                        new Location("agent_llm", "toolCalls"),
+                                        null,
+                                        List.of()),
+                                "agent",
+                                "",
+                                true)
                         .getSwitchTask();
 
         assertThat(sw.getEvaluatorType()).isEqualTo("value-param");
