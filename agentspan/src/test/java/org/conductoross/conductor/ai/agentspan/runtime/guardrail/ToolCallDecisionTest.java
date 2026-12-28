@@ -223,6 +223,208 @@ class ToolCallDecisionTest {
                 .isEqualTo(Map.of("call_1", Map.of("q", "SELECT 1")));
     }
 
+    // ── The summary of the decision (CCOR-13900) ───────────────────────────────
+
+    /** One entry for each call of the turn: what happened to it. No data, no arguments. */
+    @Test
+    void summaryHasAnEntryForEachCallOfTheTurn() {
+        addTask(LLM, Map.of("toolCalls", List.of(dbCall("SELECT 1"), mailCall())));
+        addTask("g0", Map.of("result", Map.of("passed", true)));
+
+        assertThat(decide(dbPipeline(named("g0", "no_sql"))).get(ToolGuardrailContent.DECISIONS))
+                .isEqualTo(
+                        List.of(
+                                Map.of("ref", "call_1", "tool", "db", "outcome", "ran"),
+                                Map.of("ref", "call_2", "tool", "mail", "outcome", "ran")));
+    }
+
+    /** Two guardrails, and the second fixes the call: only the second is named. */
+    @Test
+    void summaryNamesTheGuardrailThatFixedTheCall() {
+        addTask(LLM, Map.of("toolCalls", List.of(dbCall("DROP TABLE users"))));
+        addTask("g0", Map.of("result", Map.of("passed", true)));
+        addTask(
+                "g1",
+                Map.of(
+                        "result",
+                        Map.of(
+                                "passed",
+                                false,
+                                "on_fail",
+                                "fix",
+                                "fixed_output",
+                                "Tool: db\nArguments: {\"q\":\"SELECT 1\"}\n---")));
+
+        Map<String, Object> decision =
+                decide(dbPipeline(named("g0", "no_sql"), named("g1", "redact")));
+
+        assertThat(decision.get(ToolGuardrailContent.DECISIONS))
+                .isEqualTo(
+                        List.of(
+                                Map.of(
+                                        "ref",
+                                        "call_1",
+                                        "tool",
+                                        "db",
+                                        "outcome",
+                                        "fixed",
+                                        "by",
+                                        List.of(Map.of("guardrail", "redact", "task", "g1")))));
+        assertThat(String.valueOf(decision.get(ToolGuardrailContent.DECISIONS)))
+                .doesNotContain("SELECT 1")
+                .doesNotContain("DROP");
+    }
+
+    /** A reviewer's edit is named by the task that holds the edit: here the review itself. */
+    @Test
+    void summaryNamesTheReviewThatEditedTheCall() {
+        addTask(LLM, Map.of("toolCalls", List.of(dbCall("DROP TABLE users"))));
+        addTask(
+                "g0",
+                Map.of(
+                        "result",
+                        Map.of("passed", false, "on_fail", "human", "message", "Check it.")));
+        addTask(
+                "review",
+                Map.of(
+                        "approved",
+                        false,
+                        "edited_output",
+                        "Tool: db\nArguments: {\"q\":\"SELECT 1\"}\n---"));
+        addTask(
+                "review_process",
+                Map.of(
+                        "result",
+                        Map.of(
+                                "action",
+                                "edit",
+                                ToolGuardrailReview.EDIT,
+                                Map.of("task", "review", "path", "edited_output"))));
+        Pipeline pipeline =
+                new Pipeline(
+                        CheckPoint.CALLS,
+                        "db",
+                        CALLS,
+                        null,
+                        List.of(
+                                new Check(
+                                        new Location("g0", "result"),
+                                        new Location("review_process", "result"),
+                                        null,
+                                        "policy")));
+
+        assertThat(decide(pipeline).get(ToolGuardrailContent.DECISIONS))
+                .isEqualTo(
+                        List.of(
+                                Map.of(
+                                        "ref",
+                                        "call_1",
+                                        "tool",
+                                        "db",
+                                        "outcome",
+                                        "fixed",
+                                        "by",
+                                        List.of(Map.of("guardrail", "policy", "task", "review")))));
+    }
+
+    /**
+     * A regex guardrail blocks the calls of db; an LLM judge blocks the call of mail. Each entry
+     * names its guardrail and the task of the verdict, which holds the message: the summary stores
+     * no copy of it.
+     */
+    @Test
+    void summaryNamesTheGuardrailsThatBlockedTheCalls() {
+        addTask(LLM, Map.of("toolCalls", List.of(dbCall("DROP TABLE users"), mailCall())));
+        addTask(
+                "regex",
+                Map.of(
+                        "result",
+                        Map.of(
+                                "passed",
+                                false,
+                                "on_fail",
+                                "retry",
+                                "message",
+                                "No drops.",
+                                "guardrail_name",
+                                "no_sql")));
+        addTask(
+                "judge",
+                Map.of(
+                        "result",
+                        Map.of(
+                                "passed",
+                                false,
+                                "on_fail",
+                                "retry",
+                                "message",
+                                "No mail to outsiders.",
+                                "guardrail_name",
+                                "mail_policy")));
+        Pipeline db =
+                new Pipeline(
+                        CheckPoint.CALLS, "db", CALLS, null, List.of(named("regex", "no_sql")));
+        Pipeline mail =
+                new Pipeline(
+                        CheckPoint.CALLS,
+                        "mail",
+                        CALLS,
+                        null,
+                        List.of(named("judge", "mail_policy")));
+
+        Map<String, Object> decision =
+                ToolCallDecision.decide(new Input(CALLS, List.of(db, mail)), workflowOutputs());
+
+        assertThat(decision.get(ToolGuardrailContent.DECISIONS))
+                .isEqualTo(
+                        List.of(
+                                Map.of(
+                                        "ref",
+                                        "call_1",
+                                        "tool",
+                                        "db",
+                                        "outcome",
+                                        "blocked",
+                                        "by",
+                                        List.of(Map.of("guardrail", "no_sql", "task", "regex"))),
+                                Map.of(
+                                        "ref",
+                                        "call_2",
+                                        "tool",
+                                        "mail",
+                                        "outcome",
+                                        "blocked",
+                                        "by",
+                                        List.of(
+                                                Map.of(
+                                                        "guardrail",
+                                                        "mail_policy",
+                                                        "task",
+                                                        "judge")))));
+    }
+
+    /** T8: a tool that the turn does not call has no entry, also when it has guardrails. */
+    @Test
+    void summaryHasNoEntryForAToolThatTheTurnDoesNotCall() {
+        addTask(LLM, Map.of("toolCalls", List.of(mailCall())));
+
+        assertThat(decide(dbPipeline(named("g0", "no_sql"))).get(ToolGuardrailContent.DECISIONS))
+                .isEqualTo(List.of(Map.of("ref", "call_2", "tool", "mail", "outcome", "ran")));
+    }
+
+    /** The decision task stores the summary with its other outputs. */
+    @Test
+    void decisionTaskStoresTheSummary() {
+        addTask(LLM, Map.of("toolCalls", List.of(dbCall("SELECT 1"))));
+        addTask("g0", Map.of("result", Map.of("passed", true)));
+        TaskModel task = buildDecisionTask();
+
+        new ToolCallDecisionTask().execute(workflow, task, null);
+
+        assertThat(readResult(task).get(ToolGuardrailContent.DECISIONS))
+                .isEqualTo(List.of(Map.of("ref", "call_1", "tool", "db", "outcome", "ran")));
+    }
+
     // ── Builders ───────────────────────────────────────────────────────────────
 
     private Map<String, Object> decide(Pipeline pipeline) {
@@ -234,6 +436,14 @@ class ToolCallDecisionTest {
             TaskModel task = workflow.getTaskByRefName(ref);
             return task == null ? null : task.getOutputData();
         };
+    }
+
+    private static Check named(String verdictTask, String name) {
+        return new Check(new Location(verdictTask, "result"), null, null, name);
+    }
+
+    private static Pipeline dbPipeline(Check... checks) {
+        return new Pipeline(CheckPoint.CALLS, "db", CALLS, null, List.of(checks));
     }
 
     private TaskModel buildDecisionTask() {

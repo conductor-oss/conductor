@@ -27,6 +27,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import org.awaitility.Awaitility;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecisionTask;
 import org.conductoross.conductor.ai.agentspan.runtime.service.AgentService;
 import org.conductoross.conductor.common.metadata.agent.AgentConfig;
 import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
@@ -1757,6 +1760,95 @@ class AgentToolGuardrailContractEndToEndTest {
                         what);
             }
         }
+    }
+
+    // ── The summary of each decision (CCOR-13900) ──────────────────────────────
+
+    /**
+     * The decision tasks of a turn say what happened to each call and each result. For a block or a
+     * fix, they name the guardrail and the task that holds its verdict, so the execution shows why
+     * without the code. They hold no arguments and no results.
+     */
+    @Test
+    void decisionsNameTheGuardrailThatBlockedACallAndTheOneThatFixedAResult() {
+        String db = makeName("db");
+        String lookup = makeName("lookup");
+        String noDrop = makeName("no_drop");
+        String redact = makeName("redact");
+        Workers workers =
+                new Workers()
+                        .add(noDrop, rejectWhenContains("DROP TABLE", "no destructive SQL"))
+                        .add(redact, fixByReplacing("123-45-6789", "[SSN]"))
+                        .add(db, returnResult("dropped"))
+                        .add(lookup, returnResult("ssn 123-45-6789"));
+        String run =
+                startAgent(
+                        List.of(
+                                buildWorkerTool(db, buildGuardrail(noDrop, null, "retry")),
+                                buildWorkerTool(lookup, buildGuardrail(redact, "output", "fix"))),
+                        "Clean up, then look it up");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", db, Map.of("q", "DROP TABLE users")),
+                        buildToolCall("call_2", lookup, Map.of("id", "c1"))));
+        assertNotNull(runToNextLlmCall(run, workers), "the model must get another turn");
+
+        Workflow workflow = executionService.getExecutionStatus(run, true);
+        List<Map<String, Object>> calls = readDecisions(workflow, ToolCallDecisionTask.TASK_TYPE);
+        List<Map<String, Object>> results =
+                readDecisions(workflow, ToolResultDecisionTask.TASK_TYPE);
+        assertEquals(
+                List.of("call_1", "call_2"),
+                calls.stream().map(d -> d.get("ref")).toList(),
+                "one entry for each call: " + calls);
+        assertEquals(
+                List.of("blocked", "ran"),
+                calls.stream().map(d -> d.get("outcome")).toList(),
+                String.valueOf(calls));
+        assertNamesTheVerdict(workflow, calls.get(0), noDrop);
+        assertNull(calls.get(1).get("by"), "a call that ran as sent names no guardrail");
+        assertEquals(1, results.size(), "one entry for the result of " + lookup + ": " + results);
+        assertEquals(lookup, results.get(0).get("tool"));
+        assertEquals("fixed", results.get(0).get("outcome"), String.valueOf(results));
+        assertNamesTheVerdict(workflow, results.get(0), redact);
+        String summaries = calls + " " + results;
+        assertFalse(summaries.contains("DROP TABLE"), "the summary holds arguments: " + summaries);
+        assertFalse(summaries.contains("123-45-6789"), "the summary holds a result: " + summaries);
+        assertFalse(summaries.contains("[SSN]"), "the summary holds a fixed result: " + summaries);
+    }
+
+    /** The summary of the decision task of {@code taskType} of the last turn. */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> readDecisions(Workflow workflow, String taskType) {
+        Task task =
+                workflow.getTasks().stream()
+                        .filter(t -> taskType.equals(t.getTaskType()))
+                        .reduce((first, last) -> last)
+                        .orElseThrow(() -> new AssertionError("no task of type " + taskType));
+        Map<String, Object> result = (Map<String, Object>) task.getOutputData().get("result");
+        assertNotNull(result, taskType + " has no result: " + task.getOutputData());
+        return (List<Map<String, Object>>) result.get(ToolGuardrailContent.DECISIONS);
+    }
+
+    /** {@code decision} names {@code guardrail} and a task of the run that holds its verdict. */
+    @SuppressWarnings("unchecked")
+    private static void assertNamesTheVerdict(
+            Workflow workflow, Map<String, Object> decision, String guardrail) {
+        List<Map<String, Object>> by = (List<Map<String, Object>>) decision.get("by");
+        assertNotNull(by, "the decision must name its guardrail: " + decision);
+        assertEquals(1, by.size(), String.valueOf(by));
+        assertEquals(guardrail, by.get(0).get("guardrail"), String.valueOf(by));
+        Object ref = by.get(0).get("task");
+        Task verdict =
+                workflow.getTasks().stream()
+                        .filter(t -> ref.equals(t.getReferenceTaskName()))
+                        .reduce((first, last) -> last)
+                        .orElseThrow(() -> new AssertionError("the run has no task " + ref));
+        Map<String, Object> result = (Map<String, Object>) verdict.getOutputData().get("result");
+        assertNotNull(result, ref + " holds no verdict: " + verdict.getOutputData());
+        assertEquals(false, result.get("passed"), ref + " holds the failed verdict: " + result);
     }
 
     // ── Scenarios ──────────────────────────────────────────────────────────────

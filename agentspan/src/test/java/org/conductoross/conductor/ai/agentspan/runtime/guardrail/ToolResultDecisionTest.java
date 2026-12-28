@@ -148,6 +148,86 @@ class ToolResultDecisionTest {
                 .isEqualTo(Map.of("call_1_0", "ssn [REDACTED]"));
     }
 
+    // ── The summary of the decision (CCOR-13900) ───────────────────────────────
+
+    @Test
+    void summaryKeepsAResultThatPassed() {
+        turnWithResult("row 1", Map.of("passed", true));
+
+        assertThat(apply().get(ToolGuardrailContent.DECISIONS))
+                .isEqualTo(List.of(Map.of("ref", "call_1_0", "tool", "db", "outcome", "kept")));
+    }
+
+    @Test
+    void summaryNamesTheGuardrailThatFixedAResult() {
+        turnWithResult(
+                "ssn 123-45-6789",
+                Map.of("passed", false, "on_fail", "fix", "fixed_output", "ssn [REDACTED]"));
+
+        Map<String, Object> applied = apply();
+
+        assertThat(applied.get(ToolGuardrailContent.DECISIONS))
+                .isEqualTo(
+                        List.of(
+                                Map.of(
+                                        "ref",
+                                        "call_1_0",
+                                        "tool",
+                                        "db",
+                                        "outcome",
+                                        "fixed",
+                                        "by",
+                                        List.of(Map.of("guardrail", "redact", "task", "g0")))));
+        assertThat(String.valueOf(applied.get(ToolGuardrailContent.DECISIONS)))
+                .doesNotContain("123-45-6789")
+                .doesNotContain("REDACTED");
+    }
+
+    @Test
+    void summaryNamesTheGuardrailThatBlockedAResult() {
+        turnWithResult(
+                "ssn 123-45-6789",
+                Map.of(
+                        "passed",
+                        false,
+                        "on_fail",
+                        "retry",
+                        "message",
+                        "No SSN.",
+                        "guardrail_name",
+                        "redact"));
+
+        assertThat(apply().get(ToolGuardrailContent.DECISIONS))
+                .isEqualTo(
+                        List.of(
+                                Map.of(
+                                        "ref",
+                                        "call_1_0",
+                                        "tool",
+                                        "db",
+                                        "outcome",
+                                        "blocked",
+                                        "by",
+                                        List.of(Map.of("guardrail", "redact", "task", "g0")))));
+    }
+
+    @Test
+    void decisionTaskStoresTheSummary() {
+        turnWithResult("row 1", Map.of("passed", true));
+        TaskModel task = buildTask("agent_apply_tool_results", Map.of());
+
+        new ToolResultDecisionTask().execute(workflow, task, null);
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> result = (Map<String, Object>) task.getOutputData().get("result");
+        assertThat(result.get(ToolGuardrailContent.DECISIONS))
+                .isEqualTo(List.of(Map.of("ref", "call_1_0", "tool", "db", "outcome", "kept")));
+    }
+
+    private Map<String, Object> apply() {
+        return ToolResultDecision.apply(input(), this::outputOf);
+    }
+
     // ── Builders ───────────────────────────────────────────────────────────────
 
     /** A turn whose model called db once, and whose result guardrail of db gave {@code verdict}. */
@@ -178,7 +258,12 @@ class ToolResultDecisionTest {
                                 "db",
                                 CALLS,
                                 RESULTS,
-                                List.of(new Check(new Location("g0", "result"), null)))));
+                                List.of(
+                                        new Check(
+                                                new Location("g0", "result"),
+                                                null,
+                                                null,
+                                                "redact")))));
     }
 
     private TaskModel buildTask(String ref, Map<String, Object> inputs) {

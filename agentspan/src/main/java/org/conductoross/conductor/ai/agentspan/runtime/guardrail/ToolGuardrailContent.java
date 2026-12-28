@@ -15,6 +15,7 @@ package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -134,16 +135,22 @@ public final class ToolGuardrailContent {
      *     verdict without the fix, which stays in the worker output, its one copy. The fix is the
      *     {@code fixed_output} that {@link JavaScriptBuilder#customGuardrailNormalizeScript()}
      *     reads in that output (CCOR-13900).
+     * @param name the name of the guardrail, for the summary of a decision: a passing verdict does
+     *     not name its guardrail. May be {@code null}.
      */
-    public record Check(Location verdict, Location review, Location fix) {
+    public record Check(Location verdict, Location review, Location fix, String name) {
 
         public Check(Location verdict, Location review) {
-            this(verdict, review, null);
+            this(verdict, review, null, null);
+        }
+
+        public Check(Location verdict, Location review, Location fix) {
+            this(verdict, review, fix, null);
         }
 
         /** This check with the expression for the id of each of its locations. */
         Check withIdExpressions() {
-            return new Check(withId(verdict), withId(review), withId(fix));
+            return new Check(withId(verdict), withId(review), withId(fix), name);
         }
     }
 
@@ -240,6 +247,15 @@ public final class ToolGuardrailContent {
         }
 
         /**
+         * The reference name under which the task {@code id}, of reference {@code ref}, shows in
+         * the execution, for the summary of a decision: in a loop, the engine adds the iteration.
+         * Without its own lookup by id, {@code ref}.
+         */
+        default String referenceNameOf(String ref, String id) {
+            return ref;
+        }
+
+        /**
          * The outputs that a reader of a tool guardrail block reads: the tasks of {@code
          * locations}, found by their ids ({@link Location#id()}), which the engine resolved when it
          * scheduled the reader (CCOR-13900).
@@ -273,6 +289,18 @@ public final class ToolGuardrailContent {
 
                 @Override
                 public Map<String, Object> outputOf(String ref, String id) {
+                    TaskModel task = find(ref, id);
+                    return task == null ? null : task.getOutputData();
+                }
+
+                @Override
+                public String referenceNameOf(String ref, String id) {
+                    TaskModel task = find(ref, id);
+                    return task == null ? ref : task.getReferenceTaskName();
+                }
+
+                /** The task {@code id}, of reference {@code ref}, when it ran in this turn. */
+                private TaskModel find(String ref, String id) {
                     String taskId = id != null ? id : idsByRef.get(ref);
                     TaskModel task = taskId == null ? null : tasksById.get(taskId);
                     if (task == null
@@ -281,7 +309,7 @@ public final class ToolGuardrailContent {
                                     && task.getSeq() < anchorTask.getSeq())) {
                         return null;
                     }
-                    return task.getOutputData();
+                    return task;
                 }
 
                 @Override
@@ -364,6 +392,17 @@ public final class ToolGuardrailContent {
      * so no task before the judge stores a copy (CCOR-13900).
      */
     public static final String JUDGE_CONTENT_SOURCE = "_guardrail_content_source";
+
+    /**
+     * Output key of the call and the result decision: the summary of the decision (CCOR-13900). One
+     * entry for each call of the turn, or for each result of a tool with result guardrails: {@code
+     * ref} (the call reference, or the key in the JOIN output), {@code tool}, {@code outcome}
+     * ({@code ran}, {@code fixed} or {@code blocked} for a call; {@code kept}, {@code fixed} or
+     * {@code blocked} for a result) and, for a fix or a block, {@code by}: the {@code guardrail}
+     * that fixed or blocked it, and the {@code task} that holds its verdict or the reviewer's edit.
+     * It holds no arguments, results or messages: they stay in the tasks that it names.
+     */
+    public static final String DECISIONS = "decisions";
 
     /**
      * The content that the guardrail of a task that a mapper is building checks: the content after
@@ -540,6 +579,70 @@ public final class ToolGuardrailContent {
             }
         }
         return group;
+    }
+
+    /**
+     * The summary of a decision ({@link #DECISIONS}) from the entries of the resolve or apply
+     * script: each entry names the guardrails that fixed or blocked its call or result, and the
+     * task that holds the verdict of each, or the reviewer's edit. The script gives them as their
+     * group (the index of the pipeline) and their index in it.
+     */
+    static List<Map<String, Object>> nameDecisions(
+            Object entries, List<Pipeline> pipelines, TurnOutputs outputs) {
+        List<Map<String, Object>> decisions = new ArrayList<>();
+        if (!(entries instanceof List<?> list)) {
+            return decisions;
+        }
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> entry)) {
+                continue;
+            }
+            Map<String, Object> decision = new LinkedHashMap<>();
+            decision.put("ref", entry.get("ref"));
+            decision.put("tool", entry.get("tool"));
+            decision.put("outcome", entry.get("outcome"));
+            List<Map<String, Object>> by = new ArrayList<>();
+            if (entry.get("group") instanceof Number group
+                    && entry.get("by") instanceof List<?> guardrails) {
+                Pipeline pipeline = pipelines.get(group.intValue());
+                for (Object guardrail : guardrails) {
+                    if (guardrail instanceof Map<?, ?> at && at.get("index") instanceof Number i) {
+                        by.add(
+                                nameGuardrail(
+                                        pipeline,
+                                        i.intValue(),
+                                        Boolean.TRUE.equals(at.get("human")),
+                                        outputs));
+                    }
+                }
+            }
+            if (!by.isEmpty()) {
+                decision.put("by", by);
+            }
+            decisions.add(decision);
+        }
+        return decisions;
+    }
+
+    /**
+     * The guardrail {@code index} of {@code pipeline} and the task that holds its verdict, or for a
+     * reviewer's edit ({@code human}) the task that holds the edit: the review, or the normalizer
+     * of a free-text answer.
+     */
+    private static Map<String, Object> nameGuardrail(
+            Pipeline pipeline, int index, boolean human, TurnOutputs outputs) {
+        Check check = pipeline.checks().get(index);
+        Location task = check.verdict();
+        if (human && check.review() != null) {
+            Location edit = ToolGuardrailReview.readEdit(check.review(), outputs);
+            if (edit != null) {
+                task = edit;
+            }
+        }
+        Map<String, Object> named = new LinkedHashMap<>();
+        named.put("guardrail", check.name() != null ? check.name() : "guardrail " + (index + 1));
+        named.put("task", outputs.referenceNameOf(task.task(), task.id()));
+        return named;
     }
 
     /** Whether {@code calls}, the calls of a turn, include a call of {@code tool}. */

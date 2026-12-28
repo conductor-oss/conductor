@@ -14,6 +14,7 @@ package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -92,8 +93,9 @@ public final class ToolCallDecision {
 
     /**
      * The decision, as the INLINE task gave it: {@code run}, {@code toolCalls} (the calls that run,
-     * with the arguments that a guardrail fixed), {@code blocked}, and the maps {@link
-     * JavaScriptBuilder#TOOL_CALL_OVERRIDES} and {@link JavaScriptBuilder#BLOCKED_CALLS}.
+     * with the arguments that a guardrail fixed), {@code blocked}, the summary {@link
+     * ToolGuardrailContent#DECISIONS}, and the maps {@link JavaScriptBuilder#TOOL_CALL_OVERRIDES}
+     * and {@link JavaScriptBuilder#BLOCKED_CALLS}.
      */
     @SuppressWarnings("unchecked")
     public static Map<String, Object> decide(Input input, TurnOutputs outputs) {
@@ -105,6 +107,13 @@ public final class ToolCallDecision {
         Map<String, Object> scriptInput = new HashMap<>();
         scriptInput.put("toolCalls", calls);
         scriptInput.put("groups", groups);
-        return (Map<String, Object>) ToolGuardrailContent.evaluate(RESOLVE, scriptInput);
+        Map<String, Object> decision =
+                new LinkedHashMap<>(
+                        (Map<String, Object>) ToolGuardrailContent.evaluate(RESOLVE, scriptInput));
+        decision.put(
+                ToolGuardrailContent.DECISIONS,
+                ToolGuardrailContent.nameDecisions(
+                        decision.get(ToolGuardrailContent.DECISIONS), input.pipelines(), outputs));
+        return decision;
     }
 }

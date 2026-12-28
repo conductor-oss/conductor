@@ -72,6 +72,7 @@ public class ToolResultDecisionTask extends InlineByReferenceTask {
                 replaced instanceof Map<?, ?> map
                         ? map.keySet().stream().map(String::valueOf).toList()
                         : List.of());
+        result.put(ToolGuardrailContent.DECISIONS, applied.get(ToolGuardrailContent.DECISIONS));
         return result;
     }
 

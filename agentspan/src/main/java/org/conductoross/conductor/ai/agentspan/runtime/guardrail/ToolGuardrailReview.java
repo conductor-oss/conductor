@@ -166,6 +166,18 @@ public final class ToolGuardrailReview {
         return withText;
     }
 
+    /**
+     * Where the reviewer's edit is: the location to which {@link #EDIT} points in the output of the
+     * process step at {@code review}, or {@code null} when that output has no edit.
+     */
+    static Location readEdit(Location review, TurnOutputs turn) {
+        Object stored = ToolGuardrailContent.readValue(review, turn);
+        if (!(stored instanceof Map<?, ?> action) || !(action.get(EDIT) instanceof Map<?, ?> at)) {
+            return null;
+        }
+        return MAPPER.convertValue(at, Location.class);
+    }
+
     private static Map<String, Object> validate(Object answer) {
         Map<String, Object> input = new HashMap<>();
         input.put("human_output", answer);

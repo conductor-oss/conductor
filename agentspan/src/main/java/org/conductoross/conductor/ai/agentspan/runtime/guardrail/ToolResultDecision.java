@@ -14,6 +14,7 @@ package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -94,8 +95,8 @@ public final class ToolResultDecision {
 
     /**
      * The results after the guardrails, as the INLINE task gave them: {@code joinOutput} (the JOIN
-     * output with the replaced results) and {@link JavaScriptBuilder#TOOL_RESULT_OVERRIDES} (the
-     * text that replaced each result).
+     * output with the replaced results), the summary {@link ToolGuardrailContent#DECISIONS} and
+     * {@link JavaScriptBuilder#TOOL_RESULT_OVERRIDES} (the text that replaced each result).
      */
     @SuppressWarnings("unchecked")
     public static Map<String, Object> apply(Input input, TurnOutputs outputs) {
@@ -108,6 +109,13 @@ public final class ToolResultDecision {
         scriptInput.put("joinOutput", ToolGuardrailContent.readValue(input.results(), outputs));
         scriptInput.put("toolCalls", calls);
         scriptInput.put("groups", groups);
-        return (Map<String, Object>) ToolGuardrailContent.evaluate(APPLY, scriptInput);
+        Map<String, Object> decision =
+                new LinkedHashMap<>(
+                        (Map<String, Object>) ToolGuardrailContent.evaluate(APPLY, scriptInput));
+        decision.put(
+                ToolGuardrailContent.DECISIONS,
+                ToolGuardrailContent.nameDecisions(
+                        decision.get(ToolGuardrailContent.DECISIONS), input.pipelines(), outputs));
+        return decision;
     }
 }

@@ -91,28 +91,33 @@ public class JavaScriptBuilder {
      * {@code retry}, or any failed verdict that is not a {@code fix}, a human approval or a human
      * edit. {@code fixers} lists a reason for each {@code fix} and each human edit: their content
      * reaches the group through the pipeline ({@code group.content}, see {@link
-     * #carryGuardrailContentScript()}).
+     * #carryGuardrailContentScript()}). {@code blockedBy} and {@code fixedBy} give, for each
+     * reason, the guardrail behind it: {@code {index, human}}, its index in the group and whether a
+     * reviewer's edit fixed the content. The decision summary names the guardrails with them (see
+     * {@link
+     * org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent#DECISIONS}).
      */
     private static final String READ_VERDICTS =
             "function readVerdicts(group) {"
                     + "  var guards = group.guards || [];"
                     + "  var humans = group.humans || [];"
-                    + "  var blocked = [], fixers = [];"
+                    + "  var blocked = [], fixers = [], blockedBy = [], fixedBy = [];"
                     + "  for (var i = 0; i < guards.length; i++) {"
                     + "    var g = guards[i];"
                     + "    if (!g || g.passed !== false) continue;"
                     + "    var reason = (g.guardrail_name || ('guardrail ' + (i + 1)))"
                     + "      + (g.message ? ': ' + g.message : '');"
-                    + "    if (g.on_fail === 'fix') { fixers.push(reason); continue; }"
+                    + "    if (g.on_fail === 'fix') { fixers.push(reason); fixedBy.push({index: i, human: false}); continue; }"
                     + "    if (g.on_fail === 'human') {"
                     + "      var review = humans[i] || {};"
                     + "      if (review.action === 'approve') continue;"
                     + "      if (review.action === 'edit' && review.result !== undefined && review.result !== null"
-                    + "          && review.result !== '') { fixers.push(reason); continue; }"
+                    + "          && review.result !== '') { fixers.push(reason); fixedBy.push({index: i, human: true}); continue; }"
                     + "    }"
                     + "    blocked.push(reason);"
+                    + "    blockedBy.push({index: i, human: false});"
                     + "  }"
-                    + "  return {blocked: blocked, fixers: fixers};"
+                    + "  return {blocked: blocked, fixers: fixers, blockedBy: blockedBy, fixedBy: fixedBy};"
                     + "}";
 
     /**
@@ -732,11 +737,16 @@ public class JavaScriptBuilder {
      * {@code content} and {@code changed} are the formatted calls after the last guardrail, and
      * whether a guardrail changed them (see {@link #carryGuardrailContentScript()}).
      *
-     * <p>Output: {@code {run, toolCalls, blocked, _tool_call_overrides, _blocked_calls}}: the calls
-     * that run, one reason for each tool whose calls were blocked, the arguments of each call that
-     * a guardrail changed (see {@link #TOOL_CALL_OVERRIDES}), and the message for each blocked call
-     * (see {@link #BLOCKED_CALLS}). Both maps are by call reference. The message does not repeat
-     * the arguments, which can hold the content a guardrail rejected.
+     * <p>Output: {@code {run, toolCalls, blocked, decisions, _tool_call_overrides,
+     * _blocked_calls}}: the calls that run, one reason for each tool whose calls were blocked, one
+     * entry for each call of the turn ({@code {ref, tool, outcome, group, by}}: {@code ran}, {@code
+     * fixed} or {@code blocked}, and for a fix or a block the index of the group and {@code
+     * readVerdicts}' guardrails behind it; the server names them, see {@link
+     * org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent#DECISIONS}),
+     * the arguments of each call that a guardrail changed (see {@link #TOOL_CALL_OVERRIDES}), and
+     * the message for each blocked call (see {@link #BLOCKED_CALLS}). Both maps are by call
+     * reference. The message does not repeat the arguments, which can hold the content a guardrail
+     * rejected.
      *
      * <p>A group counts only when the model calls its tool in this turn. The guardrails of a tool
      * run only in such a turn, so the results of a group whose tool is not called are from an
@@ -764,6 +774,7 @@ public class JavaScriptBuilder {
                         + "  var blockedCalls = {};"
                         + "  var reasons = [];"
                         + "  var changedCalls = {};"
+                        + "  var outcomes = {};"
                         + "  function parseFix(tool, toolCalls, text) {"
                         + "    if (toolCalls.length !== 1 || typeof text !== 'string') return null;"
                         + "    var tools = [], args = [];"
@@ -798,17 +809,31 @@ public class JavaScriptBuilder {
                         + "    if (verdicts.blocked.length === 0 && group.changed === true) {"
                         + "      var parsed = parseFix(group.tool, toolCalls, group.content);"
                         + "      if (parsed === null) {"
-                        + "        for (var fr = 0; fr < verdicts.fixers.length; fr++) verdicts.blocked.push(verdicts.fixers[fr]);"
+                        + "        for (var fr = 0; fr < verdicts.fixers.length; fr++) {"
+                        + "          verdicts.blocked.push(verdicts.fixers[fr]);"
+                        + "          verdicts.blockedBy.push(verdicts.fixedBy[fr]);"
+                        + "        }"
                         + "        if (verdicts.blocked.length === 0) verdicts.blocked.push('the fixed call could not be applied');"
                         + "      } else {"
                         + "        applyArgs(toolCalls[0], parsed);"
                         + "        changedCalls[String(toolCalls[0].taskReferenceName || toolCalls[0].name)] = toolCalls[0].inputParameters || toolCalls[0].input;"
+                        + "        outcomes[group.tool] = {outcome: 'fixed', group: gi, by: verdicts.fixedBy};"
                         + "      }"
                         + "    }"
                         + "    if (verdicts.blocked.length > 0) {"
                         + "      blockedTools[group.tool] = verdicts.blocked;"
                         + "      reasons.push(group.tool + ' (' + verdicts.blocked.join('; ') + ')');"
+                        + "      outcomes[group.tool] = {outcome: 'blocked', group: gi, by: verdicts.blockedBy};"
                         + "    }"
+                        + "  }"
+                        + "  var decisions = [];"
+                        + "  for (var d = 0; d < calls.length; d++) {"
+                        + "    if (!calls[d]) continue;"
+                        + "    var o = outcomes[calls[d].name];"
+                        + "    var entry = {ref: String(calls[d].taskReferenceName || calls[d].name),"
+                        + "                 tool: String(calls[d].name), outcome: o ? o.outcome : 'ran'};"
+                        + "    if (o) { entry.group = o.group; entry.by = o.by; }"
+                        + "    decisions.push(entry);"
                         + "  }"
                         + "  var run = [];"
                         + "  for (var r = 0; r < calls.length; r++) {"
@@ -821,7 +846,7 @@ public class JavaScriptBuilder {
                         + "      + '. Call the tool again with arguments that comply, or answer without it.]';"
                         + "    blockedCalls[String(calls[r].taskReferenceName || calls[r].name)] = message;"
                         + "  }"
-                        + "  var out = {run: run.length > 0, toolCalls: run, blocked: reasons};"
+                        + "  var out = {run: run.length > 0, toolCalls: run, blocked: reasons, decisions: decisions};"
                         + "  out['"
                         + TOOL_CALL_OVERRIDES
                         + "'] = changedCalls;"
@@ -876,9 +901,11 @@ public class JavaScriptBuilder {
      * </ul>
      *
      * <p>A replaced result keeps its {@code _state_updates}. Results of other tools do not change.
-     * Output: {@code {joinOutput, _tool_result_overrides}}: the JOIN output with the replacements,
-     * and a map from tool task reference name to its replacement text, for the history mapper (see
-     * {@link #TOOL_RESULT_OVERRIDES}).
+     * Output: {@code {joinOutput, decisions, _tool_result_overrides}}: the JOIN output with the
+     * replacements, one entry for each result of a tool with result guardrails ({@code {ref, tool,
+     * outcome, group, by}}: {@code kept}, {@code fixed} or {@code blocked}, as in {@link
+     * #resolveToolCallsScript()}), and a map from tool task reference name to its replacement text,
+     * for the history mapper (see {@link #TOOL_RESULT_OVERRIDES}).
      */
     public static String applyToolResultsScript() {
         return iife(
@@ -889,6 +916,11 @@ public class JavaScriptBuilder {
                         + "  var calls = toPlain($.toolCalls) || [];"
                         + "  var groups = toPlain($.groups) || [];"
                         + "  var overrides = {};"
+                        + "  var decisions = [];"
+                        + "  function decide(keys, tool, outcome, gi, by) {"
+                        + "    for (var j = 0; j < keys.length; j++)"
+                        + "      decisions.push({ref: keys[j], tool: tool, outcome: outcome, group: gi, by: by});"
+                        + "  }"
                         + "  function replace(k, text) {"
                         + "    var entry = jo[k];"
                         + "    if (entry && typeof entry === 'object' && entry._agent_tool_output !== undefined) {"
@@ -915,18 +947,25 @@ public class JavaScriptBuilder {
                         + "    if (verdicts.blocked.length === 0 && group.changed === true) {"
                         + "      if (keys.length === 1 && group.content !== null && group.content !== undefined) {"
                         + "        replace(keys[0], String(group.content));"
+                        + "        decide(keys, group.tool, 'fixed', gi, verdicts.fixedBy);"
                         + "        continue;"
                         + "      }"
-                        + "      for (var fr = 0; fr < verdicts.fixers.length; fr++) verdicts.blocked.push(verdicts.fixers[fr]);"
+                        + "      for (var fr = 0; fr < verdicts.fixers.length; fr++) {"
+                        + "        verdicts.blocked.push(verdicts.fixers[fr]);"
+                        + "        verdicts.blockedBy.push(verdicts.fixedBy[fr]);"
+                        + "      }"
                         + "      if (verdicts.blocked.length === 0) verdicts.blocked.push('the fixed result could not be applied');"
                         + "    }"
                         + "    if (verdicts.blocked.length > 0) {"
                         + "      var message = '[The result of ' + group.tool"
                         + "        + ' was blocked by a guardrail: ' + verdicts.blocked.join('; ') + ']';"
                         + "      for (var j = 0; j < keys.length; j++) replace(keys[j], message);"
+                        + "      decide(keys, group.tool, 'blocked', gi, verdicts.blockedBy);"
+                        + "    } else {"
+                        + "      decide(keys, group.tool, 'kept', gi, []);"
                         + "    }"
                         + "  }"
-                        + "  var out = {joinOutput: jo};"
+                        + "  var out = {joinOutput: jo, decisions: decisions};"
                         + "  out['"
                         + TOOL_RESULT_OVERRIDES
                         + "'] = overrides;"

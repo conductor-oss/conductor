@@ -2169,7 +2169,8 @@ public class ToolCompiler {
                                     human.isEmpty() ? null : Location.parseOutputExpression(human),
                                     gr.getFixedOutputRef() == null
                                             ? null
-                                            : new Location(gr.getFixedOutputRef(), "")));
+                                            : new Location(gr.getFixedOutputRef(), ""),
+                                    guardrail.getName()));
         }
         return pipeline;
     }

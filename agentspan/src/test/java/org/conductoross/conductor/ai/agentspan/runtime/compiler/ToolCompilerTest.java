@@ -519,7 +519,10 @@ class ToolCompilerTest {
                                                         // output.
                                                         new Location(
                                                                 "agent_run_command_tool_output_guardrail_pii_worker",
-                                                                ""))))
+                                                                ""),
+                                                        // The name, for the summary of the
+                                                        // decision.
+                                                        "pii")))
                                 .withIdExpressions());
     }
 
@@ -1199,7 +1202,7 @@ class ToolCompilerTest {
                         .withIdExpression();
         assertThat(readWorkerPipeline(pii).checks()).isEmpty();
         assertThat(readWorkerPipeline(polite).checks())
-                .containsExactly(new Check(piiVerdict, null, piiFix));
+                .containsExactly(new Check(piiVerdict, null, piiFix, "pii"));
         assertThat(findTaskByRef(toolCall, "agent_mailer_format_calls")).isNull();
         assertThat(findTaskByRef(toolCall, "agent_mailer_tool_carry_0")).isNull();
         assertThat(findTaskByRef(toolCall, "agent_mailer_tool_carry_1")).isNull();
