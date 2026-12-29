@@ -1,29 +1,21 @@
 #!/usr/bin/env python3
-"""The spec checker for how a native workflow's plain Java control flow is drawn.
+"""The spec checker for what a native workflow's plain Java control flow leaves in its run.
 
 Generates workflows from a grammar of plain Java (loops nested in loops, if / else if / else,
 switches old and arrow style over ints, strings and enums, continue and break, guard clauses,
 helpers, return and throw, a while loop whose condition calls a task, do-while), runs them on a
-server, and checks each execution against the program's own control-flow graph, interpreted here:
-it never asks the SDK or the server what happened.
+server, and checks each execution against the program, interpreted here: it never asks the SDK or
+the server what happened.
 
-The rules are the definitions in the java-sdk's design/native-workflows/README.md ("Plain ifs and
-switches"), computed here on the program's graph: an arm holds what runs only because its outcome
-was taken, within the method and the loop pass the decision is in; a decision is drawn when an arm
-holds a call and no case falls into the next. As checked:
+The rule (02-protocol.md §9, "a plain Java if, switch, for, while"): plain control flow is code, not
+steps. It has no task of its own, and the run holds the calls the code made, in the order it made
+them. As checked:
 
-  S  sound      every SWITCH drawn is a decision the code made, with the arm it took; a task inside
-                a case is in that arm's region
-  C  complete   a task in an arm's region is drawn inside that arm's case; a decision the code went
-                past without a call is drawn when every call-free path between the two calls
-                around it goes through it exactly once, in one arm only
-  P  previews   a case not taken shows the calls of its arm's region, never run
-  L  loops      each entry is tagged with the loops around it, outermost first
-  R  result     the workflow returns what the program computes
+  R  result     the workflow returns what the program computes, or fails where it throws
+  O  order      the run's entries are the program's calls, one for one, in order: the task called
+                and the line it was called on; a throw ends them with the TERMINATE mark
+  F  flat       no SWITCH, no DO_WHILE, no preview, and no loop tags (metadata.loops, passes)
   D  replay     the code, run again against the recorded execution as a worker would, matches it
-
-When the calls cannot tell whether the code went round a loop to a decision again, a call is not
-drawn in it until a later call shows it for sure; that certainty is tracked here too.
 
     python3 check_drawing.py --server http://localhost:8099/api --programs 40 --seeds 4
 """
@@ -427,45 +419,16 @@ class Node:
     expr: str = None  # dec / cond / op
     dec: object = None  # the If or Switch
     keys: dict = None  # arm key -> the labels it is chosen by (switch)
-    drawable: bool = True  # an arm's region holds a call, and no case falls into the next
     ret: object = None  # where the method it is in returns to: its arms end there
-    sdk_key: dict = None  # arm key -> the key the compiled code names it by, or None
 
 
 class Graph:
     def __init__(self, prog, em):
         self.nodes, self.em = [], em
-        self.heads = {}  # loop id -> the node each pass starts from
         self.ret = None  # where a return goes: the end, or after the helper's call
-        self.backs = set()  # nodes a loop goes back to by jumping backwards
-        self.exits = set()  # where loops go when they end (a break jumps there)
         self.exit = self.new('exit', line=len(em.lines) - 2)
         self.entry = self.new('entry')
         self.entry.succ['next'] = self.block(prog.main, self.exit, None, None, (), (), self.exit)
-        self.preds = {n.id: [] for n in self.nodes}
-        for n in self.nodes:
-            for t in n.succ.values():
-                self.preds[t.id].append(n)
-        # a loop whose body always breaks never comes round: javac emits no jump back, so it is no loop
-        self.real_loops = set()
-        for loop_id, head in self.heads.items():
-            seen, todo = set(), [t for t in head.succ.values()]
-            while todo:
-                x = todo.pop()
-                if x is head:
-                    self.real_loops.add(loop_id)
-                    break
-                if x.id in seen or loop_id not in x.loops:
-                    continue
-                seen.add(x.id)
-                todo.extend(x.succ.values())
-        self.once_heads = {h.line for lid, h in self.heads.items() if lid not in self.real_loops}
-        # a decision is drawn when what runs only because one of its arms was taken holds a call
-        ipdom = self.postdominators()
-        for d in self.nodes:
-            if d.kind == 'dec':
-                d.drawable = d.drawable and any(self.nodes[i].kind == 'call'
-                                                for k in d.succ for i in self.region(d, k, ipdom))
 
     def new(self, kind, **kw):
         n = Node(len(self.nodes), kind, **kw)
@@ -501,7 +464,6 @@ class Graph:
             d = self.new('dec', line=self.line(s, 'dec'), loops=loops, arms=arms, expr=s.cond, dec=s, ret=self.ret)
             d.succ['true'] = self.block(s.then, nxt, brk, cont, loops, arms + ((d.id, 'true'),))
             d.succ['false'] = self.block(s.els, nxt, brk, cont, loops, arms + ((d.id, 'false'),))
-            d.sdk_key = {'true': 'true', 'false': 'false'}
             return d
         if isinstance(s, Switch):
             line = self.line(s, 'dec')
@@ -521,7 +483,6 @@ class Graph:
                 targets.insert(0, (key, labs, entry))
                 follow = entry
             d.succ['default'] = dflt
-            d.sdk_key = {'default': 'default'}
             for k, (key, labs, entry) in enumerate(targets):
                 last = k == len(targets) - 1 and s.default is None
                 body = next(b for l, b, f in s.cases if ','.join(x.strip('"') for x in l) == key)
@@ -538,24 +499,12 @@ class Graph:
                     targets[k] = (key, labs, entry)
                 d.succ[key] = entry
                 d.keys[key] = [l.strip('"') for l in labs]
-                # javac jumps an empty case to where the default goes (one arm with it), or past the switch
-                d.sdk_key[key] = 'default' if entry is dflt else (None if entry is nxt else key)
-            # a case falling into the next runs code of two arms: the switch is plain code
-            # (a last case without a break just ends the switch: it falls into nothing)
-            # (falling into a case that only breaks is the same as breaking: javac jumps straight past)
-            # (falling into the default is the same as a switch without one followed by its code:
-            # the compiled code cannot tell them apart, so only falling into a written case counts)
-            nexts = [b for _, b, _ in s.cases[1:]]
-            falls = any(f and k < len(s.cases) - 1 and has_call(nexts[k])
-                        for k, (_, _, f) in enumerate(s.cases))
-            d.drawable = not falls  # and an arm's region holds a call: decided once the graph is built
             if s.kind == 'int':
                 return d
             subj = self.new('call', line=line, loops=loops, arms=arms, task=s.kind[0], arg=s.arg, assign='subj')
             subj.succ['next'] = d
             return subj
         if isinstance(s, Loop):
-            self.exits.add(nxt.id)
             inner = loops + (s.id,)
             head = self.line(s, 'head')
             if s.kind == 'for':
@@ -563,7 +512,6 @@ class Graph:
                 cond = self.new('cond', line=head, expr=f'{s.var} < {s.n}', loops=inner, arms=arms)
                 upd = self.new('op', line=head, expr=f'{s.var} += 1', loops=inner, arms=arms)
                 upd.succ['next'] = cond
-                self.heads[s.id] = cond
                 cond.succ['true'] = self.block(s.body, upd, nxt, upd, inner, arms)
                 cond.succ['false'] = nxt
                 init.succ['next'] = cond
@@ -572,9 +520,7 @@ class Graph:
                 init = self.new('op', line=head, expr=f'{s.var}_k = 0', loops=loops, arms=arms)
                 cond = self.new('cond', line=head, expr=f'{s.var}_k < {s.n}', loops=inner, arms=arms)
                 take = self.new('op', line=head, expr=f'{s.var}_k += 1; {s.var} = {s.var}_k', loops=inner, arms=arms)
-                self.backs.add(cond.id)
                 take.succ['next'] = self.block(s.body, cond, nxt, cond, inner, arms)
-                self.heads[s.id] = cond
                 cond.succ['true'] = take
                 cond.succ['false'] = nxt
                 init.succ['next'] = cond
@@ -583,9 +529,7 @@ class Graph:
                 init = self.new('op', line=self.line(s, 'init'), expr=f'{s.var} = 0', loops=loops, arms=arms)
                 cond = self.new('cond', line=head, expr=f'{s.var} < {s.n}', loops=inner, arms=arms)
                 incr = self.new('op', line=self.line(s, 'incr'), expr=f'{s.var} += 1', loops=inner, arms=arms)
-                self.backs.add(cond.id)
                 incr.succ['next'] = self.block(s.body, cond, nxt, cond, inner, arms)
-                self.heads[s.id] = cond
                 cond.succ['true'] = incr
                 cond.succ['false'] = nxt
                 init.succ['next'] = cond
@@ -596,8 +540,6 @@ class Graph:
                                 post=f'{s.var} += 1', assign='tmp')
                 cond = self.new('cond', line=head, expr=f'tmp != 0 and {s.var} <= {s.n}', loops=inner, arms=arms)
                 call.succ['next'] = cond
-                self.heads[s.id] = call
-                self.backs.add(call.id)
                 cond.succ['true'] = self.block(s.body, call, nxt, call, inner, arms)
                 cond.succ['false'] = nxt
                 init.succ['next'] = call
@@ -607,7 +549,6 @@ class Graph:
                 incr = self.new('op', line=self.line(s, 'incr'), expr=f'{s.var} += 1', loops=inner, arms=arms)
                 cond = self.new('cond', line=self.line(s, 'tail'), expr=f'{s.var} < {s.n}', loops=inner, arms=arms)
                 incr.succ['next'] = self.block(s.body, cond, nxt, cond, inner, arms)
-                self.heads[s.id] = incr
                 cond.succ['true'] = incr
                 cond.succ['false'] = nxt
                 init.succ['next'] = incr
@@ -660,201 +601,19 @@ class Graph:
 
     # -------------------------------------------------------------- analysis
 
-    def postdominators(self):
-        allids = {n.id for n in self.nodes}
-        pdom = {n.id: set(allids) for n in self.nodes}
-        pdom[self.exit.id] = {self.exit.id}
-        changed = True
-        while changed:
-            changed = False
-            for n in self.nodes:
-                if n is self.exit:
-                    continue
-                succ = list(n.succ.values())
-                new = {n.id} | (set.intersection(*(pdom[s.id] for s in succ)) if succ else set())
-                if new != pdom[n.id]:
-                    pdom[n.id], changed = new, True
-        ipdom = {}
-        for n in self.nodes:
-            strict = pdom[n.id] - {n.id}
-            for c in strict:
-                if pdom[c] == strict:
-                    ipdom[n.id] = c
-        return ipdom
-
-    def reach(self, d, key, ipdom):
-        """What can run after the decision took this arm, before its paths meet again, it decides
-        again, or a loop it is in goes round to its next pass."""
-        stop = {ipdom.get(d.id), d.id} | {self.heads[l].id for l in d.loops if l in self.heads}
-        seen, todo = set(), [d.succ[key]]
-        while todo:
-            n = todo.pop()
-            if n.id in stop or n.id in seen:
-                continue
-            seen.add(n.id)
-            todo.extend(n.succ.values())
-        return seen
-
-    def region(self, d, key, ipdom):
-        """What runs only when the decision took this arm: reached from it and from no other arm
-        before the arms meet (code after a switch that one case continues past is in no case)."""
-        memo = self.__dict__.setdefault('_regions', {})
-        if (d.id, key) not in memo:
-            memo[(d.id, key)] = self._region(d, key, ipdom)
-        return memo[(d.id, key)]
-
-    def _region(self, d, key, ipdom):
-        # what runs only because the arm was taken: every way to it from the start goes through
-        # the decision to the arm, and it is in the decision's method (not where that returns to)
-        target = d.succ[key]
-        without, todo = set(), [self.entry]
-        while todo:
-            n = todo.pop()
-            if n.id in without:
-                continue
-            without.add(n.id)
-            todo.extend(t for t in n.succ.values() if not (n is d and t is target))
-        stop = {d.id} | ({d.ret.id} if d.ret is not None and d.ret is not self.exit else set())
-        seen, todo = set(), [target]
-        while todo:
-            n = todo.pop()
-            if n.id in seen or n.id in without or n.id in stop:
-                continue
-            seen.add(n.id)
-            todo.extend(n.succ.values())
-        return seen
-
-    def through(self, c1, c2, d):
-        """(may, must): whether some / every call-free path from c1 to c2 goes through decision d."""
-        start = list(c1.succ.values())
-        fwd, todo, reached = set(), list(start), False
-        while todo:
-            n = todo.pop()
-            if n is c2:
-                reached = True
-                continue
-            if n.kind == 'call' or n is self.exit or n.id in fwd:
-                continue
-            fwd.add(n.id)
-            todo.extend(n.succ.values())
-        if not reached or d.id not in fwd:
-            return False, False
-        back, todo = set(), [p for p in self.preds[c2.id] if p.id in fwd]
-        while todo:
-            n = todo.pop()
-            if n.id in back:
-                continue
-            back.add(n.id)
-            todo.extend(p for p in self.preds[n.id] if p.id in fwd)
-        if d.id not in back:
-            return False, False
-        seen, todo = set(), list(start)
-        while todo:
-            n = todo.pop()
-            if n is c2:
-                return True, False
-            if n.id not in back or n.id in seen or n is d:
-                continue
-            seen.add(n.id)
-            todo.extend(n.succ.values())
-        return True, True
-
-    def must_pass(self, c1, c2):
-        """Decisions every call-free path from c1 (a call, or the entry) to c2 (a call, or the exit)
-        goes through exactly once, in one arm only: {decision node id: the node that arm goes to}."""
-        start = list(c1.succ.values())
-        fwd, reached, todo = set(), False, list(start)
-        while todo:
-            n = todo.pop()
-            if n is c2:
-                reached = True
-                continue
-            if n.kind == 'call' or n is self.exit or n.id in fwd:
-                continue
-            fwd.add(n.id)
-            todo.extend(n.succ.values())
-        if not reached:
-            return {}
-        back, todo = set(), [p for p in self.preds[c2.id] if p.id in fwd]
-        while todo:
-            n = todo.pop()
-            if n.id in back:
-                continue
-            back.add(n.id)
-            todo.extend(p for p in self.preds[n.id] if p.id in fwd)
-        rel = fwd & back
-
-        def reaches(srcs, avoid):
-            seen, todo = set(), [s for s in srcs]
-            while todo:
-                n = todo.pop()
-                if n is c2:
-                    return True
-                if n.id not in rel or n.id in seen or n.id == avoid:
-                    continue
-                seen.add(n.id)
-                todo.extend(n.succ.values())
-            return False
-
-        out = {}
-        for nid in rel:
-            d = self.nodes[nid]
-            if d.kind != 'dec':
-                continue
-            if reaches(start, d.id):
-                continue  # a path avoids it
-            # once: no way round from it back to it
-            seen, todo, cyc = set(), list(d.succ.values()), False
-            while todo:
-                n = todo.pop()
-                if n is d:
-                    cyc = True
-                    break
-                if n.id not in rel or n.id in seen:
-                    continue
-                seen.add(n.id)
-                todo.extend(n.succ.values())
-            if cyc:
-                continue
-            # cases that go to the same place are one arm to the compiled code
-            targets = {t.id for t in d.succ.values() if t is c2 or t.id in rel}
-            if len(targets) == 1:
-                out[nid] = next(iter(targets))
-        return out
-
 
 # ------------------------------------------------------------------ the recorded execution
 
-def real_entries(tasks, ancestors=()):
-    """Entries the code made, in the order it made them, with the SWITCHes they are inside."""
+def flat(tasks):
+    """Every entry of the run, nested ones included, in order."""
     for t in tasks or []:
-        md = t.get('metadata') or {}
-        if md.get('preview') or md.get('previewAfter'):
-            continue
-        yield t, ancestors
-        if t.get('type') == 'SWITCH':
-            key = (t.get('inputParameters') or {}).get('switchCaseValue')
-            cases = t.get('decisionCases') or {}
-            inside = cases.get(key) if key in cases else t.get('defaultCase')
-            yield from real_entries(inside, ancestors + (t,))
-
-
-def preview_names(tasks):
-    out = []
-    for t in tasks or []:
-        if (t.get('metadata') or {}).get('previewAfter'):
-            continue  # what a throw skipped, not the arm's preview
-        if t.get('type') == 'SWITCH':
-            for v in (t.get('decisionCases') or {}).values():
-                out += preview_names(v)
-            out += preview_names(t.get('defaultCase'))
-        elif t.get('type') not in ('SWITCH',):
-            out.append(t.get('name'))
-    return out
-
-
-def same_key(a, b):
-    return a is not None and b is not None and sorted(str(a).split(',')) == sorted(str(b).split(','))
+        yield t
+        for branch in t.get('forkTasks') or []:
+            yield from flat(branch)
+        for case in (t.get('decisionCases') or {}).values():
+            yield from flat(case)
+        yield from flat(t.get('defaultCase'))
+        yield from flat(t.get('loopOver'))
 
 
 def line_of(entry):
@@ -862,21 +621,10 @@ def line_of(entry):
     return int(site.rsplit(':', 1)[1]) if ':' in site else 0
 
 
-def static_calls(g, d, key, ipdom):
-    """The calls an arm makes as written, and those that can run in its region."""
-    region = g.region(d, key, ipdom)
-    lexical = [n for n in g.nodes if n.kind == 'call' and (d.id, key) in n.arms]
-    inregion = [g.nodes[i] for i in region if g.nodes[i].kind == 'call']
-    return lexical, inregion
-
-
 def check(g, seed, wf):
-    """Returns (problems, stats) for one execution against the program's own graph."""
-    problems, stats = [], {'calls': 0, 'switches': 0, 'passed': 0, 'hidden': 0}
-    # 'passed': decisions gone through without a call in their arm that the rules say can be known;
-    # 'hidden': decisions gone through that the compiled code cannot tell, so are not drawn
+    """Returns (problems, stats) for one execution against the program."""
+    problems, stats = [], {'calls': 0, 'decisions': 0, 'loops': 0}
     v, trace, calls = g.run(seed)
-    ipdom = g.postdominators()
     out = (wf.get('output') or {}).get('result')
     thrown = calls and calls[-1][1].kind == 'throw'
     if thrown:
@@ -887,190 +635,44 @@ def check(g, seed, wf):
     elif wf.get('status') != 'COMPLETED' or out != str(v):
         problems.append(f'R: {wf.get("status")} {out!r}, the program computes {v}')
         return problems, stats
+    stats['decisions'] = sum(1 for x in trace if isinstance(x, tuple))
+    stats['loops'] = len({l for _, n in calls for l in n.loops})
 
-    entries = list(real_entries(wf['workflowDefinition']['tasks']))
-    tasks = [(e, a) for e, a in entries if e.get('type') != 'SWITCH']
-    if len(tasks) != len(calls):
-        problems.append(f'C: {len(tasks)} tasks drawn, the code called {len(calls)}')
-    # occurrences: (trace index, node, arm)
-    occ = [(i, x[0], x[1]) for i, x in enumerate(trace) if isinstance(x, tuple)]
+    top = wf['workflowDefinition']['tasks'] or []
+    for e in flat(top):
+        md = e.get('metadata') or {}
+        what = f'{e.get("taskReferenceName")} ({e.get("type")}, line {line_of(e)})'
+        if e.get('type') in ('SWITCH', 'DECISION', 'DO_WHILE'):
+            problems.append(f'F: {what}: plain Java control flow has no task')
+        if md.get('preview') or md.get('previewAfter'):
+            problems.append(f'F: {what} is a preview: plain code draws none')
+        if md.get('loops') or md.get('passes'):
+            problems.append(f'F: {what} is tagged with loops {md.get("loops")}: a Java loop is code')
+    if len(top) != len(list(flat(top))):
+        problems.append('F: the run has nested entries: plain code makes none')
 
-    def open_at(i):
-        """Decisions whose region the trace is in at index i: [(index, node, arm)], outermost first."""
-        live = []
-        for j, d, key in occ:
-            if j >= i:
-                break
-            stop = {ipdom.get(d.id), d.id} | {g.heads[l].id for l in d.loops if l in g.heads}
-            ended = any((trace[k][0] if isinstance(trace[k], tuple) else trace[k]).id in stop for k in range(j + 1, i + 1))
-            if not ended and d.drawable:
-                live.append((j, d, key))
-        return live
-
-    # Whether the compiled code can know each call is in each occurrence around it: it knows it
-    # entered one when every way from the call before goes through the decision (or that call was
-    # in none of its arms), and stays sure while no call-free way between two calls could go round
-    # through the decision again. {(occurrence index, call index): sure}
-    sure = {}
-    state = {}
     for ci, (ti, node) in enumerate(calls):
-        prev = calls[ci - 1][1] if ci > 0 else g.entry
-        for j, d, key in open_at(ti):
-            if node.id not in g.region(d, key, ipdom):
-                continue
-            if j not in state:
-                in_arm = ci > 0 and any(prev.id in g.region(d, k, ipdom) for k in d.succ)
-                may, must = g.through(prev, node, d)
-                state[j] = (not in_arm) or must
-            else:
-                may, must = g.through(prev, node, d)
-                if may:
-                    state[j] = False
-            sure[(j, ci)] = state[j]
-
-    loopmap = {}
-
-    def check_loops(entry, node, what):
-        got = tuple((entry.get('metadata') or {}).get('loops') or ())
-        want = tuple(l for l in node.loops if l in g.real_loops)
-        if len(got) != len(want):
-            problems.append(f'L: {what} at line {node.line} is tagged {list(got)}, it is inside {len(want)} loops')
-            return
-        for w, gl in zip(want, got):
-            if loopmap.setdefault(w, gl) != gl or list(loopmap.values()).count(gl) > 1:
-                problems.append(f'L: {what} at line {node.line} is tagged {gl}, another loop has it')
-
-    # match each SWITCH to the occurrence it draws, and each task to its call
-    matched = {}  # id(entry) -> (trace index, node, arm)
-    ci = 0
-    prev_call = -1
-    pending = []
-    for e, anc in entries:
-        if e.get('type') == 'SWITCH':
-            pending.append((e, anc))
-            continue
-        if ci >= len(calls):
+        if ci >= len(top):
+            problems.append(f'O: the run has {len(top)} entries, the code made {len(calls)} calls')
             break
-        ti, node = calls[ci]
+        e = top[ci]
         stats['calls'] += 1
         want = 'TERMINATE' if node.kind == 'throw' else 'g_' + node.task
         got = e.get('type') if node.kind == 'throw' else e.get('name')
         if got != want or line_of(e) != node.line:
-            problems.append(f'C: entry {ci + 1} is {e.get("name")} ({e.get("type")}) at line {line_of(e)}, the code '
+            problems.append(f'O: entry {ci + 1} is {e.get("name")} ({e.get("type")}) at line {line_of(e)}, the code '
                             f'{"threw" if node.kind == "throw" else "called " + want} at line {node.line}')
-            return problems, stats
-        for sw, _ in pending:
-            line = line_of(sw)
-            cands = [o for o in occ if o[1].line == line and prev_call < o[0] < ti]
-            if not cands and line in g.once_heads:
-                continue  # a loop that never comes round is an if to javac: it may be drawn as one
-            if not cands:
-                problems.append(f'S: SWITCH {sw["taskReferenceName"]} at line {line} before call {ci + 1}: the code made no such decision there')
-                continue
-            matched[id(sw)] = cands[-1]
-            j, d, key = cands[-1]
-            stats['switches'] += 1
-            drawn = (sw.get('inputParameters') or {}).get('switchCaseValue')
-            if not same_key(drawn, d.sdk_key.get(key)):
-                problems.append(f'S: SWITCH {sw["taskReferenceName"]} at line {line} shows {drawn}, the code took {key}')
-            check_loops(sw, d, 'SWITCH ' + sw['taskReferenceName'])
-        pending = []
-        if node.kind != 'throw':
-            check_loops(e, node, 'task ' + e['taskReferenceName'])
-        # S: each SWITCH around the task is open and holds it in its region
-        live = open_at(ti)
-        for sw in anc:
-            o = matched.get(id(sw))
-            if o is None:
-                continue
-            j, d, key = o
-            if all(o[0] != l[0] for l in live) or node.id not in g.region(d, key, ipdom):
-                problems.append(f'S: task {e["taskReferenceName"]} (line {node.line}) is drawn inside {sw["taskReferenceName"]}, outside the arm it ran in')
-        # C: each decision whose arm holds the task as written is around it
-        anc_occ = {matched[id(sw)][0] for sw in anc if id(sw) in matched}
-        for j, d, key in live:
-            inside = node.id in g.region(d, key, ipdom)
-            if inside and d.sdk_key.get(key) is not None and j not in anc_occ \
-                    and sure.get((j, ci), True):
-                problems.append(f'C: task {e["taskReferenceName"]} (line {node.line}) is not drawn inside the decision at line {d.line} ({key}), whose arm it is in')
-        prev_call = ti
-        ci += 1
-    for sw, _ in pending:  # after the last call
-        line = line_of(sw)
-        cands = [o for o in occ if o[1].line == line and o[0] > prev_call]
-        if not cands and line in g.once_heads:
-            continue
-        if not cands:
-            problems.append(f'S: SWITCH {sw["taskReferenceName"]} at line {line} after the last call: no such decision')
-        else:
-            matched[id(sw)] = cands[-1]
-            stats['switches'] += 1
-            drawn = (sw.get('inputParameters') or {}).get('switchCaseValue')
-            if not same_key(drawn, cands[-1][1].sdk_key.get(cands[-1][2])):
-                problems.append(f'S: SWITCH {sw["taskReferenceName"]} at line {line} shows {drawn}, the code took {cands[-1][2]}')
-
-    # C: decisions passed between two calls that the rules say are known
-    drawn_occ = {o[0] for o in matched.values()}
-    entered = {id(sw) for e, anc in entries if e.get('type') != 'SWITCH' for sw in anc}
-    bounds = [(-1, g.entry)] + [(ti, n) for ti, n in calls] + ([] if thrown else [(len(trace), g.exit)])
-    for (i1, n1), (i2, n2) in zip(bounds, bounds[1:]):
-        known = g.must_pass(n1, n2)
-        between = [o for o in occ if i1 < o[0] < i2]
-        for j, d, key in between:
-            if not d.drawable:
-                continue
-            if d.id in known and d.sdk_key.get(key) is not None:
-                if known[d.id] != d.succ[key].id:
-                    problems.append(f'checker: must-pass says another arm at line {d.line} than the run took ({key})')
-                if (d.id, key) not in n2.arms:
-                    stats['passed'] += 1
-                # inside a decision that is itself not drawn: the outermost-only rule
-                outer = [o for o in open_at(j) if (o[1].id, o[2]) in d.arms]
-                if j not in drawn_occ and all(o[0] in drawn_occ for o in outer):
-                    problems.append(f'C: the decision at line {d.line} ({key}) was passed between two calls and can be known, but is not drawn')
-            elif j not in drawn_occ:
-                stats['hidden'] += 1
-        for j, d, key in between:
-            sw = next((e for e, _ in entries if id(e) in matched and matched[id(e)][0] == j), None)
-            if sw is not None and id(sw) not in entered and known.get(d.id) != d.succ[key].id:
-                problems.append(f'S: the decision at line {d.line} is drawn as passed ({key}) without a call, '
-                                f'but the code could have gone another way or round it again')
-
-    # P: a case not taken previews its arm's calls; the taken case holds no previews
-    for e, anc in entries:
-        if e.get('type') != 'SWITCH' or id(e) not in matched:
-            continue
-        j, d, taken = matched[id(e)]
-        if not d.drawable:
-            problems.append(f'S: the decision at line {d.line} is drawn, but no arm of it calls the server or a case falls through')
-        taken_sdk = d.sdk_key.get(taken)
-        groups = {}
-        for k, sk in d.sdk_key.items():
-            if sk is not None:
-                groups.setdefault(sk, []).append(k)
-        cases = e.get('decisionCases') or {}
-        for sk, keys in groups.items():
-            server = next((k for k in cases if same_key(k, sk)), None)
-            lst = (e.get('defaultCase') if sk in ('default', 'false') else cases.get(server)) or []
-            if same_key(sk, taken_sdk):
-                if any((t.get('metadata') or {}).get('preview') and not (t.get('metadata') or {}).get('previewAfter') for t in lst):
-                    problems.append(f'P: the taken case {sk} of the decision at line {d.line} holds previews')
-                continue
-            names = preview_names(lst)
-            must, may = [], []
-            for k in keys:
-                _, inregion = static_calls(g, d, k, ipdom)
-                must += ['g_' + n.task for n in inregion]
-                may += ['g_' + n.task for n in inregion]
-            if any(names.count(x) > may.count(x) for x in set(names)) or any(must.count(x) > names.count(x) for x in set(must)):
-                problems.append(f'P: case {sk} of the decision at line {d.line} previews {sorted(names)}, its arm calls {sorted(must)}')
+            break
+    else:
+        if len(top) != len(calls):
+            problems.append(f'O: the run has {len(top)} entries, the code made {len(calls)} calls')
     return problems, stats
 
 
 # ------------------------------------------------------------------ catalogue: shapes found by hand
 
 def catalogue():
-    """Shapes worth always running: each once found a problem, or is easy to get wrong."""
+    """Shapes worth always running: each is easy to get wrong in replay or in the run's order."""
     def c(t, a='v + 1'):
         return Call(t, a)
     fleet_like = [Loop('each', 'f1', 3, [
@@ -1199,7 +801,7 @@ def main():
             return cls, seed, wid, problems, stats, wf
 
         jobs = [(item, s) for item in built for s in range(args.seeds)]
-        totals = {'calls': 0, 'switches': 0, 'passed': 0, 'hidden': 0}
+        totals = {'calls': 0, 'decisions': 0, 'loops': 0}
         bad = []
         replays = os.path.join(work, 'replay')
         shutil.rmtree(replays, ignore_errors=True)
@@ -1250,8 +852,8 @@ def main():
         print(f'{cls} seed {seed} ({wid}):')
         for p in problems[:6]:
             print('   ', p)
-    print(f'DRAWING programs={len(built)} executions={len(jobs)} calls={totals["calls"]} switches={totals["switches"]} '
-          f'passed-and-known={totals["passed"]} passed-and-unknowable={totals["hidden"]} replayed={replayed} failing={len(bad)}')
+    print(f'DRAWING programs={len(built)} executions={len(jobs)} calls={totals["calls"]} decisions={totals["decisions"]} '
+          f'loops={totals["loops"]} replayed={replayed} failing={len(bad)}')
     print('kept in', work)
     sys.exit(1 if bad else 0)
 

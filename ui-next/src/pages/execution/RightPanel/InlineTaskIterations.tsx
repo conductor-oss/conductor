@@ -9,6 +9,8 @@ import { IterationHeaderLabel } from "./IterationHeaderLabel";
 import {
   fillIterationPlaceholders,
   IterationPlaceholder,
+  optionLabel,
+  optionNumber,
 } from "./iterationHelpers";
 import { IterationStatusIcon } from "./IterationStatusIcon";
 import { SummarizeToggle } from "./SummarizeToggle";
@@ -28,7 +30,6 @@ export interface AugmentedExecutionTask extends ExecutionTask {
 export interface InlineTaskIterationsProps {
   retryIterationOptions: (AugmentedExecutionTask | IterationPlaceholder)[];
   selectedTask: AugmentedExecutionTask;
-  isIteration: boolean;
   handleSelectTask: (task: ExecutionTask) => void;
   executionId?: string;
   authHeaders?: AuthHeaders;
@@ -40,7 +41,6 @@ export interface InlineTaskIterationsProps {
 export const InlineTaskIterations = ({
   retryIterationOptions,
   selectedTask,
-  isIteration,
   handleSelectTask,
   executionId,
   authHeaders,
@@ -104,24 +104,14 @@ export const InlineTaskIterations = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isSummarized, fullWorkflow, resolvedOptions, selectedTask.taskId]);
 
-  const effectiveIteration = selectedTask.iteration;
-  const hasKnownIteration =
-    isIteration ||
-    (typeof effectiveIteration === "number" && effectiveIteration > 0);
-
-  const headerText = hasKnownIteration
-    ? `Iteration ${effectiveIteration ?? ""}`
-    : `Attempt #${selectedTask.retryCount ?? 0}`;
+  const repeatedByLoop = parentDoWhileRef != null;
+  const headerText = optionLabel(selectedTask, repeatedByLoop);
 
   const getItemIndex = (task: AugmentedExecutionTask): number =>
-    typeof task.iteration === "number" && task.iteration > 0
-      ? task.iteration
-      : (task.retryCount ?? 0);
+    optionNumber(task, repeatedByLoop);
 
   const getItemLabel = (task: AugmentedExecutionTask): string =>
-    typeof task.iteration === "number" && task.iteration > 0
-      ? `Iteration ${task.iteration}`
-      : `Attempt #${task.retryCount ?? 0}`;
+    optionLabel(task, repeatedByLoop);
 
   return (
     <>

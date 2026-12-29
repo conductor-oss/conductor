@@ -4,6 +4,8 @@ import { TaskStatus } from "types/TaskStatus";
  * Returns the display status for a single DO_WHILE iteration in the fallback
  * rendering path (where the server has not returned per-iteration status data).
  *
+ * - The iteration the loop stopped on (or is in) has the parent task's own status,
+ *   also when it has output: the output names what ran in it, failed or not.
  * - If the iteration's numeric key exists in the parent task's outputData, the
  *   iteration completed → COMPLETED.
  * - Otherwise the loop is still active on this iteration or it
@@ -13,7 +15,9 @@ export function deriveFallbackIterationStatus(
   iteration: number,
   outputData: Record<string, unknown>,
   taskStatus: TaskStatus,
+  lastIteration?: number,
 ): TaskStatus {
+  if (iteration === lastIteration) return taskStatus;
   return Object.prototype.hasOwnProperty.call(outputData, String(iteration))
     ? TaskStatus.COMPLETED
     : taskStatus;

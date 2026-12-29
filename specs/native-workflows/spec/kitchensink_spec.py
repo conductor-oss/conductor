@@ -18,9 +18,10 @@ execution (each failure is a counterexample with its location):
                     no step missing, none extra, every input as computed from earlier results.
   T2 Task semantics every task's output is what KitchenSinkTasks/SubFlow compute for its input
                     (external tasks excepted, listed in Omega).
-  T3 Decisions      every SWITCH took the arm its Java condition evaluates to; its definition entry
-                    has every arm of the code; untaken arms hold only previews, naming exactly the
-                    tasks that arm calls, and no preview ever ran.
+  T3 Decisions      every switchOn SWITCH took the arm its value selects; its definition entry has
+                    every arm of the code; untaken arms hold only previews, naming exactly the tasks
+                    that arm calls, and no preview ever ran. A plain Java if or switch is code: it
+                    has no step, and only the calls of the arm it took are recorded.
   T4 Order          in each lane a step is scheduled only after the previous blocking step ended
                     (the code was paused on it); a join ends only after every lane it waits for,
                     including lanes those lanes started.
@@ -207,8 +208,8 @@ class Lane:
             self.run.ok('T2', e.output == result, e.ref, f'output {e.output}, {name} computes {result}')
         return e.output
 
-    def switch(self, ref, taken, arms, loops=0):
-        """arms: case key -> the task names that arm calls (in order); 'default' is the else/default."""
+    def switch(self, ref, taken, arms):
+        """A switchOn. arms: case key -> the task names that arm calls (in order); 'default' is otherwise."""
         e = self.next(f'decides {ref}')
         r = self.run
         r.ok('T3', e.wtype == 'SWITCH' and e.ref == ref, e.ref, f'expected SWITCH {ref}, recorded {e.wtype} {e.ref}')
@@ -228,8 +229,6 @@ class Lane:
                 r.ok('T3', shown == names, ref, f'arm {key} previews {shown}, the code calls {names}')
                 for x in walk(entries):
                     r.ok('T3', x['taskReferenceName'] not in r.events, ref, f'preview {x["taskReferenceName"]} ran')
-        r.ok('T3', len((d.get('metadata') or {}).get('loops') or []) == loops, ref,
-             f'tagged with {(d.get("metadata") or {}).get("loops")}, it is inside {loops} Java loop(s)')
         self.order(e)
         return taken
 
@@ -474,29 +473,24 @@ def kitchensink_body(r, w, checks, children):
     lane = oe['oddEven']
     composed = []
     odd = lane == '1'
-    main.switch('if_odd', 'true' if odd else 'false', {'true': ['SWITCH'], 'default': ['SWITCH']})
     if odd:
         big = mod > 3
-        main.switch('if_big', 'true' if big else 'false', {'true': ['step'], 'default': ['step']})
         label = 'odd-big' if big else 'odd-small'
         composed.append(main.simple('step', {'label': label}, {'result': label})['result'])
     else:
-        main.switch('switch_lane', '0' if lane == '0' else 'default', {'0': ['step'], 'default': []})
         if lane == '0':
             composed.append(main.simple('step', {'label': 'even-only'}, {'result': 'even-only'})['result'])
         else:
             composed.append('no task')
-    for p, ref in ((1, 'if_pass'), (2, 'if_pass_2')):
+    for p in (1, 2):
         first = p % 2 == 1
-        main.switch(ref, 'true' if first else 'false', {'true': ['step'], 'default': ['step']}, loops=1)
         label = 'while-odd' if first else 'while-even'
         composed.append(main.simple('step', {'label': label}, {'result': label})['result'])
-    for rnd, ref in ((1, 'if_first'), (2, 'if_first_2')):
+    for rnd in (1, 2):
         name = f'r{rnd}'
         left, right = main.fork(2)
         lbl = name + ('-first' if rnd == 1 else '-later')
-        lv = go(left, lambda: (left.switch(ref, 'true' if rnd == 1 else 'false', {'true': ['step'], 'default': ['step']}, loops=1),
-                               left.simple('step', {'label': lbl}, {'result': lbl})['result'])[1])
+        lv = go(left, lambda: left.simple('step', {'label': lbl}, {'result': lbl})['result'])
         rv = go(right, lambda: right.simple('step', {'label': name + '-right'}, {'result': name + '-right'})['result'])
         main.join([left, right])
         composed += [lv, rv]
@@ -510,14 +504,12 @@ def kitchensink_body(r, w, checks, children):
     go(c, lambda: child(c, child_in))
 
     def beside():
-        d.switch('switch_side', '1' if lane == '1' else 'default', {'1': ['step'], 'default': ['step']})
         picked = 'beside-odd' if lane == '1' else 'beside-even'
         picked = d.simple('step', {'label': picked}, {'result': picked})['result']
         return d.simple('step', {'label': picked + '-then'}, {'result': picked + '-then'})['result']
     then = go(d, beside)
     main.join([c, d])
     composed.append(then)
-    main.switch('if_lane', 'true' if lane == '1' else 'false', {'true': ['fork', 'fork_join'], 'default': ['fork', 'fork_join']})
     (e,) = main.fork(1)
     cl = 'case-lane-odd' if lane == '1' else 'case-lane-even'
     go(e, lambda: e.simple('step', {'label': cl}, {'result': cl}))
@@ -526,7 +518,6 @@ def kitchensink_body(r, w, checks, children):
     (outer,) = main.fork(1)
 
     def outer_lane():
-        outer.switch('if_startInner', 'true' if mod >= 0 else 'false', {'true': ['fork', 'fork_join'], 'default': []})
         (inner,) = outer.fork(1)
         go(inner, lambda: inner.simple('slow_step', {'label': 'inner-lane'}, {'result': 'inner-lane'}))  # nothing joins it
         detached = outer.next('lets the inner lane run on')
@@ -539,9 +530,7 @@ def kitchensink_body(r, w, checks, children):
     aoj = main.simple('step', {'label': after_case}, {'result': after_case})
     r.ok('T4', r.events['after_outer_join'].sched >= r.events['slow_step'].end, 'after_outer_join', 'after the inner lane')
     composed.append(aoj['result'])
-    for depth, ref in ((1, 'if_depth'), (2, 'if_depth_2')):
-        main.switch(ref, 'true' if depth == 1 else 'false',
-                    {'true': ['fork', 'fork_join'], 'default': ['label_item', 'step']}, loops=1)
+    for depth in (1, 2):
         if depth == 1:
             dc, poll = main.fork(2)
             go(dc, lambda: child(dc, child_in))
@@ -558,12 +547,8 @@ def kitchensink_body(r, w, checks, children):
         else:
             items = [main.simple('label_item', {'item': x}, {'result': f'LABEL[{x}]'})['result'] for x in ('p', 'q')]
             composed.append(main.simple('step', {'label': f'deep-{len(items)}'}, {'result': f'deep-{len(items)}'})['result'])
-    k = 0
     for o in (1, 2):
         for i in (1, 2):
-            k += 1
-            ref = 'if_inner' if k == 1 else f'if_inner_{k}'
-            main.switch(ref, 'true' if i == 1 else 'false', {'true': ['step'], 'default': ['step']}, loops=2)
             lbl = f'o{o}-' + ('first' if i == 1 else 'second')
             composed.append(main.simple('step', {'label': lbl}, {'result': lbl})['result'])
 
@@ -572,9 +557,7 @@ def kitchensink_body(r, w, checks, children):
     tier = 'high' if mod > 3 else 'low'
     main.switch('tier', tier, {'high': ['step'], 'low': ['step'], 'default': ['step']})
     constructs.append(main.simple('step', {'label': 'tier-' + tier}, {'result': 'tier-' + tier})['result'])
-    # the switch expression is named after its value; section 4's else took switch_lane when not odd
-    size_ref = 'switch_lane' if odd else 'switch_lane_2'
-    main.switch(size_ref, '1' if lane == '1' else 'default', {'1': ['step'], 'default': ['step']})
+    # a plain switch expression: code, only the arm's call is recorded
     size = 'size-odd' if lane == '1' else 'size-even'
     constructs.append(main.simple('step', {'label': size}, {'result': size})['result'])
     rounds = []

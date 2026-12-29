@@ -185,6 +185,7 @@ export const DoWhileIteration = ({
                     option,
                     outputData,
                     selectedTask.status,
+                    iterationOptions[0],
                   )}
                   size={13}
                 />

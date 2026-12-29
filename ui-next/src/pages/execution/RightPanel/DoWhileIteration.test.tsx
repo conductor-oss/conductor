@@ -199,6 +199,16 @@ describe("deriveFallbackIterationStatus", () => {
       deriveFallbackIterationStatus(1, outputData, TaskStatus.FAILED),
     ).toBe(TaskStatus.COMPLETED);
   });
+
+  it("returns the loop's status for the iteration it stopped on, output or not", () => {
+    const outputData = { iteration: 2, "1": {}, "2": { boom: {} } };
+    const at = (iteration: number, status: TaskStatus) =>
+      deriveFallbackIterationStatus(iteration, outputData, status, 2);
+    expect(at(2, TaskStatus.FAILED)).toBe(TaskStatus.FAILED);
+    expect(at(2, TaskStatus.IN_PROGRESS)).toBe(TaskStatus.IN_PROGRESS);
+    expect(at(2, TaskStatus.COMPLETED)).toBe(TaskStatus.COMPLETED);
+    expect(at(1, TaskStatus.FAILED)).toBe(TaskStatus.COMPLETED);
+  });
 });
 
 // ---------------------------------------------------------------------------

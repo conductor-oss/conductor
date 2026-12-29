@@ -119,7 +119,6 @@ export function IterationSection({
         <InlineTaskIterations
           retryIterationOptions={retryIterationOptions}
           selectedTask={selectedTask}
-          isIteration={isIteration}
           handleSelectTask={handleSelectTaskWithMemory}
           executionId={executionId}
           authHeaders={authHeaders}

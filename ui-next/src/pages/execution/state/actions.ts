@@ -21,12 +21,21 @@ import {
   sendTo,
   spawn,
 } from "xstate";
-import { RightPanelContextEventTypes, RightPanelEvents } from "../RightPanel";
+import {
+  RightPanelContextEventTypes,
+  RightPanelEvents,
+  SetSelectedTaskEvent,
+} from "../RightPanel";
 import {
   findTaskFromExecutionStatusMapById,
   taskWithLatestIteration,
 } from "../helpers";
-import { executionToWorkflowDef } from "./executionMapper";
+import {
+  executionToWorkflowDef,
+  iterationsHolding,
+  withIterations,
+} from "./executionMapper";
+import { iterationsToSelect } from "./guards";
 import {
   ChangeExecutionTabEvent,
   ClearErrorEvent,
@@ -93,6 +102,41 @@ export const updateExecution = assign<
   );
   return expandedExecution;
 });
+
+/**
+ * A task named by the page's link (`taskId`, else `taskReferenceName`) that is drawn in one
+ * iteration of the loops around it only: those iterations are selected, so that the diagram
+ * opens with the task on it.
+ */
+export const selectIterationsOfLinkedTask = assign<
+  ExecutionMachineContext,
+  DoneInvokeEvent<Execution>
+>((context, { data }) => {
+  const linked =
+    (context.selectedTaskId &&
+      data?.tasks?.find((t) => t.taskId === context.selectedTaskId)) ||
+    (context.selectedTaskReferenceName &&
+      data?.tasks?.find(
+        (t) => t.referenceTaskName === context.selectedTaskReferenceName,
+      )) ||
+    undefined;
+  const holding = iterationsHolding(data?.tasks, linked);
+  return holding.length === 0
+    ? {}
+    : {
+        doWhileSelection: withIterations(context.doWhileSelection, holding),
+      };
+});
+
+export const selectIterationsOfSelectedTask = assign<
+  ExecutionMachineContext,
+  SetSelectedTaskEvent
+>((context, event) => ({
+  doWhileSelection: withIterations(
+    context.doWhileSelection,
+    iterationsToSelect(context, event),
+  ),
+}));
 
 export const updateExecutionMap = assign<
   ExecutionMachineContext,

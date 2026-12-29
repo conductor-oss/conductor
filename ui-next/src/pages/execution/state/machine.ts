@@ -62,7 +62,11 @@ export const executionMachine = createMachine<
           id: "executionFetcher",
           src: "fetchExecution",
           onDone: {
-            actions: ["updateExecution", "notifyOnHumanTask"],
+            actions: [
+              "selectIterationsOfLinkedTask",
+              "updateExecution",
+              "notifyOnHumanTask",
+            ],
             target: "init",
           },
           onError: [
@@ -105,9 +109,18 @@ export const executionMachine = createMachine<
                   [ExecutionActionTypes.UPDATE_TASKID_IN_URL]: {
                     actions: ["setTaskIdQueryParam"],
                   },
-                  [RightPanelContextEventTypes.SET_SELECTED_TASK]: {
-                    actions: ["forwardSelectionToPanel"],
-                  },
+                  [RightPanelContextEventTypes.SET_SELECTED_TASK]: [
+                    {
+                      cond: "isSelectedTaskInOtherIterations",
+                      actions: [
+                        "selectIterationsOfSelectedTask",
+                        "updateWorkflowDefinition",
+                        "notifyFlowUpdates",
+                        "forwardSelectionToPanel",
+                      ],
+                    },
+                    { actions: ["forwardSelectionToPanel"] },
+                  ],
                   [ExecutionActionTypes.FETCH_FOR_LOGS]: {
                     actions: ["forwardSelectionToPanel"],
                   },
@@ -171,10 +184,22 @@ export const executionMachine = createMachine<
               },
               closed: {
                 on: {
-                  [RightPanelContextEventTypes.SET_SELECTED_TASK]: {
-                    actions: ["closeAssistantPanel"],
-                    target: "opened",
-                  },
+                  [RightPanelContextEventTypes.SET_SELECTED_TASK]: [
+                    {
+                      cond: "isSelectedTaskInOtherIterations",
+                      actions: [
+                        "selectIterationsOfSelectedTask",
+                        "updateWorkflowDefinition",
+                        "notifyFlowUpdates",
+                        "closeAssistantPanel",
+                      ],
+                      target: "opened",
+                    },
+                    {
+                      actions: ["closeAssistantPanel"],
+                      target: "opened",
+                    },
+                  ],
                   [FlowActionTypes.SELECT_NODE_EVT]: {
                     actions: [
                       "nodeToTaskSelectionToPanel",

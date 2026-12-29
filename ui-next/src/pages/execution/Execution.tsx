@@ -733,11 +733,6 @@ export default function Execution() {
                       />
                     </Tooltip>
                   ) : null}
-                  {execution.codePreview ? (
-                    <Tooltip title="The code has not run yet: the diagram previews what it calls, read from the registered definition">
-                      <TagChip label="Preview" id="code-preview-chip" />
-                    </Tooltip>
-                  ) : null}
                 </Stack>
               }
               breadcrumbItems={[

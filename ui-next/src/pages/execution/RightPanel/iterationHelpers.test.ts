@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildSuggestions,
   fillIterationPlaceholders,
+  optionLabel,
+  optionNumber,
   pageStartForIteration,
 } from "./iterationHelpers";
 
@@ -199,5 +201,23 @@ describe("fillIterationPlaceholders", () => {
     );
     const placeholder = result.find((r) => (r as any)._summarized);
     expect(placeholder).toMatchObject({ _parentDoWhileRef: undefined });
+  });
+});
+
+describe("optionNumber", () => {
+  const attempts = [
+    { iteration: 2, retryCount: 0 },
+    { iteration: 2, retryCount: 1 },
+  ];
+  it("is the attempt of a task no loop repeats, whatever pass of the code it ran in", () => {
+    expect(attempts.map((t) => optionNumber(t, false))).toEqual([0, 1]);
+    expect(attempts.map((t) => optionLabel(t, false))).toEqual([
+      "Attempt #0",
+      "Attempt #1",
+    ]);
+  });
+  it("is the iteration of a task its loop repeats", () => {
+    expect(optionNumber({ iteration: 3, retryCount: 0 }, true)).toBe(3);
+    expect(optionLabel({ iteration: 3 }, true)).toBe("Iteration 3");
   });
 });
