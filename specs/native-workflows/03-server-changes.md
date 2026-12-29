@@ -437,9 +437,27 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      the lane is done (`continuation.done` on a task of it), or the execution completed. Another
      lane going on says nothing, nor does a fork's `JOIN`, whose entry is there while the lanes
      run. A run is as the tasks in it when one failed or is in progress; else it is completed when
-     it ended (`COMPLETED_WITH_ERRORS` when its last step failed and the code caught it, in the
-     body or around the loop), in progress while the execution runs, and canceled when the
-     execution stopped first.
+     it ended, in progress while the execution runs, and canceled when the execution stopped
+     first. A run that ended is not completed when the code caught the failure of a step in its
+     last pass and
+     - threw it out of the workflow: it is `FAILED`. The entry after the run is then the SDK's
+       `TERMINATE` whose `terminationReason` names the step (`task <ref> <status>: …`);
+     - the step was the run's last, or items of the `forEach` were left and no loop in the pass
+       that holds the step made another pass: it is `COMPLETED_WITH_ERRORS`. The body may have
+       called other steps after the failure, to undo what the pass did.
+
+     A `HUMAN` task nobody answered in time is not a failure: the code gets an empty answer.
+   - The entries do not always say how a run ended.
+     - Drawn as completed, though it stopped early: a run left by an exception that is not a
+       step's failure (a `TaskFailure` the code made itself, too), when the code caught it around
+       the loop, it ended an `async` lane, or its `TERMINATE` has no `metadata.loops`; and a run
+       left by a failure caught around the loop, when the body had undone it in a `doWhile` or in
+       the last item of a `forEach`, or a loop in the pass had gone on after it.
+     - Drawn as `COMPLETED_WITH_ERRORS`, though it failed the workflow: a `forEach` left by an
+       exception that wraps a step's failure, when its `TERMINATE` has no `metadata.loops`.
+     - Drawn as stopped, though it went on: a `forEach` that handled the failure of an item and
+       called nothing for all the later ones, and a run whose last pass handled a failure the code
+       threw after the loop.
    - Each run becomes a `DO_WHILE` entry with that reference, whose `loopOver` holds the entries
      the run made. It also gets a `DO_WHILE` task whose iterations are its passes. A
      completed `forEach` has as many as `metadata.loopItems` gives, so a pass that called nothing

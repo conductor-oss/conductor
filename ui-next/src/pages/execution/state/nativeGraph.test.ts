@@ -723,6 +723,288 @@ describe("a forEach that failed, with the failure caught around it", () => {
   });
 });
 
+/**
+ * As the SDK records a body that catches the failure of `boom`, and may call `undo` and throw it
+ * again: a failure that leaves the workflow is a TERMINATE entry whose reason names its task.
+ */
+describe("a loop whose body catches the failure of a step", () => {
+  const { COMPLETED, COMPLETED_WITH_ERRORS, FAILED } = TaskStatus;
+  const step = (
+    ref: string,
+    passes: number[],
+    loops = ["orders"],
+    loopItems: Record<string, number> = { regions: 3, orders: 5 },
+  ) => entry(ref, { lane: "main", loops, passes, loopItems });
+  const thrown = (ref: string, exception = "TaskFailure") => ({
+    ...entry("throw", { lane: "main" }),
+    name: exception,
+    type: TaskType.TERMINATE,
+    inputParameters: {
+      terminationReason: `task ${ref} FAILED_WITH_TERMINAL_ERROR: item 2`,
+    },
+  });
+  const other = entry("other", { lane: "main" });
+  const statusFor = (e: any) => {
+    if (e.type === TaskType.TERMINATE) return FAILED;
+    return e.name === "boom" ? COMPLETED_WITH_ERRORS : COMPLETED;
+  };
+  const rowsOf = (entries: any[]) =>
+    entries.map((e) => ({ ...ran(e, 0), status: statusFor(e) }));
+  const loopsOf = (
+    entries: any[],
+    status: string,
+    rows: any[] = rowsOf(entries),
+  ) => byReference(withNativeGraph(executionOf(rows, entries, status)));
+  const undone = [step("step", [1]), step("boom", [2]), step("undo", [2])];
+
+  describe("and throws it again", () => {
+    it("is failed, with the passes it made", () => {
+      const { orders } = loopsOf([...undone, thrown("boom")], "FAILED");
+      expect(orders.status).toBe(FAILED);
+      expect(orders.iteration).toBe(2);
+      expect(Object.keys(orders.outputData)).toEqual(["1", "2", "iteration"]);
+    });
+
+    it("is failed when the exception is a subclass of TaskFailure", () => {
+      const { orders } = loopsOf(
+        [...undone, thrown("boom", "OrderFailure")],
+        "FAILED",
+      );
+      expect(orders.status).toBe(FAILED);
+    });
+
+    it("is failed when it was the last item", () => {
+      const { orders } = loopsOf(
+        [
+          step("step", [4]),
+          step("boom", [5]),
+          step("undo", [5]),
+          thrown("boom"),
+        ],
+        "FAILED",
+      );
+      expect(orders.status).toBe(FAILED);
+      expect(orders.iteration).toBe(5);
+    });
+
+    it("is failed when it is a doWhile, which has no items", () => {
+      const { orders } = loopsOf(
+        [
+          step("step", [1], ["orders"], {}),
+          step("boom", [2], ["orders"], {}),
+          step("undo", [2], ["orders"], {}),
+          thrown("boom"),
+        ],
+        "FAILED",
+      );
+      expect(orders.status).toBe(FAILED);
+      expect(orders.iteration).toBe(2);
+    });
+
+    it("is failed with the loop around it, each with the passes it made", () => {
+      const nested = ["regions", "orders"];
+      const { regions, orders } = loopsOf(
+        [
+          step("load", [1], ["regions"]),
+          step("step", [1, 1], nested),
+          step("boom", [1, 2], nested),
+          step("undo", [1, 2], nested),
+          thrown("boom"),
+        ],
+        "FAILED",
+      );
+      expect(orders.status).toBe(FAILED);
+      expect(orders.iteration).toBe(2);
+      expect(regions.status).toBe(FAILED);
+      expect(regions.iteration).toBe(1);
+    });
+
+    it("is failed when the step is in a loop the server ran", () => {
+      const body = { ...entry("lines_task"), name: "boom" };
+      const lines = {
+        ...step("lines", [2]),
+        type: TaskType.DO_WHILE,
+        loopOver: [body],
+      };
+      const entries = [
+        step("step", [1]),
+        lines,
+        step("undo", [2]),
+        thrown("lines_task"),
+      ];
+      const [first, loop, undo, end] = rowsOf(entries);
+      const failed = {
+        ...ran(body, 0),
+        referenceTaskName: "lines_task__1",
+        status: COMPLETED_WITH_ERRORS,
+        iteration: 1,
+        loopOverTask: true,
+      };
+      const { orders } = loopsOf(entries, "FAILED", [
+        first,
+        { ...loop, taskType: TaskType.DO_WHILE, iteration: 1 },
+        failed,
+        undo,
+        end,
+      ]);
+      expect(orders.status).toBe(FAILED);
+      expect(orders.iteration).toBe(2);
+    });
+  });
+
+  describe("and throws it again after a loop in the pass went on", () => {
+    it("is failed, and the loop in the pass is completed", () => {
+      const nested = ["orders", "lines"];
+      const items = { orders: 5, lines: 2 };
+      const { orders, lines } = loopsOf(
+        [
+          step("step", [1], ["orders"], items),
+          step("boom", [2, 1], nested, items),
+          step("step_2", [2, 2], nested, items),
+          step("undo", [2], ["orders"], items),
+          thrown("boom"),
+        ],
+        "FAILED",
+      );
+      expect(orders).toMatchObject({ status: FAILED, iteration: 2 });
+      expect(lines).toMatchObject({ status: COMPLETED, iteration: 2 });
+    });
+  });
+
+  it("is failed when the reference of the step thrown has a space", () => {
+    const charge = { ...step("charge card", [2]), name: "boom" };
+    const { orders } = loopsOf(
+      [step("step", [1]), charge, step("undo", [2]), thrown("charge card")],
+      "FAILED",
+    );
+    expect(orders).toMatchObject({ status: FAILED, iteration: 2 });
+  });
+
+  it.each([
+    ["a task that timed out", TaskType.SIMPLE, "TIMED_OUT"],
+    ["a human task that was failed", TaskType.HUMAN, "FAILED"],
+  ])("is stopped by %s", (_, type, failedStatus) => {
+    const entries = [
+      step("step", [1]),
+      { ...step("boom", [2]), type },
+      step("undo", [2]),
+      other,
+    ];
+    const rows = rowsOf(entries).map((row) =>
+      row.referenceTaskName === "boom"
+        ? {
+            ...row,
+            taskType: type,
+            outputData: { "conductor.failedStatus": failedStatus },
+          }
+        : row,
+    );
+    const { orders } = loopsOf(entries, "COMPLETED", rows);
+    expect(orders).toMatchObject({
+      status: COMPLETED_WITH_ERRORS,
+      iteration: 2,
+    });
+  });
+
+  describe("and does not go on to the next item", () => {
+    it("is completed with errors, with the passes it made", () => {
+      const { orders } = loopsOf([...undone, other], "COMPLETED");
+      expect(orders.status).toBe(COMPLETED_WITH_ERRORS);
+      expect(orders.iteration).toBe(2);
+    });
+
+    it("is completed with errors when it is a doWhile that ended on the failure", () => {
+      const { orders } = loopsOf(
+        [
+          step("step", [1], ["orders"], {}),
+          step("boom", [2], ["orders"], {}),
+          other,
+        ],
+        "COMPLETED",
+      );
+      expect(orders.status).toBe(COMPLETED_WITH_ERRORS);
+      expect(orders.iteration).toBe(2);
+    });
+  });
+
+  describe("and goes on", () => {
+    const completed = { status: COMPLETED, iteration: 5 };
+
+    it("is completed when it called steps for later items", () => {
+      expect(
+        loopsOf([...undone, step("step_2", [3])], "COMPLETED").orders,
+      ).toMatchObject(completed);
+    });
+
+    it("is completed when it was the last item", () => {
+      expect(
+        loopsOf([step("boom", [5]), step("undo", [5]), other], "COMPLETED")
+          .orders,
+      ).toMatchObject(completed);
+    });
+
+    it("is completed when the failure thrown after it is of a task outside it", () => {
+      const entries = [
+        { ...entry("charge", { lane: "main" }), name: "boom" },
+        step("boom", [5]),
+        step("undo", [5]),
+        thrown("charge"),
+      ];
+      expect(loopsOf(entries, "FAILED").orders).toMatchObject(completed);
+    });
+
+    it("is completed when a loop in the pass tried the step again", () => {
+      const nested = ["orders", "attempts"];
+      const { orders, attempts } = loopsOf(
+        [
+          step("boom", [2, 1], nested),
+          step("step", [2, 2], nested),
+          entry("other", { lane: "main" }),
+        ],
+        "COMPLETED",
+      );
+      expect(orders).toMatchObject(completed);
+      expect(attempts.status).toBe(COMPLETED);
+      expect(attempts.iteration).toBe(2);
+    });
+
+    it("is completed when the step completed in a later attempt", () => {
+      const [first, failed, undo, last] = rowsOf([...undone, other]);
+      const again = { ...failed, status: COMPLETED, retryCount: 1 };
+      expect(
+        loopsOf([...undone, other], "COMPLETED", [
+          first,
+          failed,
+          again,
+          undo,
+          last,
+        ]).orders,
+      ).toMatchObject(completed);
+    });
+
+    it.each([
+      ["followed by another step", [step("escalate", [2])]],
+      ["the last step", []],
+    ])("is completed after a human task nobody answered, %s", (_, after) => {
+      const approve = { ...step("approve", [2]), type: TaskType.HUMAN };
+      const entries = [step("step", [1]), approve, ...after, other];
+      const rows = rowsOf(entries).map((row) =>
+        row.referenceTaskName === "approve"
+          ? {
+              ...row,
+              taskType: TaskType.HUMAN,
+              status: COMPLETED_WITH_ERRORS,
+              outputData: { "conductor.failedStatus": "TIMED_OUT" },
+            }
+          : row,
+      );
+      expect(loopsOf(entries, "COMPLETED", rows).orders).toMatchObject(
+        completed,
+      );
+    });
+  });
+});
+
 describe("a loop's end is known from its own lane", () => {
   const lane = (id: string, more = {}) => ({ lane: id, ...more });
   const item = (ref: string, pass: number, id: string) =>
