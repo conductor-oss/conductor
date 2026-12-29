@@ -122,7 +122,15 @@ public class HttpTaskTest {
         workflowExecutor = mock(WorkflowExecutor.class);
         DefaultRestTemplateProvider defaultRestTemplateProvider =
                 new DefaultRestTemplateProvider(Duration.ofMillis(150), Duration.ofMillis(100));
-        httpTask = new HttpTask(defaultRestTemplateProvider, objectMapper);
+        // SSRF guard disabled: this test exercises HTTP call behavior against a local
+        // MockServerContainer, not the SSRF guard.
+        httpTask =
+                new HttpTask(
+                        TaskType.TASK_TYPE_HTTP,
+                        defaultRestTemplateProvider,
+                        objectMapper,
+                        false,
+                        Collections.emptySet());
     }
 
     @Test

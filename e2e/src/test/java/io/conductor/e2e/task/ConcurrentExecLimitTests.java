@@ -15,8 +15,11 @@ package io.conductor.e2e.task;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.commons.compress.utils.IOUtils;
@@ -314,6 +317,192 @@ public class ConcurrentExecLimitTests {
             }
         }
         return List.of();
+    }
+
+    /**
+     * Verifies that failing an in-progress task frees its concurrency slot for both its immediate
+     * retry and the competing fork branch.
+     *
+     * <p>The task definition permits one in-progress task and one immediate retry. The test
+     * deliberately does not assume whether the limit admits the retry or the competing branch first
+     * after failure. Instead, it proves that each admitted task is available within five seconds of
+     * the preceding terminal update, identifies the retry through its lineage, and completes every
+     * new task instance exactly once.
+     */
+    @Test
+    @DisplayName("A failed task retry should release and recover its concurrency slot")
+    public void testFailedTaskRetryReleasesAndRecoversConcurrencySlot() {
+        String uniqueId = UUID.randomUUID().toString().replace("-", "");
+        String taskName = "concurrency_recovery_task_" + uniqueId;
+        String workflowName = "concurrency_recovery_workflow_" + uniqueId;
+        String workflowId = null;
+
+        try {
+            TaskDef taskDef = new TaskDef(taskName);
+            taskDef.setOwnerEmail("test@conductor.io");
+            taskDef.setConcurrentExecLimit(1);
+            taskDef.setRetryCount(1);
+            taskDef.setRetryDelaySeconds(0);
+            metadataClient.registerTaskDefs(List.of(taskDef));
+
+            WorkflowTask branchA = new WorkflowTask();
+            branchA.setName(taskName);
+            branchA.setTaskReferenceName("retry_branch_a");
+            branchA.setWorkflowTaskType(TaskType.SIMPLE);
+
+            WorkflowTask branchB = new WorkflowTask();
+            branchB.setName(taskName);
+            branchB.setTaskReferenceName("retry_branch_b");
+            branchB.setWorkflowTaskType(TaskType.SIMPLE);
+
+            WorkflowTask forkTask = new WorkflowTask();
+            forkTask.setName("fork");
+            forkTask.setTaskReferenceName("retry_fork");
+            forkTask.setWorkflowTaskType(TaskType.FORK_JOIN);
+            forkTask.setForkTasks(List.of(List.of(branchA), List.of(branchB)));
+
+            WorkflowTask joinTask = new WorkflowTask();
+            joinTask.setName("join");
+            joinTask.setTaskReferenceName("retry_join");
+            joinTask.setWorkflowTaskType(TaskType.JOIN);
+            joinTask.setJoinOn(
+                    List.of(branchA.getTaskReferenceName(), branchB.getTaskReferenceName()));
+
+            WorkflowDef workflowDef = new WorkflowDef();
+            workflowDef.setName(workflowName);
+            workflowDef.setOwnerEmail("test@conductor.io");
+            workflowDef.setVersion(1);
+            workflowDef.setTimeoutPolicy(WorkflowDef.TimeoutPolicy.ALERT_ONLY);
+            workflowDef.setTimeoutSeconds(0);
+            workflowDef.setTasks(List.of(forkTask, joinTask));
+            // updateWorkflowDefs makes this UUID-scoped definition safe if a test retry reuses it.
+            metadataClient.updateWorkflowDefs(List.of(workflowDef));
+
+            StartWorkflowRequest start = new StartWorkflowRequest();
+            start.setName(workflowName);
+            start.setVersion(1);
+            workflowId = workflowClient.startWorkflow(start);
+            log.info("Started workflow {} for concurrency retry recovery test", workflowId);
+
+            Task taskA = pollTaskWithin(taskName, System.currentTimeMillis(), 5);
+            assertNotNull(taskA, "The first task must be pollable before the slot can be held");
+            String competingReference =
+                    taskA.getReferenceTaskName().equals(branchA.getTaskReferenceName())
+                            ? branchB.getTaskReferenceName()
+                            : branchA.getTaskReferenceName();
+
+            // The other fork branch has been scheduled, but A owns the sole in-progress slot.
+            // This poll is the control: it must not lease the competing branch while A is held.
+            List<Task> blocked = taskClient.batchPollTasksByTaskType(taskName, "worker", 1, 1_000);
+            assertTrue(
+                    blocked == null || blocked.isEmpty(),
+                    "The competing task must remain unavailable while A holds the only slot: "
+                            + blocked);
+
+            taskClient.updateTaskSync(
+                    workflowId,
+                    taskA.getReferenceTaskName(),
+                    TaskResult.Status.FAILED,
+                    Map.of("updatedBy", "e2e", "reason", "exercise retry slot recovery"));
+
+            // Exactly two task instances remain to finish the fork: the failed task's retry and
+            // the other branch. Each terminal completion must promptly wake the task admitted by
+            // the limit, regardless of which one is admitted first.
+            Set<String> completedTaskIds = new HashSet<>();
+            Set<String> completedReferences = new HashSet<>();
+            Task retry = null;
+            long releasedAt = System.currentTimeMillis();
+            for (int i = 0; i < 2; i++) {
+                Task admitted = pollTaskWithin(taskName, releasedAt, 5);
+                long waitedMs = System.currentTimeMillis() - releasedAt;
+                assertNotNull(
+                        admitted,
+                        "The task admitted after slot release must be pollable within 5 seconds"
+                                + " (waited "
+                                + waitedMs
+                                + " ms)");
+                assertTrue(
+                        waitedMs <= TimeUnit.SECONDS.toMillis(5),
+                        "The task admitted after slot release exceeded the 5 second bound: "
+                                + waitedMs
+                                + " ms");
+                assertTrue(
+                        completedTaskIds.add(admitted.getTaskId()),
+                        "Each admitted task instance must be completed once: "
+                                + admitted.getTaskId());
+                completedReferences.add(admitted.getReferenceTaskName());
+
+                if (admitted.getReferenceTaskName().equals(taskA.getReferenceTaskName())) {
+                    assertEquals(1, admitted.getRetryCount(), "A's next instance must be retry 1");
+                    assertEquals(
+                            taskA.getTaskId(),
+                            admitted.getRetriedTaskId(),
+                            "The retry must identify A as its retried task");
+                    retry = admitted;
+                } else {
+                    assertEquals(
+                            competingReference,
+                            admitted.getReferenceTaskName(),
+                            "Only the competing fork branch may be admitted alongside A's retry");
+                }
+
+                releasedAt = System.currentTimeMillis();
+                taskClient.updateTaskSync(
+                        workflowId,
+                        admitted.getReferenceTaskName(),
+                        TaskResult.Status.COMPLETED,
+                        Map.of("updatedBy", "e2e"));
+            }
+
+            assertNotNull(retry, "The failed task must be retried exactly once");
+            assertEquals(2, completedTaskIds.size(), "Retry and competing branch must be distinct");
+            assertEquals(
+                    Set.of(taskA.getReferenceTaskName(), competingReference),
+                    completedReferences,
+                    "The retry and competing branch must both complete");
+            String completedWorkflowId = workflowId;
+            await().atMost(20, TimeUnit.SECONDS)
+                    .pollInterval(500, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    assertEquals(
+                                            Workflow.WorkflowStatus.COMPLETED,
+                                            workflowClient
+                                                    .getWorkflow(completedWorkflowId, false)
+                                                    .getStatus()));
+        } finally {
+            cleanupRecoveryWorkflow(workflowId, workflowName, taskName);
+        }
+    }
+
+    private Task pollTaskWithin(String taskName, long startTimeMs, int timeoutSeconds) {
+        long deadline = startTimeMs + TimeUnit.SECONDS.toMillis(timeoutSeconds);
+        while (System.currentTimeMillis() < deadline) {
+            List<Task> polled = taskClient.batchPollTasksByTaskType(taskName, "worker", 1, 100);
+            if (polled != null && !polled.isEmpty()) {
+                return polled.get(0);
+            }
+        }
+        return null;
+    }
+
+    private void cleanupRecoveryWorkflow(String workflowId, String workflowName, String taskName) {
+        try {
+            if (workflowId != null) {
+                Workflow workflow = workflowClient.getWorkflow(workflowId, false);
+                if (!workflow.getStatus().isTerminal()) {
+                    workflowClient.terminateWorkflow(
+                            workflowId, "concurrency retry recovery e2e cleanup");
+                }
+                workflowClient.deleteWorkflow(workflowId, false);
+            }
+        } finally {
+            try {
+                metadataClient.unregisterWorkflowDef(workflowName, 1);
+            } finally {
+                metadataClient.unregisterTaskDef(taskName);
+            }
+        }
     }
 
     /**

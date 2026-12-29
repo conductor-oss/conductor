@@ -9,6 +9,19 @@
       "name": "conductor.tasks.http.connectTimeout",
       "type": "java.lang.Integer",
       "description": "The connection timeout of the underlying HttpClient used by the HTTP task."
+    },
+    {
+      "name": "conductor.tasks.http.ssrf-protection.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Enables the SSRF guard on the HTTP task. When enabled, requests (and any redirects the client follows) whose target resolves to a loopback, any-local, link-local (including the 169.254.169.254 / fd00:ec2::254 cloud-metadata addresses), site-local, multicast or IPv6 unique-local address are rejected unless the host is explicitly allow-listed.",
+      "sourceType": "com.netflix.conductor.tasks.http.HttpTask",
+      "defaultValue": true
+    },
+    {
+      "name": "conductor.tasks.http.ssrf-protection.allowed-hosts",
+      "type": "java.lang.String",
+      "description": "Comma-separated list of host names that are exempt from the SSRF guard even when they resolve to an otherwise-disallowed internal address. Host names are matched case-insensitively. Empty by default, meaning no internal address is reachable while the guard is enabled.",
+      "sourceType": "com.netflix.conductor.tasks.http.HttpTask"
     }
   ]
 }

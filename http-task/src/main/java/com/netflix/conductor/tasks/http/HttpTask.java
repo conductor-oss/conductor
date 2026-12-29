@@ -18,11 +18,14 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.http.*;
 import org.springframework.stereotype.Component;
 import org.springframework.util.MultiValueMap;
@@ -64,18 +67,103 @@ public class HttpTask extends WorkflowSystemTask {
     protected ObjectMapper objectMapper;
     protected RestTemplateProvider restTemplateProvider;
     private final String requestParameter;
+    private final SsrfProtectionSettings ssrfProtectionSettings;
 
     @Autowired
+    public HttpTask(
+            RestTemplateProvider restTemplateProvider,
+            ObjectMapper objectMapper,
+            @Value("${conductor.tasks.http.ssrf-protection.enabled:true}")
+                    boolean ssrfProtectionEnabled,
+            @Value("${conductor.tasks.http.ssrf-protection.allowed-hosts:}")
+                    String ssrfAllowedHostsCsv,
+            @Value("${conductor.ai.outbound.allow-private-networks:false}")
+                    boolean allowPrivateAiOrigins,
+            @Value("${conductor.ai.outbound.allowed-origins:}") String allowedAiOriginsCsv,
+            Environment environment) {
+        this(
+                TASK_TYPE_HTTP,
+                restTemplateProvider,
+                objectMapper,
+                new SsrfProtectionSettings(
+                        ssrfProtectionEnabled,
+                        ssrfAllowedHostsCsv,
+                        allowPrivateAiOrigins,
+                        allowedAiOriginsCsv,
+                        SsrfProtectionSettings.resolveAllowedAiOrigins(environment)));
+    }
+
+    /**
+     * Preserves the direct-construction API for callers that provide a comma-separated AI origin
+     * list themselves. Spring uses the binder-aware constructor above so indexed properties work
+     * too.
+     */
+    public HttpTask(
+            RestTemplateProvider restTemplateProvider,
+            ObjectMapper objectMapper,
+            boolean ssrfProtectionEnabled,
+            String ssrfAllowedHostsCsv,
+            boolean allowPrivateAiOrigins,
+            String allowedAiOriginsCsv) {
+        this(
+                TASK_TYPE_HTTP,
+                restTemplateProvider,
+                objectMapper,
+                new SsrfProtectionSettings(
+                        ssrfProtectionEnabled,
+                        ssrfAllowedHostsCsv,
+                        allowPrivateAiOrigins,
+                        allowedAiOriginsCsv));
+    }
+
+    public HttpTask(
+            RestTemplateProvider restTemplateProvider,
+            ObjectMapper objectMapper,
+            @Value("${conductor.tasks.http.ssrf-protection.enabled:true}")
+                    boolean ssrfProtectionEnabled,
+            @Value("${conductor.tasks.http.ssrf-protection.allowed-hosts:}")
+                    String ssrfAllowedHostsCsv) {
+        this(
+                TASK_TYPE_HTTP,
+                restTemplateProvider,
+                objectMapper,
+                SsrfProtectionSettings.withDirectAllowlist(
+                        ssrfProtectionEnabled, ssrfAllowedHostsCsv));
+    }
+
     public HttpTask(RestTemplateProvider restTemplateProvider, ObjectMapper objectMapper) {
-        this(TASK_TYPE_HTTP, restTemplateProvider, objectMapper);
+        this(TASK_TYPE_HTTP, restTemplateProvider, objectMapper, SsrfProtectionSettings.defaults());
     }
 
     public HttpTask(
             String name, RestTemplateProvider restTemplateProvider, ObjectMapper objectMapper) {
+        this(name, restTemplateProvider, objectMapper, SsrfProtectionSettings.defaults());
+    }
+
+    /** Test-visible: lets a test enable/disable the SSRF guard or allowlist a target host. */
+    HttpTask(
+            String name,
+            RestTemplateProvider restTemplateProvider,
+            ObjectMapper objectMapper,
+            boolean ssrfProtectionEnabled,
+            Set<String> ssrfAllowedHosts) {
+        this(
+                name,
+                restTemplateProvider,
+                objectMapper,
+                new SsrfProtectionSettings(ssrfProtectionEnabled, ssrfAllowedHosts));
+    }
+
+    HttpTask(
+            String name,
+            RestTemplateProvider restTemplateProvider,
+            ObjectMapper objectMapper,
+            SsrfProtectionSettings ssrfProtectionSettings) {
         super(name);
         this.restTemplateProvider = restTemplateProvider;
         this.objectMapper = objectMapper;
         this.requestParameter = REQUEST_PARAMETER_NAME;
+        this.ssrfProtectionSettings = ssrfProtectionSettings;
         LOGGER.info("{} initialized...", getTaskType());
     }
 
@@ -172,12 +260,11 @@ public class HttpTask extends WorkflowSystemTask {
 
         HttpResponse response = new HttpResponse();
         try {
+            URI uri = toUri(input.getUri());
+            rejectInternalTarget(uri);
             ResponseEntity<String> responseEntity =
                     restTemplate.exchange(
-                            toUri(input.getUri()),
-                            HttpMethod.valueOf(input.getMethod()),
-                            request,
-                            String.class);
+                            uri, HttpMethod.valueOf(input.getMethod()), request, String.class);
             if (responseEntity.getStatusCode().is2xxSuccessful() && responseEntity.hasBody()) {
                 response.body = extractBody(responseEntity.getBody());
             }
@@ -212,6 +299,18 @@ public class HttpTask extends WorkflowSystemTask {
         } catch (IllegalArgumentException notEncoded) {
             return UriComponentsBuilder.fromUriString(uri).build().encode().toUri();
         }
+    }
+
+    /**
+     * Rejects a target that resolves to a loopback, link-local (including the 169.254.169.254 /
+     * fd00:ec2::254 cloud metadata addresses), site-local, any-local, multicast or IPv6
+     * unique-local address, unless its host is in the configured allowlist. The host is resolved
+     * once and every returned address is checked, so a DNS record with both a public and an
+     * internal answer cannot slip a request past the guard. Validates the same URI that is about to
+     * be dialed (post brace/encoding handling in {@link #toUri}), not the raw input string.
+     */
+    private void rejectInternalTarget(URI uri) {
+        ssrfProtectionSettings.rejectInternalTarget(uri);
     }
 
     private Object extractBody(String responseBody) {

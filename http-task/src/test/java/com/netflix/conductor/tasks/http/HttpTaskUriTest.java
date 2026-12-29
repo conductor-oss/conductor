@@ -63,9 +63,12 @@ public class HttpTaskUriTest {
         server.start();
         httpTask =
                 new HttpTask(
+                        com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_HTTP,
                         new DefaultRestTemplateProvider(
                                 Duration.ofSeconds(5), Duration.ofSeconds(5)),
-                        new ObjectMapper());
+                        new ObjectMapper(),
+                        false,
+                        java.util.Collections.emptySet());
     }
 
     @After
