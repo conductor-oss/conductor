@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
 
 import okhttp3.OkHttpClient;
@@ -30,6 +31,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A tool-call turn from the conversation history carries the placeholder text "{}" (see {@code
@@ -96,6 +98,51 @@ class AnthropicChatModelToolTurnTest {
             List<String> blockTypes = new ArrayList<>();
             assistant.get("content").forEach(block -> blockTypes.add(block.get("type").asString()));
             assertEquals(List.of("tool_use"), blockTypes);
+        }
+    }
+
+    @Test
+    void toolUseCutOffAtTheOutputLimitKeepsMaxTokens() throws Exception {
+        var response = callWithToolUse("max_tokens");
+
+        assertEquals("MAX_TOKENS", response.getResult().getMetadata().getFinishReason());
+        assertTrue(response.getResult().getOutput().hasToolCalls());
+    }
+
+    @Test
+    void toolUseWithEndTurnReportsToolCalls() throws Exception {
+        var response = callWithToolUse("end_turn");
+
+        assertEquals("TOOL_CALLS", response.getResult().getMetadata().getFinishReason());
+        assertTrue(response.getResult().getOutput().hasToolCalls());
+    }
+
+    private static ChatResponse callWithToolUse(String stopReason) throws Exception {
+        String body =
+                """
+                {"id":"msg_2","type":"message","role":"assistant",
+                 "content":[{"type":"tool_use","id":"toolu_2","name":"write_file",
+                             "input":{"path":"report.md"}}],
+                 "model":"claude-opus-5-5","stop_reason":"%s",
+                 "usage":{"input_tokens":10,"output_tokens":256}}
+                """
+                        .formatted(stopReason);
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(
+                    new MockResponse().setHeader("Content-Type", "application/json").setBody(body));
+            server.start();
+            String baseUrl = server.url("/").toString().replaceAll("/$", "");
+            AnthropicChatModel chatModel =
+                    new AnthropicChatModel(
+                            new AnthropicMessagesApi(new OkHttpClient(), "test-key", baseUrl));
+
+            return chatModel.call(
+                    new Prompt(
+                            List.of(new UserMessage("Write the report.")),
+                            AnthropicChatOptions.builder()
+                                    .model("claude-opus-5-5")
+                                    .maxTokens(256)
+                                    .build()));
         }
     }
 }
