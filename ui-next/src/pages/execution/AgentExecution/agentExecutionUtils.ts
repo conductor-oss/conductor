@@ -67,6 +67,70 @@ function decisionTaskEvent(
   };
 }
 
+/** Task types of the workflow tools; their output names the started workflow. */
+const WORKFLOW_TOOL_TASK_TYPES = new Set([
+  "AGENT_WORKFLOW_TOOL",
+  "AGENT_WORKFLOW_STATUS",
+  "AGENT_WORKFLOW_WAIT",
+  "AGENT_WORKFLOW_CANCEL",
+  "AGENT_WORKFLOW_RETRY",
+]);
+
+/**
+ * Runtime checks the server adds around an agent. They are not tool calls: the workflow end wait
+ * always runs, the workflow end check shows only when it reminded the LLM to wait, and the token
+ * check shows only when it stopped the agent at its token or time limit.
+ */
+function isAgentRuntimeCheck(task: ExecutionTask): boolean {
+  switch (task.taskType) {
+    case "AGENT_WORKFLOW_END_WAIT":
+      return true;
+    case "AGENT_WORKFLOW_END_CHECK":
+      return task.outputData?.passed === true;
+    case "AGENT_TOKEN_CHECK":
+      return task.outputData?.stop === false;
+    default:
+      return false;
+  }
+}
+
+/** The workflow a workflow tool task started or acts on, from its output. */
+function startedWorkflowIdOf(task: ExecutionTask): string | undefined {
+  if (!WORKFLOW_TOOL_TASK_TYPES.has(task.taskType)) return undefined;
+  const id = task.outputData?.workflowId;
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+
+/** The tool name the LLM called; the server sets it on the input of each tool task it dispatches. */
+function toolNameOf(task: ExecutionTask): string {
+  const name = task.inputData?._agent_tool_name;
+  return typeof name === "string" && name !== "" ? name : task.taskType;
+}
+
+/** A short preview of a tool call's output for its summary line. */
+function outputPreviewOf(
+  task: ExecutionTask,
+  output: Record<string, unknown>,
+  failed: boolean,
+): string {
+  if (failed) return `Error: ${task.reasonForIncompletion ?? "failed"}`;
+  if (
+    task.taskType === "AGENT_TOKEN_CHECK" &&
+    typeof output.reason === "string"
+  ) {
+    return `Stopped: ${output.reason}`;
+  }
+  // Prefer unwrapped result if the only key is 'result'
+  const keys = Object.keys(output);
+  const val =
+    keys.length === 1 && keys[0] === "result" ? output["result"] : output;
+  try {
+    return (JSON.stringify(val) ?? "").slice(0, 80);
+  } catch {
+    return "[complex data]";
+  }
+}
+
 function isDecisionTask(task: ExecutionTask): boolean {
   return (
     task.taskType === "SWITCH" &&
@@ -1074,6 +1138,18 @@ export function transformWorkflowExecutionToAgentRun(
   // Group tasks by DO_WHILE iteration number; collect root-level tasks separately
   const iterMap = new Map<number, ExecutionTask[]>();
   const rootActiveTasks: ExecutionTask[] = [];
+  // The token check after the loop repeats a stop that a check in the loop already showed.
+  const stoppedInLoop = tasks.some(
+    (t) =>
+      t.taskType === "AGENT_TOKEN_CHECK" &&
+      t.loopOverTask &&
+      t.outputData?.stop === true,
+  );
+  const isShownAtRoot = (task: ExecutionTask) =>
+    isDecisionTask(task) ||
+    (!ITER_INFRA.has(task.taskType) &&
+      !isAgentRuntimeCheck(task) &&
+      !(stoppedInLoop && task.taskType === "AGENT_TOKEN_CHECK"));
   const parallelGroups = parallelGroupsByTaskReference(tasks);
   for (const task of tasks) {
     const iter = task.loopOverTask
@@ -1082,7 +1158,7 @@ export function transformWorkflowExecutionToAgentRun(
     if (iter !== null) {
       if (!iterMap.has(iter)) iterMap.set(iter, []);
       iterMap.get(iter)!.push(task);
-    } else if (!ITER_INFRA.has(task.taskType) || isDecisionTask(task)) {
+    } else if (isShownAtRoot(task)) {
       // Root-level non-infrastructure: final LLM tasks, or entire simple agents
       rootActiveTasks.push(task);
     }
@@ -1121,6 +1197,7 @@ export function transformWorkflowExecutionToAgentRun(
         iterTasks.filter(
           (t) =>
             !ITER_INFRA.has(t.taskType) &&
+            !isAgentRuntimeCheck(t) &&
             t.taskType !== "SUB_WORKFLOW" &&
             t.taskType !== "LLM_CHAT_COMPLETE" &&
             !isDecisionTask(t),
@@ -1451,7 +1528,7 @@ export function transformWorkflowExecutionToAgentRun(
       for (const toolTask of toolWorkerTasks) {
         const idData = (toolTask.inputData ?? {}) as Record<string, unknown>;
         const od = (toolTask.outputData ?? {}) as Record<string, unknown>;
-        const toolName = toolTask.taskType;
+        const toolName = toolNameOf(toolTask);
         const failed = isFailedTaskStatus(toolTask.status);
         const toolDuration =
           toolTask.endTime && toolTask.startTime
@@ -1607,19 +1684,7 @@ export function transformWorkflowExecutionToAgentRun(
         }
 
         // Build a readable output preview for the summary line
-        const outputPreview = failed
-          ? `Error: ${toolTask.reasonForIncompletion ?? "failed"}`
-          : (() => {
-              // Prefer unwrapped result if the only key is 'result'
-              const keys = Object.keys(od);
-              const val =
-                keys.length === 1 && keys[0] === "result" ? od["result"] : od;
-              try {
-                return (JSON.stringify(val) ?? "").slice(0, 80);
-              } catch {
-                return "[complex data]";
-              }
-            })();
+        const outputPreview = outputPreviewOf(toolTask, od, failed);
 
         const toolTotalAttempts = toolAttemptCounts.get(
           toolTask.referenceTaskName,
@@ -1635,6 +1700,7 @@ export function transformWorkflowExecutionToAgentRun(
             output: failed ? toolTask.reasonForIncompletion : od,
           },
           toolArgs: cleanInput,
+          startedWorkflowId: startedWorkflowIdOf(toolTask),
           result: failed ? undefined : od,
           parallelGroup: parallelGroups.get(toolTask.referenceTaskName),
           success: taskSuccess(toolTask.status),
@@ -2024,13 +2090,14 @@ export function transformWorkflowExecutionToAgentRun(
               id: `${task.taskId}-tool`,
               type: EventType.TOOL_CALL,
               timestamp: task.startTime ?? 0,
-              toolName: task.taskType,
-              summary: task.taskType,
+              toolName: toolNameOf(task),
+              summary: toolNameOf(task),
               detail: {
                 input: cleanInput,
                 output: failed ? task.reasonForIncompletion : od,
               },
               toolArgs: cleanInput,
+              startedWorkflowId: startedWorkflowIdOf(task),
               result: failed ? undefined : od,
               parallelGroup: parallelGroups.get(task.referenceTaskName),
               success: taskSuccess(task.status),
