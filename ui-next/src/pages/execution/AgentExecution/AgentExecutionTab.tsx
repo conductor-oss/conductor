@@ -15,7 +15,8 @@ import {
   MockScenarioKey,
 } from "./mockData";
 import { AgentRunData, AgentStatus, AgentStrategy } from "./types";
-import { WorkflowExecution, WorkflowExecutionStatus } from "types/Execution";
+import { WorkflowExecution } from "types/Execution";
+import { TaskStatus } from "types/TaskStatus";
 import { HumanInputPanel } from "./HumanInputPanel";
 
 /** Sub-agents and parent workflows reached from the debugger are themselves
@@ -193,7 +194,10 @@ export function AgentExecutionTab({ execution }: AgentExecutionTabProps) {
 
   const metrics = computeMetrics(rootRun);
   const isUsingMockData = !execution?.workflowId;
-  const isPaused = execution?.status === WorkflowExecutionStatus.PAUSED;
+  // An execution that waits for a person stays RUNNING; the HUMAN task shows it.
+  const pendingHumanTask = execution?.tasks?.find(
+    (t) => t.taskType === "HUMAN" && t.status === TaskStatus.IN_PROGRESS,
+  );
 
   // Collect sub-agent names for MANUAL strategy selection
   const subAgentNames = useMemo<string[]>(() => {
@@ -241,10 +245,12 @@ export function AgentExecutionTab({ execution }: AgentExecutionTabProps) {
         </Alert>
       )}
 
-      {/* Human-in-the-loop input panel (only when execution is paused) */}
-      {isPaused && execution?.workflowId && (
+      {/* Human-in-the-loop input panel (only while a HUMAN task waits) */}
+      {pendingHumanTask && execution?.workflowId && (
         <HumanInputPanel
+          key={pendingHumanTask.taskId}
           executionId={execution.workflowId}
+          task={pendingHumanTask}
           subAgentNames={subAgentNames}
         />
       )}

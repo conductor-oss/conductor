@@ -1,16 +1,16 @@
 /**
- * HumanInputPanel — shown when an agent execution is PAUSED awaiting human input.
+ * HumanInputPanel — shown while an agent execution waits on a HUMAN task.
  *
- * Handles two cases:
- *   1. Tool approval  (@tool(approval_required=True)) — approve/reject buttons
- *   2. MANUAL strategy agent selection — dropdown + confirm button
+ * The task's response_schema says which answer the agent expects:
+ *   - `selected` — pick the next agent (MANUAL strategy)
+ *   - `approved` — approve or reject (tool approval, guardrail review)
+ *   - `response` — free text, alone or next to `approved`
  *
- * Talks to the embedded Conductor-Agents REST API (conductor-agentspan module,
- * gated by conductor.integrations.ai.enabled) — /api/agent/:id/status and
- * /api/agent/:id/respond.
+ * Answers go to the embedded Conductor-Agents REST API (conductor-agentspan module,
+ * gated by conductor.integrations.ai.enabled): /api/agent/:id/respond.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import {
   Alert,
   Box,
@@ -22,63 +22,36 @@ import {
   Typography,
 } from "@mui/material";
 import { CheckCircle, XCircle, CaretDown } from "@phosphor-icons/react";
-
-interface PendingTool {
-  taskRefName?: string;
-  tool_name?: string;
-  parameters?: Record<string, unknown>;
-  response_schema?: Record<string, unknown>;
-}
-
-interface AgentStatusResponse {
-  isWaiting?: boolean;
-  pendingTool?: PendingTool;
-}
+import { ExecutionTask } from "types/Execution";
 
 interface HumanInputPanelProps {
   executionId: string;
+  /** The HUMAN task in progress. Key the panel by its taskId: each task is a new question. */
+  task: ExecutionTask;
   /** List of sub-agent names for MANUAL strategy selection */
   subAgentNames?: string[];
 }
 
-function isManualSelection(pendingTool: PendingTool | undefined): boolean {
-  if (!pendingTool?.tool_name) return false;
-  const name = pendingTool.tool_name.toLowerCase();
-  return name.includes("process_selection") || name.includes("selection");
+type AnswerFields = Record<string, { enum?: string[] } | undefined>;
+
+/** The fields the agent accepts. Without a schema, assume a plain approval. */
+function answerFields(task: ExecutionTask): AnswerFields {
+  const schema = task.inputData?.response_schema as
+    | { properties?: AnswerFields }
+    | undefined;
+  return schema?.properties ?? { approved: {} };
 }
 
-function usePendingTool(executionId: string): {
-  pendingTool: PendingTool | undefined;
-  loading: boolean;
-} {
-  const [pendingTool, setPendingTool] = useState<PendingTool | undefined>(
-    undefined,
-  );
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let cancelled = false;
-    const fetchStatus = async () => {
-      try {
-        const res = await fetch(`/api/agent/${executionId}/status`);
-        if (!res.ok || cancelled) return;
-        const data: AgentStatusResponse = await res.json();
-        if (!cancelled) {
-          setPendingTool(data.isWaiting ? data.pendingTool : undefined);
-        }
-      } catch {
-        // ignore — panel shows a fallback when tool is undefined
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-    fetchStatus();
-    return () => {
-      cancelled = true;
-    };
-  }, [executionId]);
-
-  return { pendingTool, loading };
+/** What the person is asked about: the prompt, the parameters or the pending tool calls. */
+function requestDetails(task: ExecutionTask): string | undefined {
+  const input: Record<string, unknown> = task.inputData ?? {};
+  if (typeof input._prompt === "string" && input._prompt) return input._prompt;
+  for (const value of [input.parameters, input.tool_calls]) {
+    if (value && typeof value === "object" && Object.keys(value).length > 0) {
+      return JSON.stringify(value, null, 2);
+    }
+  }
+  return undefined;
 }
 
 async function callRespond(
@@ -100,13 +73,9 @@ async function callRespond(
 
 function ApprovalForm({
   executionId,
-  toolName,
-  parameters,
   onDone,
 }: {
   executionId: string;
-  toolName?: string;
-  parameters?: Record<string, unknown>;
   onDone: () => void;
 }) {
   const [rejectReason, setRejectReason] = useState("");
@@ -145,34 +114,6 @@ function ApprovalForm({
 
   return (
     <Box>
-      {/* Tool name + parameters */}
-      <Box sx={{ mb: 1.5 }}>
-        <Typography sx={{ fontWeight: 700, fontSize: "0.8rem", mb: 0.25 }}>
-          {toolName ?? "Tool call"}
-        </Typography>
-        {parameters && Object.keys(parameters).length > 0 && (
-          <Box
-            component="pre"
-            sx={{
-              m: 0,
-              p: 1,
-              backgroundColor: "grey.50",
-              border: "1px solid",
-              borderColor: "divider",
-              borderRadius: 0.5,
-              fontSize: "0.72rem",
-              fontFamily: "monospace",
-              whiteSpace: "pre-wrap",
-              wordBreak: "break-word",
-              maxHeight: 160,
-              overflowY: "auto",
-            }}
-          >
-            {JSON.stringify(parameters, null, 2)}
-          </Box>
-        )}
-      </Box>
-
       {/* Reject reason input (conditional) */}
       {showRejectInput && (
         <TextField
@@ -238,6 +179,63 @@ function ApprovalForm({
         )}
       </Box>
 
+      {error && (
+        <Alert severity="error" sx={{ mt: 1, fontSize: "0.75rem", py: 0.25 }}>
+          {error}
+        </Alert>
+      )}
+    </Box>
+  );
+}
+
+// ─── Free-text answer form ────────────────────────────────────────────────────
+
+function AnswerForm({
+  executionId,
+  onDone,
+}: {
+  executionId: string;
+  onDone: () => void;
+}) {
+  const [answer, setAnswer] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const send = useCallback(async () => {
+    setSubmitting(true);
+    setError(null);
+    try {
+      await callRespond(executionId, { response: answer });
+      onDone();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }, [executionId, answer, onDone]);
+
+  return (
+    <Box>
+      <Box sx={{ display: "flex", gap: 1, alignItems: "flex-start" }}>
+        <TextField
+          size="small"
+          fullWidth
+          multiline
+          placeholder="Type an answer"
+          value={answer}
+          onChange={(e) => setAnswer(e.target.value)}
+          inputProps={{ "aria-label": "Answer", style: { fontSize: "0.8rem" } }}
+        />
+        <Button
+          variant="contained"
+          size="small"
+          onClick={send}
+          disabled={submitting || !answer.trim()}
+          sx={{ fontSize: "0.75rem", textTransform: "none", flexShrink: 0 }}
+        >
+          Send answer
+        </Button>
+      </Box>
       {error && (
         <Alert severity="error" sx={{ mt: 1, fontSize: "0.75rem", py: 0.25 }}>
           {error}
@@ -323,12 +321,18 @@ function AgentSelectionForm({
 
 export function HumanInputPanel({
   executionId,
+  task,
   subAgentNames = [],
 }: HumanInputPanelProps) {
-  const { pendingTool, loading } = usePendingTool(executionId);
   const [dismissed, setDismissed] = useState(false);
 
   if (dismissed) return null;
+
+  const onDone = () => setDismissed(true);
+  const fields = answerFields(task);
+  const agentNames = fields.selected?.enum ?? subAgentNames;
+  const toolName = task.inputData?.tool_name as string | undefined;
+  const details = requestDetails(task);
 
   return (
     <Box
@@ -373,27 +377,49 @@ export function HumanInputPanel({
             Waiting for your input
           </Typography>
 
-          {loading ? (
-            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-              <CircularProgress size={14} sx={{ color: "#f59e0b" }} />
-              <Typography sx={{ fontSize: "0.75rem", color: "text.secondary" }}>
-                Loading pending action…
-              </Typography>
-            </Box>
-          ) : isManualSelection(pendingTool) ? (
-            <AgentSelectionForm
-              executionId={executionId}
-              subAgentNames={subAgentNames.length > 0 ? subAgentNames : ["0"]}
-              onDone={() => setDismissed(true)}
-            />
-          ) : (
-            <ApprovalForm
-              executionId={executionId}
-              toolName={pendingTool?.tool_name}
-              parameters={pendingTool?.parameters}
-              onDone={() => setDismissed(true)}
-            />
+          {toolName && (
+            <Typography sx={{ fontWeight: 700, fontSize: "0.8rem", mb: 0.25 }}>
+              {toolName}
+            </Typography>
           )}
+          {details && (
+            <Box
+              component="pre"
+              sx={{
+                m: 0,
+                mb: 1.5,
+                p: 1,
+                backgroundColor: "grey.50",
+                border: "1px solid",
+                borderColor: "divider",
+                borderRadius: 0.5,
+                fontSize: "0.72rem",
+                fontFamily: "monospace",
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-word",
+                maxHeight: 160,
+                overflowY: "auto",
+              }}
+            >
+              {details}
+            </Box>
+          )}
+
+          <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+            {fields.selected && (
+              <AgentSelectionForm
+                executionId={executionId}
+                subAgentNames={agentNames.length > 0 ? agentNames : ["0"]}
+                onDone={onDone}
+              />
+            )}
+            {fields.approved && (
+              <ApprovalForm executionId={executionId} onDone={onDone} />
+            )}
+            {fields.response && (
+              <AnswerForm executionId={executionId} onDone={onDone} />
+            )}
+          </Box>
         </Box>
       </Box>
     </Box>
