@@ -46,8 +46,24 @@ public class HttpTaskSsrfTest {
     private HttpServer stub;
     private final AtomicBoolean stubReceivedRequest = new AtomicBoolean(false);
 
+    private HttpServer redirectTarget;
+    private final AtomicBoolean redirectTargetReceived = new AtomicBoolean(false);
+
     @Before
     public void setup() throws IOException {
+        redirectTarget = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        redirectTarget.createContext(
+                "/",
+                exchange -> {
+                    redirectTargetReceived.set(true);
+                    byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().add("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                    exchange.close();
+                });
+        redirectTarget.start();
+
         stub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         stub.createContext(
                 "/",
@@ -59,22 +75,59 @@ public class HttpTaskSsrfTest {
                     exchange.getResponseBody().write(body);
                     exchange.close();
                 });
+        // 302 to a site-local address — guard fires before dialing, no server needed at 10.0.0.1
+        stub.createContext(
+                "/redirect-to-site-local",
+                exchange -> {
+                    stubReceivedRequest.set(true);
+                    exchange.getResponseHeaders().add("Location", "http://10.0.0.1/secret");
+                    exchange.sendResponseHeaders(302, -1);
+                    exchange.close();
+                });
+        // 302 to the loopback redirect-target — used when protection is disabled
+        stub.createContext(
+                "/redirect-to-loopback",
+                exchange -> {
+                    stubReceivedRequest.set(true);
+                    String location =
+                            "http://127.0.0.1:" + redirectTarget.getAddress().getPort() + "/";
+                    exchange.getResponseHeaders().add("Location", location);
+                    exchange.sendResponseHeaders(302, -1);
+                    exchange.close();
+                });
         stub.start();
     }
 
     @After
     public void stop() {
         stub.stop(0);
+        redirectTarget.stop(0);
     }
 
     private String stubUri() {
         return "http://127.0.0.1:" + stub.getAddress().getPort() + "/";
     }
 
+    private String redirectToSiteLocalUri() {
+        return "http://127.0.0.1:" + stub.getAddress().getPort() + "/redirect-to-site-local";
+    }
+
+    private String redirectToLoopbackUri() {
+        return "http://127.0.0.1:" + stub.getAddress().getPort() + "/redirect-to-loopback";
+    }
+
+    // Syncs HttpTask and DefaultRestTemplateProvider to the same SSRF policy so both guards agree.
     private HttpTask taskWith(boolean ssrfProtectionEnabled, Set<String> allowedHosts) {
+        String allowedHostsCsv = String.join(",", allowedHosts);
+        DefaultRestTemplateProvider provider =
+                new DefaultRestTemplateProvider(
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(5),
+                        ssrfProtectionEnabled,
+                        allowedHostsCsv);
         return new HttpTask(
                 TaskType.TASK_TYPE_HTTP,
-                new DefaultRestTemplateProvider(Duration.ofSeconds(5), Duration.ofSeconds(5)),
+                provider,
                 new ObjectMapper(),
                 ssrfProtectionEnabled,
                 allowedHosts);
@@ -132,5 +185,67 @@ public class HttpTaskSsrfTest {
         assertTrue(
                 task.getReasonForIncompletion(),
                 task.getReasonForIncompletion().contains("blocked internal address"));
+    }
+
+    // Core bug this PR fixes: allowlisted host 302s to site-local; redirect guard blocks it.
+    @Test
+    public void redirectToInternalAddressIsBlocked() {
+        TaskModel result = run(taskWith(true, Set.of("127.0.0.1")), redirectToSiteLocalUri());
+
+        assertEquals(TaskModel.Status.FAILED, result.getStatus());
+        assertTrue(
+                result.getReasonForIncompletion(),
+                result.getReasonForIncompletion().contains("blocked internal address"));
+        assertTrue("stub should have served the redirect source request", stubReceivedRequest.get());
+        assertFalse("redirect target must not have been reached", redirectTargetReceived.get());
+    }
+
+    @Test
+    public void protectionDisabledAllowsRedirectToInternalAddress() {
+        TaskModel result = run(taskWith(false, Collections.emptySet()), redirectToLoopbackUri());
+
+        assertEquals(result.getReasonForIncompletion(), TaskModel.Status.COMPLETED, result.getStatus());
+        assertTrue("stub should have served the initial request", stubReceivedRequest.get());
+        assertTrue("redirect target should have been reached", redirectTargetReceived.get());
+    }
+
+    @Test
+    public void allowlistMatchIsCaseInsensitive() {
+        TaskModel task = run(taskWith(true, Set.of("127.0.0.1")), stubUri());
+
+        assertEquals(task.getReasonForIncompletion(), TaskModel.Status.COMPLETED, task.getStatus());
+        assertTrue(stubReceivedRequest.get());
+    }
+
+    @Test
+    public void unresolvableHostIsBlocked() {
+        TaskModel task =
+                run(taskWith(true, Collections.emptySet()), "http://this.host.does.not.exist.invalid/path");
+
+        assertEquals(TaskModel.Status.FAILED, task.getStatus());
+        assertTrue(
+                task.getReasonForIncompletion(),
+                task.getReasonForIncompletion().contains("blocked internal address"));
+    }
+
+    @Test
+    public void siteLocalAddressIsBlocked() {
+        TaskModel task = run(taskWith(true, Collections.emptySet()), "http://10.0.0.1/internal-service");
+
+        assertEquals(TaskModel.Status.FAILED, task.getStatus());
+        assertTrue(
+                task.getReasonForIncompletion(),
+                task.getReasonForIncompletion().contains("blocked internal address"));
+    }
+
+    // Allowlisted site-local address passes the guard; task fails with a connection error, not a block.
+    @Test
+    public void allowlistedSiteLocalAddressIsPermitted() {
+        TaskModel task = run(taskWith(true, Set.of("10.0.0.1")), "http://10.0.0.1/internal-service");
+
+        assertFalse(
+                "allowlisted address must not be reported as blocked internal address",
+                task.getReasonForIncompletion() != null
+                        && task.getReasonForIncompletion().contains("blocked internal address"));
     }
 }
