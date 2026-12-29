@@ -14,6 +14,7 @@ package com.netflix.conductor.core.execution.tasks;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
@@ -229,7 +230,13 @@ public class SubWorkflow extends WorkflowSystemTask {
                             "Transient error starting sub workflow %s: %s", name, te.getMessage()));
             task.addOutput(SUB_WORKFLOW_LAUNCH_ERROR, te.getMessage());
             LOGGER.info(
-                    "A transient backend error happened when task {} in {} tried to start sub workflow {}.",
+                    "A transient backend error happened when task {} in {} tried to start sub workflow {}: {}",
+                    task.getTaskId(),
+                    workflow.toShortString(),
+                    name,
+                    te.getMessage());
+            LOGGER.debug(
+                    "Transient error details when task {} in {} tried to start sub workflow {}",
                     task.getTaskId(),
                     workflow.toShortString(),
                     name,
@@ -352,6 +359,15 @@ public class SubWorkflow extends WorkflowSystemTask {
     public boolean isAsync() {
         // conductor.app.subWorkflowSync: start the child inside the parent's decide.
         return !sync;
+    }
+
+    @Override
+    public Optional<Long> getEvaluationOffset(TaskModel taskModel, long maxOffset) {
+        if (taskModel.getStatus() == TaskModel.Status.SCHEDULED && taskModel.getPollCount() > 1) {
+            long backoff = 1L << Math.min(taskModel.getPollCount() - 1, 10);
+            return Optional.of(Math.min(backoff, Math.max(1L, maxOffset)));
+        }
+        return Optional.empty();
     }
 
     private void updateTaskStatus(WorkflowModel subworkflow, TaskModel task) {
