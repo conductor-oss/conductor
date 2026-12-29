@@ -133,7 +133,14 @@ public class TaskResource {
             @RequestParam(value = "workerid", required = false) String workerId,
             @RequestBody Map<String, Object> output) {
 
-        return taskService.updateTask(workflowId, taskRefName, status, workerId, output);
+        String taskId = taskService.updateTask(workflowId, taskRefName, status, workerId, output);
+        if (taskId == null) {
+            throw new NotFoundException(
+                    String.format(
+                            "Found no running task %s of workflow %s to update",
+                            taskRefName, workflowId));
+        }
+        return taskId;
     }
 
     @PostMapping(

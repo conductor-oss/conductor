@@ -13,6 +13,7 @@
 package com.netflix.conductor.service;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.Test;
@@ -27,13 +28,16 @@ import com.netflix.conductor.common.metadata.tasks.Task;
 import com.netflix.conductor.common.metadata.tasks.TaskResult;
 import com.netflix.conductor.common.run.SearchResult;
 import com.netflix.conductor.common.run.TaskSummary;
+import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.dao.QueueDAO;
+import com.netflix.conductor.model.TaskModel;
 
 import jakarta.validation.ConstraintViolationException;
 
 import static com.netflix.conductor.TestUtils.getConstraintViolationMessages;
 
 import static org.junit.Assert.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -242,5 +246,40 @@ public class TaskServiceTest {
         when(executionService.getSearchTasksV2("query", "*", 0, 2, "Sort"))
                 .thenReturn(searchResult);
         assertEquals(searchResult, taskService.searchV2(0, 2, "Sort", "*", "query"));
+    }
+
+    @Test(expected = NotFoundException.class)
+    public void testUpdateTaskByRefNameThrowsNotFoundWhenNoPendingTask() {
+        when(executionService.getPendingTaskForWorkflow("missing_ref", "wf-123")).thenReturn(null);
+
+        taskService.updateTask(
+                "wf-123", "missing_ref", TaskResult.Status.COMPLETED, "worker-1", Map.of());
+    }
+
+    @Test
+    public void testUpdateTaskByRefNameUpdatesPendingTask() {
+        Task pendingTask = new Task();
+        pendingTask.setTaskId("task-783");
+        pendingTask.setWorkflowInstanceId("wf-123");
+        pendingTask.setReferenceTaskName("human_ref");
+        pendingTask.setTaskType("HUMAN");
+        pendingTask.setStatus(Task.Status.IN_PROGRESS);
+
+        TaskModel updatedModel = new TaskModel();
+        updatedModel.setTaskId("task-783");
+        updatedModel.setStatus(TaskModel.Status.COMPLETED);
+
+        when(executionService.getPendingTaskForWorkflow("human_ref", "wf-123"))
+                .thenReturn(pendingTask);
+        when(executionService.updateTask(any(TaskResult.class))).thenReturn(updatedModel);
+
+        String taskId =
+                taskService.updateTask(
+                        "wf-123",
+                        "human_ref",
+                        TaskResult.Status.COMPLETED,
+                        "worker-1",
+                        Map.of("approved", true));
+        assertEquals("task-783", taskId);
     }
 }
