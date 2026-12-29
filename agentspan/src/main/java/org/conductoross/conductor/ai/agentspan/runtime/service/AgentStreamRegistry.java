@@ -258,6 +258,9 @@ public class AgentStreamRegistry {
                                 String execId = entry.getKey();
                                 buffers.remove(execId);
                                 sequences.remove(execId);
+                                // Also remove any alias entries where this execution was the target.
+                                // This prevents memory leaks when child workflows alias to parents.
+                                aliases.entrySet().removeIf(e -> e.getValue().equals(execId));
                                 logger.debug("Cleaned up buffer for execution {}", execId);
                                 return true;
                             }
