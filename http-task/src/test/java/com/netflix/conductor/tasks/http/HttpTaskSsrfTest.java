@@ -196,7 +196,8 @@ public class HttpTaskSsrfTest {
         assertTrue(
                 result.getReasonForIncompletion(),
                 result.getReasonForIncompletion().contains("blocked internal address"));
-        assertTrue("stub should have served the redirect source request", stubReceivedRequest.get());
+        assertTrue(
+                "stub should have served the redirect source request", stubReceivedRequest.get());
         assertFalse("redirect target must not have been reached", redirectTargetReceived.get());
     }
 
@@ -204,7 +205,8 @@ public class HttpTaskSsrfTest {
     public void protectionDisabledAllowsRedirectToInternalAddress() {
         TaskModel result = run(taskWith(false, Collections.emptySet()), redirectToLoopbackUri());
 
-        assertEquals(result.getReasonForIncompletion(), TaskModel.Status.COMPLETED, result.getStatus());
+        assertEquals(
+                result.getReasonForIncompletion(), TaskModel.Status.COMPLETED, result.getStatus());
         assertTrue("stub should have served the initial request", stubReceivedRequest.get());
         assertTrue("redirect target should have been reached", redirectTargetReceived.get());
     }
@@ -220,7 +222,9 @@ public class HttpTaskSsrfTest {
     @Test
     public void unresolvableHostIsBlocked() {
         TaskModel task =
-                run(taskWith(true, Collections.emptySet()), "http://this.host.does.not.exist.invalid/path");
+                run(
+                        taskWith(true, Collections.emptySet()),
+                        "http://this.host.does.not.exist.invalid/path");
 
         assertEquals(TaskModel.Status.FAILED, task.getStatus());
         assertTrue(
@@ -230,7 +234,8 @@ public class HttpTaskSsrfTest {
 
     @Test
     public void siteLocalAddressIsBlocked() {
-        TaskModel task = run(taskWith(true, Collections.emptySet()), "http://10.0.0.1/internal-service");
+        TaskModel task =
+                run(taskWith(true, Collections.emptySet()), "http://10.0.0.1/internal-service");
 
         assertEquals(TaskModel.Status.FAILED, task.getStatus());
         assertTrue(
@@ -238,10 +243,12 @@ public class HttpTaskSsrfTest {
                 task.getReasonForIncompletion().contains("blocked internal address"));
     }
 
-    // Allowlisted site-local address passes the guard; task fails with a connection error, not a block.
+    // Allowlisted site-local address passes the guard; task fails with a connection error, not a
+    // block.
     @Test
     public void allowlistedSiteLocalAddressIsPermitted() {
-        TaskModel task = run(taskWith(true, Set.of("10.0.0.1")), "http://10.0.0.1/internal-service");
+        TaskModel task =
+                run(taskWith(true, Set.of("10.0.0.1")), "http://10.0.0.1/internal-service");
 
         assertFalse(
                 "allowlisted address must not be reported as blocked internal address",
