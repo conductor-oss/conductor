@@ -116,7 +116,9 @@ public class DummyPayloadStorage implements ExternalPayloadStorage {
                 file.createNewFile();
                 LOGGER.debug("Created file: {}", filePath);
             }
-            IOUtils.copy(payload, new FileOutputStream(file));
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                IOUtils.copy(payload, out);
+            }
             LOGGER.debug("Written to {}", filePath);
         } catch (SecurityException | IOException e) {
             // just handle this exception here so that the test will fail in case it is thrown
