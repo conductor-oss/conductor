@@ -780,6 +780,26 @@ const DRAWN_WRONG = [
     ran: { orders: { status: FAILED, iteration: 3 } },
     drawn: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 3 } },
   },
+  {
+    name: "tries a task again until it gives up, and nothing is called before the code throws the error",
+    code: `
+      int[] attempt = {0};
+      TaskFailure[] error = {null};
+      doWhile("attempts", () -> {
+          attempt[0]++;
+          error[0] = null;
+          try {
+              tasks.boom(attempt[0]);
+          } catch (TaskFailure e) {
+              error[0] = e;
+          }
+      }, () -> error[0] != null && attempt[0] < 3);
+      if (error[0] != null) throw error[0];
+    `,
+    execution: recorded.limitRetryNoTask,
+    ran: { attempts: { status: COMPLETED, iteration: 3 } },
+    drawn: { attempts: { status: FAILED_WITH_TERMINAL_ERROR, iteration: 3 } },
+  },
 ];
 
 const byName = <T extends { name: string }>(cases: T[]) =>

@@ -447,8 +447,8 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      - The run is `COMPLETED_WITH_ERRORS` when the failure is of its last task, or when a `forEach`
        has items left: most often, the code caught the failure around the loop.
      - Otherwise the run is completed: its body handled the failure and went on.
-     - A `doWhile` whose condition was `false` is always completed. The SDK records the condition
-       after each pass (`<loop>_again`, `<loop>_again_2`, … in `continuation.recorded`).
+     - A caught failure did not stop a `doWhile` whose condition was `false`. The SDK records the
+       condition after each pass (`<loop>_again`, `<loop>_again_2`, … in `continuation.recorded`).
 
      ```java
      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
@@ -483,6 +483,7 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      | The body handles the failure of item 5, and the code throws it after the loop | `COMPLETED`, 5 | `FAILED`, 5 |
      | In item 5, the body joins an `async` lane that handles the failure of its own last task | `COMPLETED`, 5 | `COMPLETED_WITH_ERRORS`, 5 |
      | Item 3 stops the loop, and a `finally` around the loop calls a task | `FAILED`, 3 | `COMPLETED_WITH_ERRORS`, 3 |
+     | A `doWhile` ends on the failure of attempt 3, and the code throws it and calls nothing before | `COMPLETED`, 3 | the task's failed status, 3 |
 
      `nativeGraph.recorded.test.ts` has real executions of these. These are less common:
      - A run that stopped is also drawn as completed when:
