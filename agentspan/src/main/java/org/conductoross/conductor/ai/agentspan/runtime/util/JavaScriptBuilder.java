@@ -808,9 +808,10 @@ public class JavaScriptBuilder {
      *       one call in the turn, when that content has not exactly one {@code Arguments:} line
      *       with a JSON object, or when its {@code Tool:} line names another tool.
      *   <li>More than one group can own a call: an MCP or API tool config owns the tools of its
-     *       server (D16). The call gets one decision. A block of any group blocks it. Fixes that
-     *       differ block it too: each group fixed the original call, so no fix holds the change of
-     *       another. Equal fixes apply.
+     *       server (D16). The call gets one decision. A block of any group blocks it. A fix applies
+     *       only when every group that owns the call made the same fix (the same arguments, in any
+     *       key order). Otherwise the fix blocks the call: each group checked the original call, so
+     *       no group checked the fix of another.
      * </ul>
      */
     public static String resolveToolCallsScript() {
@@ -822,17 +823,25 @@ public class JavaScriptBuilder {
                         + "  var groups = toPlain($.groups) || [];"
                         + "  var owners = toPlain($.toolOwners) || {};"
                         + "  function refOf(call) { return String(call.taskReferenceName || call.name); }"
-                        // By call reference: the reasons that block a call, and the fixes of a
-                        // call. More than one group can own a call (D16).
+                        // By call reference: the number of groups that own a call, the reasons that
+                        // block it, and its fixes. More than one group can own a call (D16).
+                        + "  var owned = Object.create(null);"
                         + "  var blockedRefs = Object.create(null);"
                         + "  var fixes = Object.create(null);"
                         + "  var blockedCalls = {};"
                         + "  var reasons = [];"
                         + "  var changedCalls = {};"
                         + "  function block(ref, why) { blockedRefs[ref] = (blockedRefs[ref] || []).concat(why); }"
+                        // JSON text with sorted object keys, so that equal arguments compare equal.
+                        + "  function canon(v) {"
+                        + "    if (v === null || typeof v !== 'object') return JSON.stringify(v);"
+                        + "    if (Array.isArray(v)) return '[' + v.map(function(e) { return canon(e); }).join(',') + ']';"
+                        + "    return '{' + Object.keys(v).sort().map(function(k) {"
+                        + "      return JSON.stringify(k) + ':' + canon(v[k]); }).join(',') + '}';"
+                        + "  }"
                         + "  function sameArgs(fs) {"
                         + "    for (var s = 1; s < fs.length; s++) {"
-                        + "      if (JSON.stringify(fs[s].args) !== JSON.stringify(fs[0].args)) return false;"
+                        + "      if (canon(fs[s].args) !== canon(fs[0].args)) return false;"
                         + "    }"
                         + "    return true;"
                         + "  }"
@@ -866,6 +875,10 @@ public class JavaScriptBuilder {
                         + "      if (calls[c] && belongsTo(owners, calls[c].name, group.tool)) toolCalls.push(calls[c]);"
                         + "    }"
                         + "    if (toolCalls.length === 0) continue;"
+                        + "    for (var oc = 0; oc < toolCalls.length; oc++) {"
+                        + "      var oref = refOf(toolCalls[oc]);"
+                        + "      owned[oref] = (owned[oref] || 0) + 1;"
+                        + "    }"
                         + "    var verdicts = readVerdicts(group);"
                         + "    if (verdicts.blocked.length === 0 && group.changed === true) {"
                         // The Tool: line names the tool that the model called. For an MCP or API
@@ -886,11 +899,13 @@ public class JavaScriptBuilder {
                         + "      reasons.push(group.tool + ' (' + verdicts.blocked.join('; ') + ')');"
                         + "    }"
                         + "  }"
-                        // One decision for each call: a block of any group wins over a fix, and
-                        // fixes that differ block the call. Each group fixed the original call, so
-                        // no fix holds the change of another (D16).
+                        // One decision for each call: a block of any group wins over a fix. A fix
+                        // applies only when every group that owns the call made the same fix. Each
+                        // group checked the original call, so no group checked the fix of another
+                        // (D16).
                         + "  for (var ref in fixes) {"
-                        + "    if (blockedRefs[ref] || sameArgs(fixes[ref])) continue;"
+                        + "    if (blockedRefs[ref]) continue;"
+                        + "    if (fixes[ref].length === owned[ref] && sameArgs(fixes[ref])) continue;"
                         + "    for (var fi = 0; fi < fixes[ref].length; fi++) {"
                         + "      var fix = fixes[ref][fi];"
                         + "      var fixWhy = fix.fixers.length > 0 ? fix.fixers : ['the fixed call could not be applied'];"
@@ -971,9 +986,10 @@ public class JavaScriptBuilder {
      *   <li>A human approval keeps the result. {@code raise} and a human reject ended the run
      *       before this script; the tool already ran.
      *   <li>More than one group can own a result: an MCP or API tool config owns the tools of its
-     *       server (D16). The result gets one decision. A block of any group blocks it. Fixes that
-     *       differ block it too: each group fixed the original result, so no fix holds the change
-     *       of another. Equal fixes apply.
+     *       server (D16). The result gets one decision. A block of any group blocks it. A fix
+     *       applies only when every group that owns the result made the same fix (the same text).
+     *       Otherwise the fix blocks the result: each group checked the original result, so no
+     *       group checked the fix of another.
      * </ul>
      *
      * <p>A replaced result keeps its {@code _state_updates}. Results of other tools do not change.
@@ -1009,10 +1025,11 @@ public class JavaScriptBuilder {
                         + "    }"
                         + "    overrides[k] = text;"
                         + "  }"
-                        // By result key: the tool that the model called, the reasons that block
-                        // the result, and its fixed texts. More than one group can own a result
-                        // (D16).
+                        // By result key: the tool that the model called, the number of groups that
+                        // own the result, the reasons that block it, and its fixed texts. More than
+                        // one group can own a result (D16).
                         + "  var names = Object.create(null);"
+                        + "  var owned = Object.create(null);"
                         + "  var blocks = Object.create(null);"
                         + "  var fixes = Object.create(null);"
                         + "  var keys = [];"
@@ -1021,6 +1038,9 @@ public class JavaScriptBuilder {
                         + "    var group = groups[gi] || {};"
                         + "    var named = namedKeysOfTool(jo, calls, group.tool, owners);"
                         + "    if (named.length === 0) continue;"
+                        + "    for (var on = 0; on < named.length; on++) {"
+                        + "      owned[named[on].key] = (owned[named[on].key] || 0) + 1;"
+                        + "    }"
                         + "    var verdicts = readVerdicts(group);"
                         + "    if (verdicts.blocked.length === 0 && group.changed === true) {"
                         + "      if (named.length === 1 && group.content !== null && group.content !== undefined) {"
@@ -1039,15 +1059,16 @@ public class JavaScriptBuilder {
                         + "      }"
                         + "    }"
                         + "  }"
-                        // One decision for each result: a block of any group wins over a fix, and
-                        // fixes that differ block the result. Each group fixed the original
-                        // result, so no fix holds the change of another (D16).
+                        // One decision for each result: a block of any group wins over a fix, and a
+                        // fix applies only when every group that owns the result made the same fix.
+                        // Each group checked the original result, so no group checked the fix of
+                        // another (D16).
                         + "  for (var k = 0; k < keys.length; k++) {"
                         + "    var key = keys[k];"
                         + "    var why = blocks[key];"
                         + "    var fs = fixes[key] || [];"
                         + "    if (!why) {"
-                        + "      var same = fs.length > 0;"
+                        + "      var same = fs.length > 0 && fs.length === owned[key];"
                         + "      for (var s = 1; s < fs.length; s++) { if (fs[s].text !== fs[0].text) same = false; }"
                         + "      if (same) { replace(key, fs[0].text); continue; }"
                         + "      why = [];"
