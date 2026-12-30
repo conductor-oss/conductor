@@ -42,10 +42,15 @@ const bodyLists = (entry: any): any[][] => [
   entry?.loopOver ?? [],
 ];
 
-/** A human task nobody answered in time: the code gets an empty answer, not a failure. */
-const isUnanswered = (task: any) =>
-  task.taskType === TaskType.HUMAN &&
-  task.outputData?.["conductor.failedStatus"] === TaskStatus.TIMED_OUT;
+/**
+ * Whether the code never gets the failure of a task: it does not wait for an event or a workflow
+ * it starts, and a human task nobody answered in time gives it an empty answer.
+ */
+const isNotThrown = (task: any) =>
+  task.taskType === TaskType.EVENT ||
+  task.taskType === TaskType.START_WORKFLOW ||
+  (task.taskType === TaskType.HUMAN &&
+    task.outputData?.["conductor.failedStatus"] === TaskStatus.TIMED_OUT);
 
 /** A task's reference in the definition: a loop the server runs names those of its body `ref__1`, ... */
 const definedRef = (task: any): string =>
@@ -66,6 +71,16 @@ const laneOfList = (list: any[]): string => {
     .map(laneOf)
     .reduce((a, b) => (numberOf(b) < numberOf(a) ? b : a), laneOf(list[0]));
 };
+
+/**
+ * Whether a doWhile made no other pass because its condition was false. The SDK records the
+ * condition after each pass, on the last task of the pass: `<loop>_again`, `<loop>_again_2`, ...
+ */
+const endedByItself = (task: any, loop: string): boolean =>
+  Object.entries<any>(task.continuation?.recorded ?? {}).some(
+    ([name, record]) =>
+      record?.value === false && name.replace(/_\d+$/, "") === `${loop}_again`,
+  );
 
 /** One run of a loop of the code. */
 type Run = {
@@ -271,7 +286,6 @@ export const withNativeGraph = <
   // a repeatUntil gives the code its last check only, so the failure of an earlier one is not seen
   const checks = new Set(
     tasks
-      .filter((t) => t.taskType === TaskType.DO_WHILE)
       .map((t) => t.workflowTask)
       .filter((loop) => loop?.inputParameters?._items === undefined)
       .flatMap((loop) => loop?.loopOver ?? [])
@@ -279,16 +293,15 @@ export const withNativeGraph = <
   );
   /**
    * Whether a task failed and the code caught it. A JOIN has a caught failure when its reason
-   * (`<name>/<task id> ... completed with errors`) names a task that failed; an unanswered human
-   * task did not fail.
+   * (`<name>/<task id> ... completed with errors`) names a task whose failure the code gets.
    */
   const isCaughtFailure = (task: any) =>
     task.status === TaskStatus.COMPLETED_WITH_ERRORS &&
-    !isUnanswered(task) &&
+    !isNotThrown(task) &&
     (task.taskType !== TaskType.JOIN ||
       tasks.some(
         (t) =>
-          !isUnanswered(t) &&
+          !isNotThrown(t) &&
           task.reasonForIncompletion?.includes(`/${t.taskId} `),
       ));
   // the tasks whose failure the code caught, as their latest attempt
@@ -303,6 +316,8 @@ export const withNativeGraph = <
 
   /** How a run that ended, with no task that failed it, ended: a failure caught may have stopped it. */
   const endOf = (run: Run, members: any[], items: number[]): TaskStatus => {
+    if (members.some((t) => endedByItself(t, run.loop)))
+      return TaskStatus.COMPLETED;
     const inLastPass = caught.filter((t) =>
       places(definedRef(t)).some(
         (p) => p.run === run && p.pass === run.lastPass,

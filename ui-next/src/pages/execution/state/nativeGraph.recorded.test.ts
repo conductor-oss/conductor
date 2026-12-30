@@ -506,6 +506,57 @@ const WENT_ON = [
     execution: recorded.laterItemsOnlyAsync,
     ran: { orders: { status: COMPLETED, iteration: 5 } },
   },
+  {
+    name: "tries a task again until it gives up, and the code throws the error after the loop",
+    code: `
+      int[] attempt = {0};
+      TaskFailure[] error = {null};
+      doWhile("attempts", () -> {
+          attempt[0]++;
+          error[0] = null;
+          try {
+              tasks.boom(attempt[0]);
+          } catch (TaskFailure e) {
+              error[0] = e;
+              tasks.undo(attempt[0]);
+          }
+      }, () -> error[0] != null && attempt[0] < 3);
+      if (error[0] != null) throw error[0];
+    `,
+    execution: recorded.retryGivesUp,
+    ran: { attempts: { status: COMPLETED, iteration: 3 } },
+  },
+  {
+    name: "sends events that fail, and calls no task for the later items",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          if (n > 2) return;
+          event("audit").to("nosuchsink:x").send(Map.of("n", n)); // no such sink
+          tasks.step(n);
+      });
+      tasks.pause(9);
+    `,
+    execution: recorded.eventFails,
+    ran: { orders: { status: COMPLETED, iteration: 5 } },
+  },
+  {
+    name: "handles the error of the first item, and starts an async lane for each item that no code joins",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          if (n == 1) {
+              try {
+                  tasks.boom(n);
+              } catch (TaskFailure e) {
+                  tasks.undo(n);
+              }
+          }
+          async(() -> tasks.step(n));
+      });
+      tasks.pause(9);
+    `,
+    execution: recorded.firstItemHandled,
+    ran: { orders: { status: COMPLETED, iteration: 5 } },
+  },
 ];
 
 /** The execution does not show what the loop did: see the table in 03-server-changes.md. */
@@ -707,6 +758,27 @@ const DRAWN_WRONG = [
     execution: recorded.limitAsyncForEachJoined,
     ran: { orders: { status: FAILED, iteration: 2 } },
     drawn: { orders: { status: COMPLETED, iteration: 5 } },
+  },
+  {
+    name: "throws it again, and a finally around the loop calls a task",
+    code: `
+      try {
+          forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+              try {
+                  if (n == 3) tasks.boom(n);
+                  else tasks.step(n);
+              } catch (TaskFailure e) {
+                  tasks.undo(n);
+                  throw e;
+              }
+          });
+      } finally {
+          tasks.other(9);
+      }
+    `,
+    execution: recorded.limitFinally,
+    ran: { orders: { status: FAILED, iteration: 3 } },
+    drawn: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 3 } },
   },
 ];
 

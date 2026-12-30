@@ -953,6 +953,44 @@ describe("a loop whose body catches the failure of a step", () => {
     }
   });
 
+  it("is completed when the workflow it started failed: the code does not wait for it", () => {
+    const start = { ...step("start", [2]), type: TaskType.START_WORKFLOW };
+    const rows = rowsOf([start, other]).map((t: any) =>
+      t.referenceTaskName === "start"
+        ? {
+            ...t,
+            taskType: TaskType.START_WORKFLOW,
+            status: COMPLETED_WITH_ERRORS,
+          }
+        : t,
+    );
+    const { orders } = loopsOf([start, other], "COMPLETED", rows);
+    expect(orders).toMatchObject({ status: COMPLETED, iteration: 5 });
+  });
+
+  it("is stopped when a doWhile in the pass ended by itself", () => {
+    const inner = entry("poll", {
+      loops: ["orders", "polls"],
+      passes: [2, 1],
+      loopItems: { orders: 5 },
+    });
+    const list = [inner, step("boom", [2]), other];
+    const rows = rowsOf(list).map((t: any) =>
+      t.referenceTaskName === "poll"
+        ? {
+            ...t,
+            continuation: { recorded: { polls_again: { value: false } } },
+          }
+        : t,
+    );
+    const { orders, polls } = loopsOf(list, "COMPLETED", rows);
+    expect(polls).toMatchObject({ status: COMPLETED, iteration: 1 });
+    expect(orders).toMatchObject({
+      status: COMPLETED_WITH_ERRORS,
+      iteration: 2,
+    });
+  });
+
   it("is completed when the step thrown has a longer reference", () => {
     const first = { ...entry("boom_2", { lane: "main" }), name: "boom" };
     const { orders } = loopsOf(

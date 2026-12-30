@@ -441,11 +441,14 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      execution runs, and canceled when the execution stopped first.
    - A failure that the code caught can also stop a run that ended. The page looks for one in the
      run's last pass:
-     - The run is `FAILED` when the code threw the failure again and the workflow failed. The SDK
-       then adds a `TERMINATE` whose `terminationReason` names the task (`task <ref> <status>: …`).
+     - The run is `FAILED` when the code threw the failure again, called nothing else, and the
+       workflow failed. The SDK then adds a `TERMINATE` right after the run, whose
+       `terminationReason` names the task (`task <ref> <status>: …`).
      - The run is `COMPLETED_WITH_ERRORS` when the failure is of its last task, or when a `forEach`
        has items left: most often, the code caught the failure around the loop.
      - Otherwise the run is completed: its body handled the failure and went on.
+     - A `doWhile` whose condition was `false` is always completed. The SDK records the condition
+       after each pass (`<loop>_again`, `<loop>_again_2`, … in `continuation.recorded`).
 
      ```java
      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
@@ -459,6 +462,7 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      ```
 
      These are not failures that stop a run:
+     - the failure of an `EVENT` or a `START_WORKFLOW`: the code does not wait for them;
      - a `HUMAN` task nobody answered in time, and the `JOIN` that waited for it: the code gets an
        empty answer;
      - a check of a `repeatUntil` that a later check followed: the code gets the last one only;
@@ -478,6 +482,7 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      | Item 2 joins an `async` lane whose `forEach` of one task fails, and nothing catches it | `FAILED`, 2 | `COMPLETED`, 5 |
      | The body handles the failure of item 5, and the code throws it after the loop | `COMPLETED`, 5 | `FAILED`, 5 |
      | In item 5, the body joins an `async` lane that handles the failure of its own last task | `COMPLETED`, 5 | `COMPLETED_WITH_ERRORS`, 5 |
+     | Item 3 stops the loop, and a `finally` around the loop calls a task | `FAILED`, 3 | `COMPLETED_WITH_ERRORS`, 3 |
 
      `nativeGraph.recorded.test.ts` has real executions of these. These are less common:
      - A run that stopped is also drawn as completed when:
@@ -494,7 +499,7 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      - A run that failed the workflow is drawn as `COMPLETED_WITH_ERRORS` when the exception wraps
        a task's failure and its `TERMINATE` has no `metadata.loops`.
      - A run whose failure the code caught around the loop is drawn as `FAILED` when the code then
-       threw that failure out of the workflow.
+       threw that failure out of the workflow, and called nothing in between.
      - A run that ended is drawn as in progress, or as canceled, while no task its lane made after
        it, and no mark of the lane's end on a task in it, shows that it ended.
      - A run whose body only starts `async` lanes has too few passes: the SDK puts the lanes of
