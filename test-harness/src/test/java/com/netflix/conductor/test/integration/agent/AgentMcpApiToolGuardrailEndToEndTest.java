@@ -63,7 +63,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * for a whole server: an MCP server URL, or an OpenAPI spec URL. The model never calls the name of
  * that config. It calls the names of the tools that the server lists at run time ({@code
  * LIST_MCP_TOOLS}, {@code LIST_API_TOOLS}). The guardrails of such a config must check the calls
- * and the results of the tools of its server.
+ * and the results of the tools of its server, and its {@code approval_required} must hold the calls
+ * of those tools for a person.
  *
  * <p>Each test names the tool config after the server ({@code testkit_mcp}, {@code testkit_api}),
  * as the SDKs do ({@code mcp_tools}, {@code api_tools} by default), and the model calls the
@@ -257,6 +258,60 @@ class AgentMcpApiToolGuardrailEndToEndTest {
         assertResultGuardrailEndedTheRun(run, next, "testkit_api", "no_big_sums");
     }
 
+    // ── Approval ───────────────────────────────────────────────────────────────
+
+    /**
+     * {@code approval_required} on an MCP tool applies to the calls of its server's tools: the call
+     * waits for a person, and runs only after the approval.
+     */
+    @Test
+    void mcpToolThatNeedsApprovalWaitsForAPersonBeforeAServerToolRuns() {
+        assertCallWaitsForApprovalThenRuns(
+                mcpTool("testkit_mcp", List.of(), true), "CALL_MCP_TOOL", "MCP server");
+    }
+
+    /**
+     * {@code approval_required} on an API tool applies to the calls of the operations of its spec:
+     * the call waits for a person, and runs only after the approval.
+     */
+    @Test
+    void apiToolThatNeedsApprovalWaitsForAPersonBeforeAnApiOperationRuns() {
+        assertCallWaitsForApprovalThenRuns(apiTool("testkit_api", List.of(), true), "HTTP", "API");
+    }
+
+    private void assertCallWaitsForApprovalThenRuns(
+            ToolConfig tool, String toolTaskType, String server) {
+        String run = startAgent(tool, "Add 40000 and 2");
+        completeScriptedLlm(
+                runToNextLlmCall(run),
+                toolCallTurn(
+                        toolCall(
+                                "call_1",
+                                SERVER_TOOL,
+                                "mcp".equals(tool.getToolType()) ? "CALL_MCP_TOOL" : "HTTP",
+                                ADD_ARGUMENTS)));
+
+        Task approval = runToApprovalOrNextLlmCall(run);
+        Workflow workflow = executionService.getExecutionStatus(run, true);
+        assertEquals(
+                List.of(),
+                tasksOfType(workflow, toolTaskType),
+                tool.getName()
+                        + " needs approval, so the call of "
+                        + SERVER_TOOL
+                        + ", a tool of its server, must wait for a person; the "
+                        + server
+                        + " got the call without one");
+        assertNotNull(approval, "the call must wait for a person");
+
+        completeHumanTask(approval, Map.of("approved", true));
+        assertNotNull(runToNextLlmCall(run), "after the approval the model gets the result");
+        assertEquals(
+                1,
+                tasksOfType(executionService.getExecutionStatus(run, true), toolTaskType).size(),
+                "the approved call runs once");
+    }
+
     // ── Assertions ─────────────────────────────────────────────────────────────
 
     private void assertCallGuardrailEndedTheRun(String run, Task next, String guardrail) {
@@ -301,6 +356,11 @@ class AgentMcpApiToolGuardrailEndToEndTest {
 
     /** An MCP tool for the mcp-testkit server. {@code max_tools} keeps the tool filter out. */
     private static ToolConfig mcpTool(String name, GuardrailConfig guardrail) {
+        return mcpTool(name, List.of(guardrail), false);
+    }
+
+    private static ToolConfig mcpTool(
+            String name, List<GuardrailConfig> guardrails, boolean approvalRequired) {
         return ToolConfig.builder()
                 .name(name)
                 .description("Tools of the test MCP server")
@@ -313,12 +373,18 @@ class AgentMcpApiToolGuardrailEndToEndTest {
                                 100,
                                 "headers",
                                 Map.of("Authorization", "Bearer " + TESTKIT_AUTH)))
-                .guardrails(List.of(guardrail))
+                .guardrails(guardrails)
+                .approvalRequired(approvalRequired)
                 .build();
     }
 
     /** An API tool for the OpenAPI surface of mcp-testkit. */
     private static ToolConfig apiTool(String name, GuardrailConfig guardrail) {
+        return apiTool(name, List.of(guardrail), false);
+    }
+
+    private static ToolConfig apiTool(
+            String name, List<GuardrailConfig> guardrails, boolean approvalRequired) {
         return ToolConfig.builder()
                 .name(name)
                 .description("Operations of the test API")
@@ -331,7 +397,8 @@ class AgentMcpApiToolGuardrailEndToEndTest {
                                 100,
                                 "headers",
                                 Map.of("Authorization", "Bearer " + TESTKIT_AUTH)))
-                .guardrails(List.of(guardrail))
+                .guardrails(guardrails)
+                .approvalRequired(approvalRequired)
                 .build();
     }
 
@@ -406,6 +473,57 @@ class AgentMcpApiToolGuardrailEndToEndTest {
                             return workflow.getStatus().isTerminal();
                         });
         return next.get();
+    }
+
+    /**
+     * Runs the engine until a HUMAN task waits for a person. Returns it, or null when the run ends
+     * or schedules an LLM call first.
+     */
+    private Task runToApprovalOrNextLlmCall(String workflowId) {
+        AtomicReference<Task> waiting = new AtomicReference<>();
+        Awaitility.await()
+                .atMost(60, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .until(
+                        () -> {
+                            drainAsyncSystemTasksExceptLlm();
+                            workflowExecutor.decide(workflowId);
+                            Workflow workflow =
+                                    executionService.getExecutionStatus(workflowId, true);
+                            if (workflow == null || workflow.getTasks() == null) {
+                                return false;
+                            }
+                            Optional<Task> human =
+                                    workflow.getTasks().stream()
+                                            .filter(t -> "HUMAN".equals(t.getTaskType()))
+                                            .filter(t -> t.getStatus() == Task.Status.IN_PROGRESS)
+                                            .findFirst();
+                            if (human.isPresent()) {
+                                waiting.set(human.get());
+                                return true;
+                            }
+                            boolean llmScheduled =
+                                    workflow.getTasks().stream()
+                                            .anyMatch(
+                                                    t ->
+                                                            "LLM_CHAT_COMPLETE"
+                                                                            .equals(t.getTaskType())
+                                                                    && t.getStatus()
+                                                                            == Task.Status
+                                                                                    .SCHEDULED);
+                            return llmScheduled || workflow.getStatus().isTerminal();
+                        });
+        return waiting.get();
+    }
+
+    /** Completes a HUMAN task with this answer, as the task API does. */
+    private void completeHumanTask(Task human, Map<String, Object> answer) {
+        TaskResult result = new TaskResult();
+        result.setTaskId(human.getTaskId());
+        result.setWorkflowInstanceId(human.getWorkflowInstanceId());
+        result.setStatus(TaskResult.Status.COMPLETED);
+        result.setOutputData(answer);
+        workflowExecutor.updateTask(result);
     }
 
     private void drainAsyncSystemTasksExceptLlm() {
