@@ -485,7 +485,9 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      | Item 3 stops the loop, and a `finally` around the loop calls a task | `FAILED`, 3 | `COMPLETED_WITH_ERRORS`, 3 |
      | A `doWhile` ends on the failure of attempt 3, and the code throws it and calls nothing before | `COMPLETED`, 3 | the task's failed status, 3 |
 
-     `nativeGraph.recorded.test.ts` has real executions of these. These are less common:
+     `nativeGraph.recorded.test.ts` has real executions of these. `nativeGraph.generated.test.ts`
+     draws 50,000 generated workflows, and allows only the cases in the table and in this list.
+     These are less common:
      - A run that stopped is also drawn as completed when:
        - an exception that is not a task's failure ended an `async` lane, or its `TERMINATE` has no
          `metadata.loops`;
@@ -496,7 +498,9 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
        - its body joined an `async` lane that went on after its failure, and the code caught it
          around the loop;
        - the failure is of a task from before its last pass: the code kept it and threw it later,
-         or the lane started earlier.
+         or the lane started earlier;
+       - it is a `doWhile` in a plain Java loop, and its next run called nothing: the SDK records
+         the end of that run on the last task of this one.
      - A run that failed the workflow is drawn as `COMPLETED_WITH_ERRORS` when the exception wraps
        a task's failure and its `TERMINATE` has no `metadata.loops`.
      - A run whose failure the code caught around the loop is drawn as `FAILED` when the code then
