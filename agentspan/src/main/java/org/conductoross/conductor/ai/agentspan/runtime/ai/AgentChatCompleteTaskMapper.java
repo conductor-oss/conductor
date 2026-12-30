@@ -506,6 +506,19 @@ public class AgentChatCompleteTaskMapper extends AIModelTaskMapper<ChatCompletio
                 instanceof Collection<?> names) {
             names.forEach(name -> resultCheckedTools.add(String.valueOf(name)));
         }
+        // A tool that discovery found belongs to the MCP or API tool config that owns it: when
+        // that config has result guardrails, the calls of the tool are result-checked too.
+        if (chatCompleteTask.getInputData().get(JavaScriptBuilder.TOOL_OWNERS)
+                instanceof Map<?, ?> owners) {
+            Set<String> configs = Set.copyOf(resultCheckedTools);
+            owners.forEach(
+                    (toolName, ownerNames) -> {
+                        if (ownerNames instanceof Collection<?> list
+                                && list.stream().map(String::valueOf).anyMatch(configs::contains)) {
+                            resultCheckedTools.add(String.valueOf(toolName));
+                        }
+                    });
+        }
 
         String historyContextTaskRefName =
                 chatCompleteTask.getWorkflowTask().getTaskReferenceName();

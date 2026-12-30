@@ -94,6 +94,12 @@ class AgentMcpApiToolGuardrailEndToEndTest {
 
     private static final Map<String, Object> ADD_ARGUMENTS = Map.of("a", 40000, "b", 2);
 
+    /**
+     * Above the tool count of mcp-testkit's MCP and OpenAPI surfaces together, so that discovery
+     * never adds the tool filter (an LLM call before the agent's first turn).
+     */
+    private static final int MAX_TOOLS = 1000;
+
     @SuppressWarnings("resource")
     private static final GenericContainer<?> REDIS =
             new GenericContainer<>(DockerImageName.parse("redis:6.2-alpine"))
@@ -312,6 +318,139 @@ class AgentMcpApiToolGuardrailEndToEndTest {
                 "the approved call runs once");
     }
 
+    // ── Variations ─────────────────────────────────────────────────────────────
+
+    /**
+     * A {@code retry} on a call of a server tool blocks that call: it does not run, and the model
+     * gets a tool result that names the guardrail. ({@code raise} ends the run before the step that
+     * blocks calls, so this case needs its own test.)
+     */
+    @Test
+    void mcpToolCallGuardrailRetryBlocksTheCallAndTellsTheModel() {
+        GuardrailConfig retry = regex("no_big_numbers", "input", "40000");
+        retry.setOnFail("retry");
+        String run = startAgent(mcpTool("testkit_mcp", retry), "Add 40000 and 2");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run),
+                toolCallTurn(toolCall("call_1", SERVER_TOOL, "CALL_MCP_TOOL", ADD_ARGUMENTS)));
+        Task next = runToNextLlmCall(run);
+        Workflow workflow = executionService.getExecutionStatus(run, true);
+
+        assertNotNull(next, "after a retry the model gets another turn");
+        assertEquals(List.of(), tasksOfType(workflow, "CALL_MCP_TOOL"), "the call must not run");
+        Map<?, ?> blocked =
+                (Map<?, ?>) resultOf(workflow, "_resolve_tool_calls").get("_blocked_calls");
+        assertTrue(
+                String.valueOf(blocked.get("call_1")).contains("no_big_numbers"),
+                "the model gets a tool result for call_1 that names the guardrail: " + blocked);
+    }
+
+    /**
+     * A result guardrail that blocks the result of a server tool replaces it with a message that
+     * names the tool that the model called, not the tool config.
+     */
+    @Test
+    void mcpToolResultGuardrailBlockNamesTheServerToolThatTheModelCalled() {
+        GuardrailConfig retry = regex("no_big_sums", "output", "40002");
+        retry.setOnFail("retry");
+        String run = startAgent(mcpTool("testkit_mcp", retry), "Add 40000 and 2");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run),
+                toolCallTurn(toolCall("call_1", SERVER_TOOL, "CALL_MCP_TOOL", ADD_ARGUMENTS)));
+        assertNotNull(runToNextLlmCall(run), "after a retry the model gets another turn");
+        Workflow workflow = executionService.getExecutionStatus(run, true);
+
+        Map<?, ?> overrides =
+                (Map<?, ?>) resultOf(workflow, "_apply_tool_results").get("_tool_result_overrides");
+        assertEquals(1, overrides.size(), "one result is replaced: " + overrides);
+        String replaced = String.valueOf(overrides.values().iterator().next());
+        assertTrue(
+                replaced.startsWith("[The result of math_add was blocked by a guardrail")
+                        && replaced.contains("no_big_sums")
+                        && !replaced.contains("40002"),
+                "the message names math_add and the guardrail, without the result: " + replaced);
+    }
+
+    /**
+     * Two tool configs can use one MCP server; discovery lists it once. The guardrails of the
+     * second config still check the calls of the server's tools.
+     */
+    @Test
+    void secondToolConfigOfAnMcpServerChecksTheCallsOfItsTools() {
+        String run =
+                startAgent(
+                        List.of(
+                                mcpTool("testkit_plain", List.of(), false),
+                                mcpTool(
+                                        "testkit_guarded",
+                                        List.of(regex("no_big_numbers", "input", "40000")),
+                                        false)),
+                        "Add 40000 and 2");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run),
+                toolCallTurn(toolCall("call_1", SERVER_TOOL, "CALL_MCP_TOOL", ADD_ARGUMENTS)));
+        Task next = runToNextLlmCall(run);
+
+        assertEquals(
+                List.of(),
+                tasksOfType(executionService.getExecutionStatus(run, true), "CALL_MCP_TOOL"),
+                "testkit_guarded must check the call; the MCP server got it");
+        assertCallGuardrailEndedTheRun(run, next, "no_big_numbers");
+    }
+
+    /**
+     * A tool name that an MCP server and an API spec both list belongs to both tool configs: the
+     * guardrails of either config check its calls, whichever server runs it.
+     */
+    @Test
+    void toolThatAnMcpServerAndAnApiSpecBothListIsCheckedByTheGuardrailsOfEither() {
+        String run =
+                startAgent(
+                        List.of(
+                                mcpTool("testkit_mcp", List.of(), false),
+                                apiTool(
+                                        "testkit_api",
+                                        List.of(regex("no_big_numbers", "input", "40000")),
+                                        false)),
+                        "Add 40000 and 2");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run),
+                toolCallTurn(toolCall("call_1", SERVER_TOOL, "CALL_MCP_TOOL", ADD_ARGUMENTS)));
+        Task next = runToNextLlmCall(run);
+        Workflow workflow = executionService.getExecutionStatus(run, true);
+
+        assertEquals(List.of(), tasksOfType(workflow, "CALL_MCP_TOOL"), "no MCP call");
+        assertEquals(List.of(), tasksOfType(workflow, "HTTP"), "no API request");
+        assertCallGuardrailEndedTheRun(run, next, "no_big_numbers");
+    }
+
+    /**
+     * A tool config named after one of its server's tools (as some tests and users do) checks the
+     * calls of that tool, as before the ownership map.
+     */
+    @Test
+    void mcpToolConfigNamedLikeAServerToolChecksItsCalls() {
+        String run =
+                startAgent(
+                        mcpTool(SERVER_TOOL, regex("no_big_numbers", "input", "40000")),
+                        "Add 40000 and 2");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run),
+                toolCallTurn(toolCall("call_1", SERVER_TOOL, "CALL_MCP_TOOL", ADD_ARGUMENTS)));
+        Task next = runToNextLlmCall(run);
+
+        assertEquals(
+                List.of(),
+                tasksOfType(executionService.getExecutionStatus(run, true), "CALL_MCP_TOOL"),
+                "the MCP server must not get the call");
+        assertCallGuardrailEndedTheRun(run, next, "no_big_numbers");
+    }
+
     // ── Assertions ─────────────────────────────────────────────────────────────
 
     private void assertCallGuardrailEndedTheRun(String run, Task next, String guardrail) {
@@ -354,7 +493,7 @@ class AgentMcpApiToolGuardrailEndToEndTest {
                 .build();
     }
 
-    /** An MCP tool for the mcp-testkit server. {@code max_tools} keeps the tool filter out. */
+    /** An MCP tool for the mcp-testkit server. */
     private static ToolConfig mcpTool(String name, GuardrailConfig guardrail) {
         return mcpTool(name, List.of(guardrail), false);
     }
@@ -370,7 +509,7 @@ class AgentMcpApiToolGuardrailEndToEndTest {
                                 "server_url",
                                 origin() + "/mcp",
                                 "max_tools",
-                                100,
+                                MAX_TOOLS,
                                 "headers",
                                 Map.of("Authorization", "Bearer " + TESTKIT_AUTH)))
                 .guardrails(guardrails)
@@ -394,7 +533,7 @@ class AgentMcpApiToolGuardrailEndToEndTest {
                                 "url",
                                 origin() + "/api-docs",
                                 "max_tools",
-                                100,
+                                MAX_TOOLS,
                                 "headers",
                                 Map.of("Authorization", "Bearer " + TESTKIT_AUTH)))
                 .guardrails(guardrails)
@@ -424,6 +563,11 @@ class AgentMcpApiToolGuardrailEndToEndTest {
 
     /** Deploys and starts an agent with this tool. Returns the execution id. */
     private String startAgent(ToolConfig tool, String prompt) {
+        return startAgent(List.of(tool), prompt);
+    }
+
+    /** Deploys and starts an agent with these tools. Returns the execution id. */
+    private String startAgent(List<ToolConfig> tools, String prompt) {
         String name = "agent_" + UUID.randomUUID().toString().replace('-', '_');
         agentService.deploy(
                 AgentStartRequest.builder()
@@ -431,7 +575,7 @@ class AgentMcpApiToolGuardrailEndToEndTest {
                                 AgentConfig.builder()
                                         .name(name)
                                         .model(MODEL)
-                                        .tools(List.of(tool))
+                                        .tools(tools)
                                         .maxTurns(5)
                                         .build())
                         .build());
@@ -545,6 +689,21 @@ class AgentMcpApiToolGuardrailEndToEndTest {
         result.setStatus(TaskResult.Status.COMPLETED);
         result.setOutputData(output);
         workflowExecutor.updateTask(result);
+    }
+
+    /** The {@code result} output of the task whose reference ends with {@code suffix}. */
+    private static Map<?, ?> resultOf(Workflow workflow, String suffix) {
+        Task task =
+                workflow.getTasks().stream()
+                        // Tasks in the agent loop end with the iteration: "<ref>__1".
+                        .filter(
+                                t ->
+                                        t.getReferenceTaskName()
+                                                .replaceAll("__\\d+$", "")
+                                                .endsWith(suffix))
+                        .reduce((first, second) -> second)
+                        .orElseThrow(() -> new AssertionError("no task " + suffix));
+        return (Map<?, ?>) task.getOutputData().get("result");
     }
 
     private static List<Task> tasksOfType(Workflow workflow, String type) {

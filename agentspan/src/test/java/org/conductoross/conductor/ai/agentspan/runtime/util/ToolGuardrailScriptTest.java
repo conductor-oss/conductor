@@ -586,6 +586,156 @@ class ToolGuardrailScriptTest {
         assertThat(overridesOf(out)).isEmpty();
     }
 
+    // ── Tools that a config owns: MCP and API tools (CCOR-13882) ──────────────
+
+    /**
+     * Discovery found {@code math_add} and {@code math_mul} on the server of the MCP tool config
+     * {@code testkit_mcp}: the config owns them.
+     */
+    private static Map<String, Object> testkitOwners() {
+        Map<String, Object> owners = new HashMap<>();
+        owners.put("math_add", new ArrayList<>(List.of("testkit_mcp")));
+        owners.put("math_mul", new ArrayList<>(List.of("testkit_mcp")));
+        return owners;
+    }
+
+    @Test
+    void formatGivesTheCallsOfTheToolsThatTheConfigOwns() {
+        Map<String, Object> input = new HashMap<>();
+        input.put(
+                "tool_calls",
+                new ArrayList<>(List.of(call("math_add", "a", "1"), call("lookup", "id", "7"))));
+        input.put("tool", "testkit_mcp");
+        input.put("toolOwners", testkitOwners());
+
+        Map<String, Object> out = eval(JavaScriptBuilder.formatToolCallsScript(), input);
+
+        assertThat(out.get("formatted")).isEqualTo("Tool: math_add\nArguments: {\"a\":\"1\"}\n---");
+        assertThat(((Number) out.get("count")).intValue()).isEqualTo(1);
+    }
+
+    @Test
+    void retryBlocksTheCallsOfTheToolsThatTheConfigOwnsAndNoOtherCall() {
+        Map<String, Object> out =
+                resolveWithOwners(
+                        List.of(
+                                call("math_add", "a", "40000"),
+                                call("math_mul", "a", "3"),
+                                call("lookup", "id", "7")),
+                        testkitOwners(),
+                        group("testkit_mcp", failed("no_big", "retry", "no big numbers", null)));
+
+        assertThat(namesOf(out)).containsExactly("lookup");
+        assertThat(blockedCallsOf(out)).containsOnlyKeys("call_math_add", "call_math_mul");
+        assertThat(String.valueOf(blockedCallsOf(out).get("call_math_add")))
+                .contains("no_big: no big numbers");
+        assertThat(String.valueOf(out.get("blocked")))
+                .contains("testkit_mcp (no_big: no big numbers)");
+    }
+
+    @Test
+    void aConfigDoesNotOwnAToolOfAnotherConfig() {
+        Map<String, Object> owners = new HashMap<>();
+        owners.put("math_add", new ArrayList<>(List.of("other_mcp")));
+        Map<String, Object> out =
+                resolveWithOwners(
+                        List.of(call("math_add", "a", "40000")),
+                        owners,
+                        group("testkit_mcp", failed("no_big", "retry", "no big numbers", null)));
+
+        assertThat(out.get("run")).isEqualTo(true);
+        assertThat(namesOf(out)).containsExactly("math_add");
+        assertThat(blockedCallsOf(out)).isEmpty();
+    }
+
+    @Test
+    void aCallThatTwoConfigsOwnIsBlockedByTheVerdictOfEither() {
+        Map<String, Object> owners = new HashMap<>();
+        owners.put("math_add", new ArrayList<>(List.of("testkit_mcp", "testkit_api")));
+        Map<String, Object> out =
+                resolveWithOwners(
+                        List.of(call("math_add", "a", "40000")),
+                        owners,
+                        group("testkit_mcp", passed()),
+                        group("testkit_api", failed("no_big", "retry", "no big numbers", null)));
+
+        assertThat(out.get("run")).isEqualTo(false);
+        assertThat(blockedCallsOf(out)).containsOnlyKeys("call_math_add");
+    }
+
+    @Test
+    void fixOfACallOfAnOwnedToolRunsItWithTheFixedArguments() {
+        Map<String, Object> out =
+                resolveWithOwners(
+                        List.of(call("math_add", "a", "40000")),
+                        testkitOwners(),
+                        withContent(
+                                group("testkit_mcp", failed("cap", "fix", "capped", null)),
+                                "Tool: math_add\nArguments: {\"a\":\"100\"}"));
+
+        assertThat(out.get("run")).isEqualTo(true);
+        assertThat(argsOf(out, 0)).containsEntry("a", "100");
+    }
+
+    @Test
+    void fixThatNamesTheConfigInsteadOfTheCalledToolBlocksTheCall() {
+        Map<String, Object> out =
+                resolveWithOwners(
+                        List.of(call("math_add", "a", "40000")),
+                        testkitOwners(),
+                        withContent(
+                                group("testkit_mcp", failed("cap", "fix", "capped", null)),
+                                "Tool: testkit_mcp\nArguments: {\"a\":\"100\"}"));
+
+        assertThat(out.get("run")).isEqualTo(false);
+        assertThat(blockedCallsOf(out)).containsOnlyKeys("call_math_add");
+    }
+
+    @Test
+    void formatOfResultsOfOwnedToolsNamesTheToolsThatTheModelCalled() {
+        Map<String, Object> input = new HashMap<>();
+        input.put("joinOutput", joinOutput("c1", "40002", "c2", "12"));
+        input.put(
+                "toolCalls",
+                new ArrayList<>(
+                        List.of(callWithRef("c1", "math_add"), callWithRef("c2", "math_mul"))));
+        input.put("tool", "testkit_mcp");
+        input.put("toolOwners", testkitOwners());
+
+        Map<String, Object> out = eval(JavaScriptBuilder.formatToolResultsScript(), input);
+
+        assertThat(((Number) out.get("count")).intValue()).isEqualTo(2);
+        assertThat(String.valueOf(out.get("formatted")))
+                .contains("Tool: math_add\nResult: 40002")
+                .contains("Tool: math_mul\nResult: 12")
+                .doesNotContain("testkit_mcp");
+    }
+
+    @Test
+    void blockedResultOfAnOwnedToolNamesTheToolThatTheModelCalled() {
+        Map<String, Object> input = new HashMap<>();
+        input.put("joinOutput", joinOutput("c1", "40002", "c2", "public"));
+        input.put(
+                "toolCalls",
+                new ArrayList<>(
+                        List.of(callWithRef("c1", "math_add"), callWithRef("c2", "lookup"))));
+        input.put(
+                "groups",
+                new ArrayList<>(
+                        List.of(
+                                group(
+                                        "testkit_mcp",
+                                        failed("no_big", "retry", "no big sums", null)))));
+        input.put("toolOwners", testkitOwners());
+
+        Map<String, Object> out = eval(JavaScriptBuilder.applyToolResultsScript(), input);
+
+        assertThat(resultOf(out, "c1_0__1"))
+                .isEqualTo(
+                        "[The result of math_add was blocked by a guardrail: no_big: no big sums]");
+        assertThat(resultOf(out, "c2_1__1")).isEqualTo("public");
+    }
+
     // ── helpers ────────────────────────────────────────────────────────────────
 
     @SuppressWarnings("unchecked")
@@ -599,6 +749,18 @@ class ToolGuardrailScriptTest {
         Map<String, Object> input = new HashMap<>();
         input.put("toolCalls", new ArrayList<>(calls));
         input.put("groups", new ArrayList<>(List.of(groups)));
+        return eval(JavaScriptBuilder.resolveToolCallsScript(), input);
+    }
+
+    @SafeVarargs
+    private static Map<String, Object> resolveWithOwners(
+            List<Map<String, Object>> calls,
+            Map<String, Object> owners,
+            Map<String, Object>... groups) {
+        Map<String, Object> input = new HashMap<>();
+        input.put("toolCalls", new ArrayList<>(calls));
+        input.put("groups", new ArrayList<>(List.of(groups)));
+        input.put("toolOwners", owners);
         return eval(JavaScriptBuilder.resolveToolCallsScript(), input);
     }
 

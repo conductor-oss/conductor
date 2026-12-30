@@ -350,6 +350,21 @@ public class AgentCompiler {
 
     // ── Simple agent (no tools) ─────────────────────────────────────
 
+    /**
+     * The history mapper hides the error text of a failed attempt of a tool whose results a
+     * guardrail checks (decision D15). With discovery, a call of a discovered tool belongs to the
+     * MCP or API tool config that owns it, so the mapper needs the owners too.
+     */
+    private static void putToolOwnersForResultChecks(
+            WorkflowTask llmTask, ToolCompiler.DiscoveryResult discoveryResult) {
+        if (discoveryResult.getToolOwnersRef() != null
+                && llmTask.getInputParameters()
+                        .containsKey(JavaScriptBuilder.RESULT_CHECKED_TOOLS)) {
+            llmTask.getInputParameters()
+                    .put(JavaScriptBuilder.TOOL_OWNERS, discoveryResult.getToolOwnersRef());
+        }
+    }
+
     WorkflowDef compileSimple(AgentConfig config) {
         ParsedModel parsed = ModelParser.parse(config.getModel());
         String llmRef = toRef(config.getName()) + "_llm";
@@ -621,6 +636,7 @@ public class AgentCompiler {
             // LLM task with null toolSpecs; wire dynamic tools ref after
             llmTask = buildLlmTask(config, parsed, llmRef, null, prefill.refs());
             llmTask.getInputParameters().put("tools", discoveryResult.getToolsRef());
+            putToolOwnersForResultChecks(llmTask, discoveryResult);
         } else {
             llmTask = buildLlmTask(config, parsed, llmRef, toolSpecs, prefill.refs());
         }
@@ -649,7 +665,8 @@ public class AgentCompiler {
                             hasApproval,
                             config.getModel(),
                             discoveryResult.getMcpConfigRef(),
-                            discoveryResult.getApiConfigRef());
+                            discoveryResult.getApiConfigRef(),
+                            discoveryResult.getToolOwnersRef());
         } else {
             toolRoutingResult =
                     tc.buildToolCallRoutingWithResult(
@@ -1046,6 +1063,7 @@ public class AgentCompiler {
         if (discoveryResult != null) {
             llmTask = buildLlmTask(config, parsed, llmRef, null, hybridPrefill.refs());
             llmTask.getInputParameters().put("tools", discoveryResult.getToolsRef());
+            putToolOwnersForResultChecks(llmTask, discoveryResult);
         } else {
             llmTask = buildLlmTask(config, parsed, llmRef, toolSpecs, hybridPrefill.refs());
         }
@@ -1063,7 +1081,8 @@ public class AgentCompiler {
                             hasApproval,
                             config.getModel(),
                             discoveryResult.getMcpConfigRef(),
-                            discoveryResult.getApiConfigRef());
+                            discoveryResult.getApiConfigRef(),
+                            discoveryResult.getToolOwnersRef());
         } else {
             toolRoutingResult =
                     tc.buildToolCallRoutingWithResult(
