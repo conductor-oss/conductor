@@ -800,6 +800,39 @@ const DRAWN_WRONG = [
     ran: { attempts: { status: COMPLETED, iteration: 3 } },
     drawn: { attempts: { status: FAILED_WITH_TERMINAL_ERROR, iteration: 3 } },
   },
+  {
+    name: "is in a plain for, which is not recorded, so its first two runs are drawn as one",
+    code: `
+      for (int order : new int[] {1, 2, 3}) {
+          int[] attempt = {0};
+          boolean[] charged = {false};
+          try {
+              doWhile("attempts", () -> {
+                  attempt[0]++;
+                  try {
+                      if (order == 2) tasks.boom(order);
+                      else tasks.step(order);
+                      charged[0] = true;
+                  } catch (TaskFailure e) {
+                      if (attempt[0] == 3) throw e;
+                  }
+              }, () -> !charged[0]);
+          } catch (TaskFailure e) {
+              // go on with the next order
+          }
+      }
+    `,
+    execution: recorded.limitPlainFor,
+    ran: {
+      attempts: { status: COMPLETED, iteration: 1 },
+      attempts_2: { status: COMPLETED_WITH_ERRORS, iteration: 3 },
+      attempts_3: { status: COMPLETED, iteration: 1 },
+    },
+    drawn: {
+      attempts: { status: COMPLETED_WITH_ERRORS, iteration: 3 },
+      attempts_2: { status: COMPLETED, iteration: 1 },
+    },
+  },
 ];
 
 const byName = <T extends { name: string }>(cases: T[]) =>

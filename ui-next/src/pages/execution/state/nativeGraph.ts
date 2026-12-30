@@ -77,7 +77,7 @@ const laneOfList = (list: any[]): string => {
  * condition after each pass, on the last task of the pass: `<loop>_again`, `<loop>_again_2`, ...
  */
 const endedByItself = (task: any, loop: string): boolean =>
-  Object.entries<any>(task.continuation?.recorded ?? {}).some(
+  Object.entries<any>(task?.continuation?.recorded ?? {}).some(
     ([name, record]) =>
       record?.value === false && name.replace(/_\d+$/, "") === `${loop}_again`,
   );
@@ -316,8 +316,11 @@ export const withNativeGraph = <
 
   /** How a run that ended, with no task that failed it, ended: a failure caught may have stopped it. */
   const endOf = (run: Run, members: any[], items: number[]): TaskStatus => {
-    if (members.some((t) => endedByItself(t, run.loop)))
-      return TaskStatus.COMPLETED;
+    const own = members.filter((t) => laneOf(t.workflowTask) === run.lane);
+    // the last task the code waited for: runs of a loop in a plain `for` can be drawn as one, and
+    // an earlier one of them can have ended by itself
+    const lastWaitedFor = own.filter((t) => t.continuation).at(-1);
+    if (endedByItself(lastWaitedFor, run.loop)) return TaskStatus.COMPLETED;
     const inLastPass = caught.filter((t) =>
       places(definedRef(t)).some(
         (p) => p.run === run && p.pass === run.lastPass,
@@ -330,9 +333,7 @@ export const withNativeGraph = <
     if (inLastPass.some((t) => run.threw?.startsWith(`task ${definedRef(t)} `)))
       return TaskStatus.FAILED;
 
-    const last = members
-      .filter((t) => laneOf(t.workflowTask) === run.lane)
-      .at(-1);
+    const last = own.at(-1);
     const itemsLeft = items.some((n) => run.lastPass < n);
     // a loop in the pass that made another pass after the failure went on, so did this one
     const stoppedHere = inLane.some((t) => {
