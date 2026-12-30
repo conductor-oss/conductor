@@ -27,10 +27,10 @@ const STOPPED = [
     code: `
       forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
           try {
-              tasks.work(n);
+              tasks.other(n);
               if (n == 3) tasks.boom(n);
           } catch (TaskFailure e) {
-              tasks.handleFailure(n);
+              tasks.undo(n);
               throw e;
           }
       });
@@ -232,7 +232,7 @@ const STOPPED = [
       List<Future<Integer>> futures = new ArrayList<>();
       for (int i = 1; i <= 5; i++) {
           int n = i;
-          futures.add(async(() -> n == 2 ? tasks.slowBoom(n) : tasks.step(n)));
+          futures.add(async(() -> n == 2 ? tasks.slow(n) : tasks.step(n))); // slow fails
       }
       try {
           forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
@@ -395,6 +395,36 @@ const WENT_ON = [
     execution: recorded.asyncJoinedAfterThrown,
     ran: { orders: { status: COMPLETED, iteration: 5 } },
   },
+  {
+    name: "starts an async lane that fails, and no code joins it",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          if (n > 2) return;
+          async(() -> n == 2 ? tasks.boom(n) : tasks.step(n));
+          tasks.other(n);
+      });
+      tasks.pause(9);
+    `,
+    execution: recorded.asyncNeverJoined,
+    ran: { orders: { status: COMPLETED, iteration: 5 } },
+  },
+  {
+    name: "starts an async lane whose forEach of one task fails, joined after the loop and not caught",
+    code: `
+      List<Future<Integer>> futures = new ArrayList<>();
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          tasks.other(n);
+          futures.add(async(() -> {
+              if (n == 2) forEach("lines", List.of(1, 2), tasks::boom);
+              else tasks.step(n);
+              return n;
+          }));
+      });
+      join(futures);
+    `,
+    execution: recorded.asyncForEachJoinedAfter,
+    ran: { orders: { status: COMPLETED, iteration: 5 } },
+  },
 ];
 
 /** The execution does not show what the loop did: see the table in 03-server-changes.md. */
@@ -403,7 +433,7 @@ const DRAWN_WRONG = [
     name: "handles the error of its last task",
     code: `
       forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
-          tasks.work(n);
+          tasks.other(n);
           if (n == 5) {
               try {
                   tasks.boom(n);
@@ -412,7 +442,7 @@ const DRAWN_WRONG = [
               }
           }
       });
-      tasks.work(100);
+      tasks.other(100);
     `,
     execution: recorded.limitLastTask,
     ran: { orders: { status: COMPLETED, iteration: 5 } },
@@ -424,13 +454,13 @@ const DRAWN_WRONG = [
       forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
           if (n > 3) return;
           try {
-              tasks.work(n);
+              tasks.other(n);
               if (n == 3) tasks.boom(n);
           } catch (TaskFailure e) {
-              tasks.handleFailure(n);
+              tasks.undo(n);
           }
       });
-      tasks.work(100);
+      tasks.other(100);
     `,
     execution: recorded.limitLaterItems,
     ran: { orders: { status: COMPLETED, iteration: 5 } },
@@ -442,15 +472,15 @@ const DRAWN_WRONG = [
       try {
           forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
               try {
-                  tasks.work(n);
+                  tasks.other(n);
                   if (n == 5) tasks.boom(n);
               } catch (TaskFailure e) {
-                  tasks.handleFailure(n);
+                  tasks.undo(n);
                   throw e;
               }
           });
       } catch (TaskFailure e) {
-          tasks.work(100);
+          tasks.other(100);
       }
     `,
     execution: recorded.limitLastItem,
@@ -463,10 +493,10 @@ const DRAWN_WRONG = [
       try {
           forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
               if (n == 3) throw new IllegalStateException();
-              tasks.work(n);
+              tasks.other(n);
           });
       } catch (IllegalStateException e) {
-          tasks.work(100);
+          tasks.other(100);
       }
     `,
     execution: recorded.limitJavaException,
@@ -481,15 +511,63 @@ const DRAWN_WRONG = [
       try {
           forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
               if (n == 2) join(failed);
-              tasks.work(n);
+              tasks.other(n);
           });
       } catch (TaskFailure e) {
-          tasks.handleFailure(2);
+          tasks.undo(2);
       }
     `,
     execution: recorded.limitAsyncEnded,
     ran: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 2 } },
     drawn: { orders: { status: COMPLETED, iteration: 5 } },
+  },
+  {
+    name: "joins an async lane that had already failed, and nothing catches it",
+    code: `
+      List<Future<Integer>> futures = new ArrayList<>();
+      for (int i = 1; i <= 5; i++) {
+          int n = i;
+          futures.add(async(() -> n == 2 ? tasks.boom(n) : tasks.step(n)));
+      }
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          join(futures.get(n - 1));
+          tasks.other(n);
+      });
+    `,
+    execution: recorded.limitAsyncEndedNotCaught,
+    ran: { orders: { status: FAILED, iteration: 2 } },
+    drawn: { orders: { status: COMPLETED, iteration: 5 } },
+  },
+  {
+    name: "joins an async lane that started before the loop and fails, and nothing catches it",
+    code: `
+      List<Future<Integer>> futures = new ArrayList<>();
+      for (int i = 1; i <= 5; i++) {
+          int n = i;
+          futures.add(async(() -> n == 2 ? tasks.slow(n) : tasks.step(n))); // slow fails
+      }
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          join(futures.get(n - 1));
+          tasks.other(n);
+      });
+    `,
+    execution: recorded.limitAsyncStartedBeforeNotCaught,
+    ran: { orders: { status: FAILED, iteration: 2 } },
+    drawn: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 2 } },
+  },
+  {
+    name: "starts an async lane that fails, joined after the loop and not caught",
+    code: `
+      List<Future<Integer>> futures = new ArrayList<>();
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          tasks.other(n);
+          futures.add(async(() -> n == 2 ? tasks.boom(n) : tasks.step(n)));
+      });
+      join(futures);
+    `,
+    execution: recorded.limitAsyncJoinedAfterNotCaught,
+    ran: { orders: { status: COMPLETED, iteration: 5 } },
+    drawn: { orders: { status: FAILED_WITH_TERMINAL_ERROR, iteration: 5 } },
   },
 ];
 

@@ -51,9 +51,6 @@ const isUnanswered = (task: any) =>
 const definedRef = (task: any): string =>
   task.workflowTask?.taskReferenceName ?? task.referenceTaskName;
 
-const refsOf = (entries: any[] = []): string[] =>
-  entries.map((e) => e.taskReferenceName);
-
 const laneOf = (task: any) => task.workflowTask?.metadata?.lane;
 
 /** One run of a loop of the code. */
@@ -125,10 +122,7 @@ const readRuns = (tasks: any[]) => {
       running.forEach((run) => {
         if (!places.some((p) => p.run === run)) {
           run.left = true;
-          run.threw =
-            entry.type === TaskType.TERMINATE
-              ? entry.inputParameters?.terminationReason
-              : undefined;
+          run.threw = entry.inputParameters?.terminationReason;
           running.delete(run);
         }
       });
@@ -249,7 +243,8 @@ export const withNativeGraph = <
       .filter((t) => t.taskType === TaskType.DO_WHILE)
       .map((t) => t.workflowTask)
       .filter((loop) => loop?.inputParameters?._items === undefined)
-      .flatMap((loop) => refsOf(loop?.loopOver)),
+      .flatMap((loop) => loop?.loopOver ?? [])
+      .map((entry) => entry.taskReferenceName),
   );
   /**
    * Whether a task failed and the code caught it. A JOIN has a caught failure when its reason
@@ -335,10 +330,14 @@ export const withNativeGraph = <
       .forEach((inner) => add(inner.outerPass!, inner.ref, {}));
 
     // a step retried after a failure is as its latest attempt; a loop the server runs completes
-    // also when a task of its body failed the workflow
+    // also when a task of its body failed the workflow, so in the run's own lane those count too
     const latest = new Map<string, any>();
     tasks
-      .filter((t) => places(definedRef(t)).some((p) => p.run === run))
+      .filter((t) =>
+        places(
+          laneOf(t) === run.lane ? definedRef(t) : t.referenceTaskName,
+        ).some((p) => p.run === run),
+      )
       .forEach((t) => latest.set(t.referenceTaskName, t));
     const ended =
       run.left ||
