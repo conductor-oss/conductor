@@ -1,23 +1,520 @@
 import { describe, expect, it } from "vitest";
+import { TaskStatus } from "types";
 import { withNativeGraph } from "./nativeGraph";
 import recorded from "./nativeGraph.recorded.json";
 
 /**
- * Executions a server recorded, cut down to the fields the drawing reads. Each says what its Java
- * code did: the status and the iterations of each of its loops.
+ * Executions a server recorded, cut down to the fields the drawing reads. Each case has the Java
+ * code that ran, and what its loops did. `boom` always fails.
  */
-describe("a recorded execution draws its loops as its code ran them", () => {
-  it.each(recorded.map((r) => [r.name, r] as const))(
-    "%s",
-    (_, { execution, loops }) => {
-      const { tasks } = withNativeGraph(execution as any) as any;
-      const drawn = tasks
-        .filter((t: any) => t.taskId.startsWith("native-loop:"))
-        .map((t: any) => [
-          t.referenceTaskName,
-          { status: t.status, iteration: t.iteration },
-        ]);
-      expect(Object.fromEntries(drawn)).toEqual(loops);
+
+const { COMPLETED, COMPLETED_WITH_ERRORS, FAILED, FAILED_WITH_TERMINAL_ERROR } =
+  TaskStatus;
+
+const drawnLoops = (execution: any) =>
+  Object.fromEntries(
+    (withNativeGraph(execution) as any).tasks
+      .filter((t: any) => t.taskId.startsWith("native-loop:"))
+      .map((t: any) => [
+        t.referenceTaskName,
+        { status: t.status, iteration: t.iteration },
+      ]),
+  );
+
+const STOPPED = [
+  {
+    name: "throws the error again",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          try {
+              tasks.work(n);
+              if (n == 3) tasks.boom(n);
+          } catch (TaskFailure e) {
+              tasks.handleFailure(n);
+              throw e;
+          }
+      });
+    `,
+    execution: recorded.loopThrows,
+    ran: { orders: { status: FAILED, iteration: 3 } },
+  },
+  {
+    name: "throws it again, and the code catches it around the loop",
+    code: `
+      try {
+          forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+              try {
+                  if (n == 2) tasks.boom(n);
+                  else tasks.step(n);
+              } catch (TaskFailure e) {
+                  tasks.undo(n);
+                  throw e;
+              }
+          });
+      } catch (TaskFailure e) {
+          tasks.other(9);
+      }
+    `,
+    execution: recorded.caughtAround,
+    ran: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 2 } },
+  },
+  {
+    name: "throws it again on the last item",
+    code: `
+      forEach("orders", List.of(1, 2, 3), n -> {
+          try {
+              if (n == 3) tasks.boom(n);
+              else tasks.step(n);
+          } catch (TaskFailure e) {
+              tasks.undo(n);
+              throw e;
+          }
+      });
+    `,
+    execution: recorded.lastItem,
+    ran: { orders: { status: FAILED, iteration: 3 } },
+  },
+  {
+    name: "throws it again as another exception",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4), n -> {
+          try {
+              if (n == 2) tasks.boom(n);
+              else tasks.step(n);
+          } catch (TaskFailure e) {
+              tasks.undo(n);
+              throw new IllegalStateException("order " + n, e);
+          }
+      });
+    `,
+    execution: recorded.wrapped,
+    ran: { orders: { status: FAILED, iteration: 2 } },
+  },
+  {
+    name: "throws it again out of a loop in a loop",
+    code: `
+      forEach("regions", List.of(1, 2, 3), r -> {
+          tasks.other(r);
+          forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+              try {
+                  if (n == 2) tasks.boom(n);
+                  else tasks.step(n);
+              } catch (TaskFailure e) {
+                  tasks.undo(n);
+                  throw e;
+              }
+          });
+      });
+    `,
+    execution: recorded.nested,
+    ran: {
+      regions: { status: FAILED, iteration: 1 },
+      orders: { status: FAILED, iteration: 2 },
+    },
+  },
+  {
+    name: "throws it again out of a doWhile",
+    code: `
+      int[] n = {0};
+      doWhile("orders", () -> {
+          n[0]++;
+          try {
+              if (n[0] == 2) tasks.boom(n[0]);
+              else tasks.step(n[0]);
+          } catch (TaskFailure e) {
+              tasks.undo(n[0]);
+              throw e;
+          }
+      }, () -> n[0] < 5);
+    `,
+    execution: recorded.doWhile,
+    ran: { orders: { status: FAILED, iteration: 2 } },
+  },
+  {
+    name: "runs a forEach of one task that fails",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          if (n == 2) forEach("lines", List.of(1, 2), tasks::boom);
+          else tasks.step(n);
+      });
+    `,
+    execution: recorded.innerForEach,
+    ran: { orders: { status: FAILED_WITH_TERMINAL_ERROR, iteration: 2 } },
+  },
+  {
+    name: "undoes a forEach of one task that fails, and throws it again",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          try {
+              if (n == 2) forEach("lines", List.of(1, 2), tasks::boom);
+              else tasks.step(n);
+          } catch (TaskFailure e) {
+              tasks.undo(n);
+              throw e;
+          }
+      });
+    `,
+    execution: recorded.innerForEachUndone,
+    ran: { orders: { status: FAILED, iteration: 2 } },
+  },
+  {
+    name: "runs a repeatUntil that fails",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          if (n == 2) repeatUntil(() -> tasks.poll(n), Poll::done, twice); // both fail
+          else tasks.step(n);
+      });
+    `,
+    execution: recorded.repeatUntil,
+    ran: { orders: { status: FAILED_WITH_TERMINAL_ERROR, iteration: 2 } },
+  },
+  {
+    name: "undoes a repeatUntil that fails, and the code catches it around the loop",
+    code: `
+      try {
+          forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+              try {
+                  if (n == 2) repeatUntil(() -> tasks.poll(n), Poll::done, twice); // both fail
+                  else tasks.step(n);
+              } catch (TaskFailure e) {
+                  tasks.undo(n);
+                  throw e;
+              }
+          });
+      } catch (TaskFailure e) {
+          tasks.other(9);
+      }
+    `,
+    execution: recorded.repeatUntilCaughtAround,
+    ran: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 2 } },
+  },
+  {
+    name: "joins an async lane that fails",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          Future<Integer> a = async(() -> n == 2 ? tasks.boom(n) : tasks.step(n));
+          Future<Integer> b = async(() -> tasks.other(n));
+          try {
+              join(a, b);
+          } catch (TaskFailure e) {
+              tasks.undo(n);
+              throw e;
+          }
+      });
+    `,
+    execution: recorded.asyncJoined,
+    ran: { orders: { status: FAILED, iteration: 2 } },
+  },
+  {
+    name: "joins an async lane that fails, and the code catches it around the loop",
+    code: `
+      try {
+          forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+              Future<Integer> a = async(() -> n == 2 ? tasks.boom(n) : tasks.step(n));
+              Future<Integer> b = async(() -> tasks.other(n));
+              try {
+                  join(a, b);
+              } catch (TaskFailure e) {
+                  tasks.undo(n);
+                  throw e;
+              }
+          });
+      } catch (TaskFailure e) {
+          tasks.other(9);
+      }
+    `,
+    execution: recorded.asyncJoinedCaughtAround,
+    ran: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 2 } },
+  },
+  {
+    name: "joins an async lane that started before the loop",
+    code: `
+      List<Future<Integer>> futures = new ArrayList<>();
+      for (int i = 1; i <= 5; i++) {
+          int n = i;
+          futures.add(async(() -> n == 2 ? tasks.slowBoom(n) : tasks.step(n)));
+      }
+      try {
+          forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+              join(futures.get(n - 1));
+              tasks.other(n);
+          });
+      } catch (TaskFailure e) {
+          tasks.undo(9);
+      }
+    `,
+    execution: recorded.asyncStartedBefore,
+    ran: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 2 } },
+  },
+];
+
+const WENT_ON = [
+  {
+    name: "handles the error of an item",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4), n -> {
+          try {
+              if (n == 2) tasks.boom(n);
+              else tasks.step(n);
+          } catch (TaskFailure e) {
+              tasks.undo(n);
+          }
+      });
+      tasks.other(9);
+    `,
+    execution: recorded.handled,
+    ran: { orders: { status: COMPLETED, iteration: 4 } },
+  },
+  {
+    name: "handles the error of the last item",
+    code: `
+      forEach("orders", List.of(1, 2, 3), n -> {
+          try {
+              if (n == 3) tasks.boom(n);
+              else tasks.step(n);
+          } catch (TaskFailure e) {
+              tasks.undo(n);
+          }
+      });
+      tasks.other(9);
+    `,
+    execution: recorded.handledLastItem,
+    ran: { orders: { status: COMPLETED, iteration: 3 } },
+  },
+  {
+    name: "tries the task again in a loop of its own",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          if (n > 2) return;
+          int[] attempt = {0};
+          boolean[] done = {false};
+          doWhile("attempts", () -> {
+              attempt[0]++;
+              try {
+                  if (n == 2 && attempt[0] == 1) tasks.boom(n);
+                  else tasks.step(n);
+                  done[0] = true;
+              } catch (TaskFailure e) {
+                  done[0] = false;
+              }
+          }, () -> !done[0]);
+      });
+      tasks.other(9);
+    `,
+    execution: recorded.triedAgain,
+    ran: {
+      orders: { status: COMPLETED, iteration: 5 },
+      attempts: { status: COMPLETED, iteration: 1 },
+      attempts_2: { status: COMPLETED, iteration: 2 },
+    },
+  },
+  {
+    name: "runs a repeatUntil that fails once, then passes",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          if (n == 1) tasks.step(n);
+          if (n == 2) repeatUntil(() -> tasks.poll(n), Poll::done, threeTimes); // the first fails
+      });
+      tasks.other(9);
+    `,
+    execution: recorded.repeatUntilPasses,
+    ran: { orders: { status: COMPLETED, iteration: 5 } },
+  },
+  {
+    name: "keeps the error, which the code throws after the loop",
+    code: `
+      TaskFailure[] kept = {null};
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          try {
+              if (n == 2) tasks.boom(n);
+              else tasks.step(n);
+          } catch (TaskFailure e) {
+              kept[0] = e;
+          }
+      });
+      throw kept[0];
+    `,
+    execution: recorded.thrownAfter,
+    ran: { orders: { status: COMPLETED, iteration: 5 } },
+  },
+  {
+    name: "undoes the work of a task outside it, whose error is thrown after",
+    code: `
+      try {
+          tasks.step(1);
+          tasks.boom(0);
+      } catch (TaskFailure e) {
+          forEach("orders", List.of(1, 2), n -> {
+              try {
+                  if (n == 2) tasks.boom(n);
+                  else tasks.step(n);
+              } catch (TaskFailure x) {
+                  tasks.undo(n);
+              }
+          });
+          throw e;
+      }
+    `,
+    execution: recorded.undoLoop,
+    ran: { orders: { status: COMPLETED, iteration: 2 } },
+  },
+  {
+    name: "starts an async lane that fails, joined after the loop",
+    code: `
+      List<Future<Integer>> futures = new ArrayList<>();
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          if (n > 2) return;
+          tasks.step(n);
+          futures.add(async(() -> n == 2 ? tasks.boom(n) : tasks.other(n)));
+      });
+      try {
+          join(futures);
+      } catch (TaskFailure e) {
+          tasks.undo(9);
+      }
+    `,
+    execution: recorded.asyncJoinedAfter,
+    ran: { orders: { status: COMPLETED, iteration: 5 } },
+  },
+  {
+    name: "starts an async lane that fails, joined after the loop and thrown again",
+    code: `
+      List<Future<Integer>> futures = new ArrayList<>();
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          if (n > 2) return;
+          tasks.step(n);
+          futures.add(async(() -> n == 2 ? tasks.boom(n) : tasks.other(n)));
+      });
+      try {
+          join(futures);
+      } catch (TaskFailure e) {
+          tasks.undo(9);
+          throw e;
+      }
+    `,
+    execution: recorded.asyncJoinedAfterThrown,
+    ran: { orders: { status: COMPLETED, iteration: 5 } },
+  },
+];
+
+/** The execution does not show what the loop did: see the table in 03-server-changes.md. */
+const DRAWN_WRONG = [
+  {
+    name: "handles the error of its last task",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          tasks.work(n);
+          if (n == 5) {
+              try {
+                  tasks.boom(n);
+              } catch (TaskFailure e) {
+                  // ignored
+              }
+          }
+      });
+      tasks.work(100);
+    `,
+    execution: recorded.limitLastTask,
+    ran: { orders: { status: COMPLETED, iteration: 5 } },
+    drawn: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 5 } },
+  },
+  {
+    name: "handles an error, and all the later items call no task",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          if (n > 3) return;
+          try {
+              tasks.work(n);
+              if (n == 3) tasks.boom(n);
+          } catch (TaskFailure e) {
+              tasks.handleFailure(n);
+          }
+      });
+      tasks.work(100);
+    `,
+    execution: recorded.limitLaterItems,
+    ran: { orders: { status: COMPLETED, iteration: 5 } },
+    drawn: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 3 } },
+  },
+  {
+    name: "throws the error of the last item, caught around the loop",
+    code: `
+      try {
+          forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+              try {
+                  tasks.work(n);
+                  if (n == 5) tasks.boom(n);
+              } catch (TaskFailure e) {
+                  tasks.handleFailure(n);
+                  throw e;
+              }
+          });
+      } catch (TaskFailure e) {
+          tasks.work(100);
+      }
+    `,
+    execution: recorded.limitLastItem,
+    ran: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 5 } },
+    drawn: { orders: { status: COMPLETED, iteration: 5 } },
+  },
+  {
+    name: "throws an exception that is not a task's failure, caught around the loop",
+    code: `
+      try {
+          forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+              if (n == 3) throw new IllegalStateException();
+              tasks.work(n);
+          });
+      } catch (IllegalStateException e) {
+          tasks.work(100);
+      }
+    `,
+    execution: recorded.limitJavaException,
+    ran: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 3 } },
+    drawn: { orders: { status: COMPLETED, iteration: 5 } },
+  },
+  {
+    name: "joins an async lane that had already failed",
+    code: `
+      Future<Integer> failed = async(() -> tasks.boom(2));
+      tasks.slow(0); // the lane fails meanwhile
+      try {
+          forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+              if (n == 2) join(failed);
+              tasks.work(n);
+          });
+      } catch (TaskFailure e) {
+          tasks.handleFailure(2);
+      }
+    `,
+    execution: recorded.limitAsyncEnded,
+    ran: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 2 } },
+    drawn: { orders: { status: COMPLETED, iteration: 5 } },
+  },
+];
+
+const byName = <T extends { name: string }>(cases: T[]) =>
+  cases.map((c) => [c.name, c] as const);
+
+describe("a recorded loop", () => {
+  it.each(byName(STOPPED))(
+    "stops when its body %s",
+    (_, { execution, ran }) => {
+      expect(drawnLoops(execution)).toEqual(ran);
+    },
+  );
+
+  it.each(byName(WENT_ON))(
+    "goes on when its body %s",
+    (_, { execution, ran }) => {
+      expect(drawnLoops(execution)).toEqual(ran);
+    },
+  );
+
+  it.each(byName(DRAWN_WRONG))(
+    "is drawn wrong when its body %s",
+    (_, { execution, drawn }) => {
+      expect(drawnLoops(execution)).toEqual(drawn);
     },
   );
 });

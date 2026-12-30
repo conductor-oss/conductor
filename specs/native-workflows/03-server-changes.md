@@ -465,32 +465,39 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      - a check of a `repeatUntil` that a later check followed: the code gets the last one only;
      - the failure of an `async` lane that the body did not join;
      - with items left, a failure in a nested loop that made another pass after it.
-   - The entries do not always say how a run ended. `nativeGraph.failures.test.ts` draws random
-     programs that fail, and allows these differences only.
-     - A run that stopped early is drawn as completed when:
-       - an exception that is not a task's failure stopped it, and the code caught it around the
-         loop, it ended an `async` lane, or its `TERMINATE` has no `metadata.loops`;
-       - the body handled a failure and threw it to a `catch` around the loop, from a `doWhile`,
-         from the last item of a `forEach`, or after a nested loop that went on;
-       - its last task is a loop the server runs that failed, the code caught that around the loop,
-         and no items were left;
-       - it got the failure of an `async` lane that no `JOIN` in the run shows (the lane had ended
-         before the body joined it, or went on after its failure), and the code caught it around
-         the loop;
-       - the failure that stopped it is of a task that did not run in its last pass: the code kept
-         the failure and threw it later, or the lane started in an earlier pass or before the loop.
-     - A run that failed the workflow is drawn as `COMPLETED_WITH_ERRORS` when:
-       - the exception wraps a task's failure and its `TERMINATE` has no `metadata.loops`;
-       - the failure is of an `async` lane started before the run's last pass, and a `JOIN` in that
-         pass shows it.
+   - The entries do not always say how a run ended, so some runs are drawn wrong. With 5 items:
+
+     | The code | It ran | The page shows |
+     |---|---|---|
+     | The body handles the failure of its last task: `try { boom(5); } catch (TaskFailure e) { }` | `COMPLETED`, 5 | `COMPLETED_WITH_ERRORS`, 5 |
+     | The body handles the failure of item 3, and items 4 and 5 call nothing | `COMPLETED`, 5 | `COMPLETED_WITH_ERRORS`, 3 |
+     | Item 5 fails, the body undoes it and throws it again, and the code catches it around the loop | `COMPLETED_WITH_ERRORS`, 5 | `COMPLETED`, 5 |
+     | Item 3 throws an `IllegalStateException`, and the code catches it around the loop | `COMPLETED_WITH_ERRORS`, 3 | `COMPLETED`, 5 |
+     | Item 2 joins an `async` lane that had already failed, and the code catches it around the loop | `COMPLETED_WITH_ERRORS`, 2 | `COMPLETED`, 5 |
+
+     `nativeGraph.recorded.test.ts` has a real execution of each. These are less common:
+     - A run that stopped is also drawn as completed when:
+       - an exception that is not a task's failure ended an `async` lane, or its `TERMINATE` has no
+         `metadata.loops`;
+       - a `doWhile`, or a pass whose nested loop went on, handled the failure and threw it to a
+         `catch` around the loop;
+       - its last task is a loop the server runs that failed, no items were left, and the code
+         caught the failure around the loop;
+       - its body joined an `async` lane that went on after its failure, and the code caught it
+         around the loop;
+       - the failure is of a task from before its last pass: the code kept it and threw it later,
+         or the lane started earlier.
+     - A run that failed the workflow is drawn as `COMPLETED_WITH_ERRORS` when the exception wraps
+       a task's failure and its `TERMINATE` has no `metadata.loops`, or when a `JOIN` in its last
+       pass shows the failure of an `async` lane started before that pass.
+     - A run that went on is drawn as stopped when its last pass handled a failure that the code
+       threw after the loop.
+     - A run whose failure the code caught around the loop is drawn as `FAILED` when the code then
+       threw that failure out of the workflow.
      - A run that ended is drawn as in progress, or as canceled, while no task its lane made after
        it, and no mark of the lane's end on a task in it, shows that it ended.
-     - A run that went on is drawn as stopped when:
-       - the body handled the failure of an item, and all the later items called nothing;
-       - the body handled the failure of the run's last task;
-       - its last pass handled a failure that the code threw after the loop.
-     - A run whose first task is of an `async` lane its own body started is read as that lane's, so a failure in the
-       loop's own lane is not seen.
+     - A run whose first task is of an `async` lane its own body started is read as that lane's, so
+       a failure in the loop's own lane is not seen.
    - Each run becomes a `DO_WHILE` entry with that reference, whose `loopOver` holds the entries
      the run made. It also gets a `DO_WHILE` task whose iterations are its passes. A
      completed `forEach` has as many as `metadata.loopItems` gives, so a pass that called nothing
