@@ -1,7 +1,19 @@
 import { Box, Tooltip } from "@mui/material";
-import { visuallyHidden } from "@mui/utils";
 import { ReactElement, useEffect, useState } from "react";
 import { colors } from "theme/tokens/variables";
+
+/** Hidden on screen, still read by screen readers. */
+const visuallyHidden = {
+  border: 0,
+  clip: "rect(0 0 0 0)",
+  height: "1px",
+  margin: "-1px",
+  overflow: "hidden",
+  padding: 0,
+  position: "absolute",
+  whiteSpace: "nowrap",
+  width: "1px",
+} as const;
 
 export interface FieldTooltipProps {
   /** Message to show; nothing is shown while it is empty. */
