@@ -18,8 +18,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 import org.awaitility.Awaitility;
 import org.conductoross.conductor.ai.agentspan.runtime.service.AgentService;
@@ -42,16 +45,20 @@ import org.testcontainers.utility.DockerImageName;
 
 import com.netflix.conductor.ConductorTestApp;
 import com.netflix.conductor.common.metadata.tasks.Task;
+import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.tasks.TaskResult;
 import com.netflix.conductor.common.run.Workflow;
 import com.netflix.conductor.core.execution.AsyncSystemTaskExecutor;
 import com.netflix.conductor.core.execution.WorkflowExecutor;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
 import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
+import com.netflix.conductor.core.utils.ExternalPayloadStorageUtils;
 import com.netflix.conductor.dao.QueueDAO;
 import com.netflix.conductor.service.ExecutionService;
+import com.netflix.conductor.service.MetadataService;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -99,6 +106,12 @@ class AgentMcpApiToolGuardrailEndToEndTest {
      * never adds the tool filter (an LLM call before the agent's first turn).
      */
     private static final int MAX_TOOLS = 1000;
+
+    private static final String WORKER_ID = "mcp-api-tool-guardrail-test";
+
+    /** The custom guardrails of a test: task name → the output of the worker for an input. */
+    private final Map<String, Function<Map<String, Object>, Map<String, Object>>> guardrailWorkers =
+            new ConcurrentHashMap<>();
 
     @SuppressWarnings("resource")
     private static final GenericContainer<?> REDIS =
@@ -149,6 +162,8 @@ class AgentMcpApiToolGuardrailEndToEndTest {
     @Autowired private ExecutionService executionService;
     @Autowired private QueueDAO queueDAO;
     @Autowired private AsyncSystemTaskExecutor asyncSystemTaskExecutor;
+    @Autowired private ExternalPayloadStorageUtils externalPayloadStorageUtils;
+    @Autowired private MetadataService metadataService;
 
     @Autowired
     @Qualifier(SystemTaskRegistry.ASYNC_SYSTEM_TASKS_QUALIFIER)
@@ -316,6 +331,176 @@ class AgentMcpApiToolGuardrailEndToEndTest {
                 1,
                 tasksOfType(executionService.getExecutionStatus(run, true), toolTaskType).size(),
                 "the approved call runs once");
+    }
+
+    /**
+     * A person rejects the call of a server tool that needs approval: the MCP server never gets the
+     * call, and the run ends through the rejection.
+     */
+    @Test
+    void mcpToolCallThatAPersonRejectsNeverRuns() {
+        String run = startAgent(mcpTool("testkit_mcp", List.of(), true), "Add 40000 and 2");
+        completeScriptedLlm(
+                runToNextLlmCall(run),
+                toolCallTurn(toolCall("call_1", SERVER_TOOL, "CALL_MCP_TOOL", ADD_ARGUMENTS)));
+        Task approval = runToApprovalOrNextLlmCall(run);
+        assertNotNull(approval, "the call must wait for a person");
+
+        completeHumanTask(approval, Map.of("approved", false, "reason", "not today"));
+        Task next = runToNextLlmCall(run);
+        Workflow workflow = executionService.getExecutionStatus(run, true);
+
+        assertNull(next, "the run must end after the rejection");
+        assertEquals(
+                List.of(),
+                tasksOfType(workflow, "CALL_MCP_TOOL"),
+                "the MCP server must never get a call that a person rejected");
+        assertEquals(
+                "rejected",
+                workflow.getVariables().get("finishReason"),
+                "the run must end through the rejection: " + workflow.getVariables());
+    }
+
+    // ── Two tool configs of one server ─────────────────────────────────────────
+
+    /**
+     * Two tool configs use one MCP server, so both own its tools. A result block of one config
+     * stays a block when the other config fixes the same result, whichever config comes first: each
+     * config checks the original result, so the fix still holds what the block rejected.
+     */
+    @Test
+    void resultBlockOfOneConfigWinsOverAFixOfAnotherConfigOfTheSameServer() {
+        for (boolean blockFirst : List.of(true, false)) {
+            String order = blockFirst ? "blocking config first" : "fixing config first";
+            GuardrailConfig noBigSums = regex("no_big_sums", "output", "40002");
+            noBigSums.setOnFail("retry");
+            ToolConfig blocking = mcpTool("testkit_block", List.of(noBigSums), false);
+            ToolConfig fixing =
+                    mcpTool(
+                            "testkit_fix",
+                            List.of(fixGuardrail("tag", "output", text -> text + " (checked)")),
+                            false);
+            String run =
+                    startAgent(
+                            blockFirst ? List.of(blocking, fixing) : List.of(fixing, blocking),
+                            "Add 40000 and 2");
+
+            completeScriptedLlm(
+                    runToNextLlmCall(run),
+                    toolCallTurn(toolCall("call_1", SERVER_TOOL, "CALL_MCP_TOOL", ADD_ARGUMENTS)));
+            Task next = runToNextLlmCall(run);
+
+            assertNotNull(next, order + ": after a retry the model gets another turn");
+            String messages = messagesOf(next);
+            assertFalse(
+                    messages.contains("40002"),
+                    order + ": the model got the result that no_big_sums blocked: " + messages);
+            assertTrue(
+                    messages.contains("[The result of math_add was blocked by a guardrail"),
+                    order + ": the model must learn that the result was blocked: " + messages);
+        }
+    }
+
+    /**
+     * Two tool configs use one MCP server, and each fixes the same call in another way. Each fix
+     * starts from the original call, so neither holds the change of the other: the call is blocked,
+     * and the MCP server never gets it.
+     */
+    @Test
+    void callFixesOfTwoConfigsOfTheSameServerThatDifferBlockTheCall() {
+        GuardrailConfig smallA = fixGuardrail("small_a", "input", t -> t.replace("40000", "400"));
+        GuardrailConfig smallB =
+                fixGuardrail("small_b", "input", t -> t.replace("\"b\":2", "\"b\":1"));
+        String run =
+                startAgent(
+                        List.of(
+                                mcpTool("testkit_a", List.of(smallA), false),
+                                mcpTool("testkit_b", List.of(smallB), false)),
+                        "Add 40000 and 2");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run),
+                toolCallTurn(toolCall("call_1", SERVER_TOOL, "CALL_MCP_TOOL", ADD_ARGUMENTS)));
+        Task next = runToNextLlmCall(run);
+        Workflow workflow = executionService.getExecutionStatus(run, true);
+
+        assertNotNull(next, "after a blocked call the model gets another turn");
+        List<Task> calls = tasksOfType(workflow, "CALL_MCP_TOOL");
+        assertEquals(
+                List.of(),
+                calls,
+                "the call must not run with one of the two fixes; it ran with "
+                        + calls.stream().map(t -> t.getInputData().get("arguments")).toList());
+        String blocked =
+                String.valueOf(
+                        ((Map<?, ?>)
+                                        resultOf(workflow, "_resolve_tool_calls")
+                                                .get("_blocked_calls"))
+                                .get("call_1"));
+        assertTrue(
+                blocked.contains(smallA.getName()) && blocked.contains(smallB.getName()),
+                "the model gets a tool result for call_1 that names both guardrails: " + blocked);
+    }
+
+    // ── D15: the error text of a failed attempt ────────────────────────────────
+
+    /**
+     * A result guardrail on an API tool checks the results of the operations of its spec, so the
+     * model gets a generic text instead of the error text of a failed attempt of such an operation
+     * (D15). mcp-testkit answers a sum with a non-numeric {@code a} with HTTP 400 and the error
+     * text "could not convert string to float".
+     *
+     * <p>A failed attempt reaches the history only when the engine retries the call. Without a task
+     * definition with the name of the operation, the engine does not retry it: the one attempt ends
+     * as {@code COMPLETED_WITH_ERRORS} (the call is optional), and the result guardrails check its
+     * output like any result. So the test registers a task definition for {@code math_add}.
+     */
+    @Test
+    void failedAttemptsOfAnApiOperationHideTheirErrorTextWhenItsConfigChecksResults() {
+        TaskDef retries = new TaskDef();
+        retries.setName(SERVER_TOOL);
+        retries.setRetryCount(2);
+        retries.setRetryLogic(TaskDef.RetryLogic.FIXED);
+        retries.setRetryDelaySeconds(0);
+        retries.setResponseTimeoutSeconds(20);
+        retries.setTimeoutSeconds(30);
+        metadataService.registerTaskDef(List.of(retries));
+        try {
+            GuardrailConfig noConversionErrors = regex("no_conversion_errors", "output", "convert");
+            noConversionErrors.setOnFail("retry");
+            String run = startAgent(apiTool("testkit_api", noConversionErrors), "Add x and 2");
+
+            completeScriptedLlm(
+                    runToNextLlmCall(run),
+                    toolCallTurn(
+                            toolCall("call_1", SERVER_TOOL, "HTTP", Map.of("a", "x", "b", 2))));
+            Task next = runToNextLlmCall(run);
+            Workflow workflow = executionService.getExecutionStatus(run, true);
+
+            List<Task> requests = tasksOfType(workflow, "HTTP");
+            assertTrue(
+                    requests.size() > 1
+                            && requests.stream()
+                                    .allMatch(
+                                            t ->
+                                                    String.valueOf(t.getReasonForIncompletion())
+                                                            .contains("could not convert")),
+                    "the engine must retry the request, and each attempt must fail with the error"
+                            + " text of mcp-testkit: "
+                            + requests.stream()
+                                    .map(t -> t.getStatus() + " " + t.getReasonForIncompletion())
+                                    .toList());
+            assertNotNull(next, "the model gets the next turn");
+            String messages = messagesOf(next);
+            assertFalse(
+                    messages.contains("could not convert"),
+                    "the model got the error text of a failed attempt of math_add: " + messages);
+            assertTrue(
+                    messages.contains("The tool call failed."),
+                    "the model must learn that the call failed: " + messages);
+        } finally {
+            metadataService.unregisterTaskDef(SERVER_TOOL);
+        }
     }
 
     // ── Variations ─────────────────────────────────────────────────────────────
@@ -493,6 +678,32 @@ class AgentMcpApiToolGuardrailEndToEndTest {
                 .build();
     }
 
+    /**
+     * A custom guardrail with {@code on_fail: fix} that the test serves: each check fails, with
+     * {@code fix} of the checked content as the fixed content. The task name is unique to the test.
+     */
+    private GuardrailConfig fixGuardrail(
+            String prefix, String position, UnaryOperator<String> fix) {
+        String taskName = prefix + "_" + UUID.randomUUID().toString().replace('-', '_');
+        guardrailWorkers.put(
+                taskName,
+                input ->
+                        Map.of(
+                                "passed",
+                                false,
+                                "message",
+                                "fixed by " + prefix,
+                                "fixed_output",
+                                fix.apply(String.valueOf(input.get("content")))));
+        return GuardrailConfig.builder()
+                .name(taskName)
+                .guardrailType("custom")
+                .taskName(taskName)
+                .position(position)
+                .onFail("fix")
+                .build();
+    }
+
     /** An MCP tool for the mcp-testkit server. */
     private static ToolConfig mcpTool(String name, GuardrailConfig guardrail) {
         return mcpTool(name, List.of(guardrail), false);
@@ -596,6 +807,7 @@ class AgentMcpApiToolGuardrailEndToEndTest {
                 .until(
                         () -> {
                             drainAsyncSystemTasksExceptLlm();
+                            serveGuardrailWorkers();
                             workflowExecutor.decide(workflowId);
                             Workflow workflow =
                                     executionService.getExecutionStatus(workflowId, true);
@@ -631,6 +843,7 @@ class AgentMcpApiToolGuardrailEndToEndTest {
                 .until(
                         () -> {
                             drainAsyncSystemTasksExceptLlm();
+                            serveGuardrailWorkers();
                             workflowExecutor.decide(workflowId);
                             Workflow workflow =
                                     executionService.getExecutionStatus(workflowId, true);
@@ -670,6 +883,19 @@ class AgentMcpApiToolGuardrailEndToEndTest {
         workflowExecutor.updateTask(result);
     }
 
+    /** Polls and completes the tasks of the custom guardrails of the test, as a worker would. */
+    private void serveGuardrailWorkers() {
+        guardrailWorkers.forEach(
+                (taskName, worker) -> {
+                    for (Task task : executionService.poll(taskName, WORKER_ID, 10, 0)) {
+                        TaskResult result = new TaskResult(task);
+                        result.setStatus(TaskResult.Status.COMPLETED);
+                        result.setOutputData(worker.apply(task.getInputData()));
+                        workflowExecutor.updateTask(result);
+                    }
+                });
+    }
+
     private void drainAsyncSystemTasksExceptLlm() {
         for (WorkflowSystemTask task : asyncSystemTasks) {
             if ("LLM_CHAT_COMPLETE".equals(task.getTaskType())) {
@@ -689,6 +915,21 @@ class AgentMcpApiToolGuardrailEndToEndTest {
         result.setStatus(TaskResult.Status.COMPLETED);
         result.setOutputData(output);
         workflowExecutor.updateTask(result);
+    }
+
+    /**
+     * The messages that a scheduled LLM call sends to the model. Its input holds the specs of all
+     * tools of mcp-testkit, which is above the task input threshold of the test server (10 KB), so
+     * the engine keeps the input in the external payload storage.
+     */
+    private String messagesOf(Task llm) {
+        String path = llm.getExternalInputPayloadStoragePath();
+        Map<String, Object> input =
+                path == null
+                        ? llm.getInputData()
+                        : externalPayloadStorageUtils.downloadPayload(path);
+        assertNotNull(input.get("messages"), "the LLM call has no messages: " + input.keySet());
+        return String.valueOf(input.get("messages"));
     }
 
     /** The {@code result} output of the task whose reference ends with {@code suffix}. */

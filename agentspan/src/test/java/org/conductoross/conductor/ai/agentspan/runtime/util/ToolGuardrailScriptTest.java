@@ -736,7 +736,203 @@ class ToolGuardrailScriptTest {
         assertThat(resultOf(out, "c2_1__1")).isEqualTo("public");
     }
 
+    @Test
+    void toolsNamedLikePropertiesOfAJavaScriptObjectAreOwnedLikeOtherTools() {
+        // The discovery prepare step, in the production evaluator, as its INLINE task runs it.
+        Map<String, Object> discovered = new HashMap<>();
+        discovered.put(
+                "discovered_0",
+                new ArrayList<>(
+                        List.of(Map.of("name", "constructor"), Map.of("name", "toString"))));
+        Map<String, Object> prepared =
+                eval(
+                        JavaScriptBuilder.mcpPrepareScript(
+                                "[]",
+                                1,
+                                "[{\"serverUrl\":\"http://mcp\",\"headers\":{},"
+                                        + "\"owners\":[\"testkit_mcp\"]}]",
+                                64),
+                        discovered);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> owners = (Map<String, Object>) prepared.get("toolOwners");
+
+        assertThat(owners)
+                .containsEntry("constructor", List.of("testkit_mcp"))
+                .containsEntry("toString", List.of("testkit_mcp"));
+        Map<String, Object> out =
+                resolveWithOwners(
+                        List.of(call("constructor", "a", "1"), call("toString", "a", "2")),
+                        owners,
+                        group("testkit_mcp", failed("no_calls", "retry", "no calls", null)));
+        assertThat(blockedCallsOf(out)).containsOnlyKeys("call_constructor", "call_toString");
+    }
+
+    // ── Two configs that own one tool: one decision for each call and result ───
+
+    /**
+     * Discovery found {@code math_add} on one server that the tool configs {@code testkit_a} and
+     * {@code testkit_b} both use: both configs own it.
+     */
+    private static Map<String, Object> sharedOwners() {
+        Map<String, Object> owners = new HashMap<>();
+        owners.put("math_add", new ArrayList<>(List.of("testkit_a", "testkit_b")));
+        return owners;
+    }
+
+    @Test
+    void resultBlockOfOneConfigWinsOverAFixOfAnotherConfigInEitherOrder() {
+        String blocked = "[The result of math_add was blocked by a guardrail: no_big: no big sums]";
+        for (boolean blockFirst : List.of(true, false)) {
+            Map<String, Object> block =
+                    group("testkit_a", failed("no_big", "retry", "no big sums", null));
+            // The fix of testkit_b starts from the original result, so it still holds 40002.
+            Map<String, Object> fix =
+                    withContent(
+                            group("testkit_b", failed("tag", "fix", "tagged", null)),
+                            "40002 (checked)");
+
+            Map<String, Object> out =
+                    applyResultsWithOwners(
+                            joinOutput("c1", "40002"),
+                            List.of(callWithRef("c1", "math_add")),
+                            sharedOwners(),
+                            blockFirst ? block : fix,
+                            blockFirst ? fix : block);
+
+            assertThat(resultOf(out, "c1_0__1"))
+                    .as("block first: %s", blockFirst)
+                    .isEqualTo(blocked);
+            assertThat(overridesOf(out))
+                    .as("block first: %s", blockFirst)
+                    .containsExactlyEntriesOf(Map.of("c1_0__1", blocked));
+        }
+    }
+
+    @Test
+    void resultFixesOfTwoConfigsThatDifferBlockTheResult() {
+        // Each config fixed the original result: neither fix holds the change of the other.
+        Map<String, Object> out =
+                applyResultsWithOwners(
+                        joinOutput("c1", "ssn 123-45-6789, notes: a long text"),
+                        List.of(callWithRef("c1", "math_add")),
+                        sharedOwners(),
+                        withContent(
+                                group("testkit_a", failed("pii", "fix", "has an SSN", null)),
+                                "ssn [SSN], notes: a long text"),
+                        withContent(
+                                group("testkit_b", failed("short", "fix", "too long", null)),
+                                "ssn 123-45-6789"));
+
+        assertThat(resultOf(out, "c1_0__1"))
+                .isEqualTo(
+                        "[The result of math_add was blocked by a guardrail: pii: has an SSN;"
+                                + " short: too long]");
+    }
+
+    @Test
+    void equalResultFixesOfTwoConfigsApply() {
+        Map<String, Object> out =
+                applyResultsWithOwners(
+                        joinOutput("c1", "ssn 123-45-6789"),
+                        List.of(callWithRef("c1", "math_add")),
+                        sharedOwners(),
+                        withContent(
+                                group("testkit_a", failed("pii", "fix", "has an SSN", null)),
+                                "ssn [SSN]"),
+                        withContent(
+                                group("testkit_b", failed("pii", "fix", "has an SSN", null)),
+                                "ssn [SSN]"));
+
+        assertThat(resultOf(out, "c1_0__1")).isEqualTo("ssn [SSN]");
+        assertThat(overridesOf(out)).containsExactlyEntriesOf(Map.of("c1_0__1", "ssn [SSN]"));
+    }
+
+    @Test
+    void callBlockOfOneConfigWinsOverAFixOfAnotherConfigInEitherOrder() {
+        for (boolean blockFirst : List.of(true, false)) {
+            Map<String, Object> block =
+                    group("testkit_a", failed("no_big", "retry", "no big numbers", null));
+            Map<String, Object> fix =
+                    withContent(
+                            group("testkit_b", failed("small", "fix", "too big", null)),
+                            "Tool: math_add\nArguments: {\"a\":\"400\"}");
+
+            Map<String, Object> out =
+                    resolveWithOwners(
+                            List.of(call("math_add", "a", "40000")),
+                            sharedOwners(),
+                            blockFirst ? block : fix,
+                            blockFirst ? fix : block);
+
+            assertThat(out.get("run")).as("block first: %s", blockFirst).isEqualTo(false);
+            assertThat(String.valueOf(blockedCallsOf(out).get("call_math_add")))
+                    .as("block first: %s", blockFirst)
+                    .contains("no_big: no big numbers")
+                    .doesNotContain("too big");
+            // The call did not run, so no fixed arguments are recorded for it.
+            assertThat(callOverridesOf(out)).as("block first: %s", blockFirst).isEmpty();
+        }
+    }
+
+    @Test
+    void callFixesOfTwoConfigsThatDifferBlockTheCall() {
+        // Each config fixed the original call: the call must not run with only one of the fixes.
+        Map<String, Object> out =
+                resolveWithOwners(
+                        List.of(call("math_add", "a", "40000", "b", "2")),
+                        sharedOwners(),
+                        withContent(
+                                group("testkit_a", failed("small_a", "fix", "a too big", null)),
+                                "Tool: math_add\nArguments: {\"a\":\"400\",\"b\":\"2\"}"),
+                        withContent(
+                                group("testkit_b", failed("small_b", "fix", "b too big", null)),
+                                "Tool: math_add\nArguments: {\"a\":\"40000\",\"b\":\"1\"}"));
+
+        assertThat(out.get("run")).isEqualTo(false);
+        assertThat(String.valueOf(blockedCallsOf(out).get("call_math_add")))
+                .contains("small_a: a too big")
+                .contains("small_b: b too big");
+        assertThat(callOverridesOf(out)).isEmpty();
+    }
+
+    @Test
+    void equalCallFixesOfTwoConfigsRunTheCallWithTheFix() {
+        String fixed = "Tool: math_add\nArguments: {\"a\":\"400\",\"b\":\"2\"}";
+        Map<String, Object> out =
+                resolveWithOwners(
+                        List.of(call("math_add", "a", "40000", "b", "2")),
+                        sharedOwners(),
+                        withContent(
+                                group("testkit_a", failed("small", "fix", "too big", null)), fixed),
+                        withContent(
+                                group("testkit_b", failed("small", "fix", "too big", null)),
+                                fixed));
+
+        assertThat(out.get("run")).isEqualTo(true);
+        assertThat(argsOf(out, 0)).containsEntry("a", "400").containsEntry("b", "2");
+        assertThat(callOverridesOf(out)).containsOnlyKeys("call_math_add");
+    }
+
     // ── helpers ────────────────────────────────────────────────────────────────
+
+    @SafeVarargs
+    private static Map<String, Object> applyResultsWithOwners(
+            Map<String, Object> join,
+            List<Map<String, Object>> calls,
+            Map<String, Object> owners,
+            Map<String, Object>... groups) {
+        Map<String, Object> input = new HashMap<>();
+        input.put("joinOutput", join);
+        input.put("toolCalls", new ArrayList<>(calls));
+        input.put("groups", new ArrayList<>(List.of(groups)));
+        input.put("toolOwners", owners);
+        return eval(JavaScriptBuilder.applyToolResultsScript(), input);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> callOverridesOf(Map<String, Object> out) {
+        return (Map<String, Object>) out.get(JavaScriptBuilder.TOOL_CALL_OVERRIDES);
+    }
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> eval(String script, Map<String, Object> input) {
