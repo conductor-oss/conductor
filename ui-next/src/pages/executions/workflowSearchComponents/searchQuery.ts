@@ -11,9 +11,10 @@
  *    the query text when the user switches to Filters mode, and keeps whatever
  *    it cannot represent as a `remainder` that stays applied.
  *
- * Clauses are written in the exact shapes the search UI has always sent
- * (`workflowType IN (a,b)`, `workflowId='x'`, ...), so every index backend that
- * accepted the old search keeps accepting this one.
+ * Values are sent unquoted in `IN (...)` lists (`workflowType IN (a,b)`,
+ * `workflowId IN (x)`): some index backends strip quotes from `field='x'` and
+ * others match them literally, so a quoted value finds nothing on those.
+ * `IN` with bare values matches on every backend.
  */
 
 export interface StructuredFilters {
@@ -77,7 +78,7 @@ export const structuredClauses = (
     clauses.push(listClause("workflowType", filters.workflowType));
   }
   if (filters.workflowId) {
-    clauses.push(`workflowId='${filters.workflowId}'`);
+    clauses.push(listClause("workflowId", [filters.workflowId]));
   }
   if (includeStatus && filters.status.length > 0) {
     clauses.push(listClause("status", filters.status));
@@ -124,6 +125,13 @@ const RECOGNIZERS: {
   },
   {
     pattern: /^workflowId\s*=\s*(['"]?)([^'"]+)\1$/i,
+    apply: (m, into) => {
+      into.workflowId = m[2].trim();
+    },
+  },
+  {
+    // Filters mode holds one workflow ID, so only a one-value list maps back.
+    pattern: /^workflowId\s+IN\s*\(\s*(['"]?)([^,'"()]+)\1\s*\)$/i,
     apply: (m, into) => {
       into.workflowId = m[2].trim();
     },

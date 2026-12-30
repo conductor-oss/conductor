@@ -24,7 +24,7 @@ describe("structuredClauses", () => {
       ),
     ).toEqual([
       "workflowType IN (a,b)",
-      "workflowId='wf-1'",
+      "workflowId IN (wf-1)",
       "status IN (FAILED)",
       "correlationId IN (c1)",
       "idempotencyKey IN (k1,k2)",
@@ -84,6 +84,19 @@ describe("parseQueryText", () => {
     ).toEqual({
       filters: { status: ["FAILED", "TIMED_OUT"], workflowType: ["x"] },
       remainder: "input.orderId = '42'",
+    });
+  });
+
+  it("reads a workflow ID written either way, but not a list of several", () => {
+    expect(parseQueryText("workflowId = 'wf-1'").filters.workflowId).toBe(
+      "wf-1",
+    );
+    expect(parseQueryText("workflowId IN (wf-1)").filters.workflowId).toBe(
+      "wf-1",
+    );
+    expect(parseQueryText("workflowId IN (wf-1,wf-2)")).toEqual({
+      filters: {},
+      remainder: "workflowId IN (wf-1,wf-2)",
     });
   });
 

@@ -9,10 +9,10 @@
  * STORY: Paste an ID and land on the run, or press Failed and see what broke.
  *   Filters and Query are two views of the same state, so switching modes
  *   never changes the results.
- * FIRST VIEWPORT: Jump to run (field, Read as, Open run) on the left of the
- *   top band, the Filters / Query switch on the right; under a hairline, the
- *   status strip with failures first; then workflow and time, or the query
- *   editor; applied filters and Search at the foot; results below.
+ * FIRST VIEWPORT: workflow and time with the Filters / Query switch on the
+ *   right; the status strip with failures first; or the query editor; free
+ *   text, an ID and Search at the foot, which apply everything typed above
+ *   them; applied filters as chips; results below.
  * FORM: Jump and Triage Strip, card 2 of 3 dealt, seed key d6ae2091.
  * FINISH: unreviewed and undocumented is unfinished; this build ends with the
  *   finish review, the verdict, DESIGN.md, and every shipping raster carrying
@@ -47,14 +47,19 @@ import {
   getSearchDateTime,
 } from "utils/date";
 import { pluralizeResults } from "utils/helpers";
-import { usePushHistory } from "utils/hooks/usePushHistory";
-import { useWorkflowNames, useWorkflowSearch } from "utils/query";
+import { fetchWithContext, useFetchContext } from "plugins/fetch";
+import {
+  useAuthHeaders,
+  useWorkflowNames,
+  useWorkflowSearch,
+} from "utils/query";
 import { getErrors, tryToJson } from "utils/utils";
 import { ApiSearchModalIntegration } from "../ApiSearchModalIntegration";
 import ResultsTable from "../ResultsTable";
 import { DatePickerButton, DatePickerButtonHandle } from "./DatePickerButton";
-import { JumpToRun } from "./JumpToRun";
+import { IdField, IdKindChoice } from "./IdField";
 import { ExcludeSubToggle } from "./ExcludeSubToggle";
+import { FieldTooltip } from "./FieldTooltip";
 import { FreeTextField } from "./FreeTextField";
 import {
   filtersToQueryText,
@@ -97,7 +102,8 @@ export default function ExecutionSearch({
   agentName,
   excludeSubLabel = "Exclude sub-workflows",
 }: ExecutionSearchProps) {
-  const pushHistory = usePushHistory();
+  const fetchContext = useFetchContext();
+  const authHeaders = useAuthHeaders();
 
   // URL state. These keys are unchanged from the previous search, so existing
   // bookmarks and shared links keep working.
@@ -155,6 +161,13 @@ export default function ExecutionSearch({
   const [showCodeDialog, setShowCodeDialog] = useQueryState("displayCode", "");
 
   const [nameError, setNameError] = useState<string | null>(null);
+
+  // An ID typed but not yet applied. Search (or Enter in the field) turns it
+  // into a filter chip.
+  const [idDraft, setIdDraft] = useState("");
+  const [idKind, setIdKind] = useState<IdKindChoice>("auto");
+  const [idChecking, setIdChecking] = useState(false);
+  const [idNotice, setIdNotice] = useState<{ text: string; error?: boolean }>();
 
   // Query text being edited; applied to the URL on Search.
   const [queryDraft, setQueryDraft] = useState(queryText);
@@ -228,7 +241,7 @@ export default function ExecutionSearch({
     }
     if (modifiedFrom) clauses.push(`modifiedTime>${modifiedFrom}`);
     if (modifiedTo) clauses.push(`modifiedTime<${modifiedTo}`);
-    if (agentName) clauses.push(`workflowType='${agentName}'`);
+    if (agentName) clauses.push(`workflowType IN (${agentName})`);
     if (queryText.trim()) clauses.push(queryText.trim());
     return {
       query: clauses.join(" AND "),
@@ -329,8 +342,80 @@ export default function ExecutionSearch({
     }
   };
 
-  /** Applies the drafted query and runs the search, even if nothing changed. */
-  const runSearch = () => {
+  /**
+   * Adds the drafted ID as a filter. With "Any ID" the server is asked whether
+   * it is a workflow ID; if no run has it, it is used as a correlation ID.
+   * Returns false when the ID could not be applied (the field says why).
+   */
+  const applyIdDraft = async (): Promise<boolean> => {
+    const value = idDraft.trim();
+    let kind = idKind;
+    let note: string | undefined;
+    if (kind !== "workflowId") {
+      const refused = unsearchableReason(value);
+      if (refused) {
+        setIdNotice({ text: refused, error: true });
+        return false;
+      }
+    }
+    if (kind === "auto") {
+      setIdChecking(true);
+      try {
+        await fetchWithContext(
+          `/workflow/${encodeURIComponent(value)}?includeTasks=false`,
+          fetchContext,
+          { headers: authHeaders },
+        );
+        kind = "workflowId";
+      } catch (err: unknown) {
+        if ((err as Response)?.status !== 404) {
+          setIdNotice({
+            text: "Couldn't check this ID with the server. Pick its type from the menu in the field and search again.",
+            error: true,
+          });
+          return false;
+        }
+        kind = "correlationId";
+        note = `No run has workflow ID ${value}, so it's used as a correlation ID.`;
+      } finally {
+        setIdChecking(false);
+      }
+    }
+    // Reset the page in the same tick as the filter write. A URL write made
+    // after a render (e.g. after the caller awaits this function) reads a
+    // stale query string under some routers and drops the new filter.
+    if (page !== 1) setPage(1);
+    if (asQuery) {
+      const clause = `${kind} IN (${value})`;
+      const text = queryDraft.trim()
+        ? `${queryDraft.trim()} AND ${clause}`
+        : clause;
+      setQueryText(text);
+      setQueryDraft(text);
+    } else if (kind === "workflowId") {
+      setWorkflowId(value);
+    } else if (kind === "correlationId") {
+      setCorrelationIds(_uniq([...correlationIds, value]));
+    } else {
+      setIdempotencyKey(_uniq([...idempotencyKey, value]));
+    }
+    setIdDraft("");
+    setIdNotice(note ? { text: note } : undefined);
+    return true;
+  };
+
+  /**
+   * Applies everything drafted (the ID, the query text) and runs the search,
+   * even if nothing changed.
+   */
+  const runSearch = async () => {
+    if (idChecking) return;
+    if (idDraft.trim()) {
+      if (!(await applyIdDraft())) return;
+      // The new filter changes the query, which fetches on its own.
+      rememberTimeRange();
+      return;
+    }
     const nothingChanged =
       !queryDirty && page === 1 && _isEqual(lastSearched.current, currentQuery);
     if (queryDirty) setQueryText(queryDraft.trim());
@@ -382,6 +467,8 @@ export default function ExecutionSearch({
 
   const handleReset = () => {
     clearStructured();
+    setIdDraft("");
+    setIdNotice(undefined);
     setStatus([]);
     setFreeText("");
     setQueryText("");
@@ -392,25 +479,6 @@ export default function ExecutionSearch({
     setEndTimeTo("");
     setFromDisplayTime(LAST_72_HOURS);
     setToDisplayTime("Select time range");
-    setPage(1);
-  };
-
-  const findRunsById = (
-    kind: "correlationId" | "idempotencyKey",
-    value: string,
-  ) => {
-    if (asQuery) {
-      const clause = `${kind}='${value}'`;
-      const text = queryText.trim()
-        ? `${queryText.trim()} AND ${clause}`
-        : clause;
-      setQueryText(text);
-      setQueryDraft(text);
-    } else if (kind === "correlationId") {
-      setCorrelationIds(_uniq([...correlationIds, value]));
-    } else {
-      setIdempotencyKey(_uniq([...idempotencyKey, value]));
-    }
     setPage(1);
   };
 
@@ -522,9 +590,7 @@ export default function ExecutionSearch({
         alignItems: "center",
         gap: 2,
         ml: "auto",
-        // Separate the whole-search actions from the Jump to run field, which
-        // has its own go arrow; on phones they sit on their own line anyway.
-        pl: { xs: 0, sm: 4 },
+        pl: { xs: 0, sm: 2 },
       }}
     >
       <Button
@@ -604,32 +670,43 @@ export default function ExecutionSearch({
             }}
           >
             {!agentName && !asQuery && (
-              <Box sx={{ flex: "1 1 220px", minWidth: 200 }}>
-                <ConductorAutoComplete
-                  fullWidth
-                  id="workflow-search-name-dropdown"
-                  size="small"
-                  label="Workflow name"
-                  options={sortedWorkflowNames}
-                  multiple
-                  freeSolo
-                  value={workflowType}
-                  onChange={(_e: unknown, val: string[]) => {
-                    const refused = val.find(unsearchableReason);
-                    setNameError(refused ? unsearchableReason(refused) : null);
-                    setWorkflowType(val.filter((v) => !unsearchableReason(v)));
-                    setPage(1);
-                  }}
-                  conductorInputProps={{
-                    placeholder:
-                      workflowType.length === 0
-                        ? "Any workflow. Use * for partial names, like order_*"
-                        : undefined,
-                    error: Boolean(nameError),
-                    helperText: nameError ?? undefined,
-                  }}
-                />
-              </Box>
+              <FieldTooltip
+                text={nameError}
+                error
+                open={Boolean(nameError)}
+                autoHideMs={8000}
+                describedById="workflow-search-name-error"
+              >
+                <Box sx={{ flex: "1 1 220px", minWidth: 200 }}>
+                  <ConductorAutoComplete
+                    fullWidth
+                    id="workflow-search-name-dropdown"
+                    size="small"
+                    label="Workflow name"
+                    options={sortedWorkflowNames}
+                    multiple
+                    freeSolo
+                    value={workflowType}
+                    onChange={(_e: unknown, val: string[]) => {
+                      const refused = val.find(unsearchableReason);
+                      setNameError(
+                        refused ? unsearchableReason(refused) : null,
+                      );
+                      setWorkflowType(
+                        val.filter((v) => !unsearchableReason(v)),
+                      );
+                      setPage(1);
+                    }}
+                    conductorInputProps={{
+                      placeholder:
+                        workflowType.length === 0
+                          ? "Any workflow. Use * for partial names, like order_*"
+                          : undefined,
+                      error: Boolean(nameError),
+                    }}
+                  />
+                </Box>
+              </FieldTooltip>
             )}
             {timePickers}
             {/* The mode switch sits above everything it governs. On wide
@@ -813,8 +890,8 @@ export default function ExecutionSearch({
                     Example:{" "}
                   </Box>
                   <Box component="code" sx={{ fontFamily: "inherit" }}>
-                    workflowType IN (order_flow) AND
-                    correlationId=&apos;abc-123&apos; AND output.code = 500
+                    workflowType IN (order_flow) AND correlationId IN (abc-123)
+                    AND output.code = 500
                   </Box>
                 </MuiTypography>
                 <MuiTypography
@@ -827,13 +904,14 @@ export default function ExecutionSearch({
                 >
                   {queryDirty
                     ? `Edited. Press Search or ${SEARCH_SHORTCUT} to apply.`
-                    : "Operators: = != > < IN BETWEEN STARTS_WITH, joined with AND / OR"}
+                    : "Operators: = != > < IN BETWEEN STARTS_WITH. Join clauses with AND."}
                 </MuiTypography>
               </Box>
             </Box>
           )}
 
-          {/* Secondary: text search, a known ID, and the actions. */}
+          {/* Secondary: text search, a known ID, and Search, which applies
+              both. */}
           <Box
             sx={{
               display: "flex",
@@ -857,9 +935,20 @@ export default function ExecutionSearch({
                 setPage(1);
               }}
             />
-            <JumpToRun
-              onOpenExecution={(id) => pushHistory(`/execution/${id}`)}
-              onFindRuns={findRunsById}
+            <IdField
+              value={idDraft}
+              onChange={(v) => {
+                setIdDraft(v);
+                setIdNotice(undefined);
+              }}
+              kind={idKind}
+              onKindChange={(k) => {
+                setIdKind(k);
+                setIdNotice(undefined);
+              }}
+              onSubmit={runSearch}
+              checking={idChecking}
+              notice={idNotice}
             />
             {searchActions}
           </Box>
