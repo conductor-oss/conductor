@@ -15,11 +15,12 @@ const HELP =
  * Free text is sent to the index as its own search (a query_string on
  * Elasticsearch/OpenSearch, full-text on Postgres), so it is applied on Enter
  * or when the field loses focus, not on every keystroke. It matches what is
- * inside a run, not the workflow name, so the field says so while in use.
+ * inside a run, not the workflow name, so the field says so on focus, until
+ * the user starts typing or submits.
  */
 export function FreeTextField({ id, value, onCommit }: FreeTextFieldProps) {
   const [draft, setDraft] = useState(value);
-  const [focused, setFocused] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
   useEffect(() => setDraft(value), [value]);
 
   const commit = (next: string) => {
@@ -27,7 +28,7 @@ export function FreeTextField({ id, value, onCommit }: FreeTextFieldProps) {
   };
 
   return (
-    <FieldTooltip text={HELP} open={focused} describedById={`${id}-help`}>
+    <FieldTooltip text={HELP} open={showHelp} describedById={`${id}-help`}>
       <ConductorInput
         id={id}
         label="Free text"
@@ -35,15 +36,19 @@ export function FreeTextField({ id, value, onCommit }: FreeTextFieldProps) {
         value={draft}
         onTextInputChange={(v) => {
           setDraft(v);
+          setShowHelp(false);
           if (v === "") commit("");
         }}
-        onFocus={() => setFocused(true)}
+        onFocus={() => setShowHelp(true)}
         onBlur={() => {
-          setFocused(false);
+          setShowHelp(false);
           commit(draft);
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter") commit(draft);
+          if (e.key === "Enter") {
+            setShowHelp(false);
+            commit(draft);
+          }
         }}
         inputProps={{ "aria-describedby": `${id}-help` }}
         showClearButton
