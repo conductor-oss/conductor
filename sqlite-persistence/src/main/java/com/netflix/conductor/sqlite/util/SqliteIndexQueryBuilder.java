@@ -352,6 +352,6 @@ public class SqliteIndexQueryBuilder {
     }
 
     private static String camelToSnake(String camel) {
-        return camel.replaceAll("\\B([A-Z])", "_$1").toLowerCase();
+        return camel.replaceAll("\\B([A-Z])", "_$1").toLowerCase(Locale.ROOT);
     }
 }

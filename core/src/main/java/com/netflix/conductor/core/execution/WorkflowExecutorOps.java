@@ -459,7 +459,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
 
             try {
                 WorkflowStatusListener.WorkflowEventType event =
-                        WorkflowStatusListener.WorkflowEventType.valueOf(operation.toUpperCase());
+                        WorkflowStatusListener.WorkflowEventType.valueOf(operation.toUpperCase(Locale.ROOT));
                 notifyWorkflowStatusListener(parentWorkflow, event);
             } catch (IllegalArgumentException e) {
                 LOGGER.warn("Unknown workflow operation: {}", operation);
