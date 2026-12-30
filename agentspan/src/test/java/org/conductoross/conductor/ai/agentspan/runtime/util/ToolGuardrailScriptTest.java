@@ -913,6 +913,93 @@ class ToolGuardrailScriptTest {
         assertThat(callOverridesOf(out)).containsOnlyKeys("call_math_add");
     }
 
+    @Test
+    void equalCallFixesOfTwoConfigsWithTheirKeysInAnotherOrderRunTheCallWithTheFix() {
+        Map<String, Object> out =
+                resolveWithOwners(
+                        List.of(call("math_add", "a", "40000")),
+                        sharedOwners(),
+                        withContent(
+                                group("testkit_a", failed("small", "fix", "too big", null)),
+                                "Tool: math_add\nArguments: {\"a\":\"400\",\"o\":{\"x\":1,\"y\":[1,2]}}"),
+                        withContent(
+                                group("testkit_b", failed("small", "fix", "too big", null)),
+                                "Tool: math_add\nArguments: {\"o\":{\"y\":[1,2],\"x\":1},\"a\":\"400\"}"));
+
+        assertThat(out.get("run")).isEqualTo(true);
+        assertThat(argsOf(out, 0)).containsEntry("a", "400").containsKey("o");
+    }
+
+    @Test
+    void callFixOfOneConfigBlocksTheCallWhenAnotherConfigPassedItInEitherOrder() {
+        // testkit_a checked the original call only; it never checked the fix of testkit_b.
+        for (boolean passFirst : List.of(true, false)) {
+            Map<String, Object> pass = group("testkit_a", passed());
+            Map<String, Object> fix =
+                    withContent(
+                            group("testkit_b", failed("dest", "fix", "bad destination", null)),
+                            "Tool: math_add\nArguments: {\"a\":\"400\"}");
+
+            Map<String, Object> out =
+                    resolveWithOwners(
+                            List.of(call("math_add", "a", "40000")),
+                            sharedOwners(),
+                            passFirst ? pass : fix,
+                            passFirst ? fix : pass);
+
+            assertThat(out.get("run")).as("pass first: %s", passFirst).isEqualTo(false);
+            assertThat(String.valueOf(blockedCallsOf(out).get("call_math_add")))
+                    .as("pass first: %s", passFirst)
+                    .contains("dest: bad destination");
+            assertThat(callOverridesOf(out)).as("pass first: %s", passFirst).isEmpty();
+        }
+    }
+
+    @Test
+    void humanEditOfACallBlocksTheCallWhenAnotherConfigPassedIt() {
+        String edited = "Tool: math_add\nArguments: {\"a\":\"400\"}";
+        Map<String, Object> out =
+                resolveWithOwners(
+                        List.of(call("math_add", "a", "40000")),
+                        sharedOwners(),
+                        group("testkit_a", passed()),
+                        withContent(
+                                group(
+                                        "testkit_b",
+                                        List.of(failed("review", "human", "needs review", null)),
+                                        List.of(
+                                                Map.of(
+                                                        "action", "edit", "result", edited,
+                                                        "reason", ""))),
+                                edited));
+
+        assertThat(out.get("run")).isEqualTo(false);
+        assertThat(String.valueOf(blockedCallsOf(out).get("call_math_add")))
+                .contains("review: needs review");
+    }
+
+    @Test
+    void resultFixOfOneConfigBlocksTheResultWhenAnotherConfigPassedItInEitherOrder() {
+        String blocked = "[The result of math_add was blocked by a guardrail: pii: has an SSN]";
+        for (boolean passFirst : List.of(true, false)) {
+            Map<String, Object> pass = group("testkit_a", passed());
+            Map<String, Object> fix =
+                    withContent(
+                            group("testkit_b", failed("pii", "fix", "has an SSN", null)),
+                            "ssn [SSN]");
+
+            Map<String, Object> out =
+                    applyResultsWithOwners(
+                            joinOutput("c1", "ssn 123-45-6789"),
+                            List.of(callWithRef("c1", "math_add")),
+                            sharedOwners(),
+                            passFirst ? pass : fix,
+                            passFirst ? fix : pass);
+
+            assertThat(resultOf(out, "c1_0__1")).as("pass first: %s", passFirst).isEqualTo(blocked);
+        }
+    }
+
     // ── helpers ────────────────────────────────────────────────────────────────
 
     @SafeVarargs

@@ -442,6 +442,46 @@ class AgentMcpApiToolGuardrailEndToEndTest {
                 "the model gets a tool result for call_1 that names both guardrails: " + blocked);
     }
 
+    /**
+     * Two tool configs use one MCP server. testkit_check passes the original call, and testkit_fix
+     * changes it. testkit_check never checks the fixed call, so the call is blocked. Here the fixed
+     * call is one that testkit_check rejects: a = 400.
+     */
+    @Test
+    void callFixOfOneConfigBlocksTheCallWhenAnotherConfigOfTheSameServerPassedIt() {
+        GuardrailConfig noSmallA = regex("no_small_a", "input", "\"a\":400[,}]");
+        GuardrailConfig smallA = fixGuardrail("small_a", "input", t -> t.replace("40000", "400"));
+        String run =
+                startAgent(
+                        List.of(
+                                mcpTool("testkit_check", List.of(noSmallA), false),
+                                mcpTool("testkit_fix", List.of(smallA), false)),
+                        "Add 40000 and 2");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run),
+                toolCallTurn(toolCall("call_1", SERVER_TOOL, "CALL_MCP_TOOL", ADD_ARGUMENTS)));
+        Task next = runToNextLlmCall(run);
+        Workflow workflow = executionService.getExecutionStatus(run, true);
+
+        assertNotNull(next, "after a blocked call the model gets another turn");
+        List<Task> calls = tasksOfType(workflow, "CALL_MCP_TOOL");
+        assertEquals(
+                List.of(),
+                calls,
+                "testkit_check never checked the fixed call, so it must not run; it ran with "
+                        + calls.stream().map(t -> t.getInputData().get("arguments")).toList());
+        String blocked =
+                String.valueOf(
+                        ((Map<?, ?>)
+                                        resultOf(workflow, "_resolve_tool_calls")
+                                                .get("_blocked_calls"))
+                                .get("call_1"));
+        assertTrue(
+                blocked.contains(smallA.getName()),
+                "the model gets a tool result for call_1 that names the fix: " + blocked);
+    }
+
     // ── D15: the error text of a failed attempt ────────────────────────────────
 
     /**
