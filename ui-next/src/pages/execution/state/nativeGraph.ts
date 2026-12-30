@@ -251,8 +251,11 @@ export const withNativeGraph = <
       .filter((loop) => loop?.inputParameters?._items === undefined)
       .flatMap((loop) => refsOf(loop?.loopOver)),
   );
-  /** Whether a task failed and the code caught it. A JOIN did when a task in its reason did
-   * (`<name>/<task id> ... completed with errors`). */
+  /**
+   * Whether a task failed and the code caught it. A JOIN has a caught failure when its reason
+   * (`<name>/<task id> ... completed with errors`) names a task that failed; an unanswered human
+   * task did not fail.
+   */
   const isCaughtFailure = (task: any) =>
     task.status === TaskStatus.COMPLETED_WITH_ERRORS &&
     !isUnanswered(task) &&
@@ -281,8 +284,6 @@ export const withNativeGraph = <
     );
     // the loop gets the failure of another lane from its JOIN, when its body joined the lane
     const inLane = inLastPass.filter((t) => laneOf(t) === run.lane);
-    if (inLane.length === 0) return TaskStatus.COMPLETED;
-
     if (inLastPass.some((t) => run.threw?.startsWith(`task ${definedRef(t)} `)))
       return TaskStatus.FAILED;
 
