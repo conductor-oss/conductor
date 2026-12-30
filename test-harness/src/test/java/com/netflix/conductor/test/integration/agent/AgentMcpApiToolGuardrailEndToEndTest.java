@@ -1,0 +1,439 @@
+/*
+ * Copyright 2026 Conductor Authors.
+ * <p>
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ * <p>
+ * http://www.apache.org/licenses/LICENSE-2.0
+ * <p>
+ * Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+ * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations under the License.
+ */
+package com.netflix.conductor.test.integration.agent;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.awaitility.Awaitility;
+import org.conductoross.conductor.ai.agentspan.runtime.service.AgentService;
+import org.conductoross.conductor.common.metadata.agent.AgentConfig;
+import org.conductoross.conductor.common.metadata.agent.AgentStartRequest;
+import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
+import org.conductoross.conductor.common.metadata.agent.ToolConfig;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.output.Slf4jLogConsumer;
+import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.utility.DockerImageName;
+
+import com.netflix.conductor.ConductorTestApp;
+import com.netflix.conductor.common.metadata.tasks.Task;
+import com.netflix.conductor.common.metadata.tasks.TaskResult;
+import com.netflix.conductor.common.run.Workflow;
+import com.netflix.conductor.core.execution.AsyncSystemTaskExecutor;
+import com.netflix.conductor.core.execution.WorkflowExecutor;
+import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
+import com.netflix.conductor.core.execution.tasks.WorkflowSystemTask;
+import com.netflix.conductor.dao.QueueDAO;
+import com.netflix.conductor.service.ExecutionService;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Guardrails on MCP and API tools (CCOR-13882).
+ *
+ * <p>An MCP tool ({@code toolType: mcp}) or an API tool ({@code toolType: api}) is one tool config
+ * for a whole server: an MCP server URL, or an OpenAPI spec URL. The model never calls the name of
+ * that config. It calls the names of the tools that the server lists at run time ({@code
+ * LIST_MCP_TOOLS}, {@code LIST_API_TOOLS}). The guardrails of such a config must check the calls
+ * and the results of the tools of its server.
+ *
+ * <p>Each test names the tool config after the server ({@code testkit_mcp}, {@code testkit_api}),
+ * as the SDKs do ({@code mcp_tools}, {@code api_tools} by default), and the model calls the
+ * server's tool {@code math_add}. Real engine, Redis and a real MCP server (mcp-testkit, which also
+ * serves an OpenAPI surface); the test scripts the model, so no request reaches an LLM provider.
+ */
+@Tag("agentspan-deterministic-e2e")
+@SpringBootTest(classes = ConductorTestApp.class)
+@TestPropertySource(
+        locations = "classpath:application-integrationtest.properties",
+        properties = {
+            "conductor.db.type=redis_standalone",
+            "conductor.queue.type=redis_standalone",
+            "conductor.app.sweeperThreadCount=1",
+            "conductor.app.sweeper.sweepBatchSize=10",
+            "conductor.app.sweeper.queuePopTimeout=10",
+            "conductor.integrations.ai.enabled=true",
+            "conductor.ai.outbound.allow-private-networks=true"
+        })
+class AgentMcpApiToolGuardrailEndToEndTest {
+
+    private static final String MODEL = "openai/gpt-4o-mini";
+    private static final String TESTKIT_AUTH = "mcp-tool-guardrail-e2e-key";
+
+    /** The server's tool that the model calls. Its result for 40000 + 2 holds "40002". */
+    private static final String SERVER_TOOL = "math_add";
+
+    private static final Map<String, Object> ADD_ARGUMENTS = Map.of("a", 40000, "b", 2);
+
+    @SuppressWarnings("resource")
+    private static final GenericContainer<?> REDIS =
+            new GenericContainer<>(DockerImageName.parse("redis:6.2-alpine"))
+                    .withExposedPorts(6379);
+
+    // The log-message wait matters: the default port check is satisfied by Docker's published-port
+    // proxy before the process inside the container has bound anything.
+    @SuppressWarnings("resource")
+    private static final GenericContainer<?> MCP_TESTKIT =
+            new GenericContainer<>(DockerImageName.parse("python:3.12-slim"))
+                    .withExposedPorts(3001)
+                    .withCommand(
+                            "sh",
+                            "-c",
+                            "pip install --no-cache-dir mcp-testkit==1.1.0"
+                                    + " && mcp-testkit --transport http --host 0.0.0.0 --port 3001"
+                                    + " --auth "
+                                    + TESTKIT_AUTH)
+                    .withLogConsumer(
+                            new Slf4jLogConsumer(
+                                    org.slf4j.LoggerFactory.getLogger("mcp-testkit-guardrails")))
+                    .waitingFor(
+                            Wait.forLogMessage(".*Application startup complete.*\\n", 1)
+                                    .withStartupTimeout(Duration.ofMinutes(3)));
+
+    static {
+        REDIS.start();
+        MCP_TESTKIT.start();
+    }
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+        registry.add("conductor.redis.availability-zone", () -> "us-east-1c");
+        registry.add("conductor.redis.data-center-region", () -> "us-east-1");
+        registry.add("conductor.redis.workflow-namespace-prefix", () -> "mcp-api-tool-guardrails");
+        registry.add("conductor.redis.queue-namespace-prefix", () -> "mcp-api-tool-guardrails");
+        registry.add(
+                "conductor.redis.hosts",
+                () -> "localhost:" + REDIS.getFirstMappedPort() + ":us-east-1c");
+        registry.add(
+                "conductor.redis-lock.serverAddress",
+                () -> "redis://localhost:" + REDIS.getFirstMappedPort());
+    }
+
+    @Autowired private AgentService agentService;
+    @Autowired private WorkflowExecutor workflowExecutor;
+    @Autowired private ExecutionService executionService;
+    @Autowired private QueueDAO queueDAO;
+    @Autowired private AsyncSystemTaskExecutor asyncSystemTaskExecutor;
+
+    @Autowired
+    @Qualifier(SystemTaskRegistry.ASYNC_SYSTEM_TASKS_QUALIFIER)
+    private Set<WorkflowSystemTask> asyncSystemTasks;
+
+    // ── MCP tools ──────────────────────────────────────────────────────────────
+
+    /**
+     * A call guardrail on an MCP tool checks the calls of its server's tools before they run. A
+     * {@code raise} ends the run, and the MCP server never gets the call.
+     */
+    @Test
+    void mcpToolCallGuardrailChecksTheCallOfAServerToolBeforeItRuns() {
+        String run =
+                startAgent(
+                        mcpTool("testkit_mcp", regex("no_big_numbers", "input", "40000")),
+                        "Add 40000 and 2");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run),
+                toolCallTurn(toolCall("call_1", SERVER_TOOL, "CALL_MCP_TOOL", ADD_ARGUMENTS)));
+        Task next = runToNextLlmCall(run);
+        Workflow workflow = executionService.getExecutionStatus(run, true);
+
+        assertEquals(
+                List.of(),
+                tasksOfType(workflow, "CALL_MCP_TOOL"),
+                "the call guardrail of MCP tool testkit_mcp must check the call of "
+                        + SERVER_TOOL
+                        + ", a tool of its server, before it runs; the MCP server got the call");
+        assertCallGuardrailEndedTheRun(run, next, "no_big_numbers");
+    }
+
+    /**
+     * A result guardrail on an MCP tool checks the results of its server's tools after they run. A
+     * {@code raise} ends the run before the model gets the result.
+     */
+    @Test
+    void mcpToolResultGuardrailChecksTheResultOfAServerTool() {
+        String run =
+                startAgent(
+                        mcpTool("testkit_mcp", regex("no_big_sums", "output", "40002")),
+                        "Add 40000 and 2");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run),
+                toolCallTurn(toolCall("call_1", SERVER_TOOL, "CALL_MCP_TOOL", ADD_ARGUMENTS)));
+        Task next = runToNextLlmCall(run);
+        Workflow workflow = executionService.getExecutionStatus(run, true);
+
+        assertEquals(
+                1,
+                tasksOfType(workflow, "CALL_MCP_TOOL").size(),
+                "the call must run: a result guardrail checks the result after the tool runs");
+        assertResultGuardrailEndedTheRun(run, next, "testkit_mcp", "no_big_sums");
+    }
+
+    // ── API tools ──────────────────────────────────────────────────────────────
+
+    /**
+     * A call guardrail on an API tool checks the calls of the operations of its spec before they
+     * run. A {@code raise} ends the run, and the API never gets the request.
+     */
+    @Test
+    void apiToolCallGuardrailChecksTheCallOfAnApiOperationBeforeItRuns() {
+        String run =
+                startAgent(
+                        apiTool("testkit_api", regex("no_big_numbers", "input", "40000")),
+                        "Add 40000 and 2");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run),
+                toolCallTurn(toolCall("call_1", SERVER_TOOL, "HTTP", ADD_ARGUMENTS)));
+        Task next = runToNextLlmCall(run);
+        Workflow workflow = executionService.getExecutionStatus(run, true);
+
+        assertEquals(
+                List.of(),
+                tasksOfType(workflow, "HTTP"),
+                "the call guardrail of API tool testkit_api must check the call of "
+                        + SERVER_TOOL
+                        + ", an operation of its spec, before it runs; the API got the request");
+        assertCallGuardrailEndedTheRun(run, next, "no_big_numbers");
+    }
+
+    /**
+     * A result guardrail on an API tool checks the results of the operations of its spec after they
+     * run. A {@code raise} ends the run before the model gets the result.
+     */
+    @Test
+    void apiToolResultGuardrailChecksTheResultOfAnApiOperation() {
+        String run =
+                startAgent(
+                        apiTool("testkit_api", regex("no_big_sums", "output", "40002")),
+                        "Add 40000 and 2");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run),
+                toolCallTurn(toolCall("call_1", SERVER_TOOL, "HTTP", ADD_ARGUMENTS)));
+        Task next = runToNextLlmCall(run);
+        Workflow workflow = executionService.getExecutionStatus(run, true);
+
+        List<Task> requests = tasksOfType(workflow, "HTTP");
+        assertEquals(
+                1,
+                requests.size(),
+                "the call must run: a result guardrail checks the result after the tool runs");
+        assertEquals(
+                Task.Status.COMPLETED,
+                requests.get(0).getStatus(),
+                "the API request must succeed, so that its result has 40002: "
+                        + requests.get(0).getReasonForIncompletion());
+        assertResultGuardrailEndedTheRun(run, next, "testkit_api", "no_big_sums");
+    }
+
+    // ── Assertions ─────────────────────────────────────────────────────────────
+
+    private void assertCallGuardrailEndedTheRun(String run, Task next, String guardrail) {
+        assertNull(next, "the run must end: the model must not get another turn");
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(Workflow.WorkflowStatus.FAILED, workflow.getStatus());
+        assertTrue(
+                String.valueOf(workflow.getReasonForIncompletion()).contains(guardrail),
+                "the run must name the guardrail: " + workflow.getReasonForIncompletion());
+    }
+
+    private void assertResultGuardrailEndedTheRun(
+            String run, Task next, String toolConfig, String guardrail) {
+        assertNull(
+                next,
+                "the result guardrail of "
+                        + toolConfig
+                        + " must check the result of "
+                        + SERVER_TOOL
+                        + " and end the run; the model got another turn with the result");
+        Workflow workflow = executionService.getExecutionStatus(run, false);
+        assertEquals(Workflow.WorkflowStatus.FAILED, workflow.getStatus());
+        assertTrue(
+                String.valueOf(workflow.getReasonForIncompletion()).contains(guardrail),
+                "the run must name the guardrail: " + workflow.getReasonForIncompletion());
+    }
+
+    // ── Builders ───────────────────────────────────────────────────────────────
+
+    /** A block-mode regex guardrail that raises when its pattern matches. */
+    private static GuardrailConfig regex(String name, String position, String pattern) {
+        return GuardrailConfig.builder()
+                .name(name)
+                .guardrailType("regex")
+                .position(position)
+                .patterns(List.of(pattern))
+                .mode("block")
+                .message(name + " rejected it")
+                .onFail("raise")
+                .build();
+    }
+
+    /** An MCP tool for the mcp-testkit server. {@code max_tools} keeps the tool filter out. */
+    private static ToolConfig mcpTool(String name, GuardrailConfig guardrail) {
+        return ToolConfig.builder()
+                .name(name)
+                .description("Tools of the test MCP server")
+                .toolType("mcp")
+                .config(
+                        Map.of(
+                                "server_url",
+                                origin() + "/mcp",
+                                "max_tools",
+                                100,
+                                "headers",
+                                Map.of("Authorization", "Bearer " + TESTKIT_AUTH)))
+                .guardrails(List.of(guardrail))
+                .build();
+    }
+
+    /** An API tool for the OpenAPI surface of mcp-testkit. */
+    private static ToolConfig apiTool(String name, GuardrailConfig guardrail) {
+        return ToolConfig.builder()
+                .name(name)
+                .description("Operations of the test API")
+                .toolType("api")
+                .config(
+                        Map.of(
+                                "url",
+                                origin() + "/api-docs",
+                                "max_tools",
+                                100,
+                                "headers",
+                                Map.of("Authorization", "Bearer " + TESTKIT_AUTH)))
+                .guardrails(List.of(guardrail))
+                .build();
+    }
+
+    @SafeVarargs
+    private static Map<String, Object> toolCallTurn(Map<String, Object>... calls) {
+        return Map.of("finishReason", "TOOL_CALLS", "result", "", "toolCalls", List.of(calls));
+    }
+
+    private static Map<String, Object> toolCall(
+            String reference, String tool, String type, Map<String, Object> arguments) {
+        return Map.of(
+                "taskReferenceName",
+                reference,
+                "name",
+                tool,
+                "type",
+                type,
+                "inputParameters",
+                arguments);
+    }
+
+    // ── Engine driver ──────────────────────────────────────────────────────────
+
+    /** Deploys and starts an agent with this tool. Returns the execution id. */
+    private String startAgent(ToolConfig tool, String prompt) {
+        String name = "agent_" + UUID.randomUUID().toString().replace('-', '_');
+        agentService.deploy(
+                AgentStartRequest.builder()
+                        .agentConfig(
+                                AgentConfig.builder()
+                                        .name(name)
+                                        .model(MODEL)
+                                        .tools(List.of(tool))
+                                        .maxTurns(5)
+                                        .build())
+                        .build());
+        return agentService
+                .start(AgentStartRequest.builder().name(name).prompt(prompt).build())
+                .getExecutionId();
+    }
+
+    /**
+     * Runs the engine until the agent schedules its next LLM call. Returns that task, or null when
+     * the run ends first. Discovery and the tool calls run against the real MCP server.
+     */
+    private Task runToNextLlmCall(String workflowId) {
+        AtomicReference<Task> next = new AtomicReference<>();
+        Awaitility.await()
+                .atMost(60, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .until(
+                        () -> {
+                            drainAsyncSystemTasksExceptLlm();
+                            workflowExecutor.decide(workflowId);
+                            Workflow workflow =
+                                    executionService.getExecutionStatus(workflowId, true);
+                            if (workflow == null || workflow.getTasks() == null) {
+                                return false;
+                            }
+                            Optional<Task> scheduled =
+                                    workflow.getTasks().stream()
+                                            .filter(
+                                                    t ->
+                                                            "LLM_CHAT_COMPLETE"
+                                                                    .equals(t.getTaskType()))
+                                            .filter(t -> t.getStatus() == Task.Status.SCHEDULED)
+                                            .reduce((first, second) -> second);
+                            if (scheduled.isPresent()) {
+                                next.set(scheduled.get());
+                                return true;
+                            }
+                            return workflow.getStatus().isTerminal();
+                        });
+        return next.get();
+    }
+
+    private void drainAsyncSystemTasksExceptLlm() {
+        for (WorkflowSystemTask task : asyncSystemTasks) {
+            if ("LLM_CHAT_COMPLETE".equals(task.getTaskType())) {
+                continue;
+            }
+            for (String taskId : queueDAO.pop(task.getTaskType(), 5, 0)) {
+                asyncSystemTaskExecutor.execute(task, taskId);
+            }
+        }
+    }
+
+    private void completeScriptedLlm(Task llm, Map<String, Object> output) {
+        assertNotNull(llm, "expected a scheduled LLM call");
+        TaskResult result = new TaskResult();
+        result.setTaskId(llm.getTaskId());
+        result.setWorkflowInstanceId(llm.getWorkflowInstanceId());
+        result.setStatus(TaskResult.Status.COMPLETED);
+        result.setOutputData(output);
+        workflowExecutor.updateTask(result);
+    }
+
+    private static List<Task> tasksOfType(Workflow workflow, String type) {
+        return workflow.getTasks().stream().filter(t -> type.equals(t.getTaskType())).toList();
+    }
+
+    private static String origin() {
+        return "http://localhost:" + MCP_TESTKIT.getFirstMappedPort();
+    }
+}
