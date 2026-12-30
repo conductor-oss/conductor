@@ -314,15 +314,22 @@ class StrandsAgentPipelineTest {
                 .containsEntry("tool_calls", paused.get("tool_calls"));
         assertThat(loopsAgain(loop, paused)).isTrue();
 
-        // Real: the next iteration gives the worker the snapshot, the interrupts and the answer.
+        // Real: the next iteration gives the worker the snapshot, the interrupts and the answer,
+        // also on a retry, when _fw_task is the failed attempt and has no output.
+        Map<String, Object> answered =
+                Map.of(
+                        "input", parameters.replace(human.getInputParameters(), pausedState),
+                        "output", Map.of("approved", true));
         Map<String, Object> resumeInput =
                 parameters.replace(
                         fwTask.getInputParameters(),
                         executionState(
                                 workflowInput,
                                 Map.of(
-                                        "_fw_task", Map.of("output", paused),
-                                        "_fw_human", Map.of("output", Map.of("approved", true)))));
+                                        "_fw_task",
+                                        Map.of("output", Map.of()),
+                                        "_fw_human",
+                                        answered)));
         assertThat(resumeInput)
                 .containsEntry("snapshot", paused.get("snapshot"))
                 .containsEntry("interrupts", paused.get("interrupts"))

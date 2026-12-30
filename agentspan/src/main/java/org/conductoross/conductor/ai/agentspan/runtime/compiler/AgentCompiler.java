@@ -4307,10 +4307,12 @@ public class AgentCompiler {
 
         // Null in the first iteration. The flag tells the worker that an interrupted run may
         // complete its task: a server without this loop would report it as the final answer.
+        // The snapshot and interrupts come from the HUMAN task, because on a retry _fw_task is the
+        // failed attempt, which has neither.
         Map<String, Object> fwInputs = fwTask.getInputParameters();
         fwInputs.put("supports_interrupts", true);
-        fwInputs.put("snapshot", "${" + fwRef + ".output.snapshot}");
-        fwInputs.put("interrupts", "${" + fwRef + ".output.interrupts}");
+        fwInputs.put("snapshot", "${" + humanRef + ".input.snapshot}");
+        fwInputs.put("interrupts", "${" + humanRef + ".input.interrupts}");
         fwInputs.put("human_response", "${" + humanRef + ".output}");
 
         HumanTaskBuilder.Pipeline human =
@@ -4319,6 +4321,8 @@ public class AgentCompiler {
                         .contextInput(
                                 "parameters", "${" + fwRef + ".output.pending_tool.parameters}")
                         .contextInput("tool_calls", "${" + fwRef + ".output.tool_calls}")
+                        .contextInput("snapshot", "${" + fwRef + ".output.snapshot}")
+                        .contextInput("interrupts", "${" + fwRef + ".output.interrupts}")
                         .responseSchema(HumanTaskBuilder.interruptResponseSchema())
                         .responseUiSchema(HumanTaskBuilder.interruptResponseUiSchema())
                         .build();

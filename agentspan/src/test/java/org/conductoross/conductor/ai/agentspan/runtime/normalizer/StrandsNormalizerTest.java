@@ -225,8 +225,8 @@ class StrandsNormalizerTest {
                     .containsEntry("prompt", "${workflow.input.prompt}")
                     .containsEntry("session_id", "${workflow.input.session_id}")
                     .containsEntry("supports_interrupts", true)
-                    .containsEntry("snapshot", "${_fw_task.output.snapshot}")
-                    .containsEntry("interrupts", "${_fw_task.output.interrupts}")
+                    .containsEntry("snapshot", "${_fw_human.input.snapshot}")
+                    .containsEntry("interrupts", "${_fw_human.input.interrupts}")
                     .containsEntry("human_response", "${_fw_human.output}");
         }
 
