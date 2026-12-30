@@ -820,7 +820,7 @@ describe("a loop whose body catches the failure of a step", () => {
     });
 
     it("is failed when the step is in a loop the server ran", () => {
-      const body = { ...entry("lines_task"), name: "boom" };
+      const body = { ...entry("lines_task", { lane: "main" }), name: "boom" };
       const lines = {
         ...step("lines", [2]),
         type: TaskType.DO_WHILE,
@@ -868,6 +868,82 @@ describe("a loop whose body catches the failure of a step", () => {
       );
       expect(orders).toMatchObject({ status: FAILED, iteration: 2 });
       expect(lines).toMatchObject({ status: COMPLETED, iteration: 2 });
+    });
+  });
+
+  describe("in an async lane", () => {
+    const inLane = {
+      ...entry("boom", { lane: "fork.0", loops: ["orders"], passes: [2] }),
+    };
+    const fork = {
+      ...step("fork", [2]),
+      type: TaskType.FORK_JOIN,
+      forkTasks: [[inLane]],
+    };
+    const join = { ...entry("join", { lane: "main" }), type: TaskType.JOIN };
+    const joinInLoop = { ...step("join", [2]), type: TaskType.JOIN };
+    const undoAfter = entry("undo", { lane: "main" });
+    // a JOIN of a lane that failed is completed with errors, as the failure
+    const drawn = (after: any[], status: string) => {
+      const entries = [step("step", [1]), fork, ...after];
+      const rows = rowsOf([step("step", [1]), fork, inLane, ...after]).map(
+        (row) =>
+          row.referenceTaskName === "join"
+            ? { ...row, taskType: TaskType.JOIN, status: COMPLETED_WITH_ERRORS }
+            : row,
+      );
+      return loopsOf(entries, status, rows).orders;
+    };
+
+    it("is completed when the code joined the lane after the loop", () => {
+      const completed = { status: COMPLETED, iteration: 5 };
+      expect(drawn([join, undoAfter], "COMPLETED")).toMatchObject(completed);
+      expect(drawn([join, undoAfter, thrown("boom")], "FAILED")).toMatchObject(
+        completed,
+      );
+    });
+
+    it("is completed when nobody answered a human task of a lane the body joined", () => {
+      const approve = { ...inLane, type: TaskType.HUMAN };
+      const forked = { ...fork, forkTasks: [[approve]] };
+      const [first, start, human, joined, last] = rowsOf([
+        step("step", [1]),
+        forked,
+        approve,
+        joinInLoop,
+        other,
+      ]);
+      const { orders } = loopsOf(
+        [step("step", [1]), forked, joinInLoop, other],
+        "COMPLETED",
+        [
+          first,
+          start,
+          {
+            ...human,
+            taskType: TaskType.HUMAN,
+            outputData: { "conductor.failedStatus": "TIMED_OUT" },
+          },
+          {
+            ...joined,
+            taskType: TaskType.JOIN,
+            status: COMPLETED_WITH_ERRORS,
+          },
+          last,
+        ],
+      );
+      expect(orders).toMatchObject({ status: COMPLETED, iteration: 5 });
+    });
+
+    it("is stopped when the body joined the lane", () => {
+      const undo = step("undo", [2]);
+      expect(drawn([joinInLoop, undo, other], "COMPLETED")).toMatchObject({
+        status: COMPLETED_WITH_ERRORS,
+        iteration: 2,
+      });
+      expect(drawn([joinInLoop, undo, thrown("boom")], "FAILED")).toMatchObject(
+        { status: FAILED, iteration: 2 },
+      );
     });
   });
 
@@ -966,6 +1042,41 @@ describe("a loop whose body catches the failure of a step", () => {
       expect(orders).toMatchObject(completed);
       expect(attempts.status).toBe(COMPLETED);
       expect(attempts.iteration).toBe(2);
+    });
+
+    it("is completed when the failure was thrown after the later items", () => {
+      const later = [3, 4, 5].map((n) => step(`step_${n}`, [n]));
+      const { orders } = loopsOf(
+        [step("step", [1]), step("boom", [2]), ...later, thrown("boom")],
+        "FAILED",
+      );
+      expect(orders).toMatchObject(completed);
+    });
+
+    it("is completed when a later check of a repeatUntil passed", () => {
+      const check = { ...entry("poll_check", { lane: "main" }), name: "poll" };
+      const poll = {
+        ...step("poll", [2]),
+        type: TaskType.DO_WHILE,
+        loopOver: [check],
+      };
+      const entries = [step("step", [1]), poll, other];
+      const [first, loop, last] = rowsOf(entries);
+      const checked = (n: number, status: TaskStatus) => ({
+        ...ran(check, 0),
+        referenceTaskName: `poll_check__${n}`,
+        status,
+        iteration: n,
+        loopOverTask: true,
+      });
+      const { orders } = loopsOf(entries, "COMPLETED", [
+        first,
+        { ...loop, taskType: TaskType.DO_WHILE, iteration: 2 },
+        checked(1, COMPLETED_WITH_ERRORS),
+        checked(2, COMPLETED),
+        last,
+      ]);
+      expect(orders).toMatchObject(completed);
     });
 
     it("is completed when the step completed in a later attempt", () => {
