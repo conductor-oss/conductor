@@ -265,6 +265,34 @@ const STOPPED = [
     execution: recorded.asyncEventFirst,
     ran: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 2 } },
   },
+  {
+    name: "throws it again, in an async lane that first started a lane of its own",
+    code: `
+      Future<Integer> lane = async(() -> {
+          async(() -> {
+              event("audit").to("conductor").send(Map.of("n", 0));
+              return 0;
+          });
+          forEach("orders", List.of(1, 2, 3), n -> {
+              try {
+                  if (n == 2) tasks.boom(n);
+                  else tasks.step(n);
+              } catch (TaskFailure e) {
+                  tasks.undo(n);
+                  throw e;
+              }
+          });
+          return 1;
+      });
+      try {
+          join(lane);
+      } catch (TaskFailure e) {
+          tasks.other(9);
+      }
+    `,
+    execution: recorded.asyncLoopAfterEvent,
+    ran: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 2 } },
+  },
 ];
 
 const WENT_ON = [
@@ -457,6 +485,26 @@ const WENT_ON = [
     `,
     execution: recorded.asyncLoopOfEvents,
     ran: { audits: { status: COMPLETED, iteration: 2 } },
+  },
+  {
+    name: "handles the error of an item, and only starts async lanes for the later items",
+    code: `
+      List<Future<Integer>> futures = new ArrayList<>();
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          if (n == 1) tasks.other(n);
+          if (n == 2) {
+              try {
+                  tasks.boom(n);
+              } catch (TaskFailure e) {
+                  tasks.undo(n);
+              }
+          }
+          if (n > 1) futures.add(async(() -> tasks.step(n)));
+      });
+      join(futures);
+    `,
+    execution: recorded.laterItemsOnlyAsync,
+    ran: { orders: { status: COMPLETED, iteration: 5 } },
   },
 ];
 

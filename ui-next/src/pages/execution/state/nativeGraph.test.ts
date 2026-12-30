@@ -821,6 +821,31 @@ describe("a loop whose body catches the failure of a step", () => {
       expect(orders).toMatchObject({ status: FAILED, iteration: 2 });
     });
 
+    it("is stopped in a pass after those whose lanes are in one fork", () => {
+      const laneOfPass = (n: number) =>
+        entry(`lane_${n}`, {
+          lane: `fork.${n}`,
+          loops: ["orders"],
+          passes: [n],
+        });
+      const lanes = [laneOfPass(1), laneOfPass(2)];
+      const forked = {
+        ...step("fork", [1]),
+        type: TaskType.FORK_JOIN,
+        forkTasks: lanes.map((l) => [l]),
+      };
+      const after = [step("boom", [3]), step("undo", [3]), other];
+      const { orders } = loopsOf(
+        [forked, ...after],
+        "COMPLETED",
+        rowsOf([forked, ...lanes, ...after]),
+      );
+      expect(orders).toMatchObject({
+        status: COMPLETED_WITH_ERRORS,
+        iteration: 3,
+      });
+    });
+
     it("is completed when nobody answered a human task of a lane the body joined", () => {
       const approve = { ...inLane, type: TaskType.HUMAN };
       const forked = { ...fork, forkTasks: [[approve]] };
@@ -912,6 +937,20 @@ describe("a loop whose body catches the failure of a step", () => {
         drawn({ _items: [1, 2] }, statuses, [other], "COMPLETED"),
       ).toMatchObject({ status: COMPLETED_WITH_ERRORS, iteration: 2 });
     });
+  });
+
+  it("is not failed by a task after it that has an input named terminationReason", () => {
+    const withInput = (terminationReason: unknown) => ({
+      ...other,
+      inputParameters: { terminationReason },
+    });
+    for (const reason of [7, "task boom FAILED: item 5"]) {
+      const { orders } = loopsOf(
+        [step("boom", [5]), step("undo", [5]), withInput(reason)],
+        "COMPLETED",
+      );
+      expect(orders).toMatchObject({ status: COMPLETED, iteration: 5 });
+    }
   });
 
   it("is completed when the step thrown has a longer reference", () => {

@@ -56,6 +56,17 @@ const MAIN = "main";
 /** The lane of the code that made an entry. */
 const laneOf = (entry: any): string => entry?.metadata?.lane ?? MAIN;
 
+/**
+ * The lane that a list of entries is of. A lane that ended at once has its entries in the list of
+ * the lane that started it, whose number is lower: `main`, then `fork_1.0`, `fork_2.0`, ...
+ */
+const laneOfList = (list: any[]): string => {
+  const numberOf = (lane: string) => Number(/^fork_(\d+)/.exec(lane)?.[1] ?? 0);
+  return list
+    .map(laneOf)
+    .reduce((a, b) => (numberOf(b) < numberOf(a) ? b : a), laneOf(list[0]));
+};
+
 /** One run of a loop of the code. */
 type Run = {
   ref: string;
@@ -66,6 +77,8 @@ type Run = {
   lastPass: number;
   /** The lane that runs the loop. */
   lane: string;
+  /** Whether it started an async lane in a pass after `lastPass`. */
+  wentOn?: boolean;
   /** Whether an entry outside it follows in its lane. */
   left?: boolean;
   /** Why that entry fails the workflow: `task <ref> <status>: ...` when it throws a task's failure. */
@@ -95,6 +108,12 @@ const readRuns = (tasks: any[]) => {
     for (const entry of list ?? []) {
       const loops = loopsOf(entry);
       const places = [...around];
+      // a fork can hold the lanes of several passes, and is in the first of them
+      around.forEach(({ run }, depth) => {
+        if (passAt(entry, depth) > run.lastPass) {
+          run.wentOn = true;
+        }
+      });
       for (let depth = around.length; depth < loops.length; depth++) {
         const outer = places[depth - 1];
         const pass = passAt(entry, depth);
@@ -119,6 +138,7 @@ const readRuns = (tasks: any[]) => {
           runs.push(run);
           open[depth] = run;
         }
+        if (pass > run.lastPass) run.wentOn = false;
         run.lastPass = pass;
         places.push({ run, pass });
       }
@@ -128,14 +148,17 @@ const readRuns = (tasks: any[]) => {
       running.forEach((run) => {
         if (!places.some((p) => p.run === run)) {
           run.left = true;
-          run.threw = entry.inputParameters?.terminationReason;
+          // any task can have an input of this name
+          if (entry.type === TaskType.TERMINATE) {
+            run.threw = entry.inputParameters?.terminationReason;
+          }
           running.delete(run);
         }
       });
       places.slice(around.length).forEach((p) => running.add(p.run));
       // a fork's lanes go on by themselves; the entries of a switch are this lane's
       (entry.forkTasks ?? []).forEach((l: any[]) =>
-        scan(l, places, laneOf(l[0])),
+        scan(l, places, laneOfList(l)),
       );
       bodyLists(entry).forEach((l) =>
         scan(l, places, lane).forEach((run) => running.add(run)),
@@ -143,7 +166,7 @@ const readRuns = (tasks: any[]) => {
     }
     return running;
   };
-  scan(tasks, [], MAIN);
+  scan(tasks, [], laneOfList(tasks));
   return { runs, placeOf };
 };
 
@@ -301,7 +324,7 @@ export const withNativeGraph = <
       const at = places(definedRef(t));
       return at
         .slice(at.findIndex((p) => p.run === run))
-        .every((p) => p.pass === p.run.lastPass);
+        .every((p) => p.pass === p.run.lastPass && !p.run.wentOn);
     });
     return (last && isCaughtFailure(last)) || (itemsLeft && stoppedHere)
       ? TaskStatus.COMPLETED_WITH_ERRORS
