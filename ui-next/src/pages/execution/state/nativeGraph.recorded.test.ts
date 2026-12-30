@@ -161,7 +161,7 @@ const STOPPED = [
     name: "runs a repeatUntil that fails",
     code: `
       forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
-          if (n == 2) repeatUntil(() -> tasks.poll(n), Poll::done, twice); // both fail
+          if (n == 2) repeatUntil(() -> tasks.poll(9), Poll::done, twice); // both fail
           else tasks.step(n);
       });
     `,
@@ -174,7 +174,7 @@ const STOPPED = [
       try {
           forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
               try {
-                  if (n == 2) repeatUntil(() -> tasks.poll(n), Poll::done, twice); // both fail
+                  if (n == 2) repeatUntil(() -> tasks.poll(9), Poll::done, twice); // both fail
                   else tasks.step(n);
               } catch (TaskFailure e) {
                   tasks.undo(n);
@@ -244,6 +244,25 @@ const STOPPED = [
       }
     `,
     execution: recorded.asyncStartedBefore,
+    ran: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 2 } },
+  },
+  {
+    name: "starts an async lane that only sends an event, and then fails, caught around the loop",
+    code: `
+      try {
+          forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+              async(() -> {
+                  event("audit").to("conductor").send(Map.of("n", n));
+                  return n;
+              });
+              if (n == 2) tasks.boom(n);
+              else tasks.step(n);
+          });
+      } catch (TaskFailure e) {
+          tasks.other(9);
+      }
+    `,
+    execution: recorded.asyncEventFirst,
     ran: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 2 } },
   },
 ];
@@ -425,6 +444,20 @@ const WENT_ON = [
     execution: recorded.asyncForEachJoinedAfter,
     ran: { orders: { status: COMPLETED, iteration: 5 } },
   },
+  {
+    name: "only sends events, in an async lane",
+    code: `
+      async(() -> {
+          forEach("audits", List.of(1, 2), n -> {
+              event("audit").to("conductor").send(Map.of("n", n));
+          });
+          return 1;
+      });
+      tasks.other(9);
+    `,
+    execution: recorded.asyncLoopOfEvents,
+    ran: { audits: { status: COMPLETED, iteration: 2 } },
+  },
 ];
 
 /** The execution does not show what the loop did: see the table in 03-server-changes.md. */
@@ -568,6 +601,64 @@ const DRAWN_WRONG = [
     execution: recorded.limitAsyncJoinedAfterNotCaught,
     ran: { orders: { status: COMPLETED, iteration: 5 } },
     drawn: { orders: { status: FAILED_WITH_TERMINAL_ERROR, iteration: 5 } },
+  },
+  {
+    name: "handles the error of the last item, and the code throws it after the loop",
+    code: `
+      List<TaskFailure> errors = new ArrayList<>();
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          try {
+              if (n == 5) tasks.boom(n);
+              else tasks.step(n);
+          } catch (TaskFailure e) {
+              tasks.undo(n);
+              errors.add(e);
+          }
+      });
+      if (!errors.isEmpty()) throw errors.get(0);
+    `,
+    execution: recorded.limitErrorsCollected,
+    ran: { orders: { status: COMPLETED, iteration: 5 } },
+    drawn: { orders: { status: FAILED, iteration: 5 } },
+  },
+  {
+    name: "joins an async lane that handles its own error in the last item",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          Future<Integer> a = async(() -> {
+              try {
+                  return n == 5 ? tasks.boom(n) : tasks.step(n);
+              } catch (TaskFailure e) {
+                  return 0;
+              }
+          });
+          Future<Integer> b = async(() -> {
+              tasks.other(n);
+              return tasks.other(n);
+          });
+          join(a, b);
+      });
+      tasks.other(9);
+    `,
+    execution: recorded.limitAsyncHandlesItsOwn,
+    ran: { orders: { status: COMPLETED, iteration: 5 } },
+    drawn: { orders: { status: COMPLETED_WITH_ERRORS, iteration: 5 } },
+  },
+  {
+    name: "joins an async lane whose forEach of one task fails, and nothing catches it",
+    code: `
+      forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+          Future<Integer> lane = async(() -> {
+              if (n == 2) forEach("lines", List.of(1, 2), tasks::boom);
+              else tasks.step(n);
+              return n;
+          });
+          join(lane);
+      });
+    `,
+    execution: recorded.limitAsyncForEachJoined,
+    ran: { orders: { status: FAILED, iteration: 2 } },
+    drawn: { orders: { status: COMPLETED, iteration: 5 } },
   },
 ];
 

@@ -51,7 +51,10 @@ const isUnanswered = (task: any) =>
 const definedRef = (task: any): string =>
   task.workflowTask?.taskReferenceName ?? task.referenceTaskName;
 
-const laneOf = (task: any) => task.workflowTask?.metadata?.lane;
+const MAIN = "main";
+
+/** The lane of the code that made an entry. */
+const laneOf = (entry: any): string => entry?.metadata?.lane ?? MAIN;
 
 /** One run of a loop of the code. */
 type Run = {
@@ -62,7 +65,7 @@ type Run = {
   outerPass?: number;
   lastPass: number;
   /** The lane that runs the loop. */
-  lane?: string;
+  lane: string;
   /** Whether an entry outside it follows in its lane. */
   left?: boolean;
   /** Why that entry fails the workflow: `task <ref> <status>: ...` when it throws a task's failure. */
@@ -82,8 +85,11 @@ const readRuns = (tasks: any[]) => {
   const placeOf = new Map<string, Place[]>();
   const named = new Map<string, number>();
 
-  /** Reads a list, and returns the runs in it that no later entry of the list is outside of. */
-  const scan = (list: any[], around: Place[]): Set<Run> => {
+  /**
+   * Reads the list of a lane, and returns the runs in it that no later entry of the list is
+   * outside of. Another lane that ended at once has its entries in the list too.
+   */
+  const scan = (list: any[], around: Place[], lane: string): Set<Run> => {
     const open: Run[] = [];
     const running = new Set<Run>();
     for (const entry of list ?? []) {
@@ -108,7 +114,7 @@ const readRuns = (tasks: any[]) => {
             outer: outer?.run,
             outerPass: outer?.pass,
             lastPass: pass,
-            lane: entry.metadata?.lane,
+            lane,
           };
           runs.push(run);
           open[depth] = run;
@@ -128,14 +134,16 @@ const readRuns = (tasks: any[]) => {
       });
       places.slice(around.length).forEach((p) => running.add(p.run));
       // a fork's lanes go on by themselves; the entries of a switch are this lane's
-      (entry.forkTasks ?? []).forEach((l: any[]) => scan(l, places));
+      (entry.forkTasks ?? []).forEach((l: any[]) =>
+        scan(l, places, laneOf(l[0])),
+      );
       bodyLists(entry).forEach((l) =>
-        scan(l, places).forEach((run) => running.add(run)),
+        scan(l, places, lane).forEach((run) => running.add(run)),
       );
     }
     return running;
   };
-  scan(tasks, []);
+  scan(tasks, [], MAIN);
   return { runs, placeOf };
 };
 
@@ -278,11 +286,15 @@ export const withNativeGraph = <
       ),
     );
     // the loop gets the failure of another lane from its JOIN, when its body joined the lane
-    const inLane = inLastPass.filter((t) => laneOf(t) === run.lane);
+    const inLane = inLastPass.filter(
+      (t) => laneOf(t.workflowTask) === run.lane,
+    );
     if (inLastPass.some((t) => run.threw?.startsWith(`task ${definedRef(t)} `)))
       return TaskStatus.FAILED;
 
-    const last = members.filter((t) => laneOf(t) === run.lane).at(-1);
+    const last = members
+      .filter((t) => laneOf(t.workflowTask) === run.lane)
+      .at(-1);
     const itemsLeft = items.some((n) => run.lastPass < n);
     // a loop in the pass that made another pass after the failure went on, so did this one
     const stoppedHere = inLane.some((t) => {
@@ -291,7 +303,7 @@ export const withNativeGraph = <
         .slice(at.findIndex((p) => p.run === run))
         .every((p) => p.pass === p.run.lastPass);
     });
-    return isCaughtFailure(last) || (itemsLeft && stoppedHere)
+    return (last && isCaughtFailure(last)) || (itemsLeft && stoppedHere)
       ? TaskStatus.COMPLETED_WITH_ERRORS
       : TaskStatus.COMPLETED;
   };
@@ -335,14 +347,18 @@ export const withNativeGraph = <
     tasks
       .filter((t) =>
         places(
-          laneOf(t) === run.lane ? definedRef(t) : t.referenceTaskName,
+          laneOf(t.workflowTask) === run.lane
+            ? definedRef(t)
+            : t.referenceTaskName,
         ).some((p) => p.run === run),
       )
       .forEach((t) => latest.set(t.referenceTaskName, t));
     const ended =
       run.left ||
       executionStatus === "COMPLETED" ||
-      members.some((t) => t.continuation?.done && laneOf(t) === run.lane);
+      members.some(
+        (t) => t.continuation?.done && laneOf(t.workflowTask) === run.lane,
+      );
     // one per item of a forEach; a doWhile has none
     const items = members
       .map((t) => t.workflowTask?.metadata?.loopItems?.[run.loop])

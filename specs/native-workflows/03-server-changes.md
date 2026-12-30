@@ -475,6 +475,9 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      | Item 2 joins an `async` lane that had already failed, and the code catches it around the loop | `COMPLETED_WITH_ERRORS`, 2 | `COMPLETED`, 5 |
      | Item 2 joins an `async` lane that started before the loop and fails, and nothing catches it | `FAILED`, 2 | `COMPLETED`, 5 when the lane had already failed, else `COMPLETED_WITH_ERRORS`, 2 |
      | Item 2 starts an `async` lane that fails, the code joins it after the loop, and nothing catches it | `COMPLETED`, 5 | `FAILED`, 5 |
+     | Item 2 joins an `async` lane whose `forEach` of one task fails, and nothing catches it | `FAILED`, 2 | `COMPLETED`, 5 |
+     | The body handles the failure of item 5, and the code throws it after the loop | `COMPLETED`, 5 | `FAILED`, 5 |
+     | In item 5, the body joins an `async` lane that handles the failure of its own last task | `COMPLETED`, 5 | `COMPLETED_WITH_ERRORS`, 5 |
 
      `nativeGraph.recorded.test.ts` has real executions of these. These are less common:
      - A run that stopped is also drawn as completed when:
@@ -490,16 +493,12 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
          or the lane started earlier.
      - A run that failed the workflow is drawn as `COMPLETED_WITH_ERRORS` when the exception wraps
        a task's failure and its `TERMINATE` has no `metadata.loops`.
-     - A run that went on is drawn as stopped when its last pass handled a failure that the code
-       threw after the loop.
      - A run whose failure the code caught around the loop is drawn as `FAILED` when the code then
        threw that failure out of the workflow.
      - A run that ended is drawn as in progress, or as canceled, while no task its lane made after
        it, and no mark of the lane's end on a task in it, shows that it ended.
      - A run whose body only starts `async` lanes has too few passes: the SDK puts the lanes of
        several passes in one fork, which has the pass of the first.
-     - A run whose first task is of an `async` lane its own body started is read as that lane's, so
-       a failure in the loop's own lane is not seen.
    - Each run becomes a `DO_WHILE` entry with that reference, whose `loopOver` holds the entries
      the run made. It also gets a `DO_WHILE` task whose iterations are its passes. A
      completed `forEach` has as many as `metadata.loopItems` gives, so a pass that called nothing
