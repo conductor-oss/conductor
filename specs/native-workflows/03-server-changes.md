@@ -436,7 +436,8 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
    - A run has ended when its own lane went on: an entry outside it follows in the lane's list,
      the lane is done (`continuation.done` on a task of it), or the execution completed. Another
      lane going on says nothing, nor does a fork's `JOIN`, whose entry is there while the lanes
-     run. A run is as the tasks in it when one failed or is in progress; else it is completed when
+     run. A run is as the tasks in it (those in a loop the server runs, too) when one failed or is
+     in progress; else it is completed when
      it ended, in progress while the execution runs, and canceled when the execution stopped
      first.
    - A failure that the code caught can also stop a run that ended. The page looks for one in the
@@ -444,7 +445,7 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      - The run is `FAILED` when the code threw the failure again and the workflow failed. The SDK
        then adds a `TERMINATE` whose `terminationReason` names the task (`task <ref> <status>: …`).
      - The run is `COMPLETED_WITH_ERRORS` when the failure is of its last task, or when a `forEach`
-       has items left. The code caught the failure around the loop.
+       has items left: most often, the code caught the failure around the loop.
      - Otherwise the run is completed: its body handled the failure and went on.
 
      ```java
@@ -469,12 +470,19 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
        - an exception that is not a task's failure stopped it, and the code caught it around the
          loop, it ended an `async` lane, or its `TERMINATE` has no `metadata.loops`;
        - the body handled a failure and threw it to a `catch` around the loop, from a `doWhile`,
-         from the last item of a `forEach`, or after a nested loop that went on.
+         from the last item of a `forEach`, or after a nested loop that went on;
+       - its last task is a loop the server runs that failed, the code caught that around the loop,
+         and no items were left;
+       - it got the failure of an `async` lane that no `JOIN` in the run shows: the lane had ended
+         before the body joined it, or went on after its failure.
      - A `forEach` that failed the workflow is drawn as `COMPLETED_WITH_ERRORS` when the exception
        wraps a task's failure and its `TERMINATE` has no `metadata.loops`.
      - A run that went on is drawn as stopped when:
        - the body handled the failure of an item, and all the later items called nothing;
+       - the body handled the failure of the run's last task;
        - its last pass handled a failure that the code threw after the loop.
+     - A run whose first task is of an `async` lane is read as that lane's, so a failure in the
+       loop's own lane is not seen.
    - Each run becomes a `DO_WHILE` entry with that reference, whose `loopOver` holds the entries
      the run made. It also gets a `DO_WHILE` task whose iterations are its passes. A
      completed `forEach` has as many as `metadata.loopItems` gives, so a pass that called nothing

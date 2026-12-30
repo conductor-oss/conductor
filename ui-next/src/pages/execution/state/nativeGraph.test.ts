@@ -883,14 +883,17 @@ describe("a loop whose body catches the failure of a step", () => {
     const join = { ...entry("join", { lane: "main" }), type: TaskType.JOIN };
     const joinInLoop = { ...step("join", [2]), type: TaskType.JOIN };
     const undoAfter = entry("undo", { lane: "main" });
-    // a JOIN of a lane that failed is completed with errors, as the failure
+    // a JOIN of a lane that failed is completed with errors, and names the task that did
+    const joinOf = (taskId: string) => ({
+      taskType: TaskType.JOIN,
+      status: COMPLETED_WITH_ERRORS,
+      reasonForIncompletion: `boom/${taskId} completed with errors`,
+    });
     const drawn = (after: any[], status: string) => {
       const entries = [step("step", [1]), fork, ...after];
       const rows = rowsOf([step("step", [1]), fork, inLane, ...after]).map(
         (row) =>
-          row.referenceTaskName === "join"
-            ? { ...row, taskType: TaskType.JOIN, status: COMPLETED_WITH_ERRORS }
-            : row,
+          row.referenceTaskName === "join" ? { ...row, ...joinOf("t-3") } : row,
       );
       return loopsOf(entries, status, rows).orders;
     };
@@ -924,15 +927,61 @@ describe("a loop whose body catches the failure of a step", () => {
             taskType: TaskType.HUMAN,
             outputData: { "conductor.failedStatus": "TIMED_OUT" },
           },
-          {
-            ...joined,
-            taskType: TaskType.JOIN,
-            status: COMPLETED_WITH_ERRORS,
-          },
+          { ...joined, ...joinOf("t-3") },
           last,
         ],
       );
       expect(orders).toMatchObject({ status: COMPLETED, iteration: 5 });
+    });
+
+    it("is stopped when the body joined a lane started before the loop", () => {
+      const early = { ...entry("boom", { lane: "fork.0" }) };
+      const forked = {
+        ...entry("fork", { lane: "main" }),
+        type: TaskType.FORK_JOIN,
+        forkTasks: [[early]],
+      };
+      const [start, failed, first, joined, last] = rowsOf([
+        forked,
+        early,
+        step("step", [1]),
+        joinInLoop,
+        other,
+      ]);
+      const { orders } = loopsOf(
+        [forked, step("step", [1]), joinInLoop, other],
+        "COMPLETED",
+        [start, failed, first, { ...joined, ...joinOf("t-2") }, last],
+      );
+      expect(orders).toMatchObject({
+        status: COMPLETED_WITH_ERRORS,
+        iteration: 2,
+      });
+    });
+
+    it("is stopped when a task of another lane is the last in the list", () => {
+      const inLoop = (ref: string, lane: string) =>
+        entry(ref, { lane, loops: ["orders"], passes: [2] });
+      const slow = inLoop("slow", "fork.1");
+      const lanes = [[inLoop("boom", "fork.0")], [slow]];
+      const first = step("step", [1], ["orders"], {});
+      const forked = {
+        ...inLoop("fork", "main"),
+        type: TaskType.FORK_JOIN,
+        forkTasks: lanes,
+      };
+      const joined = { ...inLoop("join", "main"), type: TaskType.JOIN };
+      const rows = rowsOf([first, forked, lanes[0][0], joined, slow, other]);
+      rows[3] = { ...rows[3], ...joinOf("t-3") } as any;
+      const { orders } = loopsOf(
+        [first, forked, joined, other],
+        "COMPLETED",
+        rows,
+      );
+      expect(orders).toMatchObject({
+        status: COMPLETED_WITH_ERRORS,
+        iteration: 2,
+      });
     });
 
     it("is stopped when the body joined the lane", () => {
@@ -944,6 +993,86 @@ describe("a loop whose body catches the failure of a step", () => {
       expect(drawn([joinInLoop, undo, thrown("boom")], "FAILED")).toMatchObject(
         { status: FAILED, iteration: 2 },
       );
+    });
+  });
+
+  describe("in a loop the server runs", () => {
+    const bodyTask = { ...entry("inner_task", { lane: "main" }), name: "boom" };
+    // two iterations of the server's loop, in item 2
+    const drawn = (
+      inputParameters: Record<string, any>,
+      statuses: TaskStatus[],
+      after: any[],
+      status: string,
+    ) => {
+      const inner = {
+        ...step("inner", [2]),
+        type: TaskType.DO_WHILE,
+        inputParameters,
+        loopOver: [bodyTask],
+      };
+      const entries = [step("step", [1]), inner, ...after];
+      const [first, loop, ...rest] = rowsOf(entries);
+      return loopsOf(entries, status, [
+        first,
+        { ...loop, taskType: TaskType.DO_WHILE, iteration: 2 },
+        ...statuses.map((bodyStatus, i) => ({
+          ...ran(bodyTask, 0),
+          referenceTaskName: `inner_task__${i + 1}`,
+          status: bodyStatus,
+          iteration: i + 1,
+          loopOverTask: true,
+        })),
+        ...rest,
+      ]).orders;
+    };
+
+    it.each([
+      ["repeatUntil", {}],
+      ["forEach", { _items: [1, 2] }],
+    ])("is failed when nothing caught the failure of a %s", (_, input) => {
+      const statuses = [
+        COMPLETED_WITH_ERRORS,
+        TaskStatus.FAILED_WITH_TERMINAL_ERROR,
+      ];
+      expect(drawn(input, statuses, [], "FAILED")).toMatchObject({
+        status: TaskStatus.FAILED_WITH_TERMINAL_ERROR,
+        iteration: 2,
+      });
+    });
+
+    it("is stopped by the first item of a forEach, though the next one completed", () => {
+      const statuses = [COMPLETED_WITH_ERRORS, COMPLETED];
+      expect(
+        drawn({ _items: [1, 2] }, statuses, [other], "COMPLETED"),
+      ).toMatchObject({ status: COMPLETED_WITH_ERRORS, iteration: 2 });
+    });
+  });
+
+  it("is completed when the step thrown has a longer reference", () => {
+    const first = { ...entry("boom_2", { lane: "main" }), name: "boom" };
+    const { orders } = loopsOf(
+      [first, step("boom", [5]), step("undo", [5]), thrown("boom_2")],
+      "FAILED",
+    );
+    expect(orders).toMatchObject({ status: COMPLETED, iteration: 5 });
+  });
+
+  it("is stopped in one pass of a loop around it that went on", () => {
+    const nested = ["regions", "orders"];
+    const { orders } = loopsOf(
+      [
+        step("step", [1, 1], nested),
+        step("boom", [1, 2], nested),
+        step("undo", [1, 2], nested),
+        step("load", [2], ["regions"]),
+        other,
+      ],
+      "COMPLETED",
+    );
+    expect(orders).toMatchObject({
+      status: COMPLETED_WITH_ERRORS,
+      iteration: 2,
     });
   });
 

@@ -42,16 +42,10 @@ const bodyLists = (entry: any): any[][] => [
   entry?.loopOver ?? [],
 ];
 
-/**
- * Whether a task failed and the code caught it. A human task nobody answered in time gives the
- * code an empty answer, not a failure.
- */
-const isCaughtFailure = (task: any) =>
-  task.status === TaskStatus.COMPLETED_WITH_ERRORS &&
-  !(
-    task.taskType === TaskType.HUMAN &&
-    task.outputData?.["conductor.failedStatus"] === TaskStatus.TIMED_OUT
-  );
+/** A human task nobody answered in time: the code gets an empty answer, not a failure. */
+const isUnanswered = (task: any) =>
+  task.taskType === TaskType.HUMAN &&
+  task.outputData?.["conductor.failedStatus"] === TaskStatus.TIMED_OUT;
 
 /** A task's reference in the definition: a loop the server runs names those of its body `ref__1`, ... */
 const definedRef = (task: any): string =>
@@ -257,6 +251,17 @@ export const withNativeGraph = <
       .filter((loop) => loop?.inputParameters?._items === undefined)
       .flatMap((loop) => refsOf(loop?.loopOver)),
   );
+  /** Whether a task failed and the code caught it. A JOIN did when a task in its reason did
+   * (`<name>/<task id> ... completed with errors`). */
+  const isCaughtFailure = (task: any) =>
+    task.status === TaskStatus.COMPLETED_WITH_ERRORS &&
+    !isUnanswered(task) &&
+    (task.taskType !== TaskType.JOIN ||
+      tasks.some(
+        (t) =>
+          !isUnanswered(t) &&
+          task.reasonForIncompletion?.includes(`/${t.taskId} `),
+      ));
   // the tasks whose failure the code caught, as their latest attempt
   const caught = [
     ...new Map(
@@ -274,15 +279,9 @@ export const withNativeGraph = <
         (p) => p.run === run && p.pass === run.lastPass,
       ),
     );
-    // the loop gets the failure of another lane from its JOIN, when its body joined the lane; a
-    // JOIN alone has no failure: it waited for a human task nobody answered
+    // the loop gets the failure of another lane from its JOIN, when its body joined the lane
     const inLane = inLastPass.filter((t) => laneOf(t) === run.lane);
-    if (
-      inLane.length === 0 ||
-      inLastPass.every((t) => t.taskType === TaskType.JOIN)
-    ) {
-      return TaskStatus.COMPLETED;
-    }
+    if (inLane.length === 0) return TaskStatus.COMPLETED;
 
     if (inLastPass.some((t) => run.threw?.startsWith(`task ${definedRef(t)} `)))
       return TaskStatus.FAILED;
@@ -334,9 +333,12 @@ export const withNativeGraph = <
       .filter((inner) => inner.outer === run && inner.outerPass !== undefined)
       .forEach((inner) => add(inner.outerPass!, inner.ref, {}));
 
-    // a step retried after a failure is as its latest attempt
+    // a step retried after a failure is as its latest attempt; a loop the server runs completes
+    // also when a task of its body failed the workflow
     const latest = new Map<string, any>();
-    members.forEach((t) => latest.set(t.referenceTaskName, t));
+    tasks
+      .filter((t) => places(definedRef(t)).some((p) => p.run === run))
+      .forEach((t) => latest.set(t.referenceTaskName, t));
     const ended =
       run.left ||
       executionStatus === "COMPLETED" ||
