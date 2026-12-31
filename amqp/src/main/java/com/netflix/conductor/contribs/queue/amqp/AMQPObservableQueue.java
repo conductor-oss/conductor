@@ -13,8 +13,6 @@
 package com.netflix.conductor.contribs.queue.amqp;
 
 import java.io.IOException;
-import java.security.KeyManagementException;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedList;
@@ -34,6 +32,7 @@ import com.netflix.conductor.contribs.queue.amqp.config.AMQPEventQueueProperties
 import com.netflix.conductor.contribs.queue.amqp.config.AMQPRetryPattern;
 import com.netflix.conductor.contribs.queue.amqp.util.AMQPConstants;
 import com.netflix.conductor.contribs.queue.amqp.util.AMQPSettings;
+import com.netflix.conductor.contribs.queue.amqp.util.AMQPTlsSupport;
 import com.netflix.conductor.contribs.queue.amqp.util.ConnectionType;
 import com.netflix.conductor.core.events.queue.Message;
 import com.netflix.conductor.core.events.queue.ObservableQueue;
@@ -575,14 +574,7 @@ public class AMQPObservableQueue implements ObservableQueue {
             if (useNio) {
                 factory.useNio();
             }
-            final boolean useSslProtocol = properties.isUseSslProtocol();
-            if (useSslProtocol) {
-                try {
-                    factory.useSslProtocol();
-                } catch (NoSuchAlgorithmException | KeyManagementException e) {
-                    throw new IllegalArgumentException("Invalid sslProtocol ", e);
-                }
-            }
+            AMQPTlsSupport.configureSsl(factory, properties);
             factory.setConnectionTimeout(properties.getConnectionTimeoutInMilliSecs());
             factory.setRequestedHeartbeat(properties.getRequestHeartbeatTimeoutInSecs());
             factory.setNetworkRecoveryInterval(properties.getNetworkRecoveryIntervalInMilliSecs());
