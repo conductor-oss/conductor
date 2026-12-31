@@ -11,6 +11,8 @@ export type Step =
       silent: number;
       body: Step[];
     }
+  /** A plain Java `for`: the SDK does not see it, so nothing of it is recorded. */
+  | { kind: "plainFor"; times: number; body: Step[] }
   | { kind: "serverLoop"; name: string; forEach: boolean; fails: boolean[] }
   | {
       kind: "try";
@@ -53,7 +55,7 @@ export const makeUpProgram = (r: () => number): Step[] => {
               : "retried";
       return { kind: "call", name, outcome, skipped: r() < 0.5 ? 0 : 0.5 };
     }
-    if (k < 0.6) {
+    if (k < 0.56) {
       return {
         kind: "loop",
         name,
@@ -63,7 +65,10 @@ export const makeUpProgram = (r: () => number): Step[] => {
         body: steps(depth + 1),
       };
     }
-    if (k < 0.78) {
+    if (k < 0.62) {
+      return { kind: "plainFor", times: 2 + int(2), body: steps(depth + 1) };
+    }
+    if (k < 0.79) {
       const t = r();
       return {
         kind: "try",
@@ -118,6 +123,8 @@ export const toJava = (steps: Step[]): string => {
           return s.forEach
             ? `forEach("${s.name}", ${s.passes} items, item -> ${block(s.body)});`
             : `doWhile("${s.name}", () -> ${block(s.body)}, ${s.passes} times);`;
+        case "plainFor":
+          return `for (int i = 0; i < ${s.times}; i++) ${block(s.body)}`;
         case "serverLoop":
           return s.forEach
             ? `forEach("${s.name}", ${s.fails.length} items, step); // one task: the server runs it`

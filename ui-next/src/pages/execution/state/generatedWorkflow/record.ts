@@ -119,6 +119,14 @@ export const record = (ran: Ran, r: () => number) => {
     if (l.end <= end && tasks.includes(l.last))
       l.last.continuation = { done: true };
   });
+  tasks.forEach((t) => {
+    if (t.waited) t.continuation = { ...t.continuation };
+    if (t.recorded && endOf.get(t)! <= end) {
+      t.continuation = { ...t.continuation, recorded: t.recorded };
+    }
+    delete t.waited;
+    delete t.recorded;
+  });
 
   return {
     execution: {

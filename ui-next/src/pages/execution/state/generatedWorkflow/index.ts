@@ -1,7 +1,7 @@
 import { makeUpProgram, random, toJava } from "./program";
 import { record } from "./record";
-import { runProgram, type LoopRun } from "./run";
-import { factsOf, whatReallyHappened } from "./truth";
+import { asOne, runProgram, type LoopRun } from "./run";
+import { factsOf, mayBeDrawnAsOne, whatReallyHappened } from "./truth";
 
 export type { LoopRun } from "./run";
 export type Facts = ReturnType<typeof factsOf>;
@@ -20,8 +20,13 @@ export const generateWorkflow = (seed: number) => {
     loops: ran.runs.filter((run) =>
       run.members.some((m) => execution.tasks.includes(m.task)),
     ),
-    whatReallyHappened: (run: LoopRun) =>
-      whatReallyHappened(ran, recorded, run),
-    factsOf: (run: LoopRun) => factsOf(ran, recorded, run),
+    /** These take the runs of a loop that are drawn as one: most often, one run. */
+    whatReallyHappened: (runs: LoopRun[]) =>
+      whatReallyHappened(ran, recorded, asOne(runs)),
+    factsOf: (runs: LoopRun[]) => factsOf(ran, recorded, asOne(runs)),
+    mayBeDrawnAsOne: (runs: LoopRun[]) =>
+      runs
+        .slice(1)
+        .every((run, i) => mayBeDrawnAsOne(ran, recorded, runs[i], run)),
   };
 };

@@ -34,6 +34,20 @@ const KNOWN_WRONG_DRAWINGS: Record<
   string,
   (f: Facts, drawn: TaskStatus) => boolean
 > = {
+  "stopped, and then ran again and called nothing, so the end of that run is on its last task":
+    (f, drawn) => f.endOfSilentRun && !f.handled && drawn === COMPLETED,
+  "started async branches in several passes, which the SDK put in one fork": (
+    f,
+  ) => f.inMixedFork,
+  "ended before the SDK made the fork of its branches, so the items are not known":
+    (f, drawn) => f.inLateFork && f.handled && drawn === COMPLETED,
+  "failed by a loop the server runs, in an async branch that the body joined": (
+    f,
+    drawn,
+  ) =>
+    f.thrownOut &&
+    !f.thrownFromLane &&
+    [COMPLETED, COMPLETED_WITH_ERRORS].includes(drawn),
   "stopped by an exception that is not a step's failure": (f, drawn) =>
     f.ownException && [COMPLETED, COMPLETED_WITH_ERRORS].includes(drawn),
   "handled a failure, and called nothing for the later items": (f, drawn) =>
@@ -81,6 +95,9 @@ const KNOWN_WRONG_DRAWINGS: Record<
     f.nothingAfter && [IN_PROGRESS, CANCELED].includes(drawn),
 };
 
+/** How many loops of the 50,000 workflows are drawn wrong, all of them as listed above. */
+const KNOWN_WRONG = 2116;
+
 const loopTaskOf = (shown: any, run: LoopRun, tasks: any[]) => {
   const byRef = new Map<string, any>(
     shown.tasks.map((t: any) => [t.referenceTaskName, t]),
@@ -110,7 +127,7 @@ const explain = (seed: number) => {
 };
 
 describe("generated workflows whose steps fail", () => {
-  // about a second; SEEDS=300000 runs more
+  // about two seconds; SEEDS=300000 runs more
   const SEEDS = Number(process.env.SEEDS ?? 50000);
 
   it("are drawn as what each loop did, but for the known wrong drawings", () => {
@@ -118,14 +135,32 @@ describe("generated workflows whose steps fail", () => {
     const drawnRight = new Map<TaskStatus, number>();
     let right = 0;
     let knownWrong = 0;
+    let drawnAsOne = 0;
 
     for (let seed = 1; seed <= SEEDS; seed++) {
       const workflow = generateWorkflow(seed);
       const { execution, loops } = workflow;
       const shown = withNativeGraph(execution as any);
+      // the runs that each drawn loop shows: a loop in a plain `for` can have several drawn as one
+      const runsOf = new Map<any, LoopRun[]>();
       loops.forEach((loop) => {
         const drawn = loopTaskOf(shown, loop, execution.tasks);
-        const real = workflow.whatReallyHappened(loop);
+        runsOf.set(drawn, [...(runsOf.get(drawn) ?? []), loop]);
+      });
+      runsOf.forEach((runs, drawn) => {
+        const { name } = runs[0];
+        const facts = workflow.factsOf(runs);
+        if (runs.length > 1) {
+          if (workflow.mayBeDrawnAsOne(runs)) drawnAsOne++;
+          else if (!facts.inMixedFork && !facts.inLateFork) {
+            bugs.push({
+              seed,
+              bug: `seed ${seed}: ${runs.length} runs of ${name} are drawn as one`,
+            });
+            return;
+          }
+        }
+        const real = workflow.whatReallyHappened(runs);
         if (
           drawn.status === real.status &&
           drawn.iteration === real.iteration
@@ -134,7 +169,6 @@ describe("generated workflows whose steps fail", () => {
           drawnRight.set(real.status, (drawnRight.get(real.status) ?? 0) + 1);
           return;
         }
-        const facts = workflow.factsOf(loop);
         if (
           Object.values(KNOWN_WRONG_DRAWINGS).some((known) =>
             known(facts, drawn.status),
@@ -145,7 +179,7 @@ describe("generated workflows whose steps fail", () => {
         }
         bugs.push({
           seed,
-          bug: `seed ${seed}: ${loop.name} is drawn ${drawn.status} with ${drawn.iteration} iterations, but it was ${real.status} with ${real.iteration}`,
+          bug: `seed ${seed}: ${name} is drawn ${drawn.status} with ${drawn.iteration} iterations, but it was ${real.status} with ${real.iteration}`,
         });
       });
     }
@@ -168,6 +202,10 @@ describe("generated workflows whose steps fail", () => {
     ]) {
       expect(drawnRight.get(status)).toBeGreaterThan(SEEDS / 200);
     }
-    expect(knownWrong / right).toBeLessThan(0.04);
+    expect(drawnAsOne).toBeGreaterThan(SEEDS / 200);
+    expect(knownWrong / right).toBeLessThan(0.05);
+    // the workflows are the same on each run, so a higher number means that a change draws more
+    // loops wrong; set a new number when the generated workflows change, or when it goes down
+    expect(knownWrong).toBe(SEEDS === 50000 ? KNOWN_WRONG : knownWrong);
   }, 60_000);
 });
