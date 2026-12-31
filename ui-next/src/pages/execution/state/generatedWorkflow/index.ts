@@ -11,7 +11,7 @@ export { FAILED_STATUSES, type Facts } from "./truth";
  *
  * 1. `program.ts` makes up the code, at random: which statements it has, and which tasks can fail.
  *
- *        forEach("n1", 4 items, item -> {
+ *        forEach("n1", up to 4 items, item -> {
  *            try { n2(); } catch (TaskFailure e) { n3(); throw e; }
  *        });
  *

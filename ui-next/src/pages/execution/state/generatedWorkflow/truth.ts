@@ -132,11 +132,16 @@ export const factsOf = (ran: Ran, recorded: Recorded, runs: LoopRun[]) => {
      * The code made a call after it, in its lane, so it did not fail the workflow at once. The SDK
      * itself adds `fork`, `fork_join` and `throw`: these are not calls.
      */
-    laneMadeCallAfter: tasks
-      .slice(tasks.findLastIndex(isMember) + 1)
-      .some(
-        (t) => laneOf(t) === lane && !/^(fork|throw)/.test(t.referenceTaskName),
-      ),
+    laneMadeCallAfter:
+      ownTasks.length > 0 &&
+      tasks
+        .slice(tasks.indexOf(ownTasks.at(-1)) + 1)
+        .some(
+          (t) =>
+            laneOf(t) === lane &&
+            !isMember(t) &&
+            !/^(fork|throw)/.test(t.referenceTaskName),
+        ),
 
     /** It ended, but its lane did not end, and made no task after it that shows it. */
     endNotRecorded:
@@ -144,6 +149,10 @@ export const factsOf = (ran: Ran, recorded: Recorded, runs: LoopRun[]) => {
       status !== "COMPLETED" &&
       !ownTasks.some((t) => t.continuation?.done) &&
       sinceItStarted.every((t) => laneOf(t) !== lane || isMember(t)),
+    /** Its lane has the mark of its end, on any task, and no task of the loop runs or failed. */
+    laneAndTasksAreDone:
+      tasks.some((t) => laneOf(t) === lane && t.continuation?.done) &&
+      statuses.every((s) => s === COMPLETED || s === COMPLETED_WITH_ERRORS),
     lastPass,
     /** The status of a loop that did not end, in this execution. */
     ifNotEnded: notEnded,

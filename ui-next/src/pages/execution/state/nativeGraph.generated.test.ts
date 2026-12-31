@@ -20,7 +20,7 @@ import {
  *
  * HOW A LOOP IS GENERATED. `generateWorkflow` has an example. It makes up code at random, from
  * `forEach`, `doWhile`, `for`, `switchOn`, `try`/`catch`, `async`/`join`, `throw` and calls of tasks,
- * one in the other. It runs the code in a simulation of the SDK and the server, and gives:
+ * nested in each other. It runs the code in a simulation of the SDK and the server, and gives:
  * - the execution, as the server records it: the input of `withNativeGraph`;
  * - each run of a loop, and what ended it: the simulation knows, because it ran the loop.
  *
@@ -47,13 +47,13 @@ import {
  * what the loop did.
  * - If the expected result is right, `nativeGraph.ts` has a bug.
  * - If not, the simulation in `generatedWorkflow/` has one.
- * - If a loop that did what is drawn would have the same recorded data, nothing can tell them apart.
- *   Only then, add it to KNOWN_WRONG_DRAWINGS, and to 03-server-changes.md.
+ * - If the recorded data does not show what the loop did, add it to KNOWN_WRONG_DRAWINGS, and to
+ *   03-server-changes.md. First look for a sign that no loop that did what is drawn has.
  *
  * WHEN ONLY A COUNT CHANGES, some loops are now right, or wrong, for a reason in that list. Run
  * `LIST=before.txt pnpm vitest run nativeGraph.generated` without your change, and with
  * `LIST=after.txt` with it, and compare the two files. If you changed `nativeGraph.ts`, a higher
- * count is a bug, unless nothing can tell those loops apart. If you changed `generatedWorkflow/`,
+ * count is a bug, unless the recorded data does not show what those loops did. If you changed `generatedWorkflow/`,
  * other counts are normal. If the change is right, write the new counts in KNOWN_WRONG_DRAWINGS, and
  * remove a reason that has none.
  *
@@ -112,7 +112,7 @@ const KNOWN_WRONG_DRAWINGS: Record<string, KnownWrong> = {
     },
   "CAN BE FIXED: is drawn as failed, but its lane made a call after it": {
     example: `join(async(() -> { try { forEach("n", items, i -> charge(i)); } catch (TaskFailure e) { undo(); throw e; } }));`,
-    count: 42,
+    count: 45,
     is: (loop, drawn) =>
       loop.laneMadeCallAfter &&
       !loop.failedWorkflow &&
@@ -120,15 +120,26 @@ const KNOWN_WRONG_DRAWINGS: Record<string, KnownWrong> = {
       FAILED_STATUSES.includes(drawn.status),
   },
 
-  // Loops that did something else have the same recorded data as these.
+  "CAN BE FIXED: ended, and the mark of the end of its lane is on a task before it":
+    {
+      example: `async(() -> { step(); forEach("n", items, i -> notify(i)); }); slowStep();`,
+      count: 89,
+      is: (loop, drawn) =>
+        loop.endNotRecorded &&
+        loop.laneAndTasksAreDone &&
+        drawn.status === loop.ifNotEnded,
+    },
+
+  // We know no sign in the recorded data that shows what these did.
   [TWO_PARTS]: {
     example: `try { forEach("n", items, i -> { step(i); throw new IllegalStateException(); }); } catch (Exception e) { undo(); throw e; }`,
     count: 50,
     is: (loop, drawn) => loop.isSplit && LOOKS_ENDED.includes(drawn.status),
   },
+  // for about 1 in 10 of these there is one: the run has tasks of several passes of a loop around it
   [MIXED_FORK]: {
     example: `forEach("n", items, i -> forEach("inner", lines, j -> async(() -> step(j))));`,
-    count: 1427,
+    count: 1411,
     is: (loop) => loop.inMixedFork,
   },
   "only its async branches have tasks, and they do not have its number of items":
@@ -141,8 +152,8 @@ const KNOWN_WRONG_DRAWINGS: Record<string, KnownWrong> = {
         drawn.status === COMPLETED,
     },
   "ended, but nothing after it is recorded yet": {
-    example: `forEach("n", items, i -> step(i)); // and the workflow is stopped here`,
-    count: 266,
+    example: `async(() -> slowStep()); forEach("n", items, i -> notify(i)); // notify is not waited for`,
+    count: 193,
     is: (loop, drawn) =>
       loop.endNotRecorded && drawn.status === loop.ifNotEnded,
   },
@@ -181,7 +192,7 @@ const KNOWN_WRONG_DRAWINGS: Record<string, KnownWrong> = {
   },
   "handled a failure that the code threw after it": {
     example: `forEach("n", items, i -> { try { charge(i); } catch (TaskFailure e) { saved = e; } }); throw saved;`,
-    count: 30,
+    count: 27,
     is: (loop, drawn) =>
       loop.endedByItself &&
       loop.workflowFailedByIt &&
