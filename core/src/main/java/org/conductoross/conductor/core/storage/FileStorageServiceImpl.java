@@ -181,7 +181,9 @@ public class FileStorageServiceImpl implements FileStorageService {
         }
         String downloadUrl =
                 fileStorage.generateDownloadUrl(
-                        model.getStoragePath(), properties.getSignedUrlExpiration());
+                        model.getStoragePath(),
+                        properties.getSignedUrlExpiration(),
+                        AttachmentDisposition.of(model.getFileName()));
         long expiresAt = Instant.now().plus(properties.getSignedUrlExpiration()).toEpochMilli();
 
         FileDownloadUrlResponse response = new FileDownloadUrlResponse();
@@ -222,7 +224,8 @@ public class FileStorageServiceImpl implements FileStorageService {
         return new FileContent(
                 fileStorage.readContent(model.getStoragePath()),
                 model.getContentType(),
-                model.getStorageContentSize());
+                model.getStorageContentSize(),
+                model.getFileName());
     }
 
     @Override
