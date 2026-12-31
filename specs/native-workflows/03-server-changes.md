@@ -438,7 +438,8 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      lane going on says nothing, nor does a fork's `JOIN`, whose entry is there while the lanes
      run. A run is as the tasks in it when one failed or is in progress (in its own lane, also as
      those of a loop the server runs); else it is completed when it ended, in progress while the
-     execution runs, and canceled when the execution stopped first.
+     execution runs, and canceled when the execution stopped first. A run that ended is also
+     canceled when an `async` lane of it was.
    - A failure that the code caught can also stop a run that ended. The page looks for one in the
      run's last pass:
      - The run is `FAILED` when the code threw the failure again, called nothing else, and the
@@ -503,8 +504,9 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
          the end of that run on the last task of this one.
      - A run that failed the workflow is drawn as `COMPLETED_WITH_ERRORS` when the exception wraps
        a task's failure and its `TERMINATE` has no `metadata.loops`.
-     - A run whose failure the code caught around the loop is drawn as `FAILED` when the code then
-       threw that failure out of the workflow, and called nothing in between.
+     - A run that handled a failure, or whose failure the code caught around the loop, is drawn as
+       `FAILED` when the code then threw that failure out of the workflow, and the entries show no
+       call in between. A `join` of a lane that called nothing is such a call.
      - A run that ended is drawn as in progress, or as canceled, while no task its lane made after
        it, and no mark of the lane's end on a task in it, shows that it ended.
      - The SDK puts `async` lanes started with no call in between in one fork, which has the pass of
@@ -524,7 +526,11 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
        condition, so the last task that the lane waited for has no `<loop>_again`.
      - Two runs in a row of a `forEach` with other numbers of items are drawn as one, with the
        higher number.
-     - A run that failed the workflow while an `async` lane of it ran is drawn as `CANCELED`.
+     - A run that failed the workflow while an `async` lane of it ran is drawn as `CANCELED` when no
+       task in it has a failed status: its body made a call after the failure, then threw it again.
+     - A run in an `async` lane whose failure the code caught around the loop is drawn as `FAILED`
+       when the code then made a call and threw the failure again. The call is in the lane's list,
+       after the run.
    - Each run becomes a `DO_WHILE` entry with that reference, whose `loopOver` holds the entries
      the run made. It also gets a `DO_WHILE` task whose iterations are its passes. A
      completed `forEach` has as many as `metadata.loopItems` gives, so a pass that called nothing

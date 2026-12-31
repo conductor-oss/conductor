@@ -151,7 +151,8 @@ export const runProgram = (program: Statement[], r: () => number) => {
       type: string,
       at: Around,
       more: any = {},
-      now = at,
+      /** The loops around the code. A fork is made after its branches start, so it can differ from `at`. */
+      codeAt = at,
     ) => {
       // only the lane that runs a forEach knows how many items it has, until it ends by itself; a
       // fork made in the next run of the loop has the number of that run
@@ -159,7 +160,7 @@ export const runProgram = (program: Statement[], r: () => number) => {
         at
           .filter(({ run }) => run.lane === id)
           .map(({ run }) => {
-            const running = now.find((a) => a.run.name === run.name)?.run;
+            const running = codeAt.find((a) => a.run.name === run.name)?.run;
             return [run.name, (running ?? (run.thrown && run))?.items];
           })
           .filter(([, items]) => items),
@@ -225,7 +226,7 @@ export const runProgram = (program: Statement[], r: () => number) => {
     const endedAtOnce = (branch: Lane) => branch.last === undefined;
 
     /** Puts the branches started since the last call in a fork, with no wait for them. */
-    const fork = (now: Around, { detached } = { detached: true }) => {
+    const fork = (codeAt: Around, { detached } = { detached: true }) => {
       if (!group) return;
       const { at, members } = group;
       group = undefined;
@@ -244,7 +245,7 @@ export const runProgram = (program: Statement[], r: () => number) => {
         TaskType.FORK_JOIN,
         at,
         { forkTasks },
-        now,
+        codeAt,
       );
       makeTask(entry, at, COMPLETED, 0);
       lane.tasks.push(...forked.flatMap((m) => m.lane.tasks));
@@ -259,7 +260,7 @@ export const runProgram = (program: Statement[], r: () => number) => {
       }
       if (detached) {
         // the server needs a JOIN after a fork: this one completes at once
-        const join = makeEntry("fork_join", TaskType.JOIN, at, {}, now);
+        const join = makeEntry("fork_join", TaskType.JOIN, at, {}, codeAt);
         makeTask(join, at, COMPLETED, 0);
       }
     };
@@ -394,9 +395,11 @@ export const runProgram = (program: Statement[], r: () => number) => {
       lane.callsMade++;
       fork(at);
       // a forEach runs every item; a repeatUntil stops at the first check that passes
-      const passes = s.fails.indexOf(false);
+      const firstSuccess = s.fails.indexOf(false);
       const fails =
-        s.forEach || passes < 0 ? s.fails : s.fails.slice(0, passes + 1);
+        s.forEach || firstSuccess < 0
+          ? s.fails
+          : s.fails.slice(0, firstSuccess + 1);
       const entry = makeEntry(s.name, TaskType.DO_WHILE, at, {
         inputParameters: s.forEach ? { _items: fails.map((_, i) => i) } : {},
       });

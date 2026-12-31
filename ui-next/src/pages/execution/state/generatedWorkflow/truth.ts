@@ -128,6 +128,16 @@ export const factsOf = (ran: Ran, recorded: Recorded, runs: LoopRun[]) => {
         (m) => m.task.workflowTask.metadata.loopItems?.[run.name] === run.items,
       ),
 
+    /**
+     * The code made a call after it, in its lane, so it did not fail the workflow at once. The SDK
+     * itself adds `fork`, `fork_join` and `throw`: these are not calls.
+     */
+    laneMadeCallAfter: tasks
+      .slice(tasks.findLastIndex(isMember) + 1)
+      .some(
+        (t) => laneOf(t) === lane && !/^(fork|throw)/.test(t.referenceTaskName),
+      ),
+
     /** It ended, but its lane did not end, and made no task after it that shows it. */
     endNotRecorded:
       ended &&

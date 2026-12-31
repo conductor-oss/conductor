@@ -33,7 +33,7 @@ import {
  * 4. An `async` branch of it was canceled: CANCELED.
  * 5. Another exception stopped the loop: COMPLETED_WITH_ERRORS.
  * 6. It ended by itself: COMPLETED, and a `forEach` has an iteration for each item.
- * In the others, the iterations are the last pass that has a task.
+ * In all other cases, the iterations are the last pass that has a task.
  *
  * THE OTHER TESTS of `withNativeGraph`:
  * - `nativeGraph.test.ts`: one small case for each rule, written by hand.
@@ -50,10 +50,12 @@ import {
  * - If a loop that did what is drawn would have the same recorded data, nothing can tell them apart.
  *   Only then, add it to KNOWN_WRONG_DRAWINGS, and to 03-server-changes.md.
  *
- * WHEN ONLY A COUNT CHANGES, some loops are now right, or wrong, for a reason in that list. Run with
- * `LIST=before.txt` without your change and `LIST=after.txt` with it, and compare the two files. If
- * you changed `nativeGraph.ts`, a higher count is a bug, unless nothing can tell those loops apart.
- * If you changed `generatedWorkflow/`, other counts are normal.
+ * WHEN ONLY A COUNT CHANGES, some loops are now right, or wrong, for a reason in that list. Run
+ * `LIST=before.txt pnpm vitest run nativeGraph.generated` without your change, and with
+ * `LIST=after.txt` with it, and compare the two files. If you changed `nativeGraph.ts`, a higher
+ * count is a bug, unless nothing can tell those loops apart. If you changed `generatedWorkflow/`,
+ * other counts are normal. If the change is right, write the new counts in KNOWN_WRONG_DRAWINGS, and
+ * remove a reason that has none.
  *
  * `SEED=123 pnpm vitest run nativeGraph.generated` prints one workflow. `SEEDS=300000` tests more.
  */
@@ -78,8 +80,8 @@ const MIXED_FORK =
  * do not always say how a run ended") explains them.
  */
 const KNOWN_WRONG_DRAWINGS: Record<string, KnownWrong> = {
-  // The recorded data shows what these did, but `nativeGraph.ts` does not use it yet. If you fix one,
-  // remove it.
+  // The recorded data shows what these did, but `nativeGraph.ts` does not use it yet. A fix
+  // changes the counts.
   "CAN BE FIXED: is drawn with fewer passes than its tasks have": {
     example: `forEach("n", items, i -> async(() -> step(i)));`,
     count: 1109,
@@ -103,10 +105,20 @@ const KNOWN_WRONG_DRAWINGS: Record<string, KnownWrong> = {
   },
   "CAN BE FIXED: failed, but is drawn as canceled, as an async branch of it is":
     {
-      example: `forEach("n", items, i -> { async(() -> slowStep(i)); charge(i); });`,
-      count: 38,
-      is: (loop, drawn) => loop.failedWorkflow && drawn.status === CANCELED,
+      example: `forEach("n", items, i -> { async(() -> slowStep(i)); try { charge(i); } catch (TaskFailure e) { undo(i); throw e; } });`,
+      count: 21,
+      is: (loop, drawn) =>
+        loop.failedWorkflow && !loop.inMixedFork && drawn.status === CANCELED,
     },
+  "CAN BE FIXED: is drawn as failed, but its lane made a call after it": {
+    example: `join(async(() -> { try { forEach("n", items, i -> charge(i)); } catch (TaskFailure e) { undo(); throw e; } }));`,
+    count: 42,
+    is: (loop, drawn) =>
+      loop.laneMadeCallAfter &&
+      !loop.failedWorkflow &&
+      !loop.inMixedFork &&
+      FAILED_STATUSES.includes(drawn.status),
+  },
 
   // Loops that did something else have the same recorded data as these.
   [TWO_PARTS]: {
@@ -115,8 +127,8 @@ const KNOWN_WRONG_DRAWINGS: Record<string, KnownWrong> = {
     is: (loop, drawn) => loop.isSplit && LOOKS_ENDED.includes(drawn.status),
   },
   [MIXED_FORK]: {
-    example: `forEach("n", items, i -> { if (i > 1) step(i); async(() -> step(i)); });`,
-    count: 1410,
+    example: `forEach("n", items, i -> forEach("inner", lines, j -> async(() -> step(j))));`,
+    count: 1427,
     is: (loop) => loop.inMixedFork,
   },
   "only its async branches have tasks, and they do not have its number of items":
@@ -169,16 +181,16 @@ const KNOWN_WRONG_DRAWINGS: Record<string, KnownWrong> = {
   },
   "handled a failure that the code threw after it": {
     example: `forEach("n", items, i -> { try { charge(i); } catch (TaskFailure e) { saved = e; } }); throw saved;`,
-    count: 51,
+    count: 30,
     is: (loop, drawn) =>
       loop.endedByItself &&
       loop.workflowFailedByIt &&
       FAILED_STATUSES.includes(drawn.status),
   },
-  "stopped by a failure that the code caught, and threw later with no call in between":
+  "stopped by a failure that the code threw again after a join that is not recorded":
     {
-      example: `try { forEach("n", items, i -> charge(i)); } catch (TaskFailure e) { saved = e; } throw saved;`,
-      count: 29,
+      example: `var f = async(() -> 1); try { forEach("n", items, i -> charge(i)); } catch (TaskFailure e) { join(f); throw e; }`,
+      count: 8,
       is: (loop, drawn) =>
         loop.stoppedByTask &&
         !loop.failedWorkflow &&
@@ -227,12 +239,12 @@ const KNOWN_WRONG_DRAWINGS: Record<string, KnownWrong> = {
 };
 
 /** The DO_WHILE task that `withNativeGraph` made for a run. */
-const drawnLoopOf = (shown: any, run: LoopRun, recorded: any[]) => {
+const drawnLoopOf = (shown: any, run: LoopRun, tasks: any[]) => {
   const byRef = new Map<string, any>(
     shown.tasks.map((t: any) => [t.referenceTaskName, t]),
   );
   const { task } = run.members.find(
-    (m) => recorded.includes(m.task) && !m.task.loopOverTask,
+    (m) => tasks.includes(m.task) && !m.task.loopOverTask,
   )!;
   const { loops } = task.workflowTask.metadata;
   // from the task, out to the loop
@@ -341,7 +353,9 @@ describe.runIf(SEED)("the workflow of one seed", () => {
   it("is drawn as what it did", () => {
     const { right, wrong } = compare(Number(SEED));
     const what = wrong.map((w) => `${w.what} (${w.reason ?? "a bug"})`);
-    console.log(explain(Number(SEED), [...right.map((r) => r.what), ...what]));
+    const lines = [...right.map((r) => r.what), ...what];
+    // vitest hides the console of a test that passes, when an AI agent runs it
+    process.stdout.write(`${explain(Number(SEED), lines)}\n`);
     expect(wrong.filter((w) => !w.reason)).toEqual([]);
   });
 });
