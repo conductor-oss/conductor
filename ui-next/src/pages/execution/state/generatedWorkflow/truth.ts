@@ -24,6 +24,7 @@ export const factsOf = (ran: Ran, recorded: Recorded, runs: LoopRun[]) => {
   const { failures, end } = recorded;
   const { status, tasks } = recorded.execution;
   const run = runs.at(-1)!;
+  const laneOfRun = ran.lanes.find((l) => l.id === run.lane)!;
   const { thrown, lane } = run;
 
   const laneOf = (task: any) => task.workflowTask.metadata.lane;
@@ -37,11 +38,13 @@ export const factsOf = (ran: Ran, recorded: Recorded, runs: LoopRun[]) => {
   const ownTasks = members
     .map((m) => m.task)
     .filter((t) => laneOf(t) === lane && !t.loopOverTask);
+  const isFailed = (task: any) => FAILED_STATUSES.includes(task.status);
   const isTaskOf = (failure: unknown) => (task: any) =>
     failure instanceof TaskFailure &&
     task.workflowTask.taskReferenceName === failure.ref;
   const thrownBy =
     run.thrownInPass === lastPass ? inLastPass.filter(isTaskOf(thrown)) : [];
+  const lastWaitedFor = ownTasks.findLast((t) => t.continuation);
   const isMember = (task: any) => members.some((m) => m.task === task);
   const sinceItStarted = tasks.slice(tasks.findIndex(isMember));
   const ended = run.endedAt <= end;
@@ -50,32 +53,35 @@ export const factsOf = (ran: Ran, recorded: Recorded, runs: LoopRun[]) => {
   const failedWorkflow =
     status === "FAILED" &&
     thrown !== undefined &&
-    lane === "main" &&
     main.error === thrown &&
-    main.callsMade === run.callsAtEnd;
+    laneOfRun.callsMade === run.callsAtEnd &&
+    (lane === "main" || tasks.some((t) => isTaskOf(thrown)(t) && isFailed(t)));
 
-  // a task that is retried is as its last attempt, and one in progress or failed is as it is; an
-  // iteration of a loop the server runs counts only for the lane that runs that loop
-  const latest = new Map<string, TaskStatus>();
+  // the latest attempt of each task, without the iterations of a server loop in another lane
+  const latest = new Map<string, any>();
   members
-    .filter(({ task }) => !task.loopOverTask || laneOf(task) === lane)
-    .forEach(({ task }) => latest.set(task.referenceTaskName, task.status));
-  const asItsTasks = [IN_PROGRESS, ...FAILED_STATUSES, CANCELED].find((s) =>
-    [...latest.values()].includes(s),
-  );
-  const did = (): { status: TaskStatus; iteration: number } => {
-    if (asItsTasks) return { status: asItsTasks, iteration: lastPass };
-    if (!ended) return { status: notEnded, iteration: lastPass };
-    if (!thrown) return { status: COMPLETED, iteration: run.items ?? lastPass };
-    return {
-      status: failedWorkflow ? TaskStatus.FAILED : COMPLETED_WITH_ERRORS,
-      iteration: lastPass,
-    };
+    .map((m) => m.task)
+    .filter((t) => !t.loopOverTask || laneOf(t) === lane)
+    .forEach((t) => latest.set(t.referenceTaskName, t));
+  const statuses = [...latest.values()].map((t) => t.status as TaskStatus);
+
+  // the rules at the top of the test, in the same order
+  const did = (): TaskStatus => {
+    const failed = FAILED_STATUSES.find((s) => statuses.includes(s));
+    if (statuses.includes(IN_PROGRESS)) return IN_PROGRESS;
+    if (failedWorkflow) return failed ?? TaskStatus.FAILED;
+    if (!ended) return failed ?? notEnded;
+    if (statuses.includes(CANCELED)) return CANCELED;
+    return thrown ? COMPLETED_WITH_ERRORS : COMPLETED;
   };
+  const didStatus = did();
 
   return {
     /** The status and the iterations that the page should show. */
-    did: did(),
+    did: {
+      status: didStatus,
+      iteration: didStatus === COMPLETED ? (run.items ?? lastPass) : lastPass,
+    },
 
     // how it ended
     /** It went through all its passes: its body handled any failure. */
@@ -95,8 +101,9 @@ export const factsOf = (ran: Ran, recorded: Recorded, runs: LoopRun[]) => {
       (t) => failures.has(t) && t.taskType === TaskType.JOIN,
     ),
     lastTaskFailed: failures.has(ownTasks.at(-1)),
-    /** The task that stopped it is in its last pass, or is in its last pass and its own lane. */
+    /** What stopped it is the failure of a task of its last pass. */
     stoppedInLastPass: thrownBy.length > 0,
+    /** The same, and that task is in the lane of the loop. */
     stoppedInOwnLane: thrownBy.some((t) => laneOf(t) === lane),
     /** After the failure that stopped it, a loop inside it made another pass. */
     innerLoopWentOn: thrownBy.some((task) =>
@@ -107,14 +114,19 @@ export const factsOf = (ran: Ran, recorded: Recorded, runs: LoopRun[]) => {
           a.run.members.some((m) => m.pass > a.pass && tasks.includes(m.task)),
         ),
     ),
-    /** The failure of a task in its last pass failed the workflow, maybe after the loop. */
+    /** The failure of a task in it failed the workflow, maybe after the loop. */
     workflowFailedByIt:
-      status === "FAILED" && inLastPass.some(isTaskOf(main.error)),
+      status === "FAILED" && members.some((m) => isTaskOf(main.error)(m.task)),
 
-    /** No task of a `forEach` has the number of items: only the tasks of its own lane have it. */
+    /**
+     * No task of a `forEach` has its number of items. Only the tasks of its own lane have one, and a
+     * fork made after it ended has none, or that of the next run.
+     */
     itemsNotRecorded:
       run.items !== undefined &&
-      !members.some((m) => m.task.workflowTask.metadata.loopItems?.[run.name]),
+      !members.some(
+        (m) => m.task.workflowTask.metadata.loopItems?.[run.name] === run.items,
+      ),
 
     /** It ended, but its lane did not end, and made no task after it that shows it. */
     endNotRecorded:
@@ -122,11 +134,28 @@ export const factsOf = (ran: Ran, recorded: Recorded, runs: LoopRun[]) => {
       status !== "COMPLETED" &&
       !ownTasks.some((t) => t.continuation?.done) &&
       sinceItStarted.every((t) => laneOf(t) !== lane || isMember(t)),
+    lastPass,
     /** The status of a loop that did not end, in this execution. */
     ifNotEnded: notEnded,
 
+    /** A `doWhile` records its condition after each pass. A pass that throws has no condition. */
+    lastPassHasNoCondition:
+      run.items === undefined &&
+      lastWaitedFor !== undefined &&
+      inLastPass.includes(lastWaitedFor) &&
+      !Object.keys(lastWaitedFor.continuation.recorded ?? {}).some(
+        (name) => name.replace(/_\d+$/, "") === `${run.name}_again`,
+      ),
+    /** Its tasks have several numbers of items: they are of several runs. */
+    hasSeveralNumbersOfItems:
+      new Set(
+        members
+          .map((m) => m.task.workflowTask.metadata.loopItems?.[run.name])
+          .filter((n) => n !== undefined),
+      ).size > 1,
+
     hasEndOfLaterRun: !!run.hasEndOfLaterRun,
-    /** This run, or another one of the loop, which can then be drawn partly in this one. */
+    /** A run of this loop is in such a fork: its tasks can be drawn in this run. */
     inMixedFork: main.runs.some(
       (one) => one.name === run.name && one.inMixedFork,
     ),
@@ -140,7 +169,7 @@ export type Facts = ReturnType<typeof factsOf>;
  * starts, so they do not differ from one run when its lane made no task between them, and the
  * second starts at the pass that the first ended at, or at a later one.
  */
-export const mayBeDrawnAsOne = (
+const twoMayBeDrawnAsOne = (
   { loopsAround }: Ran,
   { execution: { tasks } }: Recorded,
   first: LoopRun,
@@ -170,3 +199,12 @@ export const mayBeDrawnAsOne = (
     b[0].pass >= a.at(-1)!.pass
   );
 };
+
+export const mayBeDrawnAsOne = (
+  ran: Ran,
+  recorded: Recorded,
+  runs: LoopRun[],
+) =>
+  runs
+    .slice(1)
+    .every((run, i) => twoMayBeDrawnAsOne(ran, recorded, runs[i], run));

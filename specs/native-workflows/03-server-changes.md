@@ -508,15 +508,23 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      - A run that ended is drawn as in progress, or as canceled, while no task its lane made after
        it, and no mark of the lane's end on a task in it, shows that it ended.
      - The SDK puts `async` lanes started with no call in between in one fork, which has the pass of
-       the first. When they are of several passes, the run can have too few passes or the end of
-       another pass, or it can be drawn as two runs, or as one with the next.
+       the first. When they are of several passes, the run can have the end of another pass, or be
+       drawn as two runs, or as one with the next.
      - A completed `forEach` whose own lane made no task has the passes seen: only the tasks of that
-       lane have `metadata.loopItems`, and a fork made after the loop does not.
+       lane have `metadata.loopItems`. A fork made after the loop has none, or that of the next run.
      - A run is drawn twice when its entries are not together:
        - the code caught an exception that is not a task's failure, called a task, and threw it
          again: its `TERMINATE` has the loop it was first thrown in;
        - in a `switchOn` case, the run started an `async` lane or threw such an exception, and that
          ended the case: the fork or the `TERMINATE` comes after the `SWITCH`.
+   - The recorded data shows how these runs ended, but the page does not use it yet:
+     - A run whose body only starts `async` lanes has too few passes: the page reads the pass of the
+       fork, and not of the tasks in it.
+     - A `doWhile` that an exception stopped is drawn as completed. A pass that throws records no
+       condition, so the last task that the lane waited for has no `<loop>_again`.
+     - Two runs in a row of a `forEach` with other numbers of items are drawn as one, with the
+       higher number.
+     - A run that failed the workflow while an `async` lane of it ran is drawn as `CANCELED`.
    - Each run becomes a `DO_WHILE` entry with that reference, whose `loopOver` holds the entries
      the run made. It also gets a `DO_WHILE` task whose iterations are its passes. A
      completed `forEach` has as many as `metadata.loopItems` gives, so a pass that called nothing

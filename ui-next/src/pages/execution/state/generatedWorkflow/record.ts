@@ -4,6 +4,9 @@ import { NEVER_THROWN, OwnException, TaskFailure, type Ran } from "./run";
 /**
  * Stage 3: keep only what the server has recorded. In 40% of the workflows this is while the
  * workflow runs, or after it was stopped, so some loops did not end.
+ *
+ * When an exception fails the workflow, this also adds the TERMINATE task that shows it, to the
+ * tasks and to the runs of the loops that it stopped.
  */
 
 const { COMPLETED_WITH_ERRORS, FAILED, IN_PROGRESS, CANCELED } = TaskStatus;
@@ -81,8 +84,6 @@ export const record = (ran: Ran, r: () => number) => {
   tasks.forEach((t, i) => {
     t.taskId = `t-${i + 1}`;
     t.seq = i + 1;
-    t.startTime = i + 1;
-    t.endTime = i + 1;
   });
   tasks.forEach((t) => {
     const { failed, waited, recorded } = t;
@@ -150,8 +151,6 @@ const makeTerminate = ({ main }: Ran, ref: string) => {
     taskType: entry.type,
     workflowTask: entry,
     status: FAILED,
-    iteration: 0,
-    inputData: {},
     outputData: {},
   };
   at.forEach(({ run, pass }) => {

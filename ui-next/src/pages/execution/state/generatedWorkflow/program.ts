@@ -9,7 +9,7 @@ export type Statement =
       kind: "loop";
       name: string;
       forEach: boolean;
-      /** The items of a `forEach`, or the most passes of a `doWhile`: each run of it can make fewer. */
+      /** The most items of a `forEach`, or passes of a `doWhile`: each run of it can have fewer. */
       passes: number;
       /** How likely a pass is to return at once, with no task called. */
       chanceOfEmptyPass: number;
@@ -182,7 +182,7 @@ export const toJava = (statements: Statement[]): string => {
           toJava(s.body),
         ]);
         return s.forEach
-          ? `forEach("${s.name}", ${s.passes} items, item -> ${body});`
+          ? `forEach("${s.name}", up to ${s.passes} items, item -> ${body});`
           : `doWhile("${s.name}", () -> ${body}, up to ${s.passes} times);`;
       }
       case "plainFor":

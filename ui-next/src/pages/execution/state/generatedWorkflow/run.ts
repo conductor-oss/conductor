@@ -153,12 +153,16 @@ export const runProgram = (program: Statement[], r: () => number) => {
       more: any = {},
       now = at,
     ) => {
-      // only the lane that runs a forEach knows its items, until the loop ends by itself
-      const withItems = at.filter(
-        ({ run }) =>
-          run.items &&
-          run.lane === id &&
-          (run.thrown || now.some((a) => a.run === run)),
+      // only the lane that runs a forEach knows how many items it has, until it ends by itself; a
+      // fork made in the next run of the loop has the number of that run
+      const loopItems = Object.fromEntries(
+        at
+          .filter(({ run }) => run.lane === id)
+          .map(({ run }) => {
+            const running = now.find((a) => a.run.name === run.name)?.run;
+            return [run.name, (running ?? (run.thrown && run))?.items];
+          })
+          .filter(([, items]) => items),
       );
       const entry = {
         name,
@@ -171,11 +175,7 @@ export const runProgram = (program: Statement[], r: () => number) => {
             loops: at.map((a) => a.run.name),
             passes: at.map((a) => a.pass),
           }),
-          ...(withItems.length > 0 && {
-            loopItems: Object.fromEntries(
-              withItems.map(({ run }) => [run.name, run.items]),
-            ),
-          }),
+          ...(Object.keys(loopItems).length > 0 && { loopItems }),
         },
         ...more,
       };
@@ -196,8 +196,6 @@ export const runProgram = (program: Statement[], r: () => number) => {
         taskType: entry.type,
         workflowTask: entry,
         status,
-        iteration: 0,
-        inputData: {},
         outputData: {},
         ...more,
       };
@@ -262,7 +260,6 @@ export const runProgram = (program: Statement[], r: () => number) => {
       if (detached) {
         // the server needs a JOIN after a fork: this one completes at once
         const join = makeEntry("fork_join", TaskType.JOIN, at, {}, now);
-        join.metadata.detached = true;
         makeTask(join, at, COMPLETED, 0);
       }
     };
@@ -355,16 +352,16 @@ export const runProgram = (program: Statement[], r: () => number) => {
     };
 
     const loop = (s: Statement & { kind: "loop" }, at: Around) => {
+      const passes = 1 + Math.floor(r() * s.passes);
       const run: LoopRun = {
         name: s.name,
-        items: s.forEach ? s.passes : undefined,
+        items: s.forEach ? passes : undefined,
         lane: id,
         members: [],
         endedAt: 0,
         callsAtEnd: 0,
       };
       lane.runs.push(run);
-      const passes = s.forEach ? s.passes : 1 + Math.floor(r() * s.passes);
       let pass = 1;
       try {
         for (; pass <= passes; pass++) {

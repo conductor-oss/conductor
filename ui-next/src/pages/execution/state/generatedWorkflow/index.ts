@@ -30,15 +30,12 @@ export const generateWorkflow = (seed: number) => {
   return {
     code: toJava(program),
     execution,
-    allLoops: ran.main.runs,
+    allRuns: ran.main.runs,
     /** The runs of loops that have a recorded task: the page cannot draw the others. */
-    loops: ran.main.runs.filter((run) =>
+    recordedRuns: ran.main.runs.filter((run) =>
       run.members.some((m) => execution.tasks.includes(m.task)),
     ),
     factsOf: (runs: LoopRun[]) => factsOf(ran, recorded, runs),
-    mayBeDrawnAsOne: (runs: LoopRun[]) =>
-      runs
-        .slice(1)
-        .every((run, i) => mayBeDrawnAsOne(ran, recorded, runs[i], run)),
+    mayBeDrawnAsOne: (runs: LoopRun[]) => mayBeDrawnAsOne(ran, recorded, runs),
   };
 };
