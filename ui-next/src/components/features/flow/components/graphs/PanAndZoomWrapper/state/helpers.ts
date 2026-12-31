@@ -158,11 +158,11 @@ export const calculateZoomPosition = ({
   // Try to keep the position Y that will make the diagram zoom in/out center of X
 
   // Old center position (C0)
-  const oldCenterX = (layout?.width ?? 0 * oldZoom) / 2;
+  const oldCenterX = ((layout?.width ?? 0) * oldZoom) / 2;
   // const oldCenterY = (layout?.height! * oldZoom) / 2;
 
   // New center position (C1)
-  const newCenterX = (layout?.width ?? 0 * newZoom) / 2;
+  const newCenterX = ((layout?.width ?? 0) * newZoom) / 2;
   // const newCenterY = (layout?.height! * newZoom) / 2;
 
   // Delta
