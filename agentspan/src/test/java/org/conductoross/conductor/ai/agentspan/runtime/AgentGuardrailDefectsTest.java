@@ -15,6 +15,7 @@ package org.conductoross.conductor.ai.agentspan.runtime;
 import java.lang.reflect.Method;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -323,21 +324,45 @@ class AgentGuardrailDefectsTest {
         return map;
     }
 
-    /** True if {@code task}'s inputs reference {@code target}, directly or through other tasks. */
+    /**
+     * True if {@code task}'s inputs reference {@code target}, directly or through other tasks. An
+     * input references a task with a {@code ${ref...}} expression, or with its reference name
+     * alone: a task that reads the stored output of another task gets its name (CCOR-13900).
+     */
     private static boolean dependsOn(
             WorkflowTask task, String target, Map<String, WorkflowTask> byRef) {
         Set<String> seen = new HashSet<>();
         Deque<WorkflowTask> todo = new ArrayDeque<>(List.of(task));
         while (!todo.isEmpty()) {
             WorkflowTask t = todo.pop();
-            String inputs = t.getInputParameters() + " " + t.getExpression();
-            Matcher m = TASK_REF.matcher(inputs);
-            while (m.find()) {
-                String ref = m.group(1);
+            for (String ref : findReferencedTasks(t, byRef)) {
                 if (ref.equals(target)) return true;
                 if (seen.add(ref) && byRef.containsKey(ref)) todo.push(byRef.get(ref));
             }
         }
         return false;
+    }
+
+    private static List<String> findReferencedTasks(
+            WorkflowTask task, Map<String, WorkflowTask> byRef) {
+        List<String> refs = new ArrayList<>();
+        Matcher m = TASK_REF.matcher(task.getInputParameters() + " " + task.getExpression());
+        while (m.find()) {
+            refs.add(m.group(1));
+        }
+        addNamedTasks(task.getInputParameters(), byRef, refs);
+        return refs;
+    }
+
+    /** Adds each string in {@code value} that is the reference name of a task of the workflow. */
+    private static void addNamedTasks(
+            Object value, Map<String, WorkflowTask> byRef, List<String> refs) {
+        if (value instanceof String name && byRef.containsKey(name)) {
+            refs.add(name);
+        } else if (value instanceof Map<?, ?> map) {
+            map.values().forEach(v -> addNamedTasks(v, byRef, refs));
+        } else if (value instanceof Collection<?> values) {
+            values.forEach(v -> addNamedTasks(v, byRef, refs));
+        }
     }
 }

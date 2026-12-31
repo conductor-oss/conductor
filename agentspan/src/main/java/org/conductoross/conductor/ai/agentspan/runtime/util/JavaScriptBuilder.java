@@ -91,28 +91,33 @@ public class JavaScriptBuilder {
      * {@code retry}, or any failed verdict that is not a {@code fix}, a human approval or a human
      * edit. {@code fixers} lists a reason for each {@code fix} and each human edit: their content
      * reaches the group through the pipeline ({@code group.content}, see {@link
-     * #carryGuardrailContentScript()}).
+     * #carryGuardrailContentScript()}). {@code blockedBy} and {@code fixedBy} give, for each
+     * reason, the guardrail behind it: {@code {index, human}}, its index in the group and whether a
+     * reviewer's edit fixed the content. The decision summary names the guardrails with them (see
+     * {@link
+     * org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent#DECISIONS}).
      */
     private static final String READ_VERDICTS =
             "function readVerdicts(group) {"
                     + "  var guards = group.guards || [];"
                     + "  var humans = group.humans || [];"
-                    + "  var blocked = [], fixers = [];"
+                    + "  var blocked = [], fixers = [], blockedBy = [], fixedBy = [];"
                     + "  for (var i = 0; i < guards.length; i++) {"
                     + "    var g = guards[i];"
                     + "    if (!g || g.passed !== false) continue;"
                     + "    var reason = (g.guardrail_name || ('guardrail ' + (i + 1)))"
                     + "      + (g.message ? ': ' + g.message : '');"
-                    + "    if (g.on_fail === 'fix') { fixers.push(reason); continue; }"
+                    + "    if (g.on_fail === 'fix') { fixers.push(reason); fixedBy.push({index: i, human: false}); continue; }"
                     + "    if (g.on_fail === 'human') {"
                     + "      var review = humans[i] || {};"
                     + "      if (review.action === 'approve') continue;"
                     + "      if (review.action === 'edit' && review.result !== undefined && review.result !== null"
-                    + "          && review.result !== '') { fixers.push(reason); continue; }"
+                    + "          && review.result !== '') { fixers.push(reason); fixedBy.push({index: i, human: true}); continue; }"
                     + "    }"
                     + "    blocked.push(reason);"
+                    + "    blockedBy.push({index: i, human: false});"
                     + "  }"
-                    + "  return {blocked: blocked, fixers: fixers};"
+                    + "  return {blocked: blocked, fixers: fixers, blockedBy: blockedBy, fixedBy: fixedBy};"
                     + "}";
 
     /**
@@ -464,7 +469,130 @@ public class JavaScriptBuilder {
                         + "return parts.join('\\n\\n');");
     }
 
-    /** Build the regex guardrail JavaScript. */
+    /** Characters of context on each side of the match in the excerpt of a regex verdict. */
+    public static final int REGEX_EXCERPT_CONTEXT = 80;
+
+    /** The longest excerpt of a regex verdict, with its masks and its {@code ...}. */
+    public static final int REGEX_EXCERPT_MAX = 200;
+
+    /** Characters of the text in the excerpt of a failed {@code allow} check. */
+    public static final int REGEX_EXCERPT_ALLOW = 160;
+
+    /**
+     * The most matches of one pattern that the excerpt looks at before its end. With more, the
+     * excerpt gives the masked match only: a match that it did not look at could show unmasked.
+     */
+    static final int REGEX_EXCERPT_MATCH_LIMIT = 10000;
+
+    /**
+     * JavaScript {@code regexExcerpt(text, patterns)}: where the first of the block {@code
+     * patterns} that matches {@code text} matches it (CCOR-13900). Returns {@code {pattern, at,
+     * length, excerpt}}: the index of the pattern, and the index and the length of its first match.
+     * {@code excerpt} is the text from {@link #REGEX_EXCERPT_CONTEXT} characters before the match
+     * to as many after it, with each match of each pattern in it masked as {@code [match: <length>
+     * chars]}, the match itself too. A match that runs over the edge of the context is masked
+     * whole. {@code ...} marks text before or after the excerpt. The excerpt is cut to {@link
+     * #REGEX_EXCERPT_MAX} characters at most; a mask is never cut.
+     *
+     * <p>It matches with the same engine as the check: a match in Java could differ (lookbehind,
+     * flags, Unicode classes).
+     */
+    private static final String REGEX_EXCERPT_JS =
+            "function regexExcerpt(text, patterns) {"
+                    + "  function mask(length) { return '[match: ' + length + ' chars]'; }"
+                    + "  var primary = null;"
+                    + "  for (var p = 0; p < patterns.length && primary === null; p++) {"
+                    + "    var first = new RegExp(patterns[p]).exec(text);"
+                    + "    if (first !== null) primary = {pattern: p, at: first.index, length: first[0].length};"
+                    + "  }"
+                    + "  if (primary === null) return {pattern: null, excerpt: ''};"
+                    + "  var start = Math.max(0, primary.at - "
+                    + REGEX_EXCERPT_CONTEXT
+                    + ");"
+                    + "  var end = Math.min(text.length, primary.at + primary.length + "
+                    + REGEX_EXCERPT_CONTEXT
+                    + ");"
+                    + "  var spans = [[primary.at, primary.at + primary.length]];"
+                    + "  for (var q = 0; q < patterns.length; q++) {"
+                    + "    var re = new RegExp(patterns[q], 'g'), found, n = 0;"
+                    + "    while ((found = re.exec(text)) !== null && found.index < end) {"
+                    + "      if (++n > "
+                    + REGEX_EXCERPT_MATCH_LIMIT
+                    + ") {"
+                    + "        return {pattern: primary.pattern, at: primary.at, length: primary.length,"
+                    + "                excerpt: (primary.at > 0 ? '...' : '') + mask(primary.length)"
+                    + "                  + (primary.at + primary.length < text.length ? '...' : '')};"
+                    + "      }"
+                    + "      if (found[0].length === 0) { re.lastIndex++; continue; }"
+                    + "      if (found.index + found[0].length > start) spans.push([found.index, found.index + found[0].length]);"
+                    + "    }"
+                    + "  }"
+                    + "  spans.sort(function(a, b) { return a[0] - b[0] || a[1] - b[1]; });"
+                    + "  var merged = [];"
+                    + "  for (var s = 0; s < spans.length; s++) {"
+                    + "    var last = merged[merged.length - 1];"
+                    + "    if (last && spans[s][0] <= last[1]) { if (spans[s][1] > last[1]) last[1] = spans[s][1]; }"
+                    + "    else merged.push([spans[s][0], spans[s][1]]);"
+                    + "  }"
+                    + "  var tokens = [], pos = start, pi = -1;"
+                    + "  for (var k = 0; k < merged.length; k++) {"
+                    + "    var sp = merged[k];"
+                    + "    var isPrimary = sp[0] <= primary.at && primary.at + primary.length <= sp[1];"
+                    + "    if (!isPrimary && (sp[1] <= start || sp[0] >= end)) continue;"
+                    + "    if (sp[0] > pos) tokens.push({text: text.substring(pos, sp[0])});"
+                    + "    if (isPrimary) pi = tokens.length;"
+                    + "    tokens.push({from: sp[0], to: sp[1]});"
+                    + "    pos = Math.max(pos, sp[1]);"
+                    + "  }"
+                    + "  if (pos < end) tokens.push({text: text.substring(pos, end)});"
+                    + "  function shown(t) { return t.text !== undefined ? t.text : mask(t.to - t.from); }"
+                    + "  var head = tokens[0], tail = tokens[tokens.length - 1];"
+                    + "  var lead = head.text !== undefined ? start > 0 : head.from > 0;"
+                    + "  var trail = tail.text !== undefined ? end < text.length : tail.to < text.length;"
+                    + "  function size() {"
+                    + "    var n = (lead ? 3 : 0) + (trail ? 3 : 0);"
+                    + "    for (var i = 0; i < tokens.length; i++) n += shown(tokens[i]).length;"
+                    + "    return n;"
+                    + "  }"
+                    + "  while (size() > "
+                    + REGEX_EXCERPT_MAX
+                    + ") {"
+                    + "    var excess = size() - "
+                    + REGEX_EXCERPT_MAX
+                    + ";"
+                    + "    var before = 0, after = 0;"
+                    + "    for (var b = 0; b < pi; b++) before += shown(tokens[b]).length;"
+                    + "    for (var a = pi + 1; a < tokens.length; a++) after += shown(tokens[a]).length;"
+                    + "    if (before === 0 && after === 0) break;"
+                    + "    if (before >= after) {"
+                    + "      lead = true;"
+                    + "      if (tokens[0].text !== undefined && tokens[0].text.length > excess)"
+                    + "        tokens[0].text = tokens[0].text.substring(excess);"
+                    + "      else { tokens.shift(); pi--; }"
+                    + "    } else {"
+                    + "      trail = true;"
+                    + "      var lt = tokens[tokens.length - 1];"
+                    + "      if (lt.text !== undefined && lt.text.length > excess)"
+                    + "        lt.text = lt.text.substring(0, lt.text.length - excess);"
+                    + "      else tokens.pop();"
+                    + "    }"
+                    + "  }"
+                    + "  var parts = [];"
+                    + "  for (var r = 0; r < tokens.length; r++) parts.push(shown(tokens[r]));"
+                    + "  return {pattern: primary.pattern, at: primary.at, length: primary.length,"
+                    + "          excerpt: (lead ? '...' : '') + parts.join('') + (trail ? '...' : '')};"
+                    + "}";
+
+    /**
+     * Build the regex guardrail JavaScript.
+     *
+     * <p>A failed verdict has {@code match}: where the check failed, for the execution record
+     * (CCOR-13900). In {@code block} mode it is {@code regexExcerpt} ({@link #REGEX_EXCERPT_JS});
+     * in {@code allow} mode, where nothing matched, {@code {pattern: null, excerpt}} with the first
+     * {@link #REGEX_EXCERPT_ALLOW} characters of the text. The model never gets {@code match}: the
+     * retry feedback, the routing and the decision scripts read the other fields of the verdict
+     * only. A passing verdict has no {@code match}.
+     */
     public static String regexGuardrailScript(
             String patternsJson,
             String mode,
@@ -483,7 +611,8 @@ public class JavaScriptBuilder {
                 "  var __toolCalls = $.toolCalls;"
                         + "  if (__toolCalls && __toolCalls.length > 0) {"
                         + "    return {passed: true, message: '', on_fail: 'pass',"
-                        + "            fixed_output: null, guardrail_name: '', should_continue: false};"
+                        + "            fixed_output: null, guardrail_name: '', should_continue: false,"
+                        + "            checked_chars: 0};"
                         + "  }"
                         + "  var content = $.content;"
                         // An answer that is valid JSON arrives parsed (a Java Map or List). Test
@@ -493,6 +622,9 @@ public class JavaScriptBuilder {
                         + "    try { content = JSON.stringify(toPlain(content)); }"
                         + "    catch (e) { content = String(content); }"
                         + "  }"
+                        // How much text the guardrail tested: a guardrail that reads its content
+                        // by reference does not store it (CCOR-13900).
+                        + "  var checked_chars = content == null ? 0 : String(content).length;"
                         + "  var iteration = $.iteration;"
                         + "  var patterns = "
                         + patternsJson
@@ -519,14 +651,24 @@ public class JavaScriptBuilder {
                         + "  var failed = (mode === 'block' && matched) || (mode === 'allow' && !matched);"
                         + "  if (!failed) {"
                         + "    return {passed: true, message: '', on_fail: 'pass',"
-                        + "            fixed_output: null, guardrail_name: '', should_continue: false};"
+                        + "            fixed_output: null, guardrail_name: '', should_continue: false,"
+                        + "            checked_chars: checked_chars};"
                         + "  }"
+                        + REGEX_EXCERPT_JS
+                        + "  var text = String(content);"
+                        + "  var match = mode === 'block' ? regexExcerpt(text, patterns)"
+                        + "    : {pattern: null, excerpt: text.length > "
+                        + REGEX_EXCERPT_ALLOW
+                        + " ? text.substring(0, "
+                        + REGEX_EXCERPT_ALLOW
+                        + ") + '...' : text};"
                         + "  var actual_fail = on_fail;"
                         + "  if (on_fail === 'retry' && iteration >= max_retries) actual_fail = 'raise';"
                         + "  if (on_fail === 'fix') actual_fail = 'raise';"
                         + "  return {passed: false, message: message, on_fail: actual_fail,"
                         + "          fixed_output: null, guardrail_name: guardrail_name,"
-                        + "          should_continue: actual_fail === 'retry'};");
+                        + "          should_continue: actual_fail === 'retry',"
+                        + "          checked_chars: checked_chars, match: match};");
     }
 
     /** Build the LLM guardrail parser JavaScript. */
@@ -726,11 +868,16 @@ public class JavaScriptBuilder {
      * {@code content} and {@code changed} are the formatted calls after the last guardrail, and
      * whether a guardrail changed them (see {@link #carryGuardrailContentScript()}).
      *
-     * <p>Output: {@code {run, toolCalls, blocked, _tool_call_overrides, _blocked_calls}}: the calls
-     * that run, one reason for each tool whose calls were blocked, the arguments of each call that
-     * a guardrail changed (see {@link #TOOL_CALL_OVERRIDES}), and the message for each blocked call
-     * (see {@link #BLOCKED_CALLS}). Both maps are by call reference. The message does not repeat
-     * the arguments, which can hold the content a guardrail rejected.
+     * <p>Output: {@code {run, toolCalls, blocked, decisions, _tool_call_overrides,
+     * _blocked_calls}}: the calls that run, one reason for each tool whose calls were blocked, one
+     * entry for each call of the turn ({@code {ref, tool, outcome, group, by}}: {@code ran}, {@code
+     * fixed} or {@code blocked}, and for a fix or a block the index of the group and {@code
+     * readVerdicts}' guardrails behind it; the server names them, see {@link
+     * org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent#DECISIONS}),
+     * the arguments of each call that a guardrail changed (see {@link #TOOL_CALL_OVERRIDES}), and
+     * the message for each blocked call (see {@link #BLOCKED_CALLS}). Both maps are by call
+     * reference. The message does not repeat the arguments, which can hold the content a guardrail
+     * rejected.
      *
      * <p>A group counts only when the model calls its tool in this turn. The guardrails of a tool
      * run only in such a turn, so the results of a group whose tool is not called are from an
@@ -758,6 +905,7 @@ public class JavaScriptBuilder {
                         + "  var blockedCalls = {};"
                         + "  var reasons = [];"
                         + "  var changedCalls = {};"
+                        + "  var outcomes = {};"
                         + "  function parseFix(tool, toolCalls, text) {"
                         + "    if (toolCalls.length !== 1 || typeof text !== 'string') return null;"
                         + "    var tools = [], args = [];"
@@ -792,17 +940,31 @@ public class JavaScriptBuilder {
                         + "    if (verdicts.blocked.length === 0 && group.changed === true) {"
                         + "      var parsed = parseFix(group.tool, toolCalls, group.content);"
                         + "      if (parsed === null) {"
-                        + "        for (var fr = 0; fr < verdicts.fixers.length; fr++) verdicts.blocked.push(verdicts.fixers[fr]);"
+                        + "        for (var fr = 0; fr < verdicts.fixers.length; fr++) {"
+                        + "          verdicts.blocked.push(verdicts.fixers[fr]);"
+                        + "          verdicts.blockedBy.push(verdicts.fixedBy[fr]);"
+                        + "        }"
                         + "        if (verdicts.blocked.length === 0) verdicts.blocked.push('the fixed call could not be applied');"
                         + "      } else {"
                         + "        applyArgs(toolCalls[0], parsed);"
                         + "        changedCalls[String(toolCalls[0].taskReferenceName || toolCalls[0].name)] = toolCalls[0].inputParameters || toolCalls[0].input;"
+                        + "        outcomes[group.tool] = {outcome: 'fixed', group: gi, by: verdicts.fixedBy};"
                         + "      }"
                         + "    }"
                         + "    if (verdicts.blocked.length > 0) {"
                         + "      blockedTools[group.tool] = verdicts.blocked;"
                         + "      reasons.push(group.tool + ' (' + verdicts.blocked.join('; ') + ')');"
+                        + "      outcomes[group.tool] = {outcome: 'blocked', group: gi, by: verdicts.blockedBy};"
                         + "    }"
+                        + "  }"
+                        + "  var decisions = [];"
+                        + "  for (var d = 0; d < calls.length; d++) {"
+                        + "    if (!calls[d]) continue;"
+                        + "    var o = outcomes[calls[d].name];"
+                        + "    var entry = {ref: String(calls[d].taskReferenceName || calls[d].name),"
+                        + "                 tool: String(calls[d].name), outcome: o ? o.outcome : 'ran'};"
+                        + "    if (o) { entry.group = o.group; entry.by = o.by; }"
+                        + "    decisions.push(entry);"
                         + "  }"
                         + "  var run = [];"
                         + "  for (var r = 0; r < calls.length; r++) {"
@@ -815,7 +977,7 @@ public class JavaScriptBuilder {
                         + "      + '. Call the tool again with arguments that comply, or answer without it.]';"
                         + "    blockedCalls[String(calls[r].taskReferenceName || calls[r].name)] = message;"
                         + "  }"
-                        + "  var out = {run: run.length > 0, toolCalls: run, blocked: reasons};"
+                        + "  var out = {run: run.length > 0, toolCalls: run, blocked: reasons, decisions: decisions};"
                         + "  out['"
                         + TOOL_CALL_OVERRIDES
                         + "'] = changedCalls;"
@@ -870,7 +1032,11 @@ public class JavaScriptBuilder {
      * </ul>
      *
      * <p>A replaced result keeps its {@code _state_updates}. Results of other tools do not change.
-     * Output: {@code {joinOutput, _tool_result_overrides}}: the JOIN output with the replacements,
+     * Output: {@code {joinOutput, decisions, _tool_result_overrides}}: the JOIN output with the
+     * replacements, one entry for each result of a tool with result guardrails ({@code {ref, tool,
+     * outcome, group, by}}: {@code kept}, {@code fixed} or {@code blocked}, as in {@link
+     * #resolveToolCallsScript()}), then one entry {@code no_result} for each call of such a tool
+     * that ran with no result in the JOIN output (it failed, or it returned nothing; CCOR-13881),
      * and a map from tool task reference name to its replacement text, for the history mapper (see
      * {@link #TOOL_RESULT_OVERRIDES}).
      */
@@ -883,6 +1049,22 @@ public class JavaScriptBuilder {
                         + "  var calls = toPlain($.toolCalls) || [];"
                         + "  var groups = toPlain($.groups) || [];"
                         + "  var overrides = {};"
+                        + "  var decisions = [], noResults = [];"
+                        + "  function callsWithoutResult(tool) {"
+                        + "    var refs = [];"
+                        + "    for (var c = 0; c < calls.length; c++) {"
+                        + "      if (!calls[c] || calls[c].name !== tool) continue;"
+                        + "      var ref = String(calls[c].taskReferenceName || calls[c].name);"
+                        + "      var found = false;"
+                        + "      for (var k in jo) { if (k === ref || k.indexOf(ref + '_') === 0) { found = true; break; } }"
+                        + "      if (!found) refs.push(ref);"
+                        + "    }"
+                        + "    return refs;"
+                        + "  }"
+                        + "  function decide(keys, tool, outcome, gi, by) {"
+                        + "    for (var j = 0; j < keys.length; j++)"
+                        + "      decisions.push({ref: keys[j], tool: tool, outcome: outcome, group: gi, by: by});"
+                        + "  }"
                         + "  function replace(k, text) {"
                         + "    var entry = jo[k];"
                         + "    if (entry && typeof entry === 'object' && entry._agent_tool_output !== undefined) {"
@@ -904,23 +1086,33 @@ public class JavaScriptBuilder {
                         + "  for (var gi = 0; gi < groups.length; gi++) {"
                         + "    var group = groups[gi] || {};"
                         + "    var keys = keysOfTool(jo, calls, group.tool);"
+                        + "    var missing = callsWithoutResult(group.tool);"
+                        + "    for (var m = 0; m < missing.length; m++)"
+                        + "      noResults.push({ref: missing[m], tool: group.tool, outcome: 'no_result', group: gi, by: []});"
                         + "    if (keys.length === 0) continue;"
                         + "    var verdicts = readVerdicts(group);"
                         + "    if (verdicts.blocked.length === 0 && group.changed === true) {"
                         + "      if (keys.length === 1 && group.content !== null && group.content !== undefined) {"
                         + "        replace(keys[0], String(group.content));"
+                        + "        decide(keys, group.tool, 'fixed', gi, verdicts.fixedBy);"
                         + "        continue;"
                         + "      }"
-                        + "      for (var fr = 0; fr < verdicts.fixers.length; fr++) verdicts.blocked.push(verdicts.fixers[fr]);"
+                        + "      for (var fr = 0; fr < verdicts.fixers.length; fr++) {"
+                        + "        verdicts.blocked.push(verdicts.fixers[fr]);"
+                        + "        verdicts.blockedBy.push(verdicts.fixedBy[fr]);"
+                        + "      }"
                         + "      if (verdicts.blocked.length === 0) verdicts.blocked.push('the fixed result could not be applied');"
                         + "    }"
                         + "    if (verdicts.blocked.length > 0) {"
                         + "      var message = '[The result of ' + group.tool"
                         + "        + ' was blocked by a guardrail: ' + verdicts.blocked.join('; ') + ']';"
                         + "      for (var j = 0; j < keys.length; j++) replace(keys[j], message);"
+                        + "      decide(keys, group.tool, 'blocked', gi, verdicts.blockedBy);"
+                        + "    } else {"
+                        + "      decide(keys, group.tool, 'kept', gi, []);"
                         + "    }"
                         + "  }"
-                        + "  var out = {joinOutput: jo};"
+                        + "  var out = {joinOutput: jo, decisions: decisions.concat(noResults)};"
                         + "  out['"
                         + TOOL_RESULT_OVERRIDES
                         + "'] = overrides;"

@@ -23,6 +23,15 @@ import java.util.Optional;
 
 import org.conductoross.conductor.ai.AIModel;
 import org.conductoross.conductor.ai.AIModelProvider;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ResolvedInputs;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecision;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Check;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.CheckPoint;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecision;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecisionTask;
 import org.conductoross.conductor.ai.model.ChatCompletion;
 import org.conductoross.conductor.ai.model.ChatMessage;
 import org.conductoross.conductor.ai.model.ToolCall;
@@ -179,7 +188,7 @@ class AgentChatCompleteTaskMapperTest {
                         });
         ChatMessage result = completion.getMessages().get(1);
         assertThat(result.getRole()).isEqualTo(ChatMessage.Role.tool);
-        assertThat(result.getMessage()).isEqualTo("Alice");
+        assertThat(readToolResult(result)).isEqualTo("Alice");
     }
 
     // ── Providers without assistant prefill (Anthropic) ─────────────
@@ -201,7 +210,7 @@ class AgentChatCompleteTaskMapperTest {
                 .satisfies(call -> assertThat(call.getName()).isEqualTo("lookup"));
         ChatMessage result = completion.getMessages().get(1);
         assertThat(result.getRole()).isEqualTo(ChatMessage.Role.tool);
-        assertThat(result.getMessage()).isEqualTo("42");
+        assertThat(readToolResult(result)).isEqualTo("42");
     }
 
     @Test
@@ -285,6 +294,16 @@ class AgentChatCompleteTaskMapperTest {
         return currentLlm;
     }
 
+    /**
+     * The text of a tool result as the provider gets it: the {@code result} of the output of the
+     * tool call ({@code LLMHelper} sends the output; a tool message has no text of its own).
+     */
+    static String readToolResult(ChatMessage message) {
+        Map<String, Object> output = message.getToolCalls().get(0).getOutput();
+        Object result = output.get("result");
+        return String.valueOf(result != null ? result : output);
+    }
+
     @Test
     void noPrefillProviderStillSeesPriorToolTurns() throws Exception {
         String llmRef = "agent_llm";
@@ -298,7 +317,7 @@ class AgentChatCompleteTaskMapperTest {
         assertThat(completion.getMessages())
                 .extracting(ChatMessage::getRole)
                 .containsExactly(ChatMessage.Role.tool_call, ChatMessage.Role.tool);
-        assertThat(completion.getMessages().get(1).getMessage()).isEqualTo("code-17");
+        assertThat(readToolResult(completion.getMessages().get(1))).isEqualTo("code-17");
     }
 
     @Test
@@ -340,8 +359,8 @@ class AgentChatCompleteTaskMapperTest {
                         ChatMessage.Role.tool,
                         ChatMessage.Role.tool_call,
                         ChatMessage.Role.tool);
-        assertThat(completion.getMessages().get(1).getMessage()).isEqualTo("revenue 10");
-        assertThat(completion.getMessages().get(3).getMessage()).isEqualTo("revenue 12");
+        assertThat(readToolResult(completion.getMessages().get(1))).isEqualTo("revenue 10");
+        assertThat(readToolResult(completion.getMessages().get(3))).isEqualTo("revenue 12");
     }
 
     @Test
@@ -1108,21 +1127,52 @@ class AgentChatCompleteTaskMapperTest {
         tool.setStatus(TaskModel.Status.COMPLETED);
         tool.setOutputData(Map.of("result", "customer ssn 123-45-6789"));
 
-        TaskModel apply = new TaskModel();
-        apply.setWorkflowTask(workflowTask("agent_apply_tool_results"));
-        apply.setTaskType("INLINE");
-        apply.setStatus(TaskModel.Status.COMPLETED);
-        apply.setOutputData(
-                Map.of(
-                        "result",
+        // The decision task names the replaced result. The mapper works out the text that replaced
+        // it by reference: from the JOIN output and the verdict of the guardrail (CCOR-13900).
+        priorLlm.setReferenceTaskName("agent_llm__1");
+        TaskModel join =
+                completedTask(
+                        "agent_fork_join__1",
+                        Map.of("toolu_abc_0__1", Map.of("result", "customer ssn 123-45-6789")));
+        TaskModel verdict =
+                completedTask(
+                        "agent_customers_result_regex_guardrail_redact__1",
+                        Map.of("result", fix("customer ssn [REDACTED]")));
+        Location calls = new Location("agent_llm", "toolCalls");
+        Location results = new Location("agent_fork_join", "");
+        TaskModel apply =
+                completedTask(
+                        "agent_apply_tool_results__1",
                         Map.of(
-                                "joinOutput",
-                                Map.of(),
-                                "_tool_result_overrides",
-                                Map.of("toolu_abc_0__1", "customer ssn [REDACTED]"))));
+                                "result",
+                                Map.of(
+                                        ToolResultDecisionTask.REPLACED_RESULTS,
+                                        List.of("toolu_abc_0__1"))));
+        apply.setTaskType(ToolResultDecisionTask.TASK_TYPE);
+        apply.setInputData(
+                Map.of(
+                        ToolResultDecisionTask.DECISION,
+                        new ToolResultDecision.Input(
+                                        calls,
+                                        results,
+                                        List.of(
+                                                new Pipeline(
+                                                        CheckPoint.RESULTS,
+                                                        "customers",
+                                                        calls,
+                                                        results,
+                                                        List.of(
+                                                                new Check(
+                                                                        new Location(
+                                                                                "agent_customers_result_regex_guardrail_redact",
+                                                                                "result"),
+                                                                        null)))))
+                                .toInput()));
 
         WorkflowModel workflow = new WorkflowModel();
-        workflow.setTasks(List.of(priorLlm, tool, apply));
+        workflow.setTasks(List.of(priorLlm, tool, join, verdict, apply));
+        // As the engine resolved the input of the decision task when it scheduled it.
+        apply.setInputData(ResolvedInputs.resolve(apply.getInputData(), workflow));
         TaskModel currentLlm = new TaskModel();
         currentLlm.setWorkflowTask(workflowTask("agent_llm"));
 
@@ -1132,7 +1182,7 @@ class AgentChatCompleteTaskMapperTest {
         assertThat(completion.getMessages())
                 .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
                 .singleElement()
-                .satisfies(m -> assertThat(m.getMessage()).isEqualTo("customer ssn [REDACTED]"));
+                .satisfies(m -> assertThat(readToolResult(m)).isEqualTo("customer ssn [REDACTED]"));
         assertThat(String.valueOf(completion.getMessages())).doesNotContain("123-45-6789");
     }
 
@@ -1160,19 +1210,45 @@ class AgentChatCompleteTaskMapperTest {
                                         "inputParameters",
                                         Map.of("body", "ssn 123-45-6789")))));
 
-        TaskModel resolve = new TaskModel();
-        resolve.setWorkflowTask(workflowTask("agent_resolve_tool_calls"));
-        resolve.setTaskType("INLINE");
-        resolve.setStatus(TaskModel.Status.COMPLETED);
-        resolve.setIteration(1);
-        resolve.setOutputData(
-                Map.of(
-                        "result",
+        // The decision task names the fixed call. The mapper works out the arguments that ran by
+        // reference: from the calls of the model and the verdict of the guardrail (CCOR-13900).
+        priorLlm.setReferenceTaskName("agent_llm__1");
+        TaskModel verdict =
+                completedTask(
+                        "agent_mailer_tool_regex_guardrail_pii__1",
                         Map.of(
-                                "run",
-                                true,
-                                "_tool_call_overrides",
-                                Map.of("toolu_abc", Map.of("body", "ssn [SSN]")))));
+                                "result",
+                                fix("Tool: mailer\nArguments: {\"body\":\"ssn [SSN]\"}\n---")));
+        Location calls = new Location("agent_llm", "toolCalls");
+        TaskModel resolve =
+                completedTask(
+                        "agent_resolve_tool_calls__1",
+                        Map.of(
+                                "result",
+                                Map.of(
+                                        "run",
+                                        true,
+                                        ToolCallDecisionTask.FIXED_CALLS,
+                                        List.of("toolu_abc"))));
+        resolve.setTaskType(ToolCallDecisionTask.TASK_TYPE);
+        resolve.setInputData(
+                Map.of(
+                        ToolCallDecisionTask.DECISION,
+                        new ToolCallDecision.Input(
+                                        calls,
+                                        List.of(
+                                                new Pipeline(
+                                                        CheckPoint.CALLS,
+                                                        "mailer",
+                                                        calls,
+                                                        null,
+                                                        List.of(
+                                                                new Check(
+                                                                        new Location(
+                                                                                "agent_mailer_tool_regex_guardrail_pii",
+                                                                                "result"),
+                                                                        null)))))
+                                .toInput()));
 
         TaskModel tool = new TaskModel();
         tool.setWorkflowTask(workflowTask("toolu_abc_0"));
@@ -1185,7 +1261,9 @@ class AgentChatCompleteTaskMapperTest {
         tool.setOutputData(Map.of("result", "sent"));
 
         WorkflowModel workflow = new WorkflowModel();
-        workflow.setTasks(List.of(priorLlm, resolve, tool));
+        workflow.setTasks(List.of(priorLlm, verdict, resolve, tool));
+        // As the engine resolved the input of the decision task when it scheduled it.
+        resolve.setInputData(ResolvedInputs.resolve(resolve.getInputData(), workflow));
         TaskModel currentLlm = new TaskModel();
         currentLlm.setWorkflowTask(workflowTask("agent_llm"));
 
@@ -1207,7 +1285,7 @@ class AgentChatCompleteTaskMapperTest {
                 .singleElement()
                 .satisfies(
                         m -> {
-                            assertThat(m.getMessage()).isEqualTo(noted);
+                            assertThat(readToolResult(m)).isEqualTo(noted);
                             // The provider gets the output of the tool call, not the message
                             // text (LLMHelper), so the note must be in the output.
                             assertThat(m.getToolCalls())
@@ -1253,7 +1331,7 @@ class AgentChatCompleteTaskMapperTest {
         assertThat(calls.getToolCalls().get(0).getInputParameters()).isEmpty();
         assertThat(completion.getMessages())
                 .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
-                .extracting(ChatMessage::getMessage)
+                .extracting(AgentChatCompleteTaskMapperTest::readToolResult)
                 .containsExactly(blockedText, "3 stories");
         assertThat(completion.getMessages()).noneMatch(m -> m.getRole() == ChatMessage.Role.user);
         assertThat(String.valueOf(completion.getMessages())).doesNotContain("DROP TABLE");
@@ -1282,7 +1360,7 @@ class AgentChatCompleteTaskMapperTest {
 
         assertThat(completion.getMessages())
                 .filteredOn(m -> m.getRole() == ChatMessage.Role.tool)
-                .extracting(ChatMessage::getMessage)
+                .extracting(AgentChatCompleteTaskMapperTest::readToolResult)
                 .containsExactly("1 row", blockedText);
     }
 
@@ -1309,11 +1387,71 @@ class AgentChatCompleteTaskMapperTest {
                 "inputParameters", arguments);
     }
 
+    /**
+     * A result that the decision task replaced never reaches the model as it was, also when its
+     * replacement cannot be worked out (here: the verdict of the guardrail is gone).
+     */
+    @Test
+    void replacedResultWithoutItsReplacementNeverShowsAsItWas() throws Exception {
+        TaskModel priorLlm =
+                completedTask(
+                        "agent_llm__1",
+                        Map.of(
+                                "toolCalls",
+                                List.of(toolCallOf("customers", "toolu_abc", Map.of("id", "c1")))));
+        priorLlm.setWorkflowTask(workflowTask("agent_llm"));
+        priorLlm.getWorkflowTask().setType("LLM_CHAT_COMPLETE");
+        priorLlm.setTaskType("LLM_CHAT_COMPLETE");
+        TaskModel tool = completedTask("toolu_abc_0__1", Map.of("result", "ssn 123-45-6789"));
+        tool.setWorkflowTask(workflowTask("toolu_abc_0"));
+        tool.setTaskType("SIMPLE");
+        tool.setTaskDefName("customers");
+        TaskModel apply =
+                completedTask(
+                        "agent_apply_tool_results__1",
+                        Map.of(
+                                "result",
+                                Map.of(
+                                        ToolResultDecisionTask.REPLACED_RESULTS,
+                                        List.of("toolu_abc_0__1"))));
+        apply.setTaskType(ToolResultDecisionTask.TASK_TYPE);
+        apply.setInputData(Map.of(ToolResultDecisionTask.DECISION, Map.of()));
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setTasks(List.of(priorLlm, tool, apply));
+        TaskModel currentLlm = new TaskModel();
+        currentLlm.setWorkflowTask(workflowTask("agent_llm"));
+
+        ChatCompletion completion = new ChatCompletion();
+        invokeGetHistory(workflow, currentLlm, completion);
+
+        assertThat(String.valueOf(completion.getMessages()))
+                .doesNotContain("123-45-6789")
+                .contains("[A guardrail replaced this result.]");
+    }
+
+    /** A completed task of loop iteration 1 with the reference name {@code ref}. */
+    private TaskModel completedTask(String ref, Map<String, Object> output) {
+        TaskModel task = new TaskModel();
+        task.setWorkflowTask(workflowTask(ref.replaceAll("__[0-9]+$", "")));
+        task.setReferenceTaskName(ref);
+        task.setTaskType("INLINE");
+        task.setStatus(TaskModel.Status.COMPLETED);
+        task.setIteration(1);
+        task.setOutputData(new HashMap<>(output));
+        return task;
+    }
+
+    /** The verdict of a guardrail that fixed its content. */
+    private static Map<String, Object> fix(String fixedOutput) {
+        return Map.of("passed", false, "on_fail", "fix", "fixed_output", fixedOutput);
+    }
+
     /** The task that resolves the tool calls of a turn, with the calls a guardrail blocked. */
     private TaskModel resolveTurn(int iteration, Map<String, Object> blockedCalls) {
         TaskModel task = new TaskModel();
         task.setWorkflowTask(workflowTask("agent_resolve_tool_calls"));
-        task.setTaskType("INLINE");
+        task.setTaskType(ToolCallDecisionTask.TASK_TYPE);
         task.setStatus(TaskModel.Status.COMPLETED);
         task.setIteration(iteration);
         task.setOutputData(Map.of("result", Map.of("_blocked_calls", blockedCalls)));

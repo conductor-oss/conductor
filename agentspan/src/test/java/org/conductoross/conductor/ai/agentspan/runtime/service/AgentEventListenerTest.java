@@ -19,10 +19,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.stream.Stream;
 
 import org.conductoross.conductor.ai.agent.AgentEventStream;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailTaskTypes;
 import org.conductoross.conductor.common.metadata.agent.AgentSSEEvent;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
@@ -229,6 +233,31 @@ class AgentEventListenerTest {
 
         assertNoEvent(stream);
         stream.close();
+    }
+
+    /**
+     * The system tasks of a tool guardrail block are the agent's own machinery, not tool calls
+     * (CCOR-13900). Their types are not Conductor's own, so without the exclusion the listener took
+     * each one for a tool.
+     */
+    @ParameterizedTest
+    @MethodSource("toolGuardrailTaskTypes")
+    void theTasksOfAToolGuardrailBlockAreNotReportedAsToolCalls(String taskType) {
+        AgentStreamRegistry registry = new AgentStreamRegistry();
+        AgentEventListener listener = listener(registry);
+        AgentEventStream stream = registry.openStream("wf-guard", null);
+
+        TaskModel task = task("wf-guard", taskType, "agent_db_tool_guardrail_step__1");
+        task.setTaskDefName(taskType);
+        task.setOutputData(Map.of("result", Map.of("passed", false, "message", "no SQL")));
+        listener.onTaskCompleted(task);
+
+        assertNoEvent(stream);
+        stream.close();
+    }
+
+    static Stream<String> toolGuardrailTaskTypes() {
+        return ToolGuardrailTaskTypes.SYSTEM_TASK_TYPES.stream().sorted();
     }
 
     @Test

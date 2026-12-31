@@ -1,0 +1,76 @@
+/*
+ * Copyright 2026 Conductor Authors.
+ * <p>
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ * <p>
+ * http://www.apache.org/licenses/LICENSE-2.0
+ * <p>
+ * Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+ * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations under the License.
+ */
+package org.conductoross.conductor.ai.agentspan.runtime.guardrail;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
+import org.springframework.stereotype.Component;
+
+import com.netflix.conductor.core.execution.mapper.HumanTaskMapper;
+import com.netflix.conductor.core.execution.mapper.TaskMapper;
+import com.netflix.conductor.core.execution.mapper.TaskMapperContext;
+import com.netflix.conductor.core.utils.ParametersUtils;
+import com.netflix.conductor.model.TaskModel;
+
+/**
+ * Maps the human review of a tool guardrail (CCOR-13900).
+ *
+ * <p>It maps the task as {@code HUMAN} would, so it runs and is answered as any human task. But it
+ * builds the content that the reviewer sees itself: it works out the content that the guardrail
+ * checked by reference (see {@link ToolGuardrailContent}) and puts it under {@link #REVIEWED}, so
+ * no task before the review stores a copy for it.
+ */
+@Component
+public class ToolGuardrailReviewTaskMapper implements TaskMapper {
+
+    public static final String TASK_TYPE = "AGENT_TOOL_GUARDRAIL_REVIEW";
+
+    /**
+     * Input parameter: where the content comes from, and the guardrails of the tool before the one
+     * under review (see {@link Pipeline#toInput()}). The reviewer does not get it.
+     */
+    public static final String PIPELINE = "pipeline";
+
+    /** The input under which the reviewer gets the content that the guardrail checked. */
+    public static final String REVIEWED = "llm_output";
+
+    private final HumanTaskMapper humanTaskMapper;
+
+    public ToolGuardrailReviewTaskMapper(ParametersUtils parametersUtils) {
+        this.humanTaskMapper = new HumanTaskMapper(parametersUtils);
+    }
+
+    @Override
+    public String getTaskType() {
+        return TASK_TYPE;
+    }
+
+    /**
+     * The task as {@link HumanTaskMapper} maps it, with the content that the guardrail checked in
+     * its input in place of the pipeline.
+     */
+    @Override
+    public List<TaskModel> getMappedTasks(TaskMapperContext context) {
+        TaskModel review = humanTaskMapper.getMappedTasks(context).get(0);
+        Map<String, Object> input = new HashMap<>(review.getInputData());
+        input.put(
+                REVIEWED,
+                ToolGuardrailContent.computeContentForMappedTask(
+                        input.remove(PIPELINE), context.getWorkflowModel()));
+        review.setInputData(input);
+        return List.of(review);
+    }
+}

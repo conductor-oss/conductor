@@ -27,6 +27,17 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallApprovalTaskMapper;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecision;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolForkInputTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Check;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.CheckPoint;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecision;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecisionTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolStateMergeTask;
 import org.conductoross.conductor.ai.agentspan.runtime.util.JavaScriptBuilder;
 import org.conductoross.conductor.ai.agentspan.runtime.workflowtool.WorkflowToolInputs;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
@@ -389,12 +400,12 @@ public class ToolCompiler {
                         llmRef,
                         effectiveTools,
                         guardrailRefs,
-                        toolCallsRef ->
+                        calls ->
                                 hasApproval
                                         ? buildToolCallWithApproval(
-                                                agentRef, toolCallsRef, model, effectiveTools)
+                                                agentRef, calls, model, effectiveTools)
                                         : buildForkChainForCalls(
-                                                agentRef, toolCallsRef, effectiveTools, ""));
+                                                agentRef, calls, effectiveTools, ""));
         Map<String, List<WorkflowTask>> decisionCases = new LinkedHashMap<>();
         decisionCases.put("tool_call", toolCallCase.caseTasks());
         switchTask.setDecisionCases(decisionCases);
@@ -424,7 +435,8 @@ public class ToolCompiler {
      */
     public Object[] buildEnrichTask(
             String agentName, String llmRef, List<ToolConfig> tools, String prefix) {
-        return buildEnrichTaskForCalls(agentName, toolCallsOf(llmRef), tools, prefix);
+        return buildEnrichTaskForCalls(
+                agentName, new ForkCalls(toolCallsOf(llmRef), null), tools, prefix);
     }
 
     /**
@@ -432,7 +444,7 @@ public class ToolCompiler {
      * ${...}} expression).
      */
     private Object[] buildEnrichTaskForCalls(
-            String agentName, String toolCallsRef, List<ToolConfig> tools, String prefix) {
+            String agentName, ForkCalls calls, List<ToolConfig> tools, String prefix) {
         agentName = AgentCompiler.toRef(agentName);
         String p = (prefix != null && !prefix.isEmpty()) ? prefix : "";
 
@@ -584,17 +596,10 @@ public class ToolCompiler {
 
         String enrichRef = agentName + "_" + p + "enrich_tools";
 
-        WorkflowTask enrichTask = new WorkflowTask();
-        enrichTask.setTaskReferenceName(enrichRef);
-        enrichTask.setType("INLINE");
-
-        Map<String, Object> enrichInput = new LinkedHashMap<>();
-        enrichInput.put("evaluatorType", "graaljs");
-        enrichInput.put("expression", script);
-        enrichInput.put("toolCalls", toolCallsRef);
-        enrichInput.put("agentState", "${workflow.variables._agent_state}");
-        enrichInput.put("userPrompt", "${workflow.input.prompt}");
-        enrichTask.setInputParameters(enrichInput);
+        Map<String, Object> otherInputs = new LinkedHashMap<>();
+        otherInputs.put("agentState", "${workflow.variables._agent_state}");
+        otherInputs.put("userPrompt", "${workflow.input.prompt}");
+        WorkflowTask enrichTask = buildForkInputTask(enrichRef, script, calls, otherInputs);
 
         // InlineTask output is at output.result.*
         String outputRef = "${" + enrichRef + ".output.result.dynamicTasks}";
@@ -683,9 +688,16 @@ public class ToolCompiler {
      */
     private List<WorkflowTask> buildForkChainForCalls(
             String agentName, String toolCallsRef, List<ToolConfig> tools, String prefix) {
-        String p = (prefix != null && !prefix.isEmpty()) ? prefix + "_" : "";
+        return buildForkChainForCalls(agentName, new ForkCalls(toolCallsRef, null), tools, prefix);
+    }
 
-        Object[] enrichResult = buildEnrichTaskForCalls(agentName, toolCallsRef, tools, p);
+    /** Same as {@link #buildForkChain}, for the tool calls of {@code calls}. */
+    private List<WorkflowTask> buildForkChainForCalls(
+            String agentName, ForkCalls calls, List<ToolConfig> tools, String prefix) {
+        String p = (prefix != null && !prefix.isEmpty()) ? prefix + "_" : "";
+        String toolCallsRef = calls.expression();
+
+        Object[] enrichResult = buildEnrichTaskForCalls(agentName, calls, tools, p);
         WorkflowTask enrichTask = (WorkflowTask) enrichResult[0];
         String dynamicTasksRef = (String) enrichResult[1];
 
@@ -1611,18 +1623,18 @@ public class ToolCompiler {
                         llmRef,
                         tools,
                         guardrailRefs,
-                        toolCallsRef ->
+                        calls ->
                                 hasApproval
                                         ? buildToolCallWithApprovalDynamic(
                                                 agentRef,
-                                                toolCallsRef,
+                                                calls,
                                                 model,
                                                 tools,
                                                 mcpConfigRef,
                                                 apiConfigRef)
                                         : buildForkChainDynamicForCalls(
                                                 agentRef,
-                                                toolCallsRef,
+                                                calls,
                                                 tools,
                                                 "",
                                                 mcpConfigRef,
@@ -1669,11 +1681,32 @@ public class ToolCompiler {
             String prefix,
             String mcpConfigRef,
             String apiConfigRef) {
+        return buildForkChainDynamicForCalls(
+                agentName,
+                new ForkCalls(toolCallsRef, null),
+                tools,
+                prefix,
+                mcpConfigRef,
+                apiConfigRef);
+    }
+
+    /**
+     * Same as {@link #buildForkChainDynamic(String, String, List, String, String, String)}, for the
+     * tool calls of {@code calls}.
+     */
+    private List<WorkflowTask> buildForkChainDynamicForCalls(
+            String agentName,
+            ForkCalls calls,
+            List<ToolConfig> tools,
+            String prefix,
+            String mcpConfigRef,
+            String apiConfigRef) {
         String p = (prefix != null && !prefix.isEmpty()) ? prefix + "_" : "";
+        String toolCallsRef = calls.expression();
 
         Object[] enrichResult =
                 buildEnrichTaskDynamicForCalls(
-                        agentName, toolCallsRef, tools, p, mcpConfigRef, apiConfigRef);
+                        agentName, calls, tools, p, mcpConfigRef, apiConfigRef);
         WorkflowTask enrichTask = (WorkflowTask) enrichResult[0];
         String dynamicTasksRef = (String) enrichResult[1];
 
@@ -1714,7 +1747,12 @@ public class ToolCompiler {
             String mcpConfigRef,
             String apiConfigRef) {
         return buildEnrichTaskDynamicForCalls(
-                agentName, toolCallsOf(llmRef), tools, p, mcpConfigRef, apiConfigRef);
+                agentName,
+                new ForkCalls(toolCallsOf(llmRef), null),
+                tools,
+                p,
+                mcpConfigRef,
+                apiConfigRef);
     }
 
     /**
@@ -1723,7 +1761,7 @@ public class ToolCompiler {
      */
     private Object[] buildEnrichTaskDynamicForCalls(
             String agentName,
-            String toolCallsRef,
+            ForkCalls calls,
             List<ToolConfig> tools,
             String p,
             String mcpConfigRef,
@@ -1826,21 +1864,14 @@ public class ToolCompiler {
 
         String enrichRef = agentName + "_" + p + "enrich_tools";
 
-        WorkflowTask enrichTask = new WorkflowTask();
-        enrichTask.setTaskReferenceName(enrichRef);
-        enrichTask.setType("INLINE");
-
-        Map<String, Object> enrichInput = new LinkedHashMap<>();
-        enrichInput.put("evaluatorType", "graaljs");
-        enrichInput.put("expression", script);
-        enrichInput.put("toolCalls", toolCallsRef);
-        enrichInput.put("mcpConfig", mcpConfigRef);
+        Map<String, Object> otherInputs = new LinkedHashMap<>();
+        otherInputs.put("mcpConfig", mcpConfigRef);
         if (apiConfigRef != null) {
-            enrichInput.put("apiConfig", apiConfigRef);
+            otherInputs.put("apiConfig", apiConfigRef);
         }
-        enrichInput.put("agentState", "${workflow.variables._agent_state}");
-        enrichInput.put("userPrompt", "${workflow.input.prompt}");
-        enrichTask.setInputParameters(enrichInput);
+        otherInputs.put("agentState", "${workflow.variables._agent_state}");
+        otherInputs.put("userPrompt", "${workflow.input.prompt}");
+        WorkflowTask enrichTask = buildForkInputTask(enrichRef, script, calls, otherInputs);
 
         String outputRef = "${" + enrichRef + ".output.result.dynamicTasks}";
         return new Object[] {enrichTask, outputRef};
@@ -1849,11 +1880,14 @@ public class ToolCompiler {
     /** Build tool-call case with approval gate using dynamic MCP and API config. */
     private List<WorkflowTask> buildToolCallWithApprovalDynamic(
             String agentName,
-            String toolCallsRef,
+            ForkCalls calls,
             String model,
             List<ToolConfig> tools,
             String mcpConfigRef,
             String apiConfigRef) {
+        // The check reads the tool name of each call only: with call guardrails, the decision
+        // task names the calls without their arguments.
+        String toolCallsRef = calls.expression();
         // Reuse the same approval logic but with dynamic fork chains
         // (simplified: delegate to existing approval logic, replacing fork chain builders)
 
@@ -1903,13 +1937,13 @@ public class ToolCompiler {
         // needs_approval case: same as buildToolCallWithApproval but with dynamic fork chains
         List<WorkflowTask> approvalCaseTasks =
                 buildApprovalCaseTasksDynamic(
-                        agentName, toolCallsRef, model, tools, mcpConfigRef, apiConfigRef);
+                        agentName, calls, model, tools, mcpConfigRef, apiConfigRef);
         gateCases.put("needs_approval", approvalCaseTasks);
         approvalSwitch.setDecisionCases(gateCases);
 
         List<WorkflowTask> directChain =
                 buildForkChainDynamicForCalls(
-                        agentName, toolCallsRef, tools, "direct", mcpConfigRef, apiConfigRef);
+                        agentName, calls, tools, "direct", mcpConfigRef, apiConfigRef);
         approvalSwitch.setDefaultCase(directChain);
 
         return List.of(checkTask, approvalSwitch);
@@ -1921,15 +1955,16 @@ public class ToolCompiler {
      */
     private List<WorkflowTask> buildApprovalCaseTasksDynamic(
             String agentName,
-            String toolCallsRef,
+            ForkCalls calls,
             String model,
             List<ToolConfig> tools,
             String mcpConfigRef,
             String apiConfigRef) {
         String humanRef = agentName + "_approval_human";
         HumanTaskBuilder.Pipeline pipeline =
-                HumanTaskBuilder.create(humanRef, agentName + " Tool Approval")
-                        .contextInput("tool_calls", toolCallsRef)
+                withCallsToApprove(
+                                HumanTaskBuilder.create(humanRef, agentName + " Tool Approval"),
+                                calls)
                         .approvalValidation(model)
                         .build();
 
@@ -1946,7 +1981,7 @@ public class ToolCompiler {
 
         List<WorkflowTask> approvedChain =
                 buildForkChainDynamicForCalls(
-                        agentName, toolCallsRef, tools, "approved", mcpConfigRef, apiConfigRef);
+                        agentName, calls, tools, "approved", mcpConfigRef, apiConfigRef);
         approvalRoute.setDecisionCases(Map.of("approved", approvedChain));
 
         WorkflowTask setRejectionOutput = new WorkflowTask();
@@ -1999,16 +2034,20 @@ public class ToolCompiler {
      */
     public List<WorkflowTask> buildStateMergeTasks(
             String agentName, String joinRef, String prefix) {
-        return buildStateMergeTasksFor(agentName, "${" + joinRef + ".output}", prefix);
+        return buildStateMergeTasksFor(agentName, "${" + joinRef + ".output}", null, prefix);
     }
 
     /**
      * Same as {@link #buildStateMergeTasks}, for the tool results at {@code joinOutputRef} (a
-     * {@code ${...}} expression for a JOIN output, or for the JOIN output after the result
-     * guardrails).
+     * {@code ${...}} expression for a JOIN output), or, with {@code decision}, for the results
+     * after the result guardrails, which the merge task works out by reference (see {@link
+     * ToolStateMergeTask}; CCOR-13900).
      */
     private List<WorkflowTask> buildStateMergeTasksFor(
-            String agentName, String joinOutputRef, String prefix) {
+            String agentName,
+            String joinOutputRef,
+            ToolResultDecision.Input decision,
+            String prefix) {
         agentName = AgentCompiler.toRef(agentName);
         String p = (prefix != null && !prefix.isEmpty()) ? prefix : "";
 
@@ -2016,15 +2055,22 @@ public class ToolCompiler {
         String mergeRef = agentName + "_" + p + "merge_state";
         WorkflowTask mergeTask = new WorkflowTask();
         mergeTask.setTaskReferenceName(mergeRef);
-        mergeTask.setType("INLINE");
-
         Map<String, Object> mergeInput = new LinkedHashMap<>();
-        mergeInput.put("evaluatorType", "graaljs");
-        mergeInput.put("expression", JavaScriptBuilder.stateMergeScript());
+        if (decision == null) {
+            mergeTask.setType("INLINE");
+            mergeInput.put("evaluatorType", "graaljs");
+            mergeInput.put("expression", JavaScriptBuilder.stateMergeScript());
+            mergeInput.put("joinOutput", joinOutputRef);
+        } else {
+            // The results after the result guardrails, worked out by reference: state, swarm
+            // handoff rules and _last_tool_results never see a result that a guardrail rejected
+            // or replaced, and the task gets no copy of the results (CCOR-13900).
+            mergeTask.setName(ToolStateMergeTask.TASK_TYPE);
+            mergeTask.setType(ToolStateMergeTask.TASK_TYPE);
+            mergeInput.put(ToolStateMergeTask.EXPRESSION, JavaScriptBuilder.stateMergeScript());
+            mergeInput.put(ToolStateMergeTask.DECISION, decision.toInput());
+        }
         mergeInput.put("currentState", "${workflow.variables._agent_state}");
-        // The results after the result guardrails: state, swarm handoff rules and
-        // _last_tool_results never see a result that a guardrail rejected or replaced.
-        mergeInput.put("joinOutput", joinOutputRef);
         mergeInput.put("toolResultRules", "${workflow.variables._tool_result_rules}");
         mergeTask.setInputParameters(mergeInput);
 
@@ -2046,40 +2092,51 @@ public class ToolCompiler {
     /**
      * Add the guardrails of one tool to {@code block} as a pipeline: each guardrail checks the
      * content as the guardrails before it left it (rule T3 of
-     * specs/agent-guardrails/tool-guardrails.md). After each guardrail and its routing, a carry
-     * task passes on the fixed or edited content, or the content unchanged (see {@link
-     * JavaScriptBuilder#carryGuardrailContentScript()}).
+     * specs/agent-guardrails/tool-guardrails.md).
      *
-     * <p>Fills the group of the tool for the resolve or apply task: {@code guards} and {@code
-     * humans} (the result and the human review of each guardrail), and {@code content} and {@code
-     * changed} (the output of the last carry task).
+     * <p>No task passes the content on: each guardrail, its human review and the decision task work
+     * it out by reference, from {@code source} and the verdicts of the guardrails before them (see
+     * {@link org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent};
+     * CCOR-13900).
      *
-     * @param firstContentRef {@code ${...}} expression for the content that the first guardrail
-     *     checks
+     * @param source where the calls or the results of the tool are
      * @param outGuardrailRefs mutable: {@code [refName, isInline]} of each guardrail is added; may
      *     be null
+     * @return {@code source} with the verdict and the human review of each guardrail
      */
-    private void addGuardrailPipeline(
+    private Pipeline addGuardrailPipeline(
             String agentRef,
             List<GuardrailConfig> guardrails,
-            String firstContentRef,
+            Pipeline source,
             String refPrefix,
             String suffixBase,
             GuardrailCompiler gc,
             List<WorkflowTask> block,
-            Map<String, Object> group,
             List<String[]> outGuardrailRefs) {
-        String contentRef = firstContentRef;
-        Object changed = Boolean.FALSE;
-        List<String> verdicts = new ArrayList<>();
-        List<String> humanReviews = new ArrayList<>();
+        Pipeline pipeline = source;
         for (int idx = 0; idx < guardrails.size(); idx++) {
             GuardrailConfig guardrail = guardrails.get(idx);
-            // Compile one guardrail at a time: each one checks its own content. A guardrail with
-            // no known type compiles to no task, so it does not run.
+            // Compile one guardrail at a time: each one checks the content that the guardrails
+            // before it left. A guardrail with no known type compiles to no task, so it does not
+            // run.
             List<GuardrailCompiler.GuardrailTaskResult> compiled =
-                    gc.compileToolGuardrailTasks(
-                            List.of(guardrail), agentRef, contentRef, refPrefix);
+                    switch (String.valueOf(guardrail.getGuardrailType())) {
+                        case "regex" ->
+                                List.of(
+                                        gc.compileToolRegexGuardrail(
+                                                guardrail, refPrefix, pipeline));
+                        case "llm" ->
+                                List.of(gc.compileToolLlmGuardrail(guardrail, refPrefix, pipeline));
+                        case "custom" ->
+                                List.of(
+                                        gc.compileToolCustomGuardrail(
+                                                guardrail, refPrefix, pipeline));
+                        case "external" ->
+                                List.of(
+                                        gc.compileToolExternalGuardrail(
+                                                guardrail, refPrefix, pipeline));
+                        default -> List.of();
+                    };
             if (compiled.isEmpty()) {
                 logger.warn(
                         "Tool guardrail '{}' has no known type ({}); it does not run",
@@ -2091,12 +2148,7 @@ public class ToolCompiler {
             String suffix = suffixBase + (guardrails.size() > 1 ? "_" + idx : "");
             GuardrailCompiler.GuardrailRoutingResult routing =
                     gc.compileToolGuardrailRouting(
-                            guardrail,
-                            gr.getRefName(),
-                            contentRef,
-                            agentRef,
-                            suffix,
-                            gr.isInline());
+                            guardrail, gr.getRefName(), pipeline, agentRef, suffix, gr.isInline());
             block.addAll(gr.getTasks());
             block.add(routing.getSwitchTask());
             if (outGuardrailRefs != null) {
@@ -2104,35 +2156,23 @@ public class ToolCompiler {
             }
             String verdict =
                     "${" + gr.getRefName() + (gr.isInline() ? ".output.result}" : ".output}");
-            // The resolve and carry scripts read a human review only when this turn's verdict is
+            // The decision and carry scripts read a human review only when this turn's verdict is
             // "human", that is, when the review ran in this turn.
             String human =
                     routing.getHumanOutputRef() != null
                             ? "${" + routing.getHumanOutputRef() + "}"
                             : "";
-            verdicts.add(verdict);
-            humanReviews.add(human);
-
-            String carryRef = refPrefix + "_carry_" + idx;
-            WorkflowTask carry = new WorkflowTask();
-            carry.setTaskReferenceName(carryRef);
-            carry.setType("INLINE");
-            Map<String, Object> carryInputs = new LinkedHashMap<>();
-            carryInputs.put("evaluatorType", "graaljs");
-            carryInputs.put("expression", JavaScriptBuilder.carryGuardrailContentScript());
-            carryInputs.put("content", contentRef);
-            carryInputs.put("changed", changed);
-            carryInputs.put("verdict", verdict);
-            carryInputs.put("human", human);
-            carry.setInputParameters(carryInputs);
-            block.add(carry);
-            contentRef = "${" + carryRef + ".output.result.content}";
-            changed = "${" + carryRef + ".output.result.changed}";
+            pipeline =
+                    pipeline.withCheck(
+                            new Check(
+                                    Location.parseOutputExpression(verdict),
+                                    human.isEmpty() ? null : Location.parseOutputExpression(human),
+                                    gr.getFixedOutputRef() == null
+                                            ? null
+                                            : new Location(gr.getFixedOutputRef(), ""),
+                                    guardrail.getName()));
         }
-        group.put("guards", verdicts);
-        group.put("humans", humanReviews);
-        group.put("content", contentRef);
-        group.put("changed", changed);
+        return pipeline;
     }
 
     /** A tool guardrail with position {@code output} checks the result of its tool. */
@@ -2169,10 +2209,11 @@ public class ToolCompiler {
      * state merge.
      *
      * <p>Each tool with result guardrails gets a block that runs only in a turn whose calls ran the
-     * tool. The block formats the results of that tool and runs its result guardrails. An apply
-     * task then replaces fixed or blocked results of those tools only (see {@link
-     * JavaScriptBuilder#applyToolResultsScript()}), before the state merge and the next LLM call
-     * read them (rule T2 of specs/agent-guardrails/tool-guardrails.md).
+     * tool, with its result guardrails. A decision task then applies their verdicts to the results
+     * of those tools only (see {@link ToolResultDecisionTask}), before the state merge and the next
+     * LLM call read them (rule T2 of specs/agent-guardrails/tool-guardrails.md). The decision task
+     * and the state merge read the results by reference; neither stores a copy of them
+     * (CCOR-13900).
      *
      * @param joinRef reference name of the JOIN task
      * @param prefix reference name prefix of the fork chain ({@code ""} or ending in {@code _})
@@ -2196,29 +2237,28 @@ public class ToolCompiler {
         String joinOutput = "${" + joinRef + ".output}";
 
         List<WorkflowTask> tasks = new ArrayList<>();
-        List<Map<String, Object>> groups = new ArrayList<>();
+        List<Pipeline> pipelines = new ArrayList<>();
         GuardrailCompiler gc = new GuardrailCompiler(retriesKeyWithoutPath(agentRef, p));
         for (ToolConfig tool : checkedTools) {
-            tasks.add(checkOneToolResult(agentRef, p, joinOutput, toolCallsRef, tool, gc, groups));
+            tasks.add(
+                    checkOneToolResult(agentRef, p, joinOutput, toolCallsRef, tool, gc, pipelines));
         }
 
-        String applyRef = agentRef + "_" + p + "apply_tool_results";
-        WorkflowTask applyTask = new WorkflowTask();
-        applyTask.setTaskReferenceName(applyRef);
-        applyTask.setType("INLINE");
-        Map<String, Object> applyInputs = new LinkedHashMap<>();
-        applyInputs.put("evaluatorType", "graaljs");
-        applyInputs.put("expression", JavaScriptBuilder.applyToolResultsScript());
-        applyInputs.put("joinOutput", joinOutput);
-        applyInputs.put("toolCalls", toolCallsRef);
-        applyInputs.put("groups", groups);
-        applyTask.setInputParameters(applyInputs);
-        tasks.add(applyTask);
+        ToolResultDecision.Input decision =
+                new ToolResultDecision.Input(
+                        Location.parseOutputExpression(toolCallsRef),
+                        Location.parseOutputExpression(joinOutput),
+                        pipelines);
+        WorkflowTask decisionTask = new WorkflowTask();
+        decisionTask.setName(ToolResultDecisionTask.TASK_TYPE);
+        decisionTask.setType(ToolResultDecisionTask.TASK_TYPE);
+        decisionTask.setTaskReferenceName(agentRef + "_" + p + "apply_tool_results");
+        decisionTask.setInputParameters(
+                new LinkedHashMap<>(Map.of(ToolResultDecisionTask.DECISION, decision.toInput())));
+        tasks.add(decisionTask);
 
         // The state merge (and so _last_tool_results) reads the results after the guardrails.
-        tasks.addAll(
-                buildStateMergeTasksFor(
-                        agentName, "${" + applyRef + ".output.result.joinOutput}", prefix));
+        tasks.addAll(buildStateMergeTasksFor(agentName, joinOutput, decision, prefix));
         return tasks;
     }
 
@@ -2240,9 +2280,9 @@ public class ToolCompiler {
 
     /**
      * Build the result guardrail block of one tool: a switch that runs only in a turn whose calls
-     * ran the tool, with the format task for the results of the tool, and each result guardrail
-     * with its routing. Adds the group of the tool ({@code tool}, {@code guards}, {@code humans})
-     * for the apply task.
+     * ran the tool, with each result guardrail of the tool and its routing. Adds the guardrail
+     * pipeline of the tool for the decision task. Each guardrail reads the results by reference
+     * (CCOR-13900).
      */
     private WorkflowTask checkOneToolResult(
             String agentRef,
@@ -2251,39 +2291,28 @@ public class ToolCompiler {
             String toolCallsRef,
             ToolConfig tool,
             GuardrailCompiler gc,
-            List<Map<String, Object>> outGroups) {
+            List<Pipeline> outPipelines) {
         String toolRef = AgentCompiler.toRef(tool.getName());
         String blockRef = agentRef + "_" + p + toolRef;
         List<WorkflowTask> block = new ArrayList<>();
 
-        String formatRef = blockRef + "_format_results";
-        WorkflowTask formatTask = new WorkflowTask();
-        formatTask.setTaskReferenceName(formatRef);
-        formatTask.setType("INLINE");
-        Map<String, Object> formatInputs = new LinkedHashMap<>();
-        formatInputs.put("evaluatorType", "graaljs");
-        formatInputs.put("expression", JavaScriptBuilder.formatToolResultsScript());
-        formatInputs.put("joinOutput", joinOutput);
-        formatInputs.put("toolCalls", toolCallsRef);
-        formatInputs.put("tool", tool.getName());
-        formatTask.setInputParameters(formatInputs);
-        block.add(formatTask);
-
         // The result checks of this tool, as a pipeline. raise and a human reject end the run;
         // the tool already ran.
-        Map<String, Object> group = new LinkedHashMap<>();
-        group.put("tool", tool.getName());
-        addGuardrailPipeline(
-                agentRef,
-                resultChecksOf(tool),
-                "${" + formatRef + ".output.result.formatted}",
-                blockRef + "_result",
-                "_tr_" + p + toolRef,
-                gc,
-                block,
-                group,
-                null);
-        outGroups.add(group);
+        outPipelines.add(
+                addGuardrailPipeline(
+                        agentRef,
+                        resultChecksOf(tool),
+                        new Pipeline(
+                                CheckPoint.RESULTS,
+                                tool.getName(),
+                                Location.parseOutputExpression(toolCallsRef),
+                                Location.parseOutputExpression(joinOutput),
+                                List.of()),
+                        blockRef + "_result",
+                        "_tr_" + p + toolRef,
+                        gc,
+                        block,
+                        null));
 
         return buildToolBlockSwitch(
                 blockRef + "_result_guard", "ran", toolCallsRef, tool.getName(), block);
@@ -2292,7 +2321,8 @@ public class ToolCompiler {
     /**
      * Build the switch around the guardrail block of one tool (see {@link #guardOneTool} and {@link
      * #checkOneToolResult}). The switch runs {@code block} only in a turn whose calls include the
-     * tool; in other turns it runs nothing.
+     * tool; in other turns it runs nothing. It gets the tool names of the calls only, not their
+     * arguments (CCOR-13900).
      *
      * @param caseLabel the case that runs {@code block}; the other case is {@code "not_" +
      *     caseLabel}
@@ -2310,9 +2340,9 @@ public class ToolCompiler {
         toolSwitch.setTaskReferenceName(switchRef);
         toolSwitch.setEvaluatorType("graaljs");
         toolSwitch.setExpression(
-                "(function() { var tcs = $.toolCalls || [];"
-                        + " for (var i = 0; i < tcs.length; i++) {"
-                        + " if (tcs[i] && tcs[i].name == "
+                "(function() { var names = $.toolNames || [];"
+                        + " for (var i = 0; i < names.length; i++) {"
+                        + " if (names[i] == "
                         + JavaScriptBuilder.toJson(toolName)
                         + ") return '"
                         + caseLabel
@@ -2321,13 +2351,24 @@ public class ToolCompiler {
                         + caseLabel
                         + "'; })()");
         Map<String, Object> switchInputs = new LinkedHashMap<>();
-        switchInputs.put("toolCalls", toolCallsRef);
+        switchInputs.put("toolNames", toolNamesOf(toolCallsRef));
         toolSwitch.setInputParameters(switchInputs);
         Map<String, List<WorkflowTask>> cases = new LinkedHashMap<>();
         cases.put(caseLabel, block);
         toolSwitch.setDecisionCases(cases);
         toolSwitch.setDefaultCase(new ArrayList<>());
         return toolSwitch;
+    }
+
+    /**
+     * A {@code ${...}} expression for the tool names of the calls at {@code toolCallsRef}: a
+     * JSONPath wildcard, so that Conductor resolves it into the names only.
+     */
+    static String toolNamesOf(String toolCallsRef) {
+        if (!toolCallsRef.startsWith("${") || !toolCallsRef.endsWith("}")) {
+            throw new IllegalArgumentException("not a ${...} expression: " + toolCallsRef);
+        }
+        return toolCallsRef.substring(0, toolCallsRef.length() - 1) + "[*].name}";
     }
 
     /**
@@ -2338,22 +2379,62 @@ public class ToolCompiler {
             List<WorkflowTask> caseTasks, List<WorkflowTask> executionTasks) {}
 
     /**
+     * The calls that a fork chain runs.
+     *
+     * @param expression a {@code ${...}} expression for the calls: the task that builds the fork
+     *     input gets them as input. The tasks after the fork read the reference names and tool
+     *     names of the calls in it.
+     * @param decision when the call guardrails decided which calls run: what the decision reads.
+     *     The task that builds the fork input then works out the calls by reference instead (see
+     *     {@link ToolForkInputTask}), and {@code expression} names the calls only (CCOR-13900).
+     */
+    private record ForkCalls(String expression, ToolCallDecision.Input decision) {}
+
+    /**
+     * The task that builds the input of the tool fork: an INLINE task that runs {@code script} on
+     * the calls at {@code calls.expression()}, or, when the call guardrails decide which calls run
+     * ({@code calls.decision()}), a {@link ToolForkInputTask} that runs the same script on the
+     * calls that it works out by reference. That task gets no copy of the calls (CCOR-13900).
+     *
+     * @param otherInputs the other inputs of the script, after the calls
+     */
+    private static WorkflowTask buildForkInputTask(
+            String ref, String script, ForkCalls calls, Map<String, Object> otherInputs) {
+        WorkflowTask task = new WorkflowTask();
+        task.setTaskReferenceName(ref);
+        Map<String, Object> input = new LinkedHashMap<>();
+        if (calls.decision() == null) {
+            task.setType("INLINE");
+            input.put("evaluatorType", "graaljs");
+            input.put("expression", script);
+            input.put("toolCalls", calls.expression());
+        } else {
+            task.setName(ToolForkInputTask.TASK_TYPE);
+            task.setType(ToolForkInputTask.TASK_TYPE);
+            input.put(ToolForkInputTask.EXPRESSION, script);
+            input.put(ToolForkInputTask.DECISION, calls.decision().toInput());
+        }
+        input.putAll(otherInputs);
+        task.setInputParameters(input);
+        return task;
+    }
+
+    /**
      * Build the {@code tool_call} case: the tool guardrails, if the tools have any, in front of the
      * chain that runs the calls (approval gate and fork).
      *
      * <p>With guardrails, each tool with guardrails gets its own block. The block runs only in a
      * turn that calls the tool, and its guardrails see only the calls of that tool (rule T1 of
-     * specs/agent-guardrails/tool-guardrails.md). A resolve step then decides which calls run (see
-     * {@link JavaScriptBuilder#resolveToolCallsScript()}): the verdicts of a tool decide only about
-     * the calls of that tool. For each blocked call it records why; the history mapper shows the
-     * model that message as the result of the call (rule T6). A run switch runs the calls that are
-     * left.
+     * specs/agent-guardrails/tool-guardrails.md). A decision task then decides which calls run (see
+     * {@link ToolCallDecisionTask}): the verdicts of a tool decide only about the calls of that
+     * tool. For each blocked call it records why; the history mapper shows the model that message
+     * as the result of the call (rule T6). A run switch runs the calls that are left.
      *
-     * <p>The execution chain is built for the resolved calls ({@code toolCallsRef}), so the
-     * approval gate and the fork only see calls that the guardrails let through.
+     * <p>The execution chain is built for the decided calls, so the approval gate and the fork only
+     * see calls that the guardrails let through. The approval task and the task that builds the
+     * fork input read them by reference; the decision task does not copy them (CCOR-13900).
      *
-     * @param buildExecutionChain builds the approval gate and fork chain for the tool calls at a
-     *     {@code ${...}} expression
+     * @param buildExecutionChain builds the approval gate and fork chain for the calls
      * @param outGuardrailRefs mutable: {@code [refName, isInline]} of each guardrail is added
      */
     private GuardedToolCalls guardToolCalls(
@@ -2361,7 +2442,7 @@ public class ToolCompiler {
             String llmRef,
             List<ToolConfig> tools,
             List<String[]> outGuardrailRefs,
-            Function<String, List<WorkflowTask>> buildExecutionChain) {
+            Function<ForkCalls, List<WorkflowTask>> buildExecutionChain) {
         List<ToolConfig> guardedTools =
                 tools == null
                         ? List.of()
@@ -2369,35 +2450,39 @@ public class ToolCompiler {
         if (guardedTools.isEmpty()) {
             // Mutable: callbacks are added to the case later.
             List<WorkflowTask> chain =
-                    new ArrayList<>(buildExecutionChain.apply(toolCallsOf(llmRef)));
+                    new ArrayList<>(
+                            buildExecutionChain.apply(new ForkCalls(toolCallsOf(llmRef), null)));
             return new GuardedToolCalls(chain, chain);
         }
 
         // 1. One block for each tool with guardrails
         List<WorkflowTask> tasks = new ArrayList<>();
-        List<Map<String, Object>> groups = new ArrayList<>();
+        List<Pipeline> pipelines = new ArrayList<>();
         GuardrailCompiler gc = new GuardrailCompiler();
         for (ToolConfig tool : guardedTools) {
-            tasks.add(guardOneTool(agentName, llmRef, tool, gc, groups, outGuardrailRefs));
+            tasks.add(guardOneTool(agentName, llmRef, tool, gc, pipelines, outGuardrailRefs));
         }
 
-        // 2. Resolve the calls to run
+        // 2. Decide which calls run
         String resolveRef = agentName + "_resolve_tool_calls";
-        WorkflowTask resolveTask = new WorkflowTask();
-        resolveTask.setTaskReferenceName(resolveRef);
-        resolveTask.setType("INLINE");
-        Map<String, Object> resolveInputs = new LinkedHashMap<>();
-        resolveInputs.put("evaluatorType", "graaljs");
-        resolveInputs.put("expression", JavaScriptBuilder.resolveToolCallsScript());
-        resolveInputs.put("toolCalls", toolCallsOf(llmRef));
-        resolveInputs.put("groups", groups);
-        resolveTask.setInputParameters(resolveInputs);
-        tasks.add(resolveTask);
+        ToolCallDecision.Input decision =
+                new ToolCallDecision.Input(
+                        Location.parseOutputExpression(toolCallsOf(llmRef)), pipelines);
+        WorkflowTask decisionTask = new WorkflowTask();
+        decisionTask.setName(ToolCallDecisionTask.TASK_TYPE);
+        decisionTask.setType(ToolCallDecisionTask.TASK_TYPE);
+        decisionTask.setTaskReferenceName(resolveRef);
+        Map<String, Object> decisionInputs = new LinkedHashMap<>();
+        decisionInputs.put(ToolCallDecisionTask.DECISION, decision.toInput());
+        decisionTask.setInputParameters(decisionInputs);
+        tasks.add(decisionTask);
 
         // 3. Run the calls that are left
-        List<WorkflowTask> executionTasks =
-                new ArrayList<>(
-                        buildExecutionChain.apply("${" + resolveRef + ".output.result.toolCalls}"));
+        ForkCalls calls =
+                new ForkCalls(
+                        "${" + resolveRef + ".output.result." + ToolCallDecisionTask.CALLS + "}",
+                        decision);
+        List<WorkflowTask> executionTasks = new ArrayList<>(buildExecutionChain.apply(calls));
         WorkflowTask runSwitch = new WorkflowTask();
         runSwitch.setName("SWITCH");
         runSwitch.setType("SWITCH");
@@ -2422,47 +2507,36 @@ public class ToolCompiler {
 
     /**
      * Build the guardrail block of one tool: a switch that runs only in a turn that calls the tool,
-     * with the format task for the calls of the tool, and each guardrail with its routing. Adds the
-     * group of the tool ({@code tool}, {@code guards}, {@code humans}) for the resolve step.
+     * with each guardrail of the tool and its routing. Adds the guardrail pipeline of the tool for
+     * the decision task. Each guardrail reads the calls by reference (CCOR-13900).
      */
     private WorkflowTask guardOneTool(
             String agentName,
             String llmRef,
             ToolConfig tool,
             GuardrailCompiler gc,
-            List<Map<String, Object>> outGroups,
+            List<Pipeline> outPipelines,
             List<String[]> outGuardrailRefs) {
         String toolRef = AgentCompiler.toRef(tool.getName());
         String blockRef = agentName + "_" + toolRef;
         List<WorkflowTask> block = new ArrayList<>();
 
-        // Format the calls of this tool for its guardrails
-        String formatRef = blockRef + "_format_calls";
-        WorkflowTask formatTask = new WorkflowTask();
-        formatTask.setTaskReferenceName(formatRef);
-        formatTask.setType("INLINE");
-        Map<String, Object> formatInputs = new LinkedHashMap<>();
-        formatInputs.put("evaluatorType", "graaljs");
-        formatInputs.put("expression", JavaScriptBuilder.formatToolCallsScript());
-        formatInputs.put("tool_calls", toolCallsOf(llmRef));
-        formatInputs.put("tool", tool.getName());
-        formatTask.setInputParameters(formatInputs);
-        block.add(formatTask);
-
         // The call checks of this tool, as a pipeline. raise and a human reject end the run.
-        Map<String, Object> group = new LinkedHashMap<>();
-        group.put("tool", tool.getName());
-        addGuardrailPipeline(
-                agentName,
-                callChecksOf(tool),
-                "${" + formatRef + ".output.result.formatted}",
-                blockRef + "_tool",
-                "_tg_" + toolRef,
-                gc,
-                block,
-                group,
-                outGuardrailRefs);
-        outGroups.add(group);
+        outPipelines.add(
+                addGuardrailPipeline(
+                        agentName,
+                        callChecksOf(tool),
+                        new Pipeline(
+                                CheckPoint.CALLS,
+                                tool.getName(),
+                                Location.parseOutputExpression(toolCallsOf(llmRef)),
+                                null,
+                                List.of()),
+                        blockRef + "_tool",
+                        "_tg_" + toolRef,
+                        gc,
+                        block,
+                        outGuardrailRefs));
 
         // Run the block only in a turn that calls this tool
         return buildToolBlockSwitch(
@@ -2475,7 +2549,10 @@ public class ToolCompiler {
      * DynamicFork+Join
      */
     private List<WorkflowTask> buildToolCallWithApproval(
-            String agentName, String toolCallsRef, String model, List<ToolConfig> tools) {
+            String agentName, ForkCalls calls, String model, List<ToolConfig> tools) {
+        // The check reads the tool name of each call only: with call guardrails, the decision
+        // task names the calls without their arguments.
+        String toolCallsRef = calls.expression();
         // 1. check_approval INLINE task (server-side JS)
         StringBuilder approvalJson = new StringBuilder("{");
         boolean first = true;
@@ -2524,10 +2601,12 @@ public class ToolCompiler {
         // ── "needs_approval" case ──
         String humanRef = agentName + "_approval_human";
         HumanTaskBuilder.Pipeline pipeline =
-                HumanTaskBuilder.create(humanRef, agentName + " Tool Approval")
-                        .responseSchema(HumanTaskBuilder.approvalResponseSchema())
-                        .responseUiSchema(HumanTaskBuilder.approvalResponseUiSchema())
-                        .contextInput("tool_calls", toolCallsRef)
+                withCallsToApprove(
+                                HumanTaskBuilder.create(humanRef, agentName + " Tool Approval")
+                                        .responseSchema(HumanTaskBuilder.approvalResponseSchema())
+                                        .responseUiSchema(
+                                                HumanTaskBuilder.approvalResponseUiSchema()),
+                                calls)
                         .approvalValidation(model)
                         .build();
 
@@ -2565,7 +2644,7 @@ public class ToolCompiler {
                 Map.of("_human_feedback", "${" + formatFeedbackRef + ".output.result}"));
         approvedTasks.add(storeHumanFeedback);
 
-        approvedTasks.addAll(buildForkChainForCalls(agentName, toolCallsRef, tools, "approved"));
+        approvedTasks.addAll(buildForkChainForCalls(agentName, calls, tools, "approved"));
         Map<String, List<WorkflowTask>> routeCases = new LinkedHashMap<>();
         routeCases.put("approved", approvedTasks);
         approvalRoute.setDecisionCases(routeCases);
@@ -2596,10 +2675,22 @@ public class ToolCompiler {
         approvalSwitch.setDecisionCases(gateCases);
 
         // ── default (no approval needed) case: direct execution ──
-        List<WorkflowTask> directChain =
-                buildForkChainForCalls(agentName, toolCallsRef, tools, "direct");
+        List<WorkflowTask> directChain = buildForkChainForCalls(agentName, calls, tools, "direct");
         approvalSwitch.setDefaultCase(directChain);
 
         return List.of(checkTask, approvalSwitch);
+    }
+
+    /**
+     * Gives the approval task the calls to approve: the calls at {@code calls.expression()}, or,
+     * when the call guardrails decided which calls run, a task whose mapper works out those calls
+     * by reference (see {@link ToolCallApprovalTaskMapper}; CCOR-13900).
+     */
+    private static HumanTaskBuilder withCallsToApprove(HumanTaskBuilder builder, ForkCalls calls) {
+        if (calls.decision() == null) {
+            return builder.contextInput("tool_calls", calls.expression());
+        }
+        return builder.humanTaskType(ToolCallApprovalTaskMapper.TASK_TYPE)
+                .contextInput(ToolCallApprovalTaskMapper.DECISION, calls.decision().toInput());
     }
 }

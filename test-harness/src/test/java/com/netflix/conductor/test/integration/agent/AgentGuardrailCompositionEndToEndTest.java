@@ -514,6 +514,61 @@ class AgentGuardrailCompositionEndToEndTest {
                                 "call " + ref + " got the result " + resultOfCall.get(ref)));
     }
 
+    /**
+     * T2, T6: two calls to one tool with a result guardrail that passes finish in the reverse
+     * order. The guardrail sees both results, and each result reaches the model unchanged, with its
+     * own call.
+     */
+    @Test
+    void resultsOfTwoCallsToOneGuardedToolStayWithTheirCalls() {
+        String tool = makeName("fetch");
+        String check = makeName("check_results");
+        Workers workers =
+                new Workers()
+                        .add(tool, echoQuery("result for "))
+                        .finishInReverseOrder(tool, 2)
+                        .add(check, passAlways());
+        String run =
+                startAgent(
+                        List.of(buildWorkerTool(tool, buildGuardrail(check, "output", "retry"))),
+                        "Fetch both");
+
+        completeScriptedLlm(
+                runToNextLlmCall(run, workers),
+                buildToolCallTurn(
+                        buildToolCall("call_1", tool, Map.of("q", "first")),
+                        buildToolCall("call_2", tool, Map.of("q", "second"))));
+        Task next = runToNextLlmCall(run, workers);
+
+        assertNotNull(next, "the model must get the results");
+        String checked = String.valueOf(workers.inputsOf(check));
+        assertTrue(
+                checked.contains("result for first") && checked.contains("result for second"),
+                "the guardrail must see both results: " + checked);
+        Map<String, String> queryOfCall = new HashMap<>();
+        Map<String, String> resultOfCall = new HashMap<>();
+        for (Map<String, Object> message : readMessageList(next)) {
+            for (Map<String, Object> call : readToolCalls(message)) {
+                String ref = String.valueOf(call.get("taskReferenceName"));
+                if ("tool_call".equals(String.valueOf(message.get("role")))) {
+                    Object args = call.get("inputParameters");
+                    if (args instanceof Map<?, ?> map) {
+                        queryOfCall.put(ref, String.valueOf(map.get("q")));
+                    }
+                } else if ("tool".equals(String.valueOf(message.get("role")))) {
+                    resultOfCall.put(ref, String.valueOf(call.get("output")));
+                }
+            }
+        }
+        assertEquals(2, queryOfCall.size(), "the history must show both calls: " + queryOfCall);
+        assertEquals(queryOfCall.keySet(), resultOfCall.keySet(), "each call must get a result");
+        queryOfCall.forEach(
+                (ref, query) ->
+                        assertTrue(
+                                resultOfCall.get(ref).contains("result for " + query),
+                                "call " + ref + " got the result " + resultOfCall.get(ref)));
+    }
+
     // ── Fail closed after a fix ────────────────────────────────────────────────
 
     /**
@@ -1007,10 +1062,7 @@ class AgentGuardrailCompositionEndToEndTest {
         assertTrue(
                 messages.stream()
                         .filter(m -> "tool".equals(String.valueOf(m.get("role"))))
-                        .anyMatch(
-                                m ->
-                                        String.valueOf(m.get("message"))
-                                                .contains("no destructive SQL")),
+                        .anyMatch(m -> readToolResultText(m).contains("no destructive SQL")),
                 "the result of the blocked call must say why: " + messages);
         assertTrue(
                 messages.stream()
@@ -1862,6 +1914,20 @@ class AgentGuardrailCompositionEndToEndTest {
         return (List<Map<String, Object>>) llm.getInputData().get("messages");
     }
 
+    /**
+     * The text of a tool result as the provider gets it: the {@code result} of the output of the
+     * tool call ({@code LLMHelper} sends the output; a tool message has no text of its own).
+     */
+    @SuppressWarnings("unchecked")
+    private static String readToolResultText(Map<String, Object> toolMessage) {
+        List<Map<String, Object>> calls = readToolCalls(toolMessage);
+        if (calls.isEmpty() || !(calls.get(0).get("output") instanceof Map<?, ?> output)) {
+            return "";
+        }
+        Object result = ((Map<String, Object>) output).get("result");
+        return String.valueOf(result != null ? result : output);
+    }
+
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> readToolCalls(Map<String, Object> message) {
         Object calls = message.get("toolCalls");
@@ -1894,7 +1960,7 @@ class AgentGuardrailCompositionEndToEndTest {
     private static List<String> toolResultTexts(Task llm) {
         return readMessageList(llm).stream()
                 .filter(m -> "tool".equals(String.valueOf(m.get("role"))))
-                .map(m -> String.valueOf(m.get("message")))
+                .map(m -> readToolResultText(m))
                 .toList();
     }
 
@@ -1906,8 +1972,7 @@ class AgentGuardrailCompositionEndToEndTest {
                 continue;
             }
             for (Map<String, Object> call : readToolCalls(message)) {
-                byTool.put(
-                        String.valueOf(call.get("name")), String.valueOf(message.get("message")));
+                byTool.put(String.valueOf(call.get("name")), readToolResultText(message));
             }
         }
         return byTool;

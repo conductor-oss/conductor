@@ -15,12 +15,43 @@ package org.conductoross.conductor.ai.agentspan.runtime.compiler;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallApprovalTaskMapper;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecision;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolCallDecisionTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolForkInputTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Check;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.CheckPoint;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Location;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailContent.Pipeline;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReview;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewProcessTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewTaskMapper;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailReviewValidateTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailTaskTypes;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailVerdictTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolGuardrailWorkerTaskMapper;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolRegexGuardrailTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecision;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolResultDecisionTask;
+import org.conductoross.conductor.ai.agentspan.runtime.guardrail.ToolStateMergeTask;
 import org.conductoross.conductor.common.metadata.agent.GuardrailConfig;
 import org.conductoross.conductor.common.metadata.agent.ToolConfig;
 import org.junit.jupiter.api.Test;
 
+import com.netflix.conductor.common.config.ObjectMapperProvider;
+import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
+import com.netflix.conductor.core.execution.evaluators.GraalJSEvaluator;
+import com.netflix.conductor.core.utils.ParametersUtils;
+import com.netflix.conductor.model.TaskModel;
+import com.netflix.conductor.model.WorkflowModel;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -408,13 +439,91 @@ class ToolCompilerTest {
                 result.getRouterTask().getDecisionCases().get("tool_call");
         assertThat(toolCallTasks).isNotEmpty();
 
-        // First task: the guardrail block of the guarded tool, which formats its calls first
+        // First task: the guardrail block of the guarded tool. Its regex guardrail reads the calls
+        // by reference, so the block does not format them (CCOR-13900).
         assertThat(toolCallTasks.get(0).getTaskReferenceName())
                 .isEqualTo("agent_run_command_guard");
         assertThat(toolCallTasks.get(0).getType()).isEqualTo("SWITCH");
-        WorkflowTask format = toolCallTasks.get(0).getDecisionCases().get("called").get(0);
-        assertThat(format.getTaskReferenceName()).isEqualTo("agent_run_command_format_calls");
-        assertThat(format.getType()).isEqualTo("INLINE");
+        List<WorkflowTask> block = toolCallTasks.get(0).getDecisionCases().get("called");
+        assertThat(block.get(0).getType()).isEqualTo(ToolRegexGuardrailTask.TASK_TYPE);
+        assertThat(findTaskByRef(block, "agent_run_command_format_calls")).isNull();
+    }
+
+    /**
+     * CCOR-13900: a regex guardrail of a tool gets where the calls are and where the verdicts of
+     * the guardrails before it are, not a copy of the content. Its only expression is its retry
+     * count.
+     */
+    @Test
+    void regexToolGuardrailGetsReferencesInsteadOfTheContent() {
+        GuardrailConfig custom =
+                GuardrailConfig.builder()
+                        .name("pii")
+                        .guardrailType("custom")
+                        .taskName("pii")
+                        .position("input")
+                        .onFail("fix")
+                        .build();
+        GuardrailConfig regex =
+                GuardrailConfig.builder()
+                        .name("no_rm")
+                        .guardrailType("regex")
+                        .position("input")
+                        .onFail("raise")
+                        .patterns(List.of("rm\\s+-rf"))
+                        .mode("block")
+                        .build();
+        ToolConfig tool =
+                ToolConfig.builder()
+                        .name("run_command")
+                        .description("Run a CLI command")
+                        .inputSchema(Map.of("type", "object"))
+                        .toolType("worker")
+                        .guardrails(List.of(custom, regex))
+                        .build();
+
+        List<WorkflowTask> toolCallTasks =
+                new ToolCompiler()
+                        .buildToolCallRoutingWithResult(
+                                "agent", "agent_llm", List.of(tool), false, "openai/gpt-4o")
+                        .getRouterTask()
+                        .getDecisionCases()
+                        .get("tool_call");
+
+        WorkflowTask regexTask =
+                findTaskByRef(toolCallTasks, "agent_run_command_tool_regex_guardrail_no_rm");
+        assertThat(regexTask.getType()).isEqualTo(ToolRegexGuardrailTask.TASK_TYPE);
+        Map<String, Object> input = regexTask.getInputParameters();
+        assertThat(input).doesNotContainKeys("content", "expression");
+        assertThat(input.get(ToolRegexGuardrailTask.ITERATION))
+                .isEqualTo(
+                        "${workflow.variables._guardrail_retries_agent_run_command_tool_regex_guardrail_no_rm}");
+        input.entrySet().stream()
+                .filter(e -> !ToolRegexGuardrailTask.ITERATION.equals(e.getKey()))
+                .forEach(e -> assertOnlyTaskIdExpressions(e.getValue()));
+        assertThat(Pipeline.fromInput(input.get(ToolRegexGuardrailTask.PIPELINE)))
+                .isEqualTo(
+                        new Pipeline(
+                                        CheckPoint.CALLS,
+                                        "run_command",
+                                        new Location("agent_llm", "toolCalls"),
+                                        null,
+                                        List.of(
+                                                new Check(
+                                                        new Location(
+                                                                "agent_run_command_tool_output_guardrail_pii",
+                                                                "result"),
+                                                        null,
+                                                        // The custom guardrail's fix stays in its
+                                                        // worker
+                                                        // output.
+                                                        new Location(
+                                                                "agent_run_command_tool_output_guardrail_pii_worker",
+                                                                ""),
+                                                        // The name, for the summary of the
+                                                        // decision.
+                                                        "pii")))
+                                .withIdExpressions());
     }
 
     @Test
@@ -700,23 +809,35 @@ class ToolCompilerTest {
                                 null))) {
             List<WorkflowTask> all =
                     flatten(result.getRouterTask().getDecisionCases().get("tool_call"));
-            String resolved = "${agent_resolve_tool_calls.output.result.toolCalls}";
+            // CCOR-13900: the fork inputs and the approval read the calls that the resolve step
+            // decided by reference, from what it reads; the check reads the names it gives.
+            Object decision =
+                    findTaskByRef(all, "agent_resolve_tool_calls")
+                            .getInputParameters()
+                            .get(ToolCallDecisionTask.DECISION);
 
             List<WorkflowTask> enrich =
                     all.stream()
                             .filter(t -> t.getTaskReferenceName().endsWith("enrich_tools"))
                             .toList();
-            assertThat(enrich).isNotEmpty();
+            assertThat(enrich).hasSize(2);
             assertThat(enrich)
                     .allSatisfy(
-                            t ->
-                                    assertThat(t.getInputParameters())
-                                            .containsEntry("toolCalls", resolved));
+                            t -> {
+                                assertThat(t.getType()).isEqualTo(ToolForkInputTask.TASK_TYPE);
+                                assertThat(t.getInputParameters())
+                                        .doesNotContainKey("toolCalls")
+                                        .containsEntry(ToolForkInputTask.DECISION, decision);
+                            });
             assertThat(findTaskByRef(all, "agent_check_approval").getInputParameters())
-                    .containsEntry("tool_calls", resolved);
+                    .containsEntry("tool_calls", "${agent_resolve_tool_calls.output.result.calls}");
+            WorkflowTask approval = findTaskByRef(all, "agent_approval_human");
+            assertThat(approval.getType()).isEqualTo(ToolCallApprovalTaskMapper.TASK_TYPE);
+            assertThat(approval.getInputParameters())
+                    .doesNotContainKey(ToolCallApprovalTaskMapper.TOOL_CALLS)
+                    .containsEntry(ToolCallApprovalTaskMapper.DECISION, decision);
             assertThat(
                             all.stream()
-                                    .filter(t -> "HUMAN".equals(t.getType()))
                                     .filter(t -> t.getTaskReferenceName().contains("approval"))
                                     .map(t -> String.valueOf(t.getInputParameters())))
                     .allMatch(input -> !input.contains("agent_llm.output.toolCalls"));
@@ -776,17 +897,13 @@ class ToolCompilerTest {
                                 t.getInputParameters().containsKey("_fixed_output")
                                         || t.getInputParameters()
                                                 .containsKey("_human_edited_output"));
-        // The resolve step reads the human review of the human guardrail only.
-        List<?> groups =
-                (List<?>)
-                        findTaskByRef(all, "agent_resolve_tool_calls")
-                                .getInputParameters()
-                                .get("groups");
-        assertThat(groups).hasSize(1);
-        List<?> humans = (List<?>) ((Map<?, ?>) groups.get(0)).get("humans");
-        assertThat(humans).hasSize(2);
-        assertThat(humans.get(0)).isEqualTo("");
-        assertThat(String.valueOf(humans.get(1))).startsWith("${").contains("human");
+        // The decision reads the human review of the human guardrail only.
+        List<Pipeline> pipelines = readDecisionInput(all).pipelines();
+        assertThat(pipelines).hasSize(1);
+        List<Check> checks = pipelines.get(0).checks();
+        assertThat(checks).hasSize(2);
+        assertThat(checks.get(0).review()).isNull();
+        assertThat(checks.get(1).review().task()).contains("human");
     }
 
     @Test
@@ -850,8 +967,22 @@ class ToolCompilerTest {
             WorkflowTask block = findTaskByRef(toolCall, "agent_" + tool + "_guard");
             assertThat(block.getExpression()).contains("\"" + tool + "\"");
             assertThat(block.getDefaultCase()).isEmpty();
-            WorkflowTask format = block.getDecisionCases().get("called").get(0);
-            assertThat(format.getInputParameters()).containsEntry("tool", tool);
+            // Each guardrail worker of the tool reads the calls of that tool (CCOR-13900: by
+            // reference, so the block formats nothing).
+            assertThat(flatten(block.getDecisionCases().get("called")))
+                    .filteredOn(t -> ToolGuardrailWorkerTaskMapper.TASK_TYPE.equals(t.getType()))
+                    .isNotEmpty()
+                    .allSatisfy(
+                            worker ->
+                                    assertThat(
+                                                    Pipeline.fromInput(
+                                                                    worker.getInputParameters()
+                                                                            .get(
+                                                                                    ToolGuardrailWorkerTaskMapper
+                                                                                            .PIPELINE))
+                                                            .tool())
+                                            .isEqualTo(tool));
+            assertThat(findTaskByRef(List.of(block), "agent_" + tool + "_format_calls")).isNull();
         }
 
         // The same guardrail on two tools: unique task refs, and a retry counter for the guardrail
@@ -868,17 +999,11 @@ class ToolCompilerTest {
                         "${agent_mail_tool_output_guardrail_pii_retries.output.result}",
                         "${agent_db_tool_output_guardrail_pii_retries.output.result}");
 
-        // The resolve step gets one group for each tool with guardrails
-        List<?> groups =
-                (List<?>)
-                        findTaskByRef(toolCall, "agent_resolve_tool_calls")
-                                .getInputParameters()
-                                .get("groups");
-        assertThat(groups).hasSize(2);
-        assertThat(((Map<?, ?>) groups.get(0)).get("tool")).isEqualTo("mail");
-        assertThat((List<?>) ((Map<?, ?>) groups.get(0)).get("guards")).hasSize(1);
-        assertThat(((Map<?, ?>) groups.get(1)).get("tool")).isEqualTo("db");
-        assertThat((List<?>) ((Map<?, ?>) groups.get(1)).get("guards")).hasSize(2);
+        // The decision gets one pipeline for each tool with guardrails
+        List<Pipeline> pipelines = readDecisionInput(toolCall).pipelines();
+        assertThat(pipelines).extracting(Pipeline::tool).containsExactly("mail", "db");
+        assertThat(pipelines.get(0).checks()).hasSize(1);
+        assertThat(pipelines.get(1).checks()).hasSize(2);
     }
 
     // ── Tool result guardrails (position "output") ───────────────────────────
@@ -932,21 +1057,37 @@ class ToolCompilerTest {
         WorkflowTask block = findTaskByRef(toolCall, "agent_customers_result_guard");
         assertThat(block.getExpression()).contains("\"customers\"");
         assertThat(block.getInputParameters())
-                .containsEntry("toolCalls", "${agent_llm.output.toolCalls}");
-        WorkflowTask format = block.getDecisionCases().get("ran").get(0);
-        assertThat(format.getInputParameters())
-                .containsEntry("tool", "customers")
-                .containsEntry("joinOutput", "${" + join.getTaskReferenceName() + ".output}");
-        assertThat(findTaskByRef(toolCall, "agent_merge_state").getInputParameters())
+                .containsEntry("toolNames", "${agent_llm.output.toolCalls[*].name}");
+        // The guardrail worker reads the results of customers in this turn's JOIN output, by
+        // reference (CCOR-13900).
+        WorkflowTask worker =
+                flatten(block.getDecisionCases().get("ran")).stream()
+                        .filter(t -> ToolGuardrailWorkerTaskMapper.TASK_TYPE.equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow();
+        Pipeline checked =
+                Pipeline.fromInput(
+                        worker.getInputParameters().get(ToolGuardrailWorkerTaskMapper.PIPELINE));
+        assertThat(checked.tool()).isEqualTo("customers");
+        assertThat(checked.results())
+                .isEqualTo(new Location(join.getTaskReferenceName(), "").withIdExpression());
+        // The decision and the state merge read the results after the guardrails by reference,
+        // from the same description; neither gets a copy of the results (CCOR-13900).
+        WorkflowTask decisionTask = findTaskByRef(toolCall, "agent_apply_tool_results");
+        assertThat(decisionTask.getType()).isEqualTo(ToolResultDecisionTask.TASK_TYPE);
+        WorkflowTask merge = findTaskByRef(toolCall, "agent_merge_state");
+        assertThat(merge.getType()).isEqualTo(ToolStateMergeTask.TASK_TYPE);
+        assertThat(merge.getInputParameters())
+                .doesNotContainKey("joinOutput")
                 .containsEntry(
-                        "joinOutput", "${agent_apply_tool_results.output.result.joinOutput}");
-        List<?> groups =
-                (List<?>)
-                        findTaskByRef(toolCall, "agent_apply_tool_results")
-                                .getInputParameters()
-                                .get("groups");
-        assertThat(groups).hasSize(1);
-        assertThat(((Map<?, ?>) groups.get(0)).get("tool")).isEqualTo("customers");
+                        ToolStateMergeTask.DECISION,
+                        decisionTask.getInputParameters().get(ToolResultDecisionTask.DECISION));
+        ToolResultDecision.Input decision =
+                ToolResultDecision.Input.fromInput(
+                        decisionTask.getInputParameters().get(ToolResultDecisionTask.DECISION));
+        assertThat(decision.results())
+                .isEqualTo(new Location(join.getTaskReferenceName(), "").withIdExpression());
+        assertThat(decision.pipelines()).extracting(Pipeline::tool).containsExactly("customers");
     }
 
     @Test
@@ -968,19 +1109,21 @@ class ToolCompilerTest {
 
         List<String> callWorkers =
                 flatten(List.of(findTaskByRef(toolCall, "agent_db_guard"))).stream()
-                        .filter(t -> "SIMPLE".equals(t.getType()))
+                        .filter(t -> ToolGuardrailWorkerTaskMapper.TASK_TYPE.equals(t.getType()))
                         .map(WorkflowTask::getName)
                         .toList();
         assertThat(callWorkers).containsExactly("no_sql_worker", "default_pos_worker");
         List<String> resultWorkers =
                 flatten(List.of(findTaskByRef(toolCall, "agent_db_result_guard"))).stream()
-                        .filter(t -> "SIMPLE".equals(t.getType()))
+                        .filter(t -> ToolGuardrailWorkerTaskMapper.TASK_TYPE.equals(t.getType()))
                         .map(WorkflowTask::getName)
                         .toList();
         assertThat(resultWorkers).containsExactly("redact_worker");
-        // The result checks read the calls that ran, which the resolve step decided.
+        // The result checks read which calls ran, as the decision task names them: without their
+        // arguments (CCOR-13900).
         assertThat(findTaskByRef(toolCall, "agent_db_result_guard").getInputParameters())
-                .containsEntry("toolCalls", "${agent_resolve_tool_calls.output.result.toolCalls}");
+                .containsEntry(
+                        "toolNames", "${agent_resolve_tool_calls.output.result.calls[*].name}");
     }
 
     @Test
@@ -1049,29 +1192,25 @@ class ToolCompilerTest {
                         .filter(t -> "polite_worker".equals(t.getName()))
                         .findFirst()
                         .orElseThrow();
-        WorkflowTask firstCarry = findTaskByRef(toolCall, "agent_mailer_tool_carry_0");
-        WorkflowTask lastCarry = findTaskByRef(toolCall, "agent_mailer_tool_carry_1");
-
-        assertThat(pii.getInputParameters())
-                .containsEntry("content", "${agent_mailer_format_calls.output.result.formatted}");
-        assertThat(polite.getInputParameters())
-                .containsEntry("content", "${agent_mailer_tool_carry_0.output.result.content}");
-        assertThat(firstCarry.getInputParameters()).containsEntry("changed", false);
-        assertThat(lastCarry.getInputParameters())
-                .containsEntry("content", "${agent_mailer_tool_carry_0.output.result.content}")
-                .containsEntry("changed", "${agent_mailer_tool_carry_0.output.result.changed}");
-
-        Map<?, ?> group =
-                (Map<?, ?>)
-                        ((List<?>)
-                                        findTaskByRef(toolCall, "agent_resolve_tool_calls")
-                                                .getInputParameters()
-                                                .get("groups"))
-                                .get(0);
-        assertThat(group.get("content"))
-                .isEqualTo("${agent_mailer_tool_carry_1.output.result.content}");
-        assertThat(group.get("changed"))
-                .isEqualTo("${agent_mailer_tool_carry_1.output.result.changed}");
+        // pii checks the calls; polite checks them as pii left them: its content goes through the
+        // verdict and the fix of pii. Both work it out by reference, so no task formats or passes
+        // on the content (CCOR-13900).
+        Location piiVerdict =
+                new Location("agent_mailer_tool_output_guardrail_pii", "result").withIdExpression();
+        Location piiFix =
+                new Location("agent_mailer_tool_output_guardrail_pii_worker", "")
+                        .withIdExpression();
+        assertThat(readWorkerPipeline(pii).checks()).isEmpty();
+        assertThat(readWorkerPipeline(polite).checks())
+                .containsExactly(new Check(piiVerdict, null, piiFix, "pii"));
+        assertThat(findTaskByRef(toolCall, "agent_mailer_format_calls")).isNull();
+        assertThat(findTaskByRef(toolCall, "agent_mailer_tool_carry_0")).isNull();
+        assertThat(findTaskByRef(toolCall, "agent_mailer_tool_carry_1")).isNull();
+        assertThat(readDecisionInput(toolCall).pipelines().get(0).checks())
+                .extracting(check -> check.verdict().task())
+                .containsExactly(
+                        "agent_mailer_tool_output_guardrail_pii",
+                        "agent_mailer_tool_output_guardrail_polite");
     }
 
     @Test
@@ -1097,13 +1236,544 @@ class ToolCompilerTest {
                         .findFirst()
                         .orElseThrow();
         assertThat(routing.getDecisionCases()).containsKey("retry");
-        Map<?, ?> group =
-                (Map<?, ?>)
-                        ((List<?>)
-                                        findTaskByRef(all, "agent_resolve_tool_calls")
+        assertThat(readDecisionInput(all).pipelines().get(0).checks()).hasSize(1);
+    }
+
+    // ── CCOR-13900: the calls are read by reference ────────────────────────────
+
+    /**
+     * Without an approval gate, the task that builds the fork input works out the calls that run
+     * from what the decision reads; the decision task names the calls only.
+     */
+    @Test
+    void forkInputReadsTheDecidedCallsByReference() {
+        ToolCompiler tc = new ToolCompiler();
+        for (ToolCompiler.ToolCallRoutingResult result :
+                List.of(
+                        tc.buildToolCallRoutingWithResult(
+                                "agent",
+                                "agent_llm",
+                                List.of(workerTool("db", guardrailAt("no_sql", "input", "retry"))),
+                                false,
+                                "openai/gpt-4o"),
+                        tc.buildToolCallRoutingDynamicWithResult(
+                                "agent",
+                                "agent_llm",
+                                List.of(workerTool("db", guardrailAt("no_sql", "input", "retry"))),
+                                false,
+                                "openai/gpt-4o",
+                                "${mcp.output}",
+                                null))) {
+            List<WorkflowTask> toolCall =
+                    result.getRouterTask().getDecisionCases().get("tool_call");
+
+            WorkflowTask decision = findTaskByRef(toolCall, "agent_resolve_tool_calls");
+            assertThat(decision.getType()).isEqualTo(ToolCallDecisionTask.TASK_TYPE);
+            WorkflowTask forkInput = findTaskByRef(toolCall, "agent_enrich_tools");
+            assertThat(forkInput.getType()).isEqualTo(ToolForkInputTask.TASK_TYPE);
+            assertThat(forkInput.getInputParameters())
+                    .doesNotContainKey("toolCalls")
+                    .containsEntry(
+                            ToolForkInputTask.DECISION,
+                            decision.getInputParameters().get(ToolCallDecisionTask.DECISION));
+            assertOnlyTaskIdExpressions(decision.getInputParameters());
+        }
+    }
+
+    /** The retry case of a tool guardrail gives the model the message only, so it gets no copy. */
+    @Test
+    void retryCaseOfAToolGuardrailGetsNoContent() {
+        List<WorkflowTask> all =
+                flatten(
+                        new ToolCompiler()
+                                .buildToolCallRoutingWithResult(
+                                        "agent",
+                                        "agent_llm",
+                                        List.of(
+                                                workerTool(
+                                                        "db",
+                                                        guardrailAt("no_sql", "input", "retry"),
+                                                        guardrailAt("redact", "output", "retry"))),
+                                        false,
+                                        "openai/gpt-4o")
+                                .getRouterTask()
+                                .getDecisionCases()
+                                .get("tool_call"));
+
+        assertThat(all)
+                .filteredOn(t -> t.getTaskReferenceName().contains("_guardrail_retry_"))
+                .filteredOn(t -> "INLINE".equals(t.getType()))
+                .filteredOn(t -> t.getInputParameters().containsKey("guardrail_message"))
+                .hasSize(2)
+                .allSatisfy(
+                        t -> assertThat(t.getInputParameters()).doesNotContainKey("llm_output"));
+    }
+
+    /**
+     * A custom guardrail of a tool is a worker whose mapper builds the content input, and a task
+     * that normalizes the worker output; an external guardrail is a worker. Neither gets the
+     * content in its input parameters, and the fix case schedules nothing: the decision applies the
+     * fix.
+     */
+    @Test
+    void customAndExternalToolGuardrailsGetReferencesInsteadOfTheContent() {
+        GuardrailConfig external =
+                GuardrailConfig.builder()
+                        .name("remote_check")
+                        .guardrailType("external")
+                        .position("input")
+                        .onFail("retry")
+                        .build();
+        List<WorkflowTask> all =
+                flatten(
+                        new ToolCompiler()
+                                .buildToolCallRoutingWithResult(
+                                        "agent",
+                                        "agent_llm",
+                                        List.of(
+                                                workerTool(
+                                                        "db",
+                                                        guardrailAt("pii", "input", "fix"),
+                                                        external)),
+                                        false,
+                                        "openai/gpt-4o")
+                                .getRouterTask()
+                                .getDecisionCases()
+                                .get("tool_call"));
+
+        List<WorkflowTask> workers =
+                all.stream()
+                        .filter(t -> ToolGuardrailWorkerTaskMapper.TASK_TYPE.equals(t.getType()))
+                        .toList();
+        assertThat(workers)
+                .extracting(WorkflowTask::getName)
+                .containsExactly("pii_worker", "remote_check");
+        assertThat(workers)
+                .allSatisfy(
+                        worker -> {
+                            assertThat(worker.getInputParameters())
+                                    .containsOnlyKeys(
+                                            ToolGuardrailWorkerTaskMapper.PIPELINE, "iteration");
+                            assertOnlyTaskIdExpressions(
+                                    worker.getInputParameters()
+                                            .get(ToolGuardrailWorkerTaskMapper.PIPELINE));
+                        });
+        WorkflowTask verdict = findTaskByRef(all, "agent_db_tool_output_guardrail_pii");
+        assertThat(verdict.getType()).isEqualTo(ToolGuardrailVerdictTask.TASK_TYPE);
+        assertThat(verdict.getInputParameters())
+                .containsEntry(
+                        ToolGuardrailVerdictTask.WORKER,
+                        new Location("agent_db_tool_output_guardrail_pii_worker", "").toInput());
+        assertThat(all)
+                .filteredOn(t -> "SWITCH".equals(t.getType()))
+                .filteredOn(t -> t.getDecisionCases().containsKey("fix"))
+                .isNotEmpty()
+                .allSatisfy(t -> assertThat(t.getDecisionCases().get("fix")).isEmpty());
+        assertThat(all).noneMatch(t -> t.getTaskReferenceName().contains("format_calls"));
+    }
+
+    /**
+     * The switch of the guardrail block of a tool gets the tool names of the calls of the turn, not
+     * their arguments, and runs the block only in a turn that calls the tool. Checked with the
+     * parameter resolution and the script evaluation of the server, in turn 2 of the agent loop.
+     */
+    @Test
+    void toolBlockSwitchGetsTheToolNamesOfTheCallsOnly() {
+        WorkflowTask block =
+                new ToolCompiler()
+                        .buildToolCallRoutingWithResult(
+                                "agent",
+                                "agent_llm",
+                                List.of(workerTool("db", guardrailAt("no_sql", "input", "retry"))),
+                                false,
+                                "openai/gpt-4o")
+                        .getRouterTask()
+                        .getDecisionCases()
+                        .get("tool_call")
+                        .get(0);
+        assertThat(block.getInputParameters())
+                .containsOnlyKeys("toolNames")
+                .containsEntry("toolNames", "${agent_llm.output.toolCalls[*].name}");
+
+        Map<String, String> expected =
+                Map.of("db", "called", "mail", "not_called", "", "not_called");
+        expected.forEach(
+                (calledTool, choice) -> {
+                    Map<String, Object> output =
+                            calledTool.isEmpty()
+                                    ? Map.of("result", "no calls")
+                                    : Map.of(
+                                            "toolCalls",
+                                            List.of(
+                                                    Map.of(
+                                                            "name",
+                                                            calledTool,
+                                                            "taskReferenceName",
+                                                            "call_1",
+                                                            "inputParameters",
+                                                            Map.of("q", "SECRET-ARG"))));
+                    TaskModel llm = new TaskModel();
+                    llm.setReferenceTaskName("agent_llm__2");
+                    llm.setIteration(2);
+                    llm.setOutputData(output);
+                    WorkflowModel workflow = new WorkflowModel();
+                    workflow.setWorkflowDefinition(new WorkflowDef());
+                    workflow.getTasks().add(llm);
+
+                    Map<String, Object> input =
+                            new ParametersUtils(new ObjectMapperProvider().getObjectMapper())
+                                    .getTaskInput(block.getInputParameters(), workflow, null, "t1");
+
+                    assertThat(String.valueOf(input)).doesNotContain("SECRET-ARG");
+                    assertThat(new GraalJSEvaluator().evaluate(block.getExpression(), input))
+                            .as("a turn that calls '%s'", calledTool)
+                            .isEqualTo(choice);
+                });
+    }
+
+    /**
+     * An LLM guardrail judge and a human review of a tool get the content by reference: the judge's
+     * call names where it comes from, and the review is a task that its mapper maps as a HUMAN task
+     * with the content. So no tool guardrail needs a task that formats or passes on the content,
+     * and the review's process step gets no copy.
+     */
+    @Test
+    void llmJudgeAndHumanReviewOfAToolGetReferencesInsteadOfTheContent() {
+        GuardrailConfig judge =
+                GuardrailConfig.builder()
+                        .name("polite")
+                        .guardrailType("llm")
+                        .model("openai/gpt-4o-mini")
+                        .policy("Be polite.")
+                        .position("input")
+                        .onFail("retry")
+                        .build();
+        GuardrailConfig review =
+                GuardrailConfig.builder()
+                        .name("no_sql")
+                        .guardrailType("regex")
+                        .patterns(List.of("DROP"))
+                        .position("output")
+                        .onFail("human")
+                        .build();
+        List<WorkflowTask> all =
+                flatten(
+                        new ToolCompiler()
+                                .buildToolCallRoutingWithResult(
+                                        "agent",
+                                        "agent_llm",
+                                        List.of(workerTool("db", judge, review)),
+                                        false,
+                                        "openai/gpt-4o")
+                                .getRouterTask()
+                                .getDecisionCases()
+                                .get("tool_call"));
+
+        assertThat(all)
+                .extracting(WorkflowTask::getTaskReferenceName)
+                .noneMatch(ref -> ref.contains("_format_") || ref.contains("_carry_"));
+
+        WorkflowTask judgeCall = findTaskByRef(all, "agent_db_tool_llm_guardrail_polite_llm");
+        assertThat((List<?>) judgeCall.getInputParameters().get("messages")).hasSize(1);
+        assertThat(
+                        Pipeline.fromInput(
+                                        judgeCall
                                                 .getInputParameters()
-                                                .get("groups"))
-                                .get(0);
-        assertThat((List<?>) group.get("guards")).hasSize(1);
+                                                .get(ToolGuardrailContent.JUDGE_CONTENT_SOURCE))
+                                .point())
+                .isEqualTo(CheckPoint.CALLS);
+
+        WorkflowTask reviewTask =
+                all.stream()
+                        .filter(t -> ToolGuardrailReviewTaskMapper.TASK_TYPE.equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(reviewTask.getInputParameters())
+                .doesNotContainKey(ToolGuardrailReviewTaskMapper.REVIEWED)
+                .containsKey(ToolGuardrailReviewTaskMapper.PIPELINE);
+        assertThat(
+                        Pipeline.fromInput(
+                                        reviewTask
+                                                .getInputParameters()
+                                                .get(ToolGuardrailReviewTaskMapper.PIPELINE))
+                                .point())
+                .isEqualTo(CheckPoint.RESULTS);
+        assertThat(findTaskByRef(all, reviewTask.getTaskReferenceName() + "_process"))
+                .satisfies(
+                        process ->
+                                assertThat(process.getInputParameters())
+                                        .doesNotContainKey("llm_output"));
+    }
+
+    /**
+     * The steps after the human review of a tool guardrail get the reference names of the review
+     * and of the normalizer, not the answer: the validate and process steps read it by reference,
+     * and the LLM task mapper adds it to the call of the normalizer. So no step stores a copy of an
+     * edit.
+     */
+    @Test
+    void stepsAfterTheReviewOfAToolGetReferencesInsteadOfTheAnswer() {
+        GuardrailConfig review =
+                GuardrailConfig.builder()
+                        .name("no_sql")
+                        .guardrailType("regex")
+                        .patterns(List.of("DROP"))
+                        .position("input")
+                        .onFail("human")
+                        .model("openai/gpt-4o-mini")
+                        .build();
+        List<WorkflowTask> all =
+                flatten(
+                        new ToolCompiler()
+                                .buildToolCallRoutingWithResult(
+                                        "agent",
+                                        "agent_llm",
+                                        List.of(workerTool("db", review)),
+                                        false,
+                                        "openai/gpt-4o")
+                                .getRouterTask()
+                                .getDecisionCases()
+                                .get("tool_call"));
+        String reviewRef =
+                all.stream()
+                        .filter(t -> ToolGuardrailReviewTaskMapper.TASK_TYPE.equals(t.getType()))
+                        .findFirst()
+                        .orElseThrow()
+                        .getTaskReferenceName();
+
+        assertThat(findTaskByRef(all, reviewRef + "_validate"))
+                .satisfies(
+                        validate -> {
+                            assertThat(validate.getType())
+                                    .isEqualTo(ToolGuardrailReviewValidateTask.TASK_TYPE);
+                            assertThat(validate.getInputParameters())
+                                    .isEqualTo(
+                                            Map.of(
+                                                    ToolGuardrailReview.REVIEW,
+                                                    new Location(reviewRef, "").toInput()));
+                        });
+        assertThat(findTaskByRef(all, reviewRef + "_normalizer"))
+                .satisfies(
+                        normalizer -> {
+                            assertThat(normalizer.getInputParameters())
+                                    .containsEntry(
+                                            ToolGuardrailReview.ANSWER_SOURCE,
+                                            new Location(reviewRef, "").toInput());
+                            assertThat((List<?>) normalizer.getInputParameters().get("messages"))
+                                    .hasSize(1);
+                        });
+        assertThat(findTaskByRef(all, reviewRef + "_process"))
+                .satisfies(
+                        process -> {
+                            assertThat(process.getType())
+                                    .isEqualTo(ToolGuardrailReviewProcessTask.TASK_TYPE);
+                            assertThat(process.getInputParameters())
+                                    .isEqualTo(
+                                            Map.of(
+                                                    ToolGuardrailReview.REVIEW,
+                                                    new Location(reviewRef, "").toInput(),
+                                                    ToolGuardrailReview.NORMALIZER,
+                                                    new Location(reviewRef + "_normalizer", "")
+                                                            .toInput()));
+                        });
+        Matcher reads =
+                Pattern.compile("\\$\\{(" + Pattern.quote(reviewRef) + "[^}]*)}")
+                        .matcher(
+                                all.stream()
+                                        .map(t -> String.valueOf(t.getInputParameters()))
+                                        .collect(Collectors.joining("\n")));
+        Set<String> expressions = new TreeSet<>();
+        while (reads.find()) {
+            expressions.add(reads.group(1));
+        }
+        assertThat(expressions.stream().filter(e -> !e.endsWith(".taskId")))
+                .as("the steps after the review are read for the action only, not for the answer")
+                .containsExactlyInAnyOrder(
+                        reviewRef + "_validate.output.result.needs_normalize",
+                        reviewRef + "_process.output.result.action",
+                        reviewRef + "_process.output.result.reason");
+        // The readers name the review, the normalizer and the process step by the ids of their
+        // tasks, which are not data (CCOR-13900).
+        assertThat(expressions.stream().filter(e -> e.endsWith(".taskId")))
+                .containsExactlyInAnyOrder(
+                        reviewRef + ".taskId",
+                        reviewRef + "_normalizer.taskId",
+                        reviewRef + "_process.taskId");
+    }
+
+    /**
+     * {@code value}, part of a task input, holds no {@code ${...}} expression but the id of a task
+     * ({@code ${ref.taskId}}): the readers of a tool guardrail block name the tasks they read, and
+     * an expression for the data of a task would make Conductor copy the data (CCOR-13900).
+     */
+    private static void assertOnlyTaskIdExpressions(Object value) {
+        Matcher expressions = Pattern.compile("\\$\\{[^}]*}").matcher(String.valueOf(value));
+        while (expressions.find()) {
+            assertThat(expressions.group())
+                    .as("an expression in %s", value)
+                    .matches("\\$\\{[A-Za-z0-9_]+\\.taskId}");
+        }
+    }
+
+    /**
+     * No reader of a tool guardrail block gets the calls or the results of the turn, or any other
+     * data of the turn, as an input expression, whatever builds the reader (CCOR-13900): Conductor
+     * would store a copy. The per-task payload tests cannot catch a new copy that a run without
+     * guardrails has too. A reader may get the ids of the tasks it reads, workflow variables and
+     * input (agent state, prompt, retry counts), the count of a retry task, the name and message of
+     * a guardrail (the review form shows them), and the dynamic tool config.
+     */
+    @Test
+    void readersOfAGuardedBlockGetNoExpressionForTheDataOfTheTurn() {
+        Pattern allowed =
+                Pattern.compile(
+                        "\\$\\{("
+                                + "[A-Za-z0-9_]+\\.taskId"
+                                + "|workflow\\.(variables|input)\\.[A-Za-z0-9_.]+"
+                                + "|[A-Za-z0-9_]+_retries\\.output\\.result"
+                                + "|[A-Za-z0-9_]+\\.output\\.result\\.(guardrail_name|message)"
+                                + "|mcp\\.output|api\\.output"
+                                + ")}");
+        List<WorkflowTask> readers =
+                compileEveryGuardedShape().stream()
+                        .filter(ToolCompilerTest::readsByReference)
+                        .toList();
+
+        assertThat(readers)
+                .extracting(WorkflowTask::getType)
+                .as("every kind of reader is in the scenarios")
+                .containsAll(ToolGuardrailTaskTypes.SYSTEM_TASK_TYPES)
+                .contains(
+                        ToolGuardrailWorkerTaskMapper.TASK_TYPE,
+                        ToolGuardrailReviewTaskMapper.TASK_TYPE,
+                        ToolCallApprovalTaskMapper.TASK_TYPE,
+                        "LLM_CHAT_COMPLETE");
+        for (WorkflowTask reader : readers) {
+            Matcher expressions =
+                    Pattern.compile("\\$\\{[^}]*}")
+                            .matcher(String.valueOf(reader.getInputParameters()));
+            while (expressions.find()) {
+                assertThat(expressions.group())
+                        .as("an input expression of %s", reader.getTaskReferenceName())
+                        .matches(allowed);
+            }
+        }
+    }
+
+    /**
+     * The tasks of the tool call routing for each shape of tool guardrail: a call and a result
+     * guardrail of each type (regex, custom, external, LLM judge, human review), with and without
+     * an approval gate, in the static and the dynamic routing.
+     */
+    private static List<WorkflowTask> compileEveryGuardedShape() {
+        GuardrailConfig regexCall =
+                GuardrailConfig.builder()
+                        .name("no_drop")
+                        .guardrailType("regex")
+                        .position("input")
+                        .patterns(List.of("DROP"))
+                        .mode("block")
+                        .onFail("retry")
+                        .build();
+        GuardrailConfig customCall = guardrailAt("pii", "input", "fix");
+        GuardrailConfig llmCall =
+                GuardrailConfig.builder()
+                        .name("policy")
+                        .guardrailType("llm")
+                        .position("input")
+                        .model("openai/gpt-4o-mini")
+                        .policy("No secrets.")
+                        .onFail("human")
+                        .build();
+        GuardrailConfig externalResult =
+                GuardrailConfig.builder()
+                        .name("remote")
+                        .guardrailType("external")
+                        .taskName("remote_check")
+                        .position("output")
+                        .onFail("retry")
+                        .build();
+        GuardrailConfig customResult = guardrailAt("redact", "output", "fix");
+        GuardrailConfig regexResultHuman =
+                GuardrailConfig.builder()
+                        .name("no_ssn")
+                        .guardrailType("regex")
+                        .position("output")
+                        .patterns(List.of("SSN"))
+                        .mode("block")
+                        .onFail("human")
+                        .model("openai/gpt-4o-mini")
+                        .build();
+        List<ToolConfig> tools =
+                List.of(
+                        workerTool("db", regexCall, customCall, customResult),
+                        workerTool("mail", llmCall, externalResult, regexResultHuman));
+        List<ToolConfig> approvalTools =
+                tools.stream()
+                        .map(
+                                tool ->
+                                        ToolConfig.builder()
+                                                .name(tool.getName())
+                                                .description(tool.getDescription())
+                                                .inputSchema(tool.getInputSchema())
+                                                .toolType("worker")
+                                                .guardrails(tool.getGuardrails())
+                                                .approvalRequired(true)
+                                                .build())
+                        .toList();
+        ToolCompiler tc = new ToolCompiler();
+        List<WorkflowTask> all = new ArrayList<>();
+        for (List<ToolConfig> set : List.of(tools, approvalTools)) {
+            boolean approval = set == approvalTools;
+            all.addAll(
+                    flatten(
+                            List.of(
+                                    tc.buildToolCallRoutingWithResult(
+                                                    "agent",
+                                                    "agent_llm",
+                                                    set,
+                                                    approval,
+                                                    "openai/gpt-4o")
+                                            .getRouterTask())));
+            all.addAll(
+                    flatten(
+                            List.of(
+                                    tc.buildToolCallRoutingDynamicWithResult(
+                                                    "agent",
+                                                    "agent_llm",
+                                                    set,
+                                                    approval,
+                                                    "openai/gpt-4o",
+                                                    "${mcp.output}",
+                                                    "${api.output}")
+                                            .getRouterTask())));
+        }
+        return all;
+    }
+
+    /** Whether {@code task} is one that reads the data of the turn by reference (CCOR-13900). */
+    private static boolean readsByReference(WorkflowTask task) {
+        Map<String, Object> input = task.getInputParameters();
+        return ToolGuardrailTaskTypes.SYSTEM_TASK_TYPES.contains(task.getType())
+                || ToolGuardrailWorkerTaskMapper.TASK_TYPE.equals(task.getType())
+                || ToolGuardrailReviewTaskMapper.TASK_TYPE.equals(task.getType())
+                || ToolCallApprovalTaskMapper.TASK_TYPE.equals(task.getType())
+                || (input != null
+                        && (input.containsKey(ToolGuardrailContent.JUDGE_CONTENT_SOURCE)
+                                || input.containsKey(ToolGuardrailReview.ANSWER_SOURCE)));
+    }
+
+    /** Where the worker of a guardrail reads its content. */
+    private static Pipeline readWorkerPipeline(WorkflowTask worker) {
+        return Pipeline.fromInput(
+                worker.getInputParameters().get(ToolGuardrailWorkerTaskMapper.PIPELINE));
+    }
+
+    /** What the decision task of the tool calls reads. */
+    private ToolCallDecision.Input readDecisionInput(List<WorkflowTask> tasks) {
+        return ToolCallDecision.Input.fromInput(
+                findTaskByRef(tasks, "agent_resolve_tool_calls")
+                        .getInputParameters()
+                        .get(ToolCallDecisionTask.DECISION));
     }
 }

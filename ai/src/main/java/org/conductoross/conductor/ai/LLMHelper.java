@@ -656,10 +656,26 @@ public class LLMHelper {
                     yield ToolResponseMessage.builder().responses(responses).build();
                 } catch (Exception e) {
                     log.error("error: {}", e.getMessage(), e);
-                    yield new SystemMessage(chatMessage.getMessage());
+                    yield new SystemMessage(toolMessageText(chatMessage, toolCalls));
                 }
             }
         };
+    }
+
+    /**
+     * The text of a tool message that cannot be sent as tool responses: its message text, or else
+     * the output of each call. A tool message carries its result in the output of each call, not as
+     * text (CCOR-13900), and a system message needs text.
+     */
+    private String toolMessageText(ChatMessage chatMessage, List<ToolCall> toolCalls) {
+        if (chatMessage.getMessage() != null) {
+            return chatMessage.getMessage();
+        }
+        List<String> outputs = new ArrayList<>();
+        for (ToolCall toolCall : toolCalls) {
+            outputs.add(toJSON(toolCall.getOutput()));
+        }
+        return String.join("\n", outputs);
     }
 
     private String toJSON(Object input) {

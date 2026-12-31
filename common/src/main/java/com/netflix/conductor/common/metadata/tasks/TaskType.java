@@ -12,7 +12,10 @@
  */
 package com.netflix.conductor.common.metadata.tasks;
 
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import com.netflix.conductor.annotations.protogen.ProtoEnum;
@@ -92,6 +95,20 @@ public enum TaskType {
 
     private static final Set<String> BUILT_IN_TASKS = new HashSet<>();
 
+    /**
+     * The constants by name, for {@link #of(String)}: an unknown name must cost no exception.
+     * Callers such as {@code WorkflowTask.has} call {@link #of(String)} for every task of a
+     * definition, and a definition can have many tasks of custom types: a system task type that a
+     * module adds, or a worker's task type.
+     */
+    private static final Map<String, TaskType> BY_NAME = new HashMap<>();
+
+    static {
+        for (TaskType type : values()) {
+            BY_NAME.put(type.name(), type);
+        }
+    }
+
     static {
         BUILT_IN_TASKS.add(TASK_TYPE_DECISION);
         BUILT_IN_TASKS.add(TASK_TYPE_SWITCH);
@@ -112,11 +129,10 @@ public enum TaskType {
      * @return The {@link TaskType} enum.
      */
     public static TaskType of(String taskType) {
-        try {
-            return TaskType.valueOf(taskType);
-        } catch (IllegalArgumentException iae) {
-            return TaskType.USER_DEFINED;
-        }
+        // As valueOf, a null name is an error; an unknown name is USER_DEFINED, without the
+        // exception that valueOf throws for it.
+        Objects.requireNonNull(taskType, "Name is null");
+        return BY_NAME.getOrDefault(taskType, USER_DEFINED);
     }
 
     public static boolean isBuiltIn(String taskType) {

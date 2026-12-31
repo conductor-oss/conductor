@@ -696,7 +696,12 @@ public class DeciderService {
      * mapper does not opt in, and when the rebuild fails. The caller then resolves the input
      * parameters, as for any other task.
      *
+     * <p>A mapper that ends the run ({@link TerminateWorkflowException}) ends it on a retry too, as
+     * it does when it first schedules the task: the resolved parameters lack what the mapper adds,
+     * for example the content that an LLM guardrail judge checks.
+     *
      * @param retried the new attempt; its task id, retry count and retried task id are set
+     * @throws TerminateWorkflowException when the mapper ends the run
      */
     public Optional<Map<String, Object>> rebuildInputForRetry(
             WorkflowModel workflow,
@@ -740,6 +745,8 @@ public class DeciderService {
                     retried.getTaskId(),
                     workflowTask.getType(),
                     mapped.size());
+        } catch (TerminateWorkflowException e) {
+            throw e;
         } catch (Exception e) {
             LOGGER.error(
                     "retry_input_rebuild_failed workflowId={} taskId={} taskType={}: resolving the"

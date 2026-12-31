@@ -132,7 +132,9 @@ class DeployedDefinitionCompatibilityTest {
         assertThat(completion.getMessages())
                 .extracting(ChatMessage::getRole)
                 .containsExactly(ChatMessage.Role.tool_call, ChatMessage.Role.tool);
-        assertThat(completion.getMessages().get(1).getMessage()).isEqualTo("code-17");
+        // The provider gets a tool result from the output of the tool call (LLMHelper).
+        assertThat(completion.getMessages().get(1).getToolCalls().get(0).getOutput())
+                .containsEntry("result", "code-17");
     }
 
     @Test
