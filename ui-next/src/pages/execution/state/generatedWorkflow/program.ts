@@ -1,32 +1,71 @@
-/** Step 1: make up a program, from a seed. */
+/** Stage 1: make up the code of a workflow. */
 
-/** A statement of the made-up code. */
-export type Step =
-  | { kind: "call"; name: string; outcome: Outcome; skipped: number }
+/** A statement of the code. */
+export type Statement =
+  /** Calls one task. */
+  | { kind: "call"; name: string; outcome: Outcome; chanceToSkip: number }
+  /** A `forEach` or a `doWhile` whose body is code: what this test is about. */
   | {
       kind: "loop";
       name: string;
-      passes: number;
       forEach: boolean;
-      silent: number;
-      body: Step[];
+      /** The items of a `forEach`, or the most passes of a `doWhile`: each run of it can make fewer. */
+      passes: number;
+      /** How likely a pass is to return at once, with no task called. */
+      chanceOfEmptyPass: number;
+      body: Statement[];
     }
   /** A plain Java `for`: the SDK does not see it, so nothing of it is recorded. */
-  | { kind: "plainFor"; times: number; body: Step[] }
+  | { kind: "plainFor"; times: number; body: Statement[] }
+  /** A loop of one task call: the server runs it, and has a task for it. */
   | { kind: "serverLoop"; name: string; forEach: boolean; fails: boolean[] }
+  /** `switchOn`: takes the case that has `body`. */
+  | { kind: "switch"; name: string; body: Statement[] }
   | {
       kind: "try";
-      body: Step[];
-      handler: Step[];
+      body: Statement[];
+      catches: "TaskFailure" | "Exception";
+      handler: Statement[];
       then: "goOn" | "rethrow" | "wrap" | "save";
     }
-  | { kind: "async"; name: string; lanes: Step[][]; join: "now" | "later" }
+  /** Starts branches that run at the same time, and joins them at once, later or never. */
+  | { kind: "async"; branches: Statement[][]; join: "now" | "later" }
   | { kind: "joinNext" }
   | { kind: "throwSaved" }
-  | { kind: "throwOwn"; tagged: boolean };
-type Outcome = "completes" | "fails" | "unanswered" | "retried";
+  /** Throws an exception that is not a task's failure. */
+  | { kind: "throwOwn"; inOverloadedMethod: boolean };
 
-/** The same seed gives the same numbers, so the same workflow. */
+type Outcome =
+  | "completes"
+  | "may fail"
+  | "a human task that may time out"
+  | "fails once, and is retried"
+  /** An event, or a workflow it starts: the code goes on at once, also when it fails. */
+  | "not waited for";
+
+/** How likely each kind of statement is. */
+const WEIGHTS: Record<Statement["kind"], number> = {
+  call: 36,
+  loop: 24,
+  try: 15,
+  async: 8,
+  plainFor: 8,
+  serverLoop: 5,
+  switch: 4,
+  joinNext: 2,
+  throwSaved: 2,
+  throwOwn: 2,
+};
+const OUTCOMES: Record<Outcome, number> = {
+  completes: 48,
+  "may fail": 30,
+  "a human task that may time out": 7,
+  "fails once, and is retried": 7,
+  "not waited for": 8,
+};
+const DEEPEST = 4;
+
+/** The same seed gives the same numbers, so the same workflow, on every computer. */
 export const random = (seed: number) => () => {
   seed = (seed + 0x6d2b79f5) | 0;
   let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
@@ -34,124 +73,152 @@ export const random = (seed: number) => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
-/** Makes up a program: what each call, loop and catch of it does. */
-export const makeUpProgram = (r: () => number): Step[] => {
-  const int = (n: number) => Math.floor(r() * n);
-  let names = 0;
-  const steps = (depth: number, min = 1): Step[] =>
-    Array.from({ length: min + int(2) }, () => step(depth));
-  const step = (depth: number): Step => {
-    const name = `n${++names}`;
-    const k = r();
-    if (depth >= 4 || k < 0.36) {
-      const o = r();
-      const outcome =
-        o < 0.55
-          ? "completes"
-          : o < 0.85
-            ? "fails"
-            : o < 0.93
-              ? "unanswered"
-              : "retried";
-      return { kind: "call", name, outcome, skipped: r() < 0.5 ? 0 : 0.5 };
-    }
-    if (k < 0.56) {
-      return {
-        kind: "loop",
-        name,
-        passes: 1 + int(4),
-        forEach: r() < 0.7,
-        silent: r() < 0.5 ? 0 : 0.4,
-        body: steps(depth + 1),
-      };
-    }
-    if (k < 0.62) {
-      return { kind: "plainFor", times: 2 + int(2), body: steps(depth + 1) };
-    }
-    if (k < 0.79) {
-      const t = r();
-      return {
-        kind: "try",
-        body: steps(depth + 1),
-        handler: r() < 0.7 ? steps(depth + 1) : [],
-        then:
-          t < 0.45 ? "goOn" : t < 0.8 ? "rethrow" : t < 0.9 ? "wrap" : "save",
-      };
-    }
-    if (k < 0.85) {
-      return {
-        kind: "serverLoop",
-        name,
-        forEach: r() < 0.5,
-        fails: Array.from({ length: 1 + int(3) }, () => r() < 0.4),
-      };
-    }
-    if (k < 0.93) {
-      return {
-        kind: "async",
-        name,
-        lanes: Array.from({ length: 1 + int(2) }, () => steps(depth + 1)),
-        join: r() < 0.5 ? "now" : "later",
-      };
-    }
-    if (k < 0.96) return { kind: "joinNext" };
-    if (k < 0.98) return { kind: "throwSaved" };
-    return { kind: "throwOwn", tagged: r() < 0.7 };
+/** Makes up a program. It always has a loop. */
+export const makeUpProgram = (r: () => number): Statement[] => {
+  const chance = (p: number) => r() < p;
+  const upTo = (n: number) => 1 + Math.floor(r() * n);
+  const pick = <T extends string>(weights: Record<T, number>): T => {
+    const all = Object.entries(weights) as [T, number][];
+    let at = r() * all.reduce((sum, [, weight]) => sum + weight, 0);
+    return (all.find(([, weight]) => (at -= weight) < 0) ?? all[0])[0];
   };
+
+  let names = 0;
+  const statements = (depth: number): Statement[] =>
+    Array.from({ length: upTo(2) }, () => statement(depth, pick(WEIGHTS)));
+
+  const statement = (depth: number, kind: Statement["kind"]): Statement => {
+    const name = `n${++names}`;
+    switch (depth < DEEPEST ? kind : "call") {
+      case "call":
+        return {
+          kind: "call",
+          name,
+          outcome: pick(OUTCOMES),
+          chanceToSkip: chance(0.5) ? 0 : 0.5,
+        };
+      case "loop":
+        return {
+          kind: "loop",
+          name,
+          forEach: chance(0.7),
+          passes: upTo(4),
+          chanceOfEmptyPass: chance(0.5) ? 0 : 0.4,
+          body: statements(depth + 1),
+        };
+      case "plainFor":
+        return {
+          kind: "plainFor",
+          times: 1 + upTo(2),
+          // most often around a loop, so that a loop has several runs in a row
+          body: chance(0.3)
+            ? statements(depth + 1)
+            : [statement(depth + 1, chance(0.5) ? "try" : "loop")],
+        };
+      case "serverLoop":
+        return {
+          kind: "serverLoop",
+          name,
+          forEach: chance(0.5),
+          fails: Array.from({ length: upTo(3) }, () => chance(0.4)),
+        };
+      case "switch":
+        return { kind: "switch", name, body: statements(depth + 1) };
+      case "try": {
+        const then = pick({ goOn: 45, rethrow: 35, wrap: 10, save: 10 });
+        return {
+          kind: "try",
+          body: chance(0.6)
+            ? statements(depth + 1)
+            : [statement(depth + 1, "loop")],
+          catches: then !== "save" && chance(0.4) ? "Exception" : "TaskFailure",
+          handler: chance(0.7) ? statements(depth + 1) : [],
+          then,
+        };
+      }
+      case "async":
+        return {
+          kind: "async",
+          branches: Array.from({ length: upTo(2) }, () =>
+            statements(depth + 1),
+          ),
+          join: chance(0.5) ? "now" : "later",
+        };
+      case "throwOwn":
+        return { kind: "throwOwn", inOverloadedMethod: chance(0.3) };
+      case "joinNext":
+        return { kind: "joinNext" };
+      case "throwSaved":
+        return { kind: "throwSaved" };
+    }
+  };
+
   return [
-    ...steps(0, 2),
-    ...(r() < 0.3 ? [{ kind: "throwSaved" } as Step] : []),
+    ...(chance(0.4) ? statements(0) : []),
+    statement(0, chance(0.6) ? "loop" : "try"),
+    statement(0, "loop"),
+    ...(chance(0.5) ? statements(0) : []),
+    ...(chance(0.3) ? [{ kind: "throwSaved" } as const] : []),
   ];
 };
 
 /** The program as Java, to read when its drawing is wrong. */
-export const toJava = (steps: Step[]): string => {
-  const indent = (text: string) => text.replace(/^(?=.)/gm, "    ");
-  const block = (body: Step[]) => `{\n${indent(toJava(body))}\n}`;
-  const what = {
-    completes: "",
-    fails: " // may fail",
-    unanswered: " // a human task that may time out",
-    retried: " // fails once, and is retried",
+export const toJava = (statements: Statement[]): string => {
+  const block = (lines: string[]) => {
+    const text = lines.filter((line) => line !== "").join("\n");
+    return text === "" ? "{ }" : `{\n${text.replace(/^(?=.)/gm, "    ")}\n}`;
   };
-  return steps
-    .map((s) => {
-      switch (s.kind) {
-        case "call":
-          return `${s.name}();${what[s.outcome]}`;
-        case "loop":
-          return s.forEach
-            ? `forEach("${s.name}", ${s.passes} items, item -> ${block(s.body)});`
-            : `doWhile("${s.name}", () -> ${block(s.body)}, ${s.passes} times);`;
-        case "plainFor":
-          return `for (int i = 0; i < ${s.times}; i++) ${block(s.body)}`;
-        case "serverLoop":
-          return s.forEach
-            ? `forEach("${s.name}", ${s.fails.length} items, step); // one task: the server runs it`
-            : `repeatUntil("${s.name}", step, ${s.fails.length} times);`;
-        case "try": {
-          const then = {
-            goOn: "",
-            rethrow: "\nthrow e;",
-            wrap: "\nthrow new IllegalStateException(e);",
-            save: "\nsaved = e;",
-          }[s.then];
-          const handler = indent(`${toJava(s.handler)}${then}`.trim());
-          return `try ${block(s.body)} catch (TaskFailure e) {\n${handler}\n}`;
-        }
-        case "async": {
-          const lanes = s.lanes.map((l) => `async(() -> ${block(l)})`);
-          return s.join === "now"
-            ? `join(${lanes.join(", ")});`
-            : lanes.map((l) => `futures.add(${l});`).join("\n");
-        }
-        case "joinNext":
-          return "join(futures.next());";
-        case "throwSaved":
-          return "if (saved != null) throw saved;";
-        case "throwOwn":
-          return "throw new IllegalStateException();";
+  const java = (s: Statement): string => {
+    switch (s.kind) {
+      case "call": {
+        const call = `${s.name}();`;
+        return `${s.chanceToSkip > 0 ? `if (sometimes()) ${call}` : call}${
+          s.outcome === "completes" ? "" : ` // ${s.outcome}`
+        }`;
       }
-    })
-    .join("\n");
+      case "loop": {
+        const body = block([
+          s.chanceOfEmptyPass > 0 ? "if (sometimes()) return;" : "",
+          toJava(s.body),
+        ]);
+        return s.forEach
+          ? `forEach("${s.name}", ${s.passes} items, item -> ${body});`
+          : `doWhile("${s.name}", () -> ${body}, up to ${s.passes} times);`;
+      }
+      case "plainFor":
+        return `for (int i = 0; i < ${s.times}; i++) ${block([toJava(s.body)])}`;
+      case "serverLoop":
+        return s.forEach
+          ? `forEach("${s.name}", ${s.fails.length} items, task); // the server runs it`
+          : `repeatUntil("${s.name}", task, ${s.fails.length} times); // the server runs it`;
+      case "switch":
+        return `switchOn("${s.name}", "a").when("a", () -> ${block([toJava(s.body)])}).otherwise(() -> other()).run();`;
+      case "try": {
+        const then = {
+          goOn: "",
+          rethrow: "throw e;",
+          wrap: "throw new IllegalStateException(e);",
+          save: "saved = e;",
+        }[s.then];
+        return `try ${block([toJava(s.body)])} catch (${s.catches} e) ${block([toJava(s.handler), then])}`;
+      }
+      case "async": {
+        const branches = s.branches.map(
+          (branch) => `async(() -> ${block([toJava(branch)])})`,
+        );
+        return s.join === "now"
+          ? `join(${branches.join(", ")});`
+          : branches.map((branch) => `futures.add(${branch});`).join("\n");
+      }
+      case "joinNext":
+        return "join(futures.next());";
+      case "throwSaved":
+        return "if (saved != null) throw saved;";
+      case "throwOwn":
+        return `throw new IllegalStateException();${
+          s.inOverloadedMethod ? " // in an overloaded method" : ""
+        }`;
+    }
+  };
+  return statements.map(java).join("\n");
 };

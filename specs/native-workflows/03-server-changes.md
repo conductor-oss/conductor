@@ -481,7 +481,7 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
      | Item 2 starts an `async` lane that fails, the code joins it after the loop, and nothing catches it | `COMPLETED`, 5 | `FAILED`, 5 |
      | Item 2 joins an `async` lane whose `forEach` of one task fails, and nothing catches it | `FAILED`, 2 | `COMPLETED`, 5 |
      | The body handles the failure of item 5, and the code throws it after the loop | `COMPLETED`, 5 | `FAILED`, 5 |
-     | In item 5, the body joins an `async` lane that handles the failure of its own last task | `COMPLETED`, 5 | `COMPLETED_WITH_ERRORS`, 5 |
+     | In item 5, the body joins an `async` lane that handles the failure of its own last task, or started a lane that fails and did not join it | `COMPLETED`, 5 | `COMPLETED_WITH_ERRORS`, 5 |
      | Item 3 stops the loop, and a `finally` around the loop calls a task | `FAILED`, 3 | `COMPLETED_WITH_ERRORS`, 3 |
      | A `doWhile` ends on the failure of attempt 3, and the code throws it and calls nothing before | `COMPLETED`, 3 | the task's failed status, 3 |
 
@@ -507,8 +507,16 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
        threw that failure out of the workflow, and called nothing in between.
      - A run that ended is drawn as in progress, or as canceled, while no task its lane made after
        it, and no mark of the lane's end on a task in it, shows that it ended.
-     - A run whose body only starts `async` lanes has too few passes: the SDK puts the lanes of
-       several passes in one fork, which has the pass of the first.
+     - The SDK puts `async` lanes started with no call in between in one fork, which has the pass of
+       the first. When they are of several passes, the run can have too few passes or the end of
+       another pass, or it can be drawn as two runs, or as one with the next.
+     - A completed `forEach` whose own lane made no task has the passes seen: only the tasks of that
+       lane have `metadata.loopItems`, and a fork made after the loop does not.
+     - A run is drawn twice when its entries are not together:
+       - the code caught an exception that is not a task's failure, called a task, and threw it
+         again: its `TERMINATE` has the loop it was first thrown in;
+       - in a `switchOn` case, the run started an `async` lane or threw such an exception, and that
+         ended the case: the fork or the `TERMINATE` comes after the `SWITCH`.
    - Each run becomes a `DO_WHILE` entry with that reference, whose `loopOver` holds the entries
      the run made. It also gets a `DO_WHILE` task whose iterations are its passes. A
      completed `forEach` has as many as `metadata.loopItems` gives, so a pass that called nothing

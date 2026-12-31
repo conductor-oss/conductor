@@ -1,98 +1,77 @@
 import { TaskStatus, TaskType } from "types";
-import { OwnException, StepFailure, type Ran } from "./run";
+import { NEVER_THROWN, OwnException, TaskFailure, type Ran } from "./run";
 
 /**
- * Step 3: keep only what the server records of the run. In 40% of the workflows the run stops
- * partway, so that some loops are in progress or canceled.
+ * Stage 3: keep only what the server has recorded. In 40% of the workflows this is while the
+ * workflow runs, or after it was stopped, so some loops did not end.
  */
 
 const { COMPLETED_WITH_ERRORS, FAILED, IN_PROGRESS, CANCELED } = TaskStatus;
 
 export const record = (ran: Ran, r: () => number) => {
-  const { entries, main, all, lanes, refOf, madeAt, endOf } = ran;
+  const { main, lanes, refOf, madeAt, endOf } = ran;
 
   let status = main.error ? "FAILED" : "COMPLETED";
   let end = main.error ? main.end : Math.max(...lanes.map((l) => l.end));
   if (r() < 0.4) {
-    status = r() < 0.6 ? "RUNNING" : "TERMINATED";
+    const stopped = r();
+    status =
+      stopped < 0.6 ? "RUNNING" : stopped < 0.9 ? "TERMINATED" : "TIMED_OUT";
     end *= r();
   }
+
+  let made = main.tasks;
   let terminate: any;
   if (status === "FAILED") {
-    const { error } = main;
+    // the workflow fails in the same step: what the code called since its last wait does not run
+    made = made.slice(0, main.tasksAtLast);
+    const { error, handed } = main;
     if (
-      error instanceof StepFailure &&
-      error === main.handed &&
-      main.steps === main.stepsWhenHanded
+      error instanceof TaskFailure &&
+      error === handed?.failure &&
+      main.callsMade === handed.callsMade
     ) {
-      // let go as it was handed: the task gets back the status it failed with
-      const failed = all.filter(
+      // nothing was called after the failure: the task gets back the status it failed with
+      made.findLast(
         (t) =>
           t.workflowTask.taskReferenceName === error.ref &&
           t.status === COMPLETED_WITH_ERRORS,
-      );
-      failed.at(-1).status = FAILED;
+      ).status = error.status;
     } else {
-      const at = error instanceof OwnException ? (error.at ?? []) : [];
-      const entry = {
-        name:
-          error instanceof StepFailure
-            ? "TaskFailure"
-            : "IllegalStateException",
-        taskReferenceName: refOf("throw"),
-        type: TaskType.TERMINATE,
-        inputParameters: {
-          terminationReason:
-            error instanceof StepFailure
-              ? `task ${error.ref} FAILED: failed`
-              : "IllegalStateException: failed",
-        },
-        metadata: {
-          lane: "main",
-          ...(at.length > 0 && {
-            loops: at.map((a) => a.run.name),
-            passes: at.map((a) => a.pass),
-          }),
-        },
-      };
-      madeAt.set(entry, end);
-      entries.push(entry);
-      terminate = {
-        referenceTaskName: entry.taskReferenceName,
-        taskDefName: entry.name,
-        taskType: entry.type,
-        workflowTask: entry,
-        status: FAILED,
-        iteration: 0,
-        inputData: {},
-        outputData: {},
-      };
+      terminate = makeTerminate(ran, refOf("throw"));
       madeAt.set(terminate, end);
+      madeAt.set(terminate.workflowTask, end);
       endOf.set(terminate, end);
-      at.forEach((a) => a.run.members.push({ task: terminate, pass: a.pass }));
+      main.entries.push(terminate.workflowTask);
     }
   }
 
-  // what the server had recorded when the execution stopped
   const until = (list: any[]): any[] =>
     list
-      .filter((e) => madeAt.get(e)! <= end)
-      .map((e) => {
-        if (e.forkTasks) e.forkTasks = e.forkTasks.map(until);
-        return e;
-      });
-  // the steps that failed and whose failure the code got: what the drawing has to find
+      .filter((entry) => madeAt.get(entry)! <= end)
+      .map((entry) => ({
+        ...entry,
+        ...(entry.forkTasks && { forkTasks: entry.forkTasks.map(until) }),
+        ...(entry.decisionCases && {
+          decisionCases: Object.fromEntries(
+            Object.entries<any[]>(entry.decisionCases).map(([key, list]) => [
+              key,
+              until(list),
+            ]),
+          ),
+        }),
+      }));
+
+  /** The tasks whose failure the code got, or a JOIN that names one. */
   const failures = new Set(
-    all.filter(
+    made.filter(
       (t) =>
         t.status === COMPLETED_WITH_ERRORS &&
-        t.taskType !== TaskType.HUMAN &&
-        (t.taskType !== TaskType.JOIN ||
-          t.waitedFor.some((f: any) => f.taskType !== TaskType.HUMAN)),
+        (t.failed ?? [t]).some((f: any) => !NEVER_THROWN.includes(f.taskType)),
     ),
   );
-  const definition = until(entries);
-  const tasks = all
+
+  const tasks = made
     .filter(
       (t) =>
         madeAt.get(t)! < end || (madeAt.get(t) === end && endOf.get(t) === end),
@@ -104,39 +83,83 @@ export const record = (ran: Ran, r: () => number) => {
     t.seq = i + 1;
     t.startTime = i + 1;
     t.endTime = i + 1;
+  });
+  tasks.forEach((t) => {
+    const { failed, waited, recorded } = t;
+    delete t.failed;
+    delete t.waited;
+    delete t.recorded;
     if (endOf.get(t)! > end) {
       t.status = status === "RUNNING" ? IN_PROGRESS : CANCELED;
       t.outputData = {};
+      if (waited) t.continuation = {};
+      return;
     }
-  });
-  tasks.forEach((t) => {
-    if (t.waitedFor?.length > 0 && t.status === COMPLETED_WITH_ERRORS) {
-      t.reasonForIncompletion = `${t.waitedFor.map((f: any) => `${f.taskDefName}/${f.taskId} `).join("")}completed with errors`;
+    if (failed?.length > 0) {
+      const names = failed.map((f: any) => `${f.taskDefName}/${f.taskId} `);
+      t.reasonForIncompletion = `${names.join("")}completed with errors`;
     }
-    delete t.waitedFor;
+    if (waited) t.continuation = recorded ? { recorded } : {};
   });
-  lanes.forEach((l) => {
-    if (l.end <= end && tasks.includes(l.last))
-      l.last.continuation = { done: true };
-  });
-  tasks.forEach((t) => {
-    if (t.waited) t.continuation = { ...t.continuation };
-    if (t.recorded && endOf.get(t)! <= end) {
-      t.continuation = { ...t.continuation, recorded: t.recorded };
-    }
-    delete t.waited;
-    delete t.recorded;
-  });
+  lanes
+    .filter((lane) => lane.end <= end && tasks.includes(lane.last))
+    .forEach((lane) => (lane.last.continuation.done = true));
 
   return {
     execution: {
       status,
-      workflowDefinition: { metadata: { native: {} }, tasks: definition },
+      workflowDefinition: {
+        metadata: { native: {} },
+        tasks: until(main.entries),
+      },
       tasks,
     },
     end,
     failures,
   };
+};
+
+/** The task that shows the exception that failed the workflow, after the last entry of the code. */
+const makeTerminate = ({ main }: Ran, ref: string) => {
+  const { error } = main;
+  const at = (error instanceof OwnException && error.at) || [];
+  const isTask = error instanceof TaskFailure;
+  const entry = {
+    name: isTask ? "TaskFailure" : "IllegalStateException",
+    taskReferenceName: ref,
+    type: TaskType.TERMINATE,
+    inputParameters: {
+      terminationReason: isTask
+        ? `task ${error.ref} ${error.status}: failed`
+        : "IllegalStateException: failed",
+    },
+    metadata: {
+      lane: "main",
+      ...(at.length > 0 && {
+        loops: at.map((a) => a.run.name),
+        passes: at.map((a) => a.pass),
+        loopItems: Object.fromEntries(
+          at.filter((a) => a.run.items).map(({ run }) => [run.name, run.items]),
+        ),
+      }),
+    },
+  };
+  const task = {
+    referenceTaskName: ref,
+    taskDefName: entry.name,
+    taskType: entry.type,
+    workflowTask: entry,
+    status: FAILED,
+    iteration: 0,
+    inputData: {},
+    outputData: {},
+  };
+  at.forEach(({ run, pass }) => {
+    // a loop that ended before the code went on, and threw the exception again, is not in it
+    if (run.callsAtEnd === main.callsMade) run.members.push({ task, pass });
+    else run.isSplit = true;
+  });
+  return task;
 };
 
 export type Recorded = ReturnType<typeof record>;
