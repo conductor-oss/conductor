@@ -389,6 +389,7 @@ public class ToolCompiler {
                         llmRef,
                         effectiveTools,
                         guardrailRefs,
+                        null,
                         toolCallsRef ->
                                 hasApproval
                                         ? buildToolCallWithApproval(
@@ -704,7 +705,12 @@ public class ToolCompiler {
             // Merge _state_updates from tool outputs and persist to workflow variable
             chain.addAll(
                     buildToolResultTasks(
-                            agentName, joinTask.getTaskReferenceName(), p, tools, toolCallsRef));
+                            agentName,
+                            joinTask.getTaskReferenceName(),
+                            p,
+                            tools,
+                            toolCallsRef,
+                            null));
         }
 
         return chain;
@@ -820,16 +826,31 @@ public class ToolCompiler {
         private final String toolsRef;
         private final String mcpConfigRef;
         private final String apiConfigRef;
+        private final String toolOwnersRef;
 
         public DiscoveryResult(
                 List<WorkflowTask> preTasks,
                 String toolsRef,
                 String mcpConfigRef,
                 String apiConfigRef) {
+            this(preTasks, toolsRef, mcpConfigRef, apiConfigRef, null);
+        }
+
+        /**
+         * @param toolOwnersRef {@code ${...}} expression for the owners of the discovered tools:
+         *     tool name → the names of the MCP or API tool configs that own it
+         */
+        public DiscoveryResult(
+                List<WorkflowTask> preTasks,
+                String toolsRef,
+                String mcpConfigRef,
+                String apiConfigRef,
+                String toolOwnersRef) {
             this.preTasks = preTasks;
             this.toolsRef = toolsRef;
             this.mcpConfigRef = mcpConfigRef;
             this.apiConfigRef = apiConfigRef;
+            this.toolOwnersRef = toolOwnersRef;
         }
 
         /** Convenience constructor for MCP-only discovery (no apiConfigRef). */
@@ -851,6 +872,11 @@ public class ToolCompiler {
 
         public String getApiConfigRef() {
             return apiConfigRef;
+        }
+
+        /** The owners of the discovered tools, or null (see the constructor). */
+        public String getToolOwnersRef() {
+            return toolOwnersRef;
         }
     }
 
@@ -910,6 +936,7 @@ public class ToolCompiler {
                                 : mcpDiscH);
                 serverMap.put(serverUrl, serverInfo);
             }
+            addOwner(serverMap, serverUrl, tool.getName());
             Object mt = cfg.get("max_tools");
             if (mt instanceof Number) {
                 maxTools = ((Number) mt).intValue();
@@ -1017,7 +1044,32 @@ public class ToolCompiler {
                 servers.size(),
                 maxTools);
 
-        return new DiscoveryResult(preTasks, toolsRef, mcpConfigRef, apiConfigRef);
+        return new DiscoveryResult(
+                preTasks,
+                toolsRef,
+                mcpConfigRef,
+                apiConfigRef,
+                "${" + prepareRef + ".output.result.toolOwners}");
+    }
+
+    /**
+     * Records {@code toolName} as an owner of the server or spec at {@code url}. Two tool configs
+     * can use one server; discovery lists it once. The discovery prepare step makes each owner an
+     * owner of every tool that the server lists ({@code toolOwners}), so that the guardrails and
+     * the approval of an MCP or API tool config apply to the calls of those tools.
+     */
+    @SuppressWarnings("unchecked")
+    private static void addOwner(
+            Map<String, Map<String, Object>> byUrl, String url, String toolName) {
+        Map<String, Object> info = byUrl.get(url);
+        if (info == null || toolName == null) {
+            return;
+        }
+        List<String> owners =
+                (List<String>) info.computeIfAbsent("owners", k -> new ArrayList<String>());
+        if (!owners.contains(toolName)) {
+            owners.add(toolName);
+        }
     }
 
     // ── API Discovery ─────────────────────────────────────────────────────
@@ -1067,6 +1119,7 @@ public class ToolCompiler {
                                 : apiHeaders);
                 specMap.put(specUrl, specInfo);
             }
+            addOwner(specMap, specUrl, tool.getName());
             Object mt = cfg.get("max_tools");
             if (mt instanceof Number) {
                 maxTools = ((Number) mt).intValue();
@@ -1173,7 +1226,12 @@ public class ToolCompiler {
                 apiServers.size(),
                 maxTools);
 
-        return new DiscoveryResult(preTasks, toolsRef, null, apiConfigRef);
+        return new DiscoveryResult(
+                preTasks,
+                toolsRef,
+                null,
+                apiConfigRef,
+                "${" + prepareRef + ".output.result.toolOwners}");
     }
 
     /**
@@ -1218,6 +1276,7 @@ public class ToolCompiler {
                                 : mcpH);
                 mcpServerMap.put(serverUrl, serverInfo);
             }
+            addOwner(mcpServerMap, serverUrl, tool.getName());
             Object mt = cfg.get("max_tools");
             if (mt instanceof Number) maxTools = ((Number) mt).intValue();
         }
@@ -1263,6 +1322,7 @@ public class ToolCompiler {
                                 : apiH);
                 apiSpecMap.put(specUrl, specInfo);
             }
+            addOwner(apiSpecMap, specUrl, tool.getName());
             Object mt = cfg.get("max_tools");
             if (mt instanceof Number) maxTools = ((Number) mt).intValue();
         }
@@ -1375,7 +1435,12 @@ public class ToolCompiler {
                 apiServers.size(),
                 maxTools);
 
-        return new DiscoveryResult(preTasks, toolsRef, mcpConfigRef, apiConfigRef);
+        return new DiscoveryResult(
+                preTasks,
+                toolsRef,
+                mcpConfigRef,
+                apiConfigRef,
+                "${" + prepareRef + ".output.result.toolOwners}");
     }
 
     /** Build a dynamic filter chain for API discovery (uses _api_ prefixed task refs). */
@@ -1585,6 +1650,25 @@ public class ToolCompiler {
             String model,
             String mcpConfigRef,
             String apiConfigRef) {
+        return buildToolCallRoutingDynamicWithResult(
+                agentName, llmRef, tools, hasApproval, model, mcpConfigRef, apiConfigRef, null);
+    }
+
+    /**
+     * As above, with the owners of the discovered tools (see {@link
+     * DiscoveryResult#getToolOwnersRef()}). An MCP or API tool config owns the tools that its
+     * server lists at run time: its guardrails check their calls and results, and its {@code
+     * approval_required} holds their calls for a person.
+     */
+    public ToolCallRoutingResult buildToolCallRoutingDynamicWithResult(
+            String agentName,
+            String llmRef,
+            List<ToolConfig> tools,
+            boolean hasApproval,
+            String model,
+            String mcpConfigRef,
+            String apiConfigRef,
+            String toolOwnersRef) {
         agentName = AgentCompiler.toRef(agentName);
         List<String[]> guardrailRefs = new ArrayList<>();
 
@@ -1611,6 +1695,7 @@ public class ToolCompiler {
                         llmRef,
                         tools,
                         guardrailRefs,
+                        toolOwnersRef,
                         toolCallsRef ->
                                 hasApproval
                                         ? buildToolCallWithApprovalDynamic(
@@ -1619,14 +1704,16 @@ public class ToolCompiler {
                                                 model,
                                                 tools,
                                                 mcpConfigRef,
-                                                apiConfigRef)
+                                                apiConfigRef,
+                                                toolOwnersRef)
                                         : buildForkChainDynamicForCalls(
                                                 agentRef,
                                                 toolCallsRef,
                                                 tools,
                                                 "",
                                                 mcpConfigRef,
-                                                apiConfigRef));
+                                                apiConfigRef,
+                                                toolOwnersRef));
 
         Map<String, List<WorkflowTask>> decisionCases = new LinkedHashMap<>();
         decisionCases.put("tool_call", toolCallCase.caseTasks());
@@ -1655,7 +1742,7 @@ public class ToolCompiler {
             String mcpConfigRef,
             String apiConfigRef) {
         return buildForkChainDynamicForCalls(
-                agentName, toolCallsOf(llmRef), tools, prefix, mcpConfigRef, apiConfigRef);
+                agentName, toolCallsOf(llmRef), tools, prefix, mcpConfigRef, apiConfigRef, null);
     }
 
     /**
@@ -1668,7 +1755,8 @@ public class ToolCompiler {
             List<ToolConfig> tools,
             String prefix,
             String mcpConfigRef,
-            String apiConfigRef) {
+            String apiConfigRef,
+            String toolOwnersRef) {
         String p = (prefix != null && !prefix.isEmpty()) ? prefix + "_" : "";
 
         Object[] enrichResult =
@@ -1690,7 +1778,12 @@ public class ToolCompiler {
             chain.add(joinTask);
             chain.addAll(
                     buildToolResultTasks(
-                            agentName, joinTask.getTaskReferenceName(), p, tools, toolCallsRef));
+                            agentName,
+                            joinTask.getTaskReferenceName(),
+                            p,
+                            tools,
+                            toolCallsRef,
+                            toolOwnersRef));
         }
         return chain;
     }
@@ -1853,7 +1946,8 @@ public class ToolCompiler {
             String model,
             List<ToolConfig> tools,
             String mcpConfigRef,
-            String apiConfigRef) {
+            String apiConfigRef,
+            String toolOwnersRef) {
         // Reuse the same approval logic but with dynamic fork chains
         // (simplified: delegate to existing approval logic, replacing fork chain builders)
 
@@ -1877,16 +1971,24 @@ public class ToolCompiler {
         checkInputs.put(
                 "expression",
                 "(function() {"
+                        + JavaScriptBuilder.belongsToFunction()
                         + "var approvalTools = "
                         + approvalJson
                         + ";"
+                        + "var owners = $.toolOwners || {};"
                         + "var tcs = $.tool_calls || [];"
                         + "for (var i = 0; i < tcs.length; i++) {"
-                        + "  if (approvalTools[tcs[i].name]) return {needs_approval: true};"
+                        + "  for (var t in approvalTools) {"
+                        + "    if (tcs[i] && belongsTo(owners, tcs[i].name, t))"
+                        + "      return {needs_approval: true};"
+                        + "  }"
                         + "}"
                         + "return {needs_approval: false};"
                         + "})()");
         checkInputs.put("tool_calls", toolCallsRef);
+        if (toolOwnersRef != null) {
+            checkInputs.put("toolOwners", toolOwnersRef);
+        }
         checkTask.setInputParameters(checkInputs);
 
         WorkflowTask approvalSwitch = new WorkflowTask();
@@ -1903,13 +2005,25 @@ public class ToolCompiler {
         // needs_approval case: same as buildToolCallWithApproval but with dynamic fork chains
         List<WorkflowTask> approvalCaseTasks =
                 buildApprovalCaseTasksDynamic(
-                        agentName, toolCallsRef, model, tools, mcpConfigRef, apiConfigRef);
+                        agentName,
+                        toolCallsRef,
+                        model,
+                        tools,
+                        mcpConfigRef,
+                        apiConfigRef,
+                        toolOwnersRef);
         gateCases.put("needs_approval", approvalCaseTasks);
         approvalSwitch.setDecisionCases(gateCases);
 
         List<WorkflowTask> directChain =
                 buildForkChainDynamicForCalls(
-                        agentName, toolCallsRef, tools, "direct", mcpConfigRef, apiConfigRef);
+                        agentName,
+                        toolCallsRef,
+                        tools,
+                        "direct",
+                        mcpConfigRef,
+                        apiConfigRef,
+                        toolOwnersRef);
         approvalSwitch.setDefaultCase(directChain);
 
         return List.of(checkTask, approvalSwitch);
@@ -1925,7 +2039,8 @@ public class ToolCompiler {
             String model,
             List<ToolConfig> tools,
             String mcpConfigRef,
-            String apiConfigRef) {
+            String apiConfigRef,
+            String toolOwnersRef) {
         String humanRef = agentName + "_approval_human";
         HumanTaskBuilder.Pipeline pipeline =
                 HumanTaskBuilder.create(humanRef, agentName + " Tool Approval")
@@ -1946,7 +2061,13 @@ public class ToolCompiler {
 
         List<WorkflowTask> approvedChain =
                 buildForkChainDynamicForCalls(
-                        agentName, toolCallsRef, tools, "approved", mcpConfigRef, apiConfigRef);
+                        agentName,
+                        toolCallsRef,
+                        tools,
+                        "approved",
+                        mcpConfigRef,
+                        apiConfigRef,
+                        toolOwnersRef);
         approvalRoute.setDecisionCases(Map.of("approved", approvedChain));
 
         WorkflowTask setRejectionOutput = new WorkflowTask();
@@ -2183,7 +2304,8 @@ public class ToolCompiler {
             String joinRef,
             String prefix,
             List<ToolConfig> tools,
-            String toolCallsRef) {
+            String toolCallsRef,
+            String toolOwnersRef) {
         List<ToolConfig> checkedTools =
                 tools == null
                         ? List.of()
@@ -2199,7 +2321,16 @@ public class ToolCompiler {
         List<Map<String, Object>> groups = new ArrayList<>();
         GuardrailCompiler gc = new GuardrailCompiler(retriesKeyWithoutPath(agentRef, p));
         for (ToolConfig tool : checkedTools) {
-            tasks.add(checkOneToolResult(agentRef, p, joinOutput, toolCallsRef, tool, gc, groups));
+            tasks.add(
+                    checkOneToolResult(
+                            agentRef,
+                            p,
+                            joinOutput,
+                            toolCallsRef,
+                            toolOwnersRef,
+                            tool,
+                            gc,
+                            groups));
         }
 
         String applyRef = agentRef + "_" + p + "apply_tool_results";
@@ -2212,6 +2343,7 @@ public class ToolCompiler {
         applyInputs.put("joinOutput", joinOutput);
         applyInputs.put("toolCalls", toolCallsRef);
         applyInputs.put("groups", groups);
+        putToolOwners(applyInputs, toolOwnersRef);
         applyTask.setInputParameters(applyInputs);
         tasks.add(applyTask);
 
@@ -2249,6 +2381,7 @@ public class ToolCompiler {
             String p,
             String joinOutput,
             String toolCallsRef,
+            String toolOwnersRef,
             ToolConfig tool,
             GuardrailCompiler gc,
             List<Map<String, Object>> outGroups) {
@@ -2266,6 +2399,7 @@ public class ToolCompiler {
         formatInputs.put("joinOutput", joinOutput);
         formatInputs.put("toolCalls", toolCallsRef);
         formatInputs.put("tool", tool.getName());
+        putToolOwners(formatInputs, toolOwnersRef);
         formatTask.setInputParameters(formatInputs);
         block.add(formatTask);
 
@@ -2286,7 +2420,12 @@ public class ToolCompiler {
         outGroups.add(group);
 
         return buildToolBlockSwitch(
-                blockRef + "_result_guard", "ran", toolCallsRef, tool.getName(), block);
+                blockRef + "_result_guard",
+                "ran",
+                toolCallsRef,
+                toolOwnersRef,
+                tool.getName(),
+                block);
     }
 
     /**
@@ -2302,6 +2441,7 @@ public class ToolCompiler {
             String switchRef,
             String caseLabel,
             String toolCallsRef,
+            String toolOwnersRef,
             String toolName,
             List<WorkflowTask> block) {
         WorkflowTask toolSwitch = new WorkflowTask();
@@ -2310,11 +2450,13 @@ public class ToolCompiler {
         toolSwitch.setTaskReferenceName(switchRef);
         toolSwitch.setEvaluatorType("graaljs");
         toolSwitch.setExpression(
-                "(function() { var tcs = $.toolCalls || [];"
+                "(function() { "
+                        + JavaScriptBuilder.belongsToFunction()
+                        + " var tcs = $.toolCalls || []; var owners = $.toolOwners || {};"
                         + " for (var i = 0; i < tcs.length; i++) {"
-                        + " if (tcs[i] && tcs[i].name == "
+                        + " if (tcs[i] && belongsTo(owners, tcs[i].name, "
                         + JavaScriptBuilder.toJson(toolName)
-                        + ") return '"
+                        + ")) return '"
                         + caseLabel
                         + "'; }"
                         + " return 'not_"
@@ -2322,12 +2464,24 @@ public class ToolCompiler {
                         + "'; })()");
         Map<String, Object> switchInputs = new LinkedHashMap<>();
         switchInputs.put("toolCalls", toolCallsRef);
+        putToolOwners(switchInputs, toolOwnersRef);
         toolSwitch.setInputParameters(switchInputs);
         Map<String, List<WorkflowTask>> cases = new LinkedHashMap<>();
         cases.put(caseLabel, block);
         toolSwitch.setDecisionCases(cases);
         toolSwitch.setDefaultCase(new ArrayList<>());
         return toolSwitch;
+    }
+
+    /**
+     * Adds the owners of the discovered tools to the inputs of a task that matches calls to a tool
+     * config (see {@link DiscoveryResult#getToolOwnersRef()}). Without discovery there are none:
+     * every call belongs to the config of its own name.
+     */
+    private static void putToolOwners(Map<String, Object> inputs, String toolOwnersRef) {
+        if (toolOwnersRef != null) {
+            inputs.put("toolOwners", toolOwnersRef);
+        }
     }
 
     /**
@@ -2361,6 +2515,7 @@ public class ToolCompiler {
             String llmRef,
             List<ToolConfig> tools,
             List<String[]> outGuardrailRefs,
+            String toolOwnersRef,
             Function<String, List<WorkflowTask>> buildExecutionChain) {
         List<ToolConfig> guardedTools =
                 tools == null
@@ -2378,7 +2533,9 @@ public class ToolCompiler {
         List<Map<String, Object>> groups = new ArrayList<>();
         GuardrailCompiler gc = new GuardrailCompiler();
         for (ToolConfig tool : guardedTools) {
-            tasks.add(guardOneTool(agentName, llmRef, tool, gc, groups, outGuardrailRefs));
+            tasks.add(
+                    guardOneTool(
+                            agentName, llmRef, toolOwnersRef, tool, gc, groups, outGuardrailRefs));
         }
 
         // 2. Resolve the calls to run
@@ -2391,6 +2548,7 @@ public class ToolCompiler {
         resolveInputs.put("expression", JavaScriptBuilder.resolveToolCallsScript());
         resolveInputs.put("toolCalls", toolCallsOf(llmRef));
         resolveInputs.put("groups", groups);
+        putToolOwners(resolveInputs, toolOwnersRef);
         resolveTask.setInputParameters(resolveInputs);
         tasks.add(resolveTask);
 
@@ -2428,6 +2586,7 @@ public class ToolCompiler {
     private WorkflowTask guardOneTool(
             String agentName,
             String llmRef,
+            String toolOwnersRef,
             ToolConfig tool,
             GuardrailCompiler gc,
             List<Map<String, Object>> outGroups,
@@ -2446,6 +2605,7 @@ public class ToolCompiler {
         formatInputs.put("expression", JavaScriptBuilder.formatToolCallsScript());
         formatInputs.put("tool_calls", toolCallsOf(llmRef));
         formatInputs.put("tool", tool.getName());
+        putToolOwners(formatInputs, toolOwnersRef);
         formatTask.setInputParameters(formatInputs);
         block.add(formatTask);
 
@@ -2466,7 +2626,12 @@ public class ToolCompiler {
 
         // Run the block only in a turn that calls this tool
         return buildToolBlockSwitch(
-                blockRef + "_guard", "called", toolCallsOf(llmRef), tool.getName(), block);
+                blockRef + "_guard",
+                "called",
+                toolCallsOf(llmRef),
+                toolOwnersRef,
+                tool.getName(),
+                block);
     }
 
     /**

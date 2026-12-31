@@ -143,6 +143,78 @@ class EnrichToolsScriptTest {
         return result;
     }
 
+    /**
+     * CCOR-13882: the prepare step records, for each discovered tool, the tool configs that own it.
+     * Two configs can use one server (discovery lists it once), and one tool name can come from two
+     * servers.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void mcpPrepareRecordsTheConfigsThatOwnEachDiscoveredTool() throws Exception {
+        String servers =
+                "[{\"serverUrl\":\"http://fs\",\"headers\":{},\"owners\":[\"fs_read\",\"fs_write\"]},"
+                        + "{\"serverUrl\":\"http://gh\",\"headers\":{},\"owners\":[\"github\"]}]";
+        String script = JavaScriptBuilder.mcpPrepareScript("[]", 2, servers, 64);
+
+        Map<String, Object> result =
+                evaluateWithJavaInputs(
+                        script,
+                        map(
+                                "discovered_0",
+                                List.of(map("name", "read_file"), map("name", "write_file")),
+                                "discovered_1",
+                                List.of(map("name", "create_issue"), map("name", "read_file"))));
+
+        assertThat((Map<String, Object>) result.get("toolOwners"))
+                .containsEntry("read_file", List.of("fs_read", "fs_write", "github"))
+                .containsEntry("write_file", List.of("fs_read", "fs_write"))
+                .containsEntry("create_issue", List.of("github"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void discoveryPrepareRecordsTheOwnersOfMcpAndApiTools() throws Exception {
+        String script =
+                JavaScriptBuilder.apiPrepareScript(
+                        "[]",
+                        1,
+                        "[{\"serverUrl\":\"http://mcp\",\"headers\":{},\"owners\":[\"testkit_mcp\"]}]",
+                        1,
+                        "[{\"specUrl\":\"http://api/docs\",\"headers\":{},\"owners\":[\"testkit_api\"]}]",
+                        64);
+
+        Map<String, Object> result =
+                evaluateWithJavaInputs(
+                        script,
+                        map(
+                                "mcp_discovered_0",
+                                List.of(map("name", "math_add")),
+                                "api_discovered_0",
+                                map(
+                                        "baseUrl",
+                                        "http://api",
+                                        "tools",
+                                        List.of(
+                                                map(
+                                                        "name",
+                                                        "math_add",
+                                                        "method",
+                                                        "GET",
+                                                        "path",
+                                                        "/add"),
+                                                map(
+                                                        "name",
+                                                        "get_user",
+                                                        "method",
+                                                        "GET",
+                                                        "path",
+                                                        "/u")))));
+
+        assertThat((Map<String, Object>) result.get("toolOwners"))
+                .containsEntry("math_add", List.of("testkit_mcp", "testkit_api"))
+                .containsEntry("get_user", List.of("testkit_api"));
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void decisionToolBecomesDecisionBackedSwitch() throws Exception {

@@ -111,6 +111,8 @@ def send_email(to: str, subject: str, body: str) -> dict:
 
 This has two independent controls: the guardrail rejects unsafe arguments before the tool call, and `approval_required=True` creates a human decision point for an otherwise acceptable write. The tool should still be idempotent because retries and ambiguous network failures can occur around external side effects.
 
+Tool guardrails and `approval_required` work on every tool type that the model calls by name: worker tools, HTTP, agent and workflow tools, human, media, RAG and web tools. An MCP tool or an API tool stands for a whole server: its guardrails and its `approval_required` apply to every tool that the server lists at run time. The `Tool:` line that a guardrail checks names the tool that the model called, for example `Tool: create_issue` for a GitHub MCP server. When two servers list a tool with the same name, the guardrails of both tools check its calls. When the guardrails of more than one tool check the same call or result, a block by any of them blocks it, and a fix applies only when all of them make the same fix. To fix the calls or results of a server, put all of its guardrails on one tool.
+
 ## Bound what the agent can do
 
 Guardrails are one layer of a larger policy boundary:

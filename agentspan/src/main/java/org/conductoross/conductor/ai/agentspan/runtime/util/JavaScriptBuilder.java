@@ -80,6 +80,52 @@ public class JavaScriptBuilder {
      */
     public static final String RESULT_CHECKED_TOOLS = "_result_checked_tools";
 
+    /**
+     * Input of the agent's LLM task: the owners of the tools that discovery found (see {@link
+     * #BELONGS_TO_JS}), so that the history mapper can tell that a call of a discovered tool is a
+     * call of an MCP or API tool config with result guardrails (decision D15).
+     */
+    public static final String TOOL_OWNERS = "_tool_owners";
+
+    /**
+     * JavaScript {@code belongsTo(owners, name, tool)}: whether a call of {@code name} is a call of
+     * the tool config {@code tool}. A call belongs to the config of its own name. An MCP or API
+     * tool config stands for a server: it also owns the tools that its server lists at run time.
+     * Discovery records them in {@code owners}: tool name → the names of the configs that own it
+     * ({@code toolOwners} in the output of the discovery prepare step). Without discovery, {@code
+     * owners} is empty or missing.
+     */
+    private static final String BELONGS_TO_JS =
+            "function belongsTo(owners, name, tool) {"
+                    + "  if (name === tool) return true;"
+                    + "  var o = owners ? owners[name] : null;"
+                    + "  if (!o) return false;"
+                    + "  for (var i = 0; i < o.length; i++) { if (o[i] === tool) return true; }"
+                    + "  return false;"
+                    + "}";
+
+    /**
+     * JavaScript for the discovery prepare scripts: {@code toolOwners} (tool name → the names of
+     * the tool configs that own it) and {@code _own(name, owners)}, which records the configs of a
+     * server (its {@code owners}, baked in at compile time) as owners of one of its tools. The map
+     * has no prototype: a server can list a tool with the name of an {@code Object} property, for
+     * example {@code constructor} or {@code toString}.
+     */
+    private static final String TOOL_OWNERS_JS =
+            "  var toolOwners = Object.create(null);"
+                    + "  function _own(name, owners) {"
+                    + "    if (!owners) return;"
+                    + "    var l = toolOwners[name] || (toolOwners[name] = []);"
+                    + "    for (var oi = 0; oi < owners.length; oi++) {"
+                    + "      if (l.indexOf(owners[oi]) < 0) l.push(owners[oi]);"
+                    + "    }"
+                    + "  }";
+
+    /** {@link #BELONGS_TO_JS}, for expressions that the compiler builds itself. */
+    public static String belongsToFunction() {
+        return BELONGS_TO_JS;
+    }
+
     /** What the model gets for a failed attempt of a tool that has a result guardrail. */
     public static final String TOOL_FAILED_MESSAGE =
             "The tool call failed. A guardrail checks the results of this tool, so the error"
@@ -116,23 +162,35 @@ public class JavaScriptBuilder {
                     + "}";
 
     /**
-     * JavaScript helpers for the results of a JOIN: {@code keysOfTool(joinOutput, calls, tool)}
-     * gives the JOIN keys of the calls to {@code tool} (a dynamic task reference starts with the
-     * reference of its call and {@code _}), and {@code resultText(entry)} gives the text of one
+     * JavaScript helpers for the results of a JOIN: {@code namedKeysOfTool(joinOutput, calls, tool,
+     * owners)} gives {@code {key, name}} for each JOIN key of a call of the tool config {@code
+     * tool} (see {@link #BELONGS_TO_JS}; a dynamic task reference starts with the reference of its
+     * call and {@code _}), {@code name} being the tool that the model called; {@code
+     * keysOfTool(...)} gives the keys only; and {@code resultText(entry)} gives the text of one
      * result, as the history mapper shows it to the model.
      */
     private static final String TOOL_RESULTS_JS =
-            "function keysOfTool(joinOutput, calls, tool) {"
+            BELONGS_TO_JS
+                    + "function namedKeysOfTool(joinOutput, calls, tool, owners) {"
                     + "  var refs = [];"
                     + "  for (var c = 0; c < calls.length; c++) {"
-                    + "    if (calls[c] && calls[c].name === tool) refs.push(String(calls[c].taskReferenceName || calls[c].name));"
+                    + "    if (calls[c] && belongsTo(owners, calls[c].name, tool))"
+                    + "      refs.push({ref: String(calls[c].taskReferenceName || calls[c].name), name: calls[c].name});"
                     + "  }"
                     + "  var keys = [];"
                     + "  for (var k in joinOutput) {"
                     + "    for (var r = 0; r < refs.length; r++) {"
-                    + "      if (k === refs[r] || k.indexOf(refs[r] + '_') === 0) { keys.push(k); break; }"
+                    + "      if (k === refs[r].ref || k.indexOf(refs[r].ref + '_') === 0) {"
+                    + "        keys.push({key: k, name: refs[r].name}); break;"
+                    + "      }"
                     + "    }"
                     + "  }"
+                    + "  return keys;"
+                    + "}"
+                    + "function keysOfTool(joinOutput, calls, tool, owners) {"
+                    + "  var named = namedKeysOfTool(joinOutput, calls, tool, owners);"
+                    + "  var keys = [];"
+                    + "  for (var n = 0; n < named.length; n++) keys.push(named[n].key);"
                     + "  return keys;"
                     + "}"
                     + "function resultText(entry) {"
@@ -599,8 +657,9 @@ public class JavaScriptBuilder {
      * Build JavaScript that formats tool call inputs into a readable string for guardrail
      * evaluation.
      *
-     * <p>Input: {@code $.tool_calls} — array of {@code {name, input}} objects — and {@code $.tool},
-     * an optional tool name: when it is set, only the calls of that tool are formatted. Output:
+     * <p>Input: {@code $.tool_calls} — array of {@code {name, input}} objects — {@code $.tool}, an
+     * optional tool config name: when it is set, only the calls of that tool are formatted — and
+     * {@code $.toolOwners}, the owners of discovered tools (see {@link #BELONGS_TO_JS}). Output:
      * {@code {formatted: "Tool: name\nArguments: {...}\n---\n...", count: N}}
      *
      * <p>The calls go through {@code toPlain}: with the restricted host access of the server,
@@ -610,12 +669,14 @@ public class JavaScriptBuilder {
     public static String formatToolCallsScript() {
         return iife(
                 TO_PLAIN
+                        + BELONGS_TO_JS
                         + "  var tcs = toPlain($.tool_calls) || [];"
+                        + "  var owners = toPlain($.toolOwners) || {};"
                         + "  var lines = [];"
                         + "  var count = 0;"
                         + "  for (var i = 0; i < tcs.length; i++) {"
                         + "    var tc = tcs[i];"
-                        + "    if ($.tool && tc.name != $.tool) continue;"
+                        + "    if ($.tool && !belongsTo(owners, tc.name, $.tool)) continue;"
                         + "    count++;"
                         + "    var args = tc.inputParameters || tc.input || {};"
                         + "    var cleaned = {};"
@@ -746,18 +807,44 @@ public class JavaScriptBuilder {
      *       {@link #formatToolCallsScript()}). The calls are blocked when the tool has more than
      *       one call in the turn, when that content has not exactly one {@code Arguments:} line
      *       with a JSON object, or when its {@code Tool:} line names another tool.
+     *   <li>More than one group can own a call: an MCP or API tool config owns the tools of its
+     *       server (D16). The call gets one decision. A block of any group blocks it. A fix applies
+     *       only when every group that owns the call made the same fix (the same arguments, in any
+     *       key order). Otherwise the fix blocks the call: each group checked the original call, so
+     *       no group checked the fix of another.
      * </ul>
      */
     public static String resolveToolCallsScript() {
         return iife(
                 TO_PLAIN
                         + READ_VERDICTS
+                        + BELONGS_TO_JS
                         + "  var calls = toPlain($.toolCalls) || [];"
                         + "  var groups = toPlain($.groups) || [];"
-                        + "  var blockedTools = {};"
+                        + "  var owners = toPlain($.toolOwners) || {};"
+                        + "  function refOf(call) { return String(call.taskReferenceName || call.name); }"
+                        // By call reference: the number of groups that own a call, the reasons that
+                        // block it, and its fixes. More than one group can own a call (D16).
+                        + "  var owned = Object.create(null);"
+                        + "  var blockedRefs = Object.create(null);"
+                        + "  var fixes = Object.create(null);"
                         + "  var blockedCalls = {};"
                         + "  var reasons = [];"
                         + "  var changedCalls = {};"
+                        + "  function block(ref, why) { blockedRefs[ref] = (blockedRefs[ref] || []).concat(why); }"
+                        // JSON text with sorted object keys, so that equal arguments compare equal.
+                        + "  function canon(v) {"
+                        + "    if (v === null || typeof v !== 'object') return JSON.stringify(v);"
+                        + "    if (Array.isArray(v)) return '[' + v.map(function(e) { return canon(e); }).join(',') + ']';"
+                        + "    return '{' + Object.keys(v).sort().map(function(k) {"
+                        + "      return JSON.stringify(k) + ':' + canon(v[k]); }).join(',') + '}';"
+                        + "  }"
+                        + "  function sameArgs(fs) {"
+                        + "    for (var s = 1; s < fs.length; s++) {"
+                        + "      if (canon(fs[s].args) !== canon(fs[0].args)) return false;"
+                        + "    }"
+                        + "    return true;"
+                        + "  }"
                         + "  function parseFix(tool, toolCalls, text) {"
                         + "    if (toolCalls.length !== 1 || typeof text !== 'string') return null;"
                         + "    var tools = [], args = [];"
@@ -785,35 +872,65 @@ public class JavaScriptBuilder {
                         + "    var group = groups[gi] || {};"
                         + "    var toolCalls = [];"
                         + "    for (var c = 0; c < calls.length; c++) {"
-                        + "      if (calls[c] && calls[c].name === group.tool) toolCalls.push(calls[c]);"
+                        + "      if (calls[c] && belongsTo(owners, calls[c].name, group.tool)) toolCalls.push(calls[c]);"
                         + "    }"
                         + "    if (toolCalls.length === 0) continue;"
+                        + "    for (var oc = 0; oc < toolCalls.length; oc++) {"
+                        + "      var oref = refOf(toolCalls[oc]);"
+                        + "      owned[oref] = (owned[oref] || 0) + 1;"
+                        + "    }"
                         + "    var verdicts = readVerdicts(group);"
                         + "    if (verdicts.blocked.length === 0 && group.changed === true) {"
-                        + "      var parsed = parseFix(group.tool, toolCalls, group.content);"
+                        // The Tool: line names the tool that the model called. For an MCP or API
+                        // tool config, that is a tool of its server, not the config.
+                        + "      var parsed = parseFix(toolCalls[0].name, toolCalls, group.content);"
                         + "      if (parsed === null) {"
                         + "        for (var fr = 0; fr < verdicts.fixers.length; fr++) verdicts.blocked.push(verdicts.fixers[fr]);"
                         + "        if (verdicts.blocked.length === 0) verdicts.blocked.push('the fixed call could not be applied');"
                         + "      } else {"
-                        + "        applyArgs(toolCalls[0], parsed);"
-                        + "        changedCalls[String(toolCalls[0].taskReferenceName || toolCalls[0].name)] = toolCalls[0].inputParameters || toolCalls[0].input;"
+                        + "        var fref = refOf(toolCalls[0]);"
+                        + "        (fixes[fref] = fixes[fref] || []).push({tool: group.tool, args: parsed, fixers: verdicts.fixers});"
                         + "      }"
                         + "    }"
+                        // A block applies to the calls of this group, by call: a call can belong
+                        // to a config with another name (an MCP or API tool).
                         + "    if (verdicts.blocked.length > 0) {"
-                        + "      blockedTools[group.tool] = verdicts.blocked;"
+                        + "      for (var bc = 0; bc < toolCalls.length; bc++) block(refOf(toolCalls[bc]), verdicts.blocked);"
                         + "      reasons.push(group.tool + ' (' + verdicts.blocked.join('; ') + ')');"
+                        + "    }"
+                        + "  }"
+                        // One decision for each call: a block of any group wins over a fix. A fix
+                        // applies only when every group that owns the call made the same fix. Each
+                        // group checked the original call, so no group checked the fix of another
+                        // (D16).
+                        + "  for (var ref in fixes) {"
+                        + "    if (blockedRefs[ref]) continue;"
+                        + "    if (fixes[ref].length === owned[ref] && sameArgs(fixes[ref])) continue;"
+                        + "    for (var fi = 0; fi < fixes[ref].length; fi++) {"
+                        + "      var fix = fixes[ref][fi];"
+                        + "      var fixWhy = fix.fixers.length > 0 ? fix.fixers : ['the fixed call could not be applied'];"
+                        + "      block(ref, fixWhy);"
+                        + "      reasons.push(fix.tool + ' (' + fixWhy.join('; ') + ')');"
                         + "    }"
                         + "  }"
                         + "  var run = [];"
                         + "  for (var r = 0; r < calls.length; r++) {"
                         + "    if (!calls[r]) continue;"
-                        + "    var why = blockedTools[calls[r].name];"
-                        + "    if (!why) { run.push(calls[r]); continue; }"
+                        + "    var cref = refOf(calls[r]);"
+                        + "    var why = blockedRefs[cref];"
+                        + "    if (!why) {"
+                        + "      if (fixes[cref]) {"
+                        + "        applyArgs(calls[r], fixes[cref][0].args);"
+                        + "        changedCalls[cref] = calls[r].inputParameters || calls[r].input;"
+                        + "      }"
+                        + "      run.push(calls[r]);"
+                        + "      continue;"
+                        + "    }"
                         + "    var parts = [];"
                         + "    for (var w = 0; w < why.length; w++) parts.push(String(why[w]).replace(/[\\s.]+$/, ''));"
                         + "    var message = '[A guardrail blocked this call, so it did not run: ' + parts.join('; ')"
                         + "      + '. Call the tool again with arguments that comply, or answer without it.]';"
-                        + "    blockedCalls[String(calls[r].taskReferenceName || calls[r].name)] = message;"
+                        + "    blockedCalls[cref] = message;"
                         + "  }"
                         + "  var out = {run: run.length > 0, toolCalls: run, blocked: reasons};"
                         + "  out['"
@@ -839,12 +956,13 @@ public class JavaScriptBuilder {
                         + TOOL_RESULTS_JS
                         + "  var jo = toPlain($.joinOutput) || {};"
                         + "  var calls = toPlain($.toolCalls) || [];"
-                        + "  var keys = keysOfTool(jo, calls, $.tool);"
+                        + "  var owners = toPlain($.toolOwners) || {};"
+                        + "  var named = namedKeysOfTool(jo, calls, $.tool, owners);"
                         + "  var texts = [], blocks = [];"
-                        + "  for (var i = 0; i < keys.length; i++) {"
-                        + "    var text = resultText(jo[keys[i]]);"
+                        + "  for (var i = 0; i < named.length; i++) {"
+                        + "    var text = resultText(jo[named[i].key]);"
                         + "    texts.push(text);"
-                        + "    blocks.push('Tool: ' + $.tool + '\\nResult: ' + text + '\\n---');"
+                        + "    blocks.push('Tool: ' + named[i].name + '\\nResult: ' + text + '\\n---');"
                         + "  }"
                         + "  return {formatted: texts.length === 1 ? texts[0] : blocks.join('\\n'),"
                         + "          count: texts.length};");
@@ -867,6 +985,11 @@ public class JavaScriptBuilder {
      *       run again.
      *   <li>A human approval keeps the result. {@code raise} and a human reject ended the run
      *       before this script; the tool already ran.
+     *   <li>More than one group can own a result: an MCP or API tool config owns the tools of its
+     *       server (D16). The result gets one decision. A block of any group blocks it. A fix
+     *       applies only when every group that owns the result made the same fix (the same text).
+     *       Otherwise the fix blocks the result: each group checked the original result, so no
+     *       group checked the fix of another.
      * </ul>
      *
      * <p>A replaced result keeps its {@code _state_updates}. Results of other tools do not change.
@@ -882,6 +1005,7 @@ public class JavaScriptBuilder {
                         + "  var jo = toPlain($.joinOutput) || {};"
                         + "  var calls = toPlain($.toolCalls) || [];"
                         + "  var groups = toPlain($.groups) || [];"
+                        + "  var owners = toPlain($.toolOwners) || {};"
                         + "  var overrides = {};"
                         + "  function replace(k, text) {"
                         + "    var entry = jo[k];"
@@ -901,24 +1025,60 @@ public class JavaScriptBuilder {
                         + "    }"
                         + "    overrides[k] = text;"
                         + "  }"
+                        // By result key: the tool that the model called, the number of groups that
+                        // own the result, the reasons that block it, and its fixed texts. More than
+                        // one group can own a result (D16).
+                        + "  var names = Object.create(null);"
+                        + "  var owned = Object.create(null);"
+                        + "  var blocks = Object.create(null);"
+                        + "  var fixes = Object.create(null);"
+                        + "  var keys = [];"
+                        + "  function note(n) { if (!(n.key in names)) { names[n.key] = n.name; keys.push(n.key); } }"
                         + "  for (var gi = 0; gi < groups.length; gi++) {"
                         + "    var group = groups[gi] || {};"
-                        + "    var keys = keysOfTool(jo, calls, group.tool);"
-                        + "    if (keys.length === 0) continue;"
+                        + "    var named = namedKeysOfTool(jo, calls, group.tool, owners);"
+                        + "    if (named.length === 0) continue;"
+                        + "    for (var on = 0; on < named.length; on++) {"
+                        + "      owned[named[on].key] = (owned[named[on].key] || 0) + 1;"
+                        + "    }"
                         + "    var verdicts = readVerdicts(group);"
                         + "    if (verdicts.blocked.length === 0 && group.changed === true) {"
-                        + "      if (keys.length === 1 && group.content !== null && group.content !== undefined) {"
-                        + "        replace(keys[0], String(group.content));"
+                        + "      if (named.length === 1 && group.content !== null && group.content !== undefined) {"
+                        + "        note(named[0]);"
+                        + "        var fk = named[0].key;"
+                        + "        (fixes[fk] = fixes[fk] || []).push({text: String(group.content), fixers: verdicts.fixers});"
                         + "        continue;"
                         + "      }"
                         + "      for (var fr = 0; fr < verdicts.fixers.length; fr++) verdicts.blocked.push(verdicts.fixers[fr]);"
                         + "      if (verdicts.blocked.length === 0) verdicts.blocked.push('the fixed result could not be applied');"
                         + "    }"
                         + "    if (verdicts.blocked.length > 0) {"
-                        + "      var message = '[The result of ' + group.tool"
-                        + "        + ' was blocked by a guardrail: ' + verdicts.blocked.join('; ') + ']';"
-                        + "      for (var j = 0; j < keys.length; j++) replace(keys[j], message);"
+                        + "      for (var j = 0; j < named.length; j++) {"
+                        + "        note(named[j]);"
+                        + "        blocks[named[j].key] = (blocks[named[j].key] || []).concat(verdicts.blocked);"
+                        + "      }"
                         + "    }"
+                        + "  }"
+                        // One decision for each result: a block of any group wins over a fix, and a
+                        // fix applies only when every group that owns the result made the same fix.
+                        // Each group checked the original result, so no group checked the fix of
+                        // another (D16).
+                        + "  for (var k = 0; k < keys.length; k++) {"
+                        + "    var key = keys[k];"
+                        + "    var why = blocks[key];"
+                        + "    var fs = fixes[key] || [];"
+                        + "    if (!why) {"
+                        + "      var same = fs.length > 0 && fs.length === owned[key];"
+                        + "      for (var s = 1; s < fs.length; s++) { if (fs[s].text !== fs[0].text) same = false; }"
+                        + "      if (same) { replace(key, fs[0].text); continue; }"
+                        + "      why = [];"
+                        + "      for (var f = 0; f < fs.length; f++) why = why.concat(fs[f].fixers);"
+                        + "      if (why.length === 0) why.push('the fixed result could not be applied');"
+                        + "    }"
+                        // The message names the tool that the model called. For an MCP or API tool
+                        // config, that is a tool of its server, not the config.
+                        + "    replace(key, '[The result of ' + names[key] + ' was blocked by a guardrail: '"
+                        + "      + why.join('; ') + ']');"
                         + "  }"
                         + "  var out = {joinOutput: jo};"
                         + "  out['"
@@ -1701,6 +1861,7 @@ public class JavaScriptBuilder {
                             + "      selfDescribing: true,"
                             + "      configParams: {mcpServer: s.serverUrl, headers: s.headers || {}, selfDescribing: true}});"
                             + "    mcpCfg[t.name] = {mcpServer: s.serverUrl, headers: s.headers || {}};"
+                            + "    _own(t.name, s.owners);"
                             + "  }");
         }
 
@@ -1712,6 +1873,7 @@ public class JavaScriptBuilder {
                         + serversJson
                         + ";"
                         + "  var mcpCfg = {};"
+                        + TOOL_OWNERS_JS
                         // INLINE receives task output as Java Map/List host objects. Returning one
                         // directly makes Graal serialize it as {}, silently stripping nested JSON
                         // Schema fields before LLM_CHAT_COMPLETE receives the tool spec.
@@ -1726,7 +1888,7 @@ public class JavaScriptBuilder {
                         + "  };"
                         + discoveredReads
                         + mergeLoop
-                        + "  return {tools: specs, mcpConfig: mcpCfg,"
+                        + "  return {tools: specs, mcpConfig: mcpCfg, toolOwners: toolOwners,"
                         + "    needsFilter: specs.length > "
                         + maxTools
                         + "};");
@@ -1791,6 +1953,7 @@ public class JavaScriptBuilder {
                             + "      selfDescribing: true,"
                             + "      configParams: {mcpServer: s.serverUrl, headers: s.headers || {}, selfDescribing: true}});"
                             + "    mcpCfg[t.name] = {mcpServer: s.serverUrl, headers: s.headers || {}};"
+                            + "    _own(t.name, s.owners);"
                             + "  }");
         }
 
@@ -1840,6 +2003,9 @@ public class JavaScriptBuilder {
                             + "      headers: apiSrv"
                             + i
                             + ".headers || {}};"
+                            + "    _own(at.name, apiSrv"
+                            + i
+                            + ".owners);"
                             + "  }");
         }
 
@@ -1855,6 +2021,7 @@ public class JavaScriptBuilder {
                         + ";"
                         + "  var mcpCfg = {};"
                         + "  var apiCfg = {};"
+                        + TOOL_OWNERS_JS
                         // Materialize Java-backed discovery output before it becomes an INLINE
                         // result; nested JSON Schema maps otherwise serialize as {}.
                         + "  var _json = function(v) {"
@@ -1871,6 +2038,7 @@ public class JavaScriptBuilder {
                         + apiDiscoveredReads
                         + apiMergeLoop
                         + "  return {tools: specs, mcpConfig: mcpCfg, apiConfig: apiCfg,"
+                        + "    toolOwners: toolOwners,"
                         + "    needsFilter: specs.length > "
                         + maxTools
                         + "};");
