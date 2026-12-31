@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Breaking Changes
+- **LLM tool calls must use declared tools (planned for 3.35.0)**
+  - Before upgrading, declare every tool the model is permitted to call. If a tool declares an
+    input schema, its call arguments must conform to that schema.
+  - A rejected tool call fails the entire turn: no sibling calls are dispatched and the task is
+    not retried.
 - **`GET /api/scheduler/schedules/{name}` now returns 404 for an unknown schedule**
   - Previously returned `200 OK` with an empty body when the schedule did not exist
   - Now returns `404 Not Found` with the standard error body, matching every other not-found
