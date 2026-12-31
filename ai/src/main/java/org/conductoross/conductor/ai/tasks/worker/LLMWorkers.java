@@ -87,12 +87,20 @@ public class LLMWorkers implements AnnotatedSystemTaskWorker {
         input.setJobId(jobId);
         LLMResponse response = llm.checkVideoStatus(task, input);
         TaskResult result = new TaskResult(task);
-        result.setCallbackAfterSeconds(5L);
         result.getOutputData().putAll(objectMapper.convertValue(response, Map.class));
         if ("COMPLETED".equals(response.getFinishReason())) {
             result.setStatus(TaskResult.Status.COMPLETED);
         } else if ("FAILED".equals(response.getFinishReason())) {
             result.setStatus(TaskResult.Status.FAILED);
+        } else {
+            // Still generating: ask to be polled again after 5 seconds.
+            result.setCallbackAfterSeconds(5L);
+        }
+        // Terminal results must not request a callback: the annotated-task lifecycle keeps every
+        // callback-requesting result IN_PROGRESS (#2123), and TaskResult(Task) copies the previous
+        // poll's callbackAfterSeconds, so it must be cleared here.
+        if (result.getStatus() != TaskResult.Status.IN_PROGRESS) {
+            result.setCallbackAfterSeconds(0);
         }
 
         return result;
