@@ -42,6 +42,46 @@ const bodyLists = (entry: any): any[][] => [
   entry?.loopOver ?? [],
 ];
 
+/**
+ * Whether the code never gets the failure of a task: it does not wait for an event or a workflow
+ * it starts, and a human task nobody answered in time gives it an empty answer.
+ */
+const isNotThrown = (task: any) =>
+  task.taskType === TaskType.EVENT ||
+  task.taskType === TaskType.START_WORKFLOW ||
+  (task.taskType === TaskType.HUMAN &&
+    task.outputData?.["conductor.failedStatus"] === TaskStatus.TIMED_OUT);
+
+/** A task's reference in the definition: a loop the server runs names those of its body `ref__1`, ... */
+const definedRef = (task: any): string =>
+  task.workflowTask?.taskReferenceName ?? task.referenceTaskName;
+
+const MAIN = "main";
+
+/** The lane of the code that made an entry. */
+const laneOf = (entry: any): string => entry?.metadata?.lane ?? MAIN;
+
+/**
+ * The lane that a list of entries is of. A lane that ended at once has its entries in the list of
+ * the lane that started it, whose number is lower: `main`, then `fork_1.0`, `fork_2.0`, ...
+ */
+const laneOfList = (list: any[]): string => {
+  const numberOf = (lane: string) => Number(/^fork_(\d+)/.exec(lane)?.[1] ?? 0);
+  return list
+    .map(laneOf)
+    .reduce((a, b) => (numberOf(b) < numberOf(a) ? b : a), laneOf(list[0]));
+};
+
+/**
+ * Whether a doWhile made no other pass because its condition was false. The SDK records the
+ * condition after each pass, on the last task of the pass: `<loop>_again`, `<loop>_again_2`, ...
+ */
+const endedByItself = (task: any, loop: string): boolean =>
+  Object.entries<any>(task?.continuation?.recorded ?? {}).some(
+    ([name, record]) =>
+      record?.value === false && name.replace(/_\d+$/, "") === `${loop}_again`,
+  );
+
 /** One run of a loop of the code. */
 type Run = {
   ref: string;
@@ -51,9 +91,13 @@ type Run = {
   outerPass?: number;
   lastPass: number;
   /** The lane that runs the loop. */
-  lane?: string;
+  lane: string;
+  /** Whether it started an async lane in a pass after `lastPass`. */
+  wentOn?: boolean;
   /** Whether an entry outside it follows in its lane. */
   left?: boolean;
+  /** Why that entry fails the workflow: `task <ref> <status>: ...` when it throws a task's failure. */
+  threw?: string;
 };
 
 /** Where an entry ran: the runs around it, outermost first, and its pass of each. */
@@ -69,13 +113,22 @@ const readRuns = (tasks: any[]) => {
   const placeOf = new Map<string, Place[]>();
   const named = new Map<string, number>();
 
-  /** Reads a list, and returns the runs in it that no later entry of the list is outside of. */
-  const scan = (list: any[], around: Place[]): Set<Run> => {
+  /**
+   * Reads the list of a lane, and returns the runs in it that no later entry of the list is
+   * outside of. Another lane that ended at once has its entries in the list too.
+   */
+  const scan = (list: any[], around: Place[], lane: string): Set<Run> => {
     const open: Run[] = [];
     const running = new Set<Run>();
     for (const entry of list ?? []) {
       const loops = loopsOf(entry);
       const places = [...around];
+      // a fork can hold the lanes of several passes, and is in the first of them
+      around.forEach(({ run }, depth) => {
+        if (passAt(entry, depth) > run.lastPass) {
+          run.wentOn = true;
+        }
+      });
       for (let depth = around.length; depth < loops.length; depth++) {
         const outer = places[depth - 1];
         const pass = passAt(entry, depth);
@@ -95,11 +148,12 @@ const readRuns = (tasks: any[]) => {
             outer: outer?.run,
             outerPass: outer?.pass,
             lastPass: pass,
-            lane: entry.metadata?.lane,
+            lane,
           };
           runs.push(run);
           open[depth] = run;
         }
+        if (pass > run.lastPass) run.wentOn = false;
         run.lastPass = pass;
         places.push({ run, pass });
       }
@@ -109,19 +163,25 @@ const readRuns = (tasks: any[]) => {
       running.forEach((run) => {
         if (!places.some((p) => p.run === run)) {
           run.left = true;
+          // any task can have an input of this name
+          if (entry.type === TaskType.TERMINATE) {
+            run.threw = entry.inputParameters?.terminationReason;
+          }
           running.delete(run);
         }
       });
       places.slice(around.length).forEach((p) => running.add(p.run));
       // a fork's lanes go on by themselves; the entries of a switch are this lane's
-      (entry.forkTasks ?? []).forEach((l: any[]) => scan(l, places));
+      (entry.forkTasks ?? []).forEach((l: any[]) =>
+        scan(l, places, laneOfList(l)),
+      );
       bodyLists(entry).forEach((l) =>
-        scan(l, places).forEach((run) => running.add(run)),
+        scan(l, places, lane).forEach((run) => running.add(run)),
       );
     }
     return running;
   };
-  scan(tasks, []);
+  scan(tasks, [], laneOfList(tasks));
   return { runs, placeOf };
 };
 
@@ -223,6 +283,70 @@ export const withNativeGraph = <
     executionStatus,
   );
 
+  // a repeatUntil gives the code its last check only, so the failure of an earlier one is not seen
+  const checks = new Set(
+    tasks
+      .map((t) => t.workflowTask)
+      .filter((loop) => loop?.inputParameters?._items === undefined)
+      .flatMap((loop) => loop?.loopOver ?? [])
+      .map((entry) => entry.taskReferenceName),
+  );
+  /**
+   * Whether a task failed and the code caught it. A JOIN has a caught failure when its reason
+   * (`<name>/<task id> ... completed with errors`) names a task whose failure the code gets.
+   */
+  const isCaughtFailure = (task: any) =>
+    task.status === TaskStatus.COMPLETED_WITH_ERRORS &&
+    !isNotThrown(task) &&
+    (task.taskType !== TaskType.JOIN ||
+      tasks.some(
+        (t) =>
+          !isNotThrown(t) &&
+          task.reasonForIncompletion?.includes(`/${t.taskId} `),
+      ));
+  // the tasks whose failure the code caught, as their latest attempt
+  const caught = [
+    ...new Map(
+      tasks.map((t) => {
+        const ref = definedRef(t);
+        return [checks.has(ref) ? ref : t.referenceTaskName, t];
+      }),
+    ).values(),
+  ].filter(isCaughtFailure);
+
+  /** How a run that ended, with no task that failed it, ended: a failure caught may have stopped it. */
+  const endOf = (run: Run, members: any[], items: number[]): TaskStatus => {
+    const own = members.filter((t) => laneOf(t.workflowTask) === run.lane);
+    // the last task the code waited for: runs of a loop in a plain `for` can be drawn as one, and
+    // an earlier one of them can have ended by itself
+    const lastWaitedFor = own.filter((t) => t.continuation).at(-1);
+    if (endedByItself(lastWaitedFor, run.loop)) return TaskStatus.COMPLETED;
+    const inLastPass = caught.filter((t) =>
+      places(definedRef(t)).some(
+        (p) => p.run === run && p.pass === run.lastPass,
+      ),
+    );
+    // the loop gets the failure of another lane from its JOIN, when its body joined the lane
+    const inLane = inLastPass.filter(
+      (t) => laneOf(t.workflowTask) === run.lane,
+    );
+    if (inLastPass.some((t) => run.threw?.startsWith(`task ${definedRef(t)} `)))
+      return TaskStatus.FAILED;
+
+    const last = own.at(-1);
+    const itemsLeft = items.some((n) => run.lastPass < n);
+    // a loop in the pass that made another pass after the failure went on, so did this one
+    const stoppedHere = inLane.some((t) => {
+      const at = places(definedRef(t));
+      return at
+        .slice(at.findIndex((p) => p.run === run))
+        .every((p) => p.pass === p.run.lastPass && !p.run.wentOn);
+    });
+    return (last && isCaughtFailure(last)) || (itemsLeft && stoppedHere)
+      ? TaskStatus.COMPLETED_WITH_ERRORS
+      : TaskStatus.COMPLETED;
+  };
+
   // a DO_WHILE task for each run, before the first task it ran
   const before = new Map<number, any[]>();
   runs.forEach((run) => {
@@ -256,36 +380,42 @@ export const withNativeGraph = <
       .filter((inner) => inner.outer === run && inner.outerPass !== undefined)
       .forEach((inner) => add(inner.outerPass!, inner.ref, {}));
 
-    // a step retried after a failure is as its latest attempt
+    // a step retried after a failure is as its latest attempt; a loop the server runs completes
+    // also when a task of its body failed the workflow, so in the run's own lane those count too
     const latest = new Map<string, any>();
-    members.forEach((t) => latest.set(t.referenceTaskName, t));
+    tasks
+      .filter((t) =>
+        places(
+          laneOf(t.workflowTask) === run.lane
+            ? definedRef(t)
+            : t.referenceTaskName,
+        ).some((p) => p.run === run),
+      )
+      .forEach((t) => latest.set(t.referenceTaskName, t));
     const ended =
       run.left ||
       executionStatus === "COMPLETED" ||
       members.some(
-        (t) =>
-          t.continuation?.done && t.workflowTask?.metadata?.lane === run.lane,
+        (t) => t.continuation?.done && laneOf(t.workflowTask) === run.lane,
       );
-    // the code caught the failure of the last step: in the body, or around the loop it ended
-    const lastFailed =
-      members.at(-1).status === TaskStatus.COMPLETED_WITH_ERRORS;
+    // one per item of a forEach; a doWhile has none
+    const items = members
+      .map((t) => t.workflowTask?.metadata?.loopItems?.[run.loop])
+      .filter((n) => typeof n === "number");
     let status = statusOf([...latest.values()].map((t) => t.status));
     if (status === TaskStatus.COMPLETED) {
       if (!ended) {
         status = stopped ? TaskStatus.CANCELED : TaskStatus.IN_PROGRESS;
-      } else if (lastFailed) {
-        status = TaskStatus.COMPLETED_WITH_ERRORS;
+      } else {
+        status = endOf(run, members, items);
       }
     }
     // a forEach that went through its items made one pass per item, also those that called
     // nothing; any other made the passes seen
-    const items =
-      status === TaskStatus.COMPLETED
-        ? members
-            .map((t) => t.workflowTask?.metadata?.loopItems?.[run.loop])
-            .filter((n) => typeof n === "number")
-        : [];
-    const count = Math.max(...passes, ...items);
+    const count = Math.max(
+      ...passes,
+      ...(status === TaskStatus.COMPLETED ? items : []),
+    );
     for (let pass = 1; pass <= count; pass++) output[pass] ??= {};
     const first = Math.min(...indexes);
     const starts = members.map((t) => t.startTime).filter((x) => x > 0);

@@ -436,10 +436,75 @@ execution summary (`ExecutionSummary.tsx`) shows the workflow's.
    - A run has ended when its own lane went on: an entry outside it follows in the lane's list,
      the lane is done (`continuation.done` on a task of it), or the execution completed. Another
      lane going on says nothing, nor does a fork's `JOIN`, whose entry is there while the lanes
-     run. A run is as the tasks in it when one failed or is in progress; else it is completed when
-     it ended (`COMPLETED_WITH_ERRORS` when its last step failed and the code caught it, in the
-     body or around the loop), in progress while the execution runs, and canceled when the
-     execution stopped first.
+     run. A run is as the tasks in it when one failed or is in progress (in its own lane, also as
+     those of a loop the server runs); else it is completed when it ended, in progress while the
+     execution runs, and canceled when the execution stopped first.
+   - A failure that the code caught can also stop a run that ended. The page looks for one in the
+     run's last pass:
+     - The run is `FAILED` when the code threw the failure again, called nothing else, and the
+       workflow failed. The SDK then adds a `TERMINATE` right after the run, whose
+       `terminationReason` names the task (`task <ref> <status>: …`).
+     - The run is `COMPLETED_WITH_ERRORS` when the failure is of its last task, or when a `forEach`
+       has items left: most often, the code caught the failure around the loop.
+     - Otherwise the run is completed: its body handled the failure and went on.
+     - A caught failure did not stop a `doWhile` whose condition was `false`. The SDK records the
+       condition after each pass (`<loop>_again`, `<loop>_again_2`, … in `continuation.recorded`).
+
+     ```java
+     forEach("orders", List.of(1, 2, 3, 4, 5), n -> {
+         try {
+             tasks.charge(n);        // fails for order 3
+         } catch (TaskFailure e) {
+             tasks.refund(n);
+             throw e;                // orders is FAILED, with 3 iterations
+         }
+     });
+     ```
+
+     These are not failures that stop a run:
+     - the failure of an `EVENT` or a `START_WORKFLOW`: the code does not wait for them;
+     - a `HUMAN` task nobody answered in time, and the `JOIN` that waited for it: the code gets an
+       empty answer;
+     - a check of a `repeatUntil` that a later check followed: the code gets the last one only;
+     - the failure of an `async` lane that the body did not join, when the code caught it;
+     - with items left, a failure in a nested loop that made another pass after it.
+   - The entries do not always say how a run ended, so some runs are drawn wrong. With 5 items:
+
+     | The code | It ran | The page shows |
+     |---|---|---|
+     | The body handles the failure of its last task: `try { boom(5); } catch (TaskFailure e) { }` | `COMPLETED`, 5 | `COMPLETED_WITH_ERRORS`, 5 |
+     | The body handles the failure of item 3, and items 4 and 5 call nothing | `COMPLETED`, 5 | `COMPLETED_WITH_ERRORS`, 3 |
+     | Item 5 fails, the body undoes it and throws it again, and the code catches it around the loop | `COMPLETED_WITH_ERRORS`, 5 | `COMPLETED`, 5 |
+     | Item 3 throws an `IllegalStateException`, and the code catches it around the loop | `COMPLETED_WITH_ERRORS`, 3 | `COMPLETED`, 5 |
+     | Item 2 joins an `async` lane that had already failed, and the code catches it around the loop | `COMPLETED_WITH_ERRORS`, 2 | `COMPLETED`, 5 |
+     | Item 2 joins an `async` lane that started before the loop and fails, and nothing catches it | `FAILED`, 2 | `COMPLETED`, 5 when the lane had already failed, else `COMPLETED_WITH_ERRORS`, 2 |
+     | Item 2 starts an `async` lane that fails, the code joins it after the loop, and nothing catches it | `COMPLETED`, 5 | `FAILED`, 5 |
+     | Item 2 joins an `async` lane whose `forEach` of one task fails, and nothing catches it | `FAILED`, 2 | `COMPLETED`, 5 |
+     | The body handles the failure of item 5, and the code throws it after the loop | `COMPLETED`, 5 | `FAILED`, 5 |
+     | In item 5, the body joins an `async` lane that handles the failure of its own last task | `COMPLETED`, 5 | `COMPLETED_WITH_ERRORS`, 5 |
+     | Item 3 stops the loop, and a `finally` around the loop calls a task | `FAILED`, 3 | `COMPLETED_WITH_ERRORS`, 3 |
+     | A `doWhile` ends on the failure of attempt 3, and the code throws it and calls nothing before | `COMPLETED`, 3 | the task's failed status, 3 |
+
+     `nativeGraph.recorded.test.ts` has real executions of these. These are less common:
+     - A run that stopped is also drawn as completed when:
+       - an exception that is not a task's failure ended an `async` lane, or its `TERMINATE` has no
+         `metadata.loops`;
+       - a `doWhile`, or a pass whose nested loop went on, handled the failure and threw it to a
+         `catch` around the loop;
+       - its last task is a loop the server runs that failed, no items were left, and the code
+         caught the failure around the loop;
+       - its body joined an `async` lane that went on after its failure, and the code caught it
+         around the loop;
+       - the failure is of a task from before its last pass: the code kept it and threw it later,
+         or the lane started earlier.
+     - A run that failed the workflow is drawn as `COMPLETED_WITH_ERRORS` when the exception wraps
+       a task's failure and its `TERMINATE` has no `metadata.loops`.
+     - A run whose failure the code caught around the loop is drawn as `FAILED` when the code then
+       threw that failure out of the workflow, and called nothing in between.
+     - A run that ended is drawn as in progress, or as canceled, while no task its lane made after
+       it, and no mark of the lane's end on a task in it, shows that it ended.
+     - A run whose body only starts `async` lanes has too few passes: the SDK puts the lanes of
+       several passes in one fork, which has the pass of the first.
    - Each run becomes a `DO_WHILE` entry with that reference, whose `loopOver` holds the entries
      the run made. It also gets a `DO_WHILE` task whose iterations are its passes. A
      completed `forEach` has as many as `metadata.loopItems` gives, so a pass that called nothing

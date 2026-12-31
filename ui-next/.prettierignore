@@ -8,3 +8,4 @@ playwright
 public/context.js
 /dist/
 pnpm-lock.yaml
+src/pages/execution/state/nativeGraph.recorded.json
