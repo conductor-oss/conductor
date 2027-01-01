@@ -9,8 +9,8 @@
  * STORY: Paste an ID and land on the run, or press Failed and see what broke.
  *   Filters and Query are two views of the same state, so switching modes
  *   never changes the results.
- * FIRST VIEWPORT: workflow and time with the Filters / Query switch on the
- *   right; the status strip with failures first; or the query editor; free
+ * FIRST VIEWPORT: the Filters / Query switch in the top-right corner beside
+ *   workflow and time; the status strip with failures first; or the query editor; free
  *   text, an ID and Search at the foot, which apply everything typed above
  *   them; applied filters as chips; results below.
  * FORM: Jump and Triage Strip, card 2 of 3 dealt, seed key d6ae2091.
@@ -20,6 +20,8 @@
  */
 import { Monaco } from "@monaco-editor/react";
 import { Box, Chip, ToggleButton, ToggleButtonGroup } from "@mui/material";
+import CodeIcon from "@mui/icons-material/Code";
+import TuneIcon from "@mui/icons-material/Tune";
 import { Button, Paper } from "components";
 import ResetIcon from "components/icons/ResetIcon";
 import SearchIcon from "components/icons/SearchIcon";
@@ -658,94 +660,51 @@ export default function ExecutionSearch({
         }}
       >
         <Box sx={{ px: 5, pt: 5, pb: 4 }}>
-          {/* Primary: which workflow, and when. Mode switch on the same band. */}
+          {/* Primary: which workflow, and when, beside the mode switch. The
+              switch keeps the top-right corner; below a phone-width card it
+              takes the top line and the fields drop beneath it. */}
           <Box
             sx={{
-              display: "flex",
-              flexWrap: "wrap",
-              alignItems: "center",
-              gap: 2,
-              ...phoneFullWidth,
-              ...compactFields,
+              display: "grid",
+              gridTemplateColumns: "minmax(0, 1fr) auto",
+              alignItems: "start",
+              columnGap: 4,
+              rowGap: 3,
+              "@container execution-search (max-width: 599px)": {
+                gridTemplateColumns: "minmax(0, 1fr)",
+              },
             }}
           >
-            {!agentName && !asQuery && (
-              <FieldTooltip
-                text={nameError}
-                error
-                open={Boolean(nameError)}
-                autoHideMs={8000}
-                describedById="workflow-search-name-error"
-              >
-                <Box sx={{ flex: "1 1 220px", minWidth: 200 }}>
-                  <ConductorAutoComplete
-                    fullWidth
-                    id="workflow-search-name-dropdown"
-                    size="small"
-                    label="Workflow name"
-                    options={sortedWorkflowNames}
-                    multiple
-                    freeSolo
-                    value={workflowType}
-                    onChange={(_e: unknown, val: string[]) => {
-                      const refused = val.find(unsearchableReason);
-                      setNameError(
-                        refused ? unsearchableReason(refused) : null,
-                      );
-                      setWorkflowType(
-                        val.filter((v) => !unsearchableReason(v)),
-                      );
-                      setPage(1);
-                    }}
-                    conductorInputProps={{
-                      placeholder:
-                        workflowType.length === 0
-                          ? "Any workflow. Use * for partial names, like order_*"
-                          : undefined,
-                      error: Boolean(nameError),
-                    }}
-                  />
-                </Box>
-              </FieldTooltip>
-            )}
-            {timePickers}
-            {/* The mode switch sits above everything it governs. On wide
-                screens that is the right end of the first row; on phones it
-                moves to the top of the card, full width, set apart from the
-                filters it switches between. */}
+            {/* The mode switch holds the card's top-right corner at every
+                width. Solid blue on the selected half, against the grey
+                outlined fields, so it reads as choosing how to search rather
+                than as one more filter. */}
             <Box
               sx={{
+                gridColumn: 2,
+                gridRow: 1,
                 display: "flex",
                 alignItems: "center",
-                flex: "0 0 auto",
-                ml: "auto",
-                pl: 4,
-                // When the first row can't hold it, the switch moves to the
-                // top of the card on its own line, above the filters it
-                // switches between.
-                "@container execution-search (max-width: 899px)": {
-                  ml: 0,
-                  pl: 0,
-                  order: -1,
-                  flex: "1 1 100%",
-                  pb: 3,
-                  mb: 1,
-                  borderBottom: `1px solid ${colors.sidebarFaintGrey}`,
-                },
-                "@media (max-width: 599px)": {
-                  "& .MuiToggleButtonGroup-root": { width: "100%" },
-                  "& .MuiToggleButton-root": {
-                    flex: 1,
-                    height: "32px !important",
-                  },
+                justifyContent: "flex-end",
+                gap: 2,
+                "@container execution-search (max-width: 599px)": {
+                  gridColumn: 1,
+                  justifyContent: "space-between",
                 },
               }}
             >
+              <Box
+                component="span"
+                id="search-mode-label"
+                sx={{ fontSize: 13, fontWeight: 500, color: "text.primary" }}
+              >
+                Search with
+              </Box>
               <ToggleButtonGroup
                 exclusive
                 size="small"
                 value={asQuery ? "query" : "filters"}
-                aria-label="Search with filters or a query"
+                aria-labelledby="search-mode-label"
                 onChange={(_e, next) => {
                   if (next === "query" && !asQuery) enterQueryMode();
                   if (next === "filters" && asQuery) enterFiltersMode();
@@ -754,27 +713,27 @@ export default function ExecutionSearch({
                   p: 0.5,
                   gap: 0.5,
                   borderRadius: "6px",
-                  backgroundColor: (t) =>
-                    t.palette.mode === "dark" ? colors.gray02 : colors.gray14,
+                  border: `1px solid ${colors.blueXLight}`,
+                  backgroundColor: colors.blueXXLight,
                   "& .MuiToggleButton-root": {
-                    height: 28,
+                    height: 30,
                     px: 3,
-                    border: "1px solid transparent",
+                    gap: 1.5,
+                    border: 0,
                     borderRadius: "4px !important",
                     textTransform: "none",
                     fontSize: 13,
-                    fontWeight: 300,
-                    color: "text.primary",
-                    "&:hover": { backgroundColor: colors.gray13 },
+                    // One weight for both halves, so switching never shifts them.
+                    fontWeight: 600,
+                    color: colors.blueLightMode,
+                    "&:hover": { backgroundColor: colors.blueXXLight },
                     "&.Mui-selected, &.Mui-selected:hover": {
-                      backgroundColor: "background.paper",
-                      borderColor: colors.blackXXLight,
-                      color: colors.blueLightMode,
-                      fontWeight: 500,
+                      backgroundColor: colors.blueLightMode,
+                      color: colors.white,
                     },
                     "&.Mui-focusVisible": {
                       outline: `2px solid ${colors.blueLight}`,
-                      outlineOffset: 1,
+                      outlineOffset: 2,
                     },
                   },
                 }}
@@ -784,6 +743,7 @@ export default function ExecutionSearch({
                   id="search-mode-filters"
                   disableRipple
                 >
+                  <TuneIcon sx={{ fontSize: 16 }} />
                   Filters
                 </ToggleButton>
                 <ToggleButton
@@ -791,9 +751,66 @@ export default function ExecutionSearch({
                   id="search-mode-query"
                   disableRipple
                 >
+                  <CodeIcon sx={{ fontSize: 16 }} />
                   Query
                 </ToggleButton>
               </ToggleButtonGroup>
+            </Box>
+            <Box
+              sx={{
+                gridColumn: 1,
+                gridRow: 1,
+                "@container execution-search (max-width: 599px)": {
+                  gridRow: 2,
+                },
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                gap: 2,
+                ...phoneFullWidth,
+                ...compactFields,
+              }}
+            >
+              {!agentName && !asQuery && (
+                <FieldTooltip
+                  text={nameError}
+                  error
+                  open={Boolean(nameError)}
+                  autoHideMs={8000}
+                  describedById="workflow-search-name-error"
+                >
+                  <Box sx={{ flex: "1 1 220px", minWidth: 200 }}>
+                    <ConductorAutoComplete
+                      fullWidth
+                      id="workflow-search-name-dropdown"
+                      size="small"
+                      label="Workflow name"
+                      options={sortedWorkflowNames}
+                      multiple
+                      freeSolo
+                      value={workflowType}
+                      onChange={(_e: unknown, val: string[]) => {
+                        const refused = val.find(unsearchableReason);
+                        setNameError(
+                          refused ? unsearchableReason(refused) : null,
+                        );
+                        setWorkflowType(
+                          val.filter((v) => !unsearchableReason(v)),
+                        );
+                        setPage(1);
+                      }}
+                      conductorInputProps={{
+                        placeholder:
+                          workflowType.length === 0
+                            ? "Any workflow. Use * for partial names, like order_*"
+                            : undefined,
+                        error: Boolean(nameError),
+                      }}
+                    />
+                  </Box>
+                </FieldTooltip>
+              )}
+              {timePickers}
             </Box>
           </Box>
 

@@ -88,22 +88,50 @@ export function StatusStrip({
           "&.Mui-disabled": { opacity: 0.5 },
         }}
       >
-        {selected ? (
-          <CheckIcon aria-hidden sx={{ fontSize: 14, ml: -0.5 }} />
-        ) : (
-          <Box
-            component="span"
-            aria-hidden
-            sx={{
-              width: 8,
-              height: 8,
-              borderRadius: "50%",
-              flexShrink: 0,
-              backgroundColor: tint,
-            }}
-          />
-        )}
-        {humanizeStatus(value)}
+        {/* Dot and check share a fixed slot so toggling never moves the label. */}
+        <Box
+          component="span"
+          aria-hidden
+          sx={{
+            width: 14,
+            height: 14,
+            flexShrink: 0,
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          {selected ? (
+            <CheckIcon sx={{ fontSize: 14 }} />
+          ) : (
+            <Box
+              component="span"
+              sx={{
+                width: 8,
+                height: 8,
+                borderRadius: "50%",
+                backgroundColor: tint,
+              }}
+            />
+          )}
+        </Box>
+        {/* The hidden bold copy reserves the selected width in the same cell. */}
+        <Box
+          component="span"
+          data-label={humanizeStatus(value)}
+          sx={{
+            display: "inline-grid",
+            "&::after": {
+              content: "attr(data-label)",
+              fontWeight: 500,
+              visibility: "hidden",
+              height: 0,
+              overflow: "hidden",
+            },
+          }}
+        >
+          {humanizeStatus(value)}
+        </Box>
       </ButtonBase>
     );
   };
@@ -136,6 +164,8 @@ export function StatusStrip({
         disableRipple
         disabled={disabled}
         onClick={() => onChange([])}
+        tabIndex={status.length > 0 ? 0 : -1}
+        aria-hidden={status.length === 0}
         sx={{
           height: 28,
           px: 1,
@@ -143,7 +173,9 @@ export function StatusStrip({
           fontSize: 12,
           color: colors.blueLightMode,
           borderRadius: "4px",
-          display: status.length > 0 ? "inline-flex" : "none",
+          display: "inline-flex",
+          // Hidden, not removed, so the row keeps its width when it appears.
+          visibility: status.length > 0 ? "visible" : "hidden",
           "&:hover": { textDecoration: "underline" },
           "&.Mui-focusVisible": {
             outline: `2px solid ${colors.blueLight}`,
