@@ -136,6 +136,8 @@ export function StatusStrip({
     );
   };
 
+  // Matches the search card's phone layout (ExecutionSearch's container).
+  const narrowCard = "@container execution-search (max-width: 599px)";
   const row = (
     <Box
       role="group"
@@ -150,7 +152,14 @@ export function StatusStrip({
     >
       <MuiTypography
         id="status-filter-label"
-        sx={{ fontSize: 12, color: colors.gray06, minWidth: 40 }}
+        sx={{
+          fontSize: 12,
+          color: colors.gray06,
+          minWidth: 40,
+          // On a narrow card the label takes the first line and shares it
+          // with Clear, so the hidden Clear never holds a line of its own.
+          [narrowCard]: { order: -2, flex: "1 0 calc(100% - 80px)" },
+        }}
       >
         Status
       </MuiTypography>
@@ -176,6 +185,7 @@ export function StatusStrip({
           display: "inline-flex",
           // Hidden, not removed, so the row keeps its width when it appears.
           visibility: status.length > 0 ? "visible" : "hidden",
+          [narrowCard]: { order: -1, ml: "auto" },
           "&:hover": { textDecoration: "underline" },
           "&.Mui-focusVisible": {
             outline: `2px solid ${colors.blueLight}`,
