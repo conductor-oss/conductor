@@ -97,6 +97,7 @@ ext {
     // Security: mcp-core 1.0.0 ships a hardcoded wildcard CORS header (CVE-2026-34237). 1.0.1 fixes it.
     revMCP = '1.0.1'
     revCommonsCompress = '1.26.1'
+    revConcurrencyLimits = '0.5.4'
     pinecone = '3.0.0'
     revFlexmark = '0.64.8'
 }
