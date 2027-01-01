@@ -1,12 +1,12 @@
 ---
-description: "Conductor cookbook — saga pattern recipe: compensating a partially completed distributed transaction with failureWorkflow, reading the failed execution to undo only the steps that ran, in reverse order, idempotently."
+description: "Conductor cookbook — saga pattern recipe: compensating a partially completed distributed transaction with failureWorkflow, reading the failed execution to undo every step that started, in reverse order, idempotently."
 ---
 
 # Saga: compensating a partial failure
 
 Three services, one order. Inventory is reserved, the card is charged, and then the carrier returns 503. Two of the three steps already happened, and there is no transaction to roll back — each service owns its own data.
 
-This recipe undoes exactly the work that completed, in reverse order, and nothing else.
+This recipe undoes every step that started, in reverse order, and nothing that never started.
 
 ## The shape
 
@@ -23,7 +23,7 @@ The main workflow does not contain its own rollback branches. It declares a `fai
 
 ## Why compensation has to read the failed execution
 
-The naive compensation workflow undoes every step. That is wrong: if `reserve_inventory` failed, there is no reservation to release and no charge to refund, and blindly calling refund produces a support ticket.
+The naive compensation workflow undoes every step. That is wrong: if the workflow failed before `reserve_inventory` ever started, there is no reservation to release and no charge to refund, and blindly calling refund produces a support ticket.
 
 Conductor hands the failure workflow five inputs, and the last one is what makes this tractable:
 
@@ -39,17 +39,17 @@ So compensation starts by asking the execution what actually happened:
 
 ```json
 {
-  "name": "determine_what_completed",
-  "taskReferenceName": "completed_steps",
+  "name": "determine_what_started",
+  "taskReferenceName": "started_steps",
   "type": "JSON_JQ_TRANSFORM",
   "inputParameters": {
     "failed": "${workflow.input.failedWorkflow}",
-    "queryExpression": "((.failed.tasks // []) | map(select(.status == \"COMPLETED\")) | map(.referenceTaskName)) as $done | {done: $done, undoPayment: ($done | index(\"charge_payment\") != null), undoInventory: ($done | index(\"reserve_inventory\") != null)}"
+    "queryExpression": "((.failed.tasks // []) | map(select((.startTime // 0) > 0)) | map(.referenceTaskName)) as $started | {started: $started, undoPayment: ($started | index(\"charge_payment\") != null), undoInventory: ($started | index(\"reserve_inventory\") != null)}"
   }
 }
 ```
 
-Each undo is then behind a `SWITCH` on that answer. Nothing gets undone that never happened.
+Each undo is then behind a `SWITCH` on that answer. Nothing gets undone that never started.
 
 ## Prerequisites
 
@@ -109,7 +109,7 @@ Open **[Executions](http://localhost:8080/executions)** in the Conductor UI and 
 The failed workflow's output carries `conductor.failure_workflow` — the id of the compensation run. Open it and you will see:
 
 ```text
-completed_steps      JSON_JQ_TRANSFORM   COMPLETED
+started_steps        JSON_JQ_TRANSFORM   COMPLETED
 route_refund         SWITCH              COMPLETED
 refund_payment       HTTP                COMPLETED
 route_release        SWITCH              COMPLETED
@@ -118,14 +118,17 @@ release_inventory    HTTP                COMPLETED
 
 with output:
 
+<!-- TODO: verify against live server -->
 ```json
 {
-  "stepsCompleted": ["reserve_inventory", "charge_payment"],
+  "stepsStarted": ["reserve_inventory", "charge_payment", "book_shipment"],
   "paymentRefunded": true,
   "inventoryReleased": true,
   "compensatedOrder": "ORD-2"
 }
 ```
+
+`book_shipment` appears in `stepsStarted` because it started and failed; its undo is not needed here because the recipe only compensates payment and inventory.
 
 Ask the stub what it actually received:
 
@@ -150,7 +153,7 @@ Two things are worth staring at. The undo calls arrive **in reverse order** — 
 
 - **Every write needs an idempotency key.** A failing endpoint gets called repeatedly by task retries. The stub replays the stored answer for a repeated `Idempotency-Key` instead of doing the work twice; your services must do the same.
 - **Compensation must be idempotent too.** The failure workflow can itself be retried. `refund_payment` carries `ORD-2-refund` so a second attempt is a no-op, not a second refund.
-- **Undo only what completed.** Drive each undo from the failed execution's task statuses, never from the assumption that everything ran.
+- **Undo every step that was started.** A task that is TIMED_OUT, FAILED or CANCELED may still have taken effect. Make each undo safe when there is nothing to undo. If a late request can arrive after its undo, the service should refuse it. The trade-off is that the refund also runs when a payment was refused, so the refund service must accept that.
 - **Give compensation more retries than the forward path.** Here the forward shipment call retries once; refund and release retry five times with backoff. Failing to undo is worse than failing to do.
 - **Compensation is not rollback.** A refund is a new transaction with its own ledger entry. Design for "eventually consistent and explainable", not "as if it never happened".
 - **Alert when compensation fails.** A saga that cannot undo needs a human. Give the compensation workflow its own `failureWorkflow` or a status listener.
