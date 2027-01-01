@@ -267,14 +267,17 @@ class MCPTestkitTasksEndToEndTest {
     void callWithoutAProtocolVersionStaysSynchronous() {
         String workflowId =
                 startWorkflow(
-                        registerWorkflow(scripted("completed", "legacy report", 3), false, 0));
+                        registerWorkflow(scripted("completed", "default report", 3), false, 0));
 
         Workflow done = awaitTerminal(workflowId, 60);
 
         assertEquals(Workflow.WorkflowStatus.COMPLETED, done.getStatus(), reason(done));
         Task task = mcpTask(done);
-        assertTrue(text(task).contains("legacy report"), text(task));
-        assertEquals(null, task.getOutputData().get("mcpTask"), "no remote task on a legacy call");
+        assertTrue(text(task).contains("default report"), text(task));
+        assertEquals(
+                null,
+                task.getOutputData().get("mcpTask"),
+                "no remote task on a call without mcpOptions");
     }
 
     // ---- helpers

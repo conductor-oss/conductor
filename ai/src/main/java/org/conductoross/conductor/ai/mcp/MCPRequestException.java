@@ -242,10 +242,10 @@ public class MCPRequestException extends RuntimeException {
     }
 
     /**
-     * The failure detail in the words of the legacy {@code tools/call} path, so that a call with
-     * {@code mcpOptions.protocolVersion} can fail with the same reason as a legacy call: {@code
-     * HTTP <status> error from MCP server: <body>} for a non-2xx response, otherwise the JSON-RPC
-     * {@code error} object.
+     * The failure detail in the words of the {@code tools/call} path of a call without {@code
+     * mcpOptions}, so that a call with {@code mcpOptions.protocolVersion} can fail with the same
+     * reason: {@code HTTP <status> error from MCP server: <body>} for a non-2xx response, otherwise
+     * the JSON-RPC {@code error} object.
      */
     public String synchronousDetail() {
         if (!isSuccessStatus(httpStatus)) {

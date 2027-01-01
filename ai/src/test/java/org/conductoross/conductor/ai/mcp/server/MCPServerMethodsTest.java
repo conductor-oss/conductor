@@ -496,22 +496,22 @@ class MCPServerMethodsTest {
     }
 
     @Test
-    void syncWaitLongerThanTheCap_legacyClient_stopsAtTheCap() {
+    void syncWaitLongerThanTheCap_handshakeClient_stopsAtTheCap() {
         statuses.add(Workflow.WorkflowStatus.RUNNING);
         metadata.put("slow", Map.of("mcp.syncWaitSeconds", 5));
         properties.setBlockingCapSeconds(1);
-        MCPServerProtocol.MCPCall modern = call("slow", "{}", false);
-        MCPServerProtocol.MCPCall legacy =
+        MCPServerProtocol.MCPCall stateless = call("slow", "{}", false);
+        MCPServerProtocol.MCPCall handshake =
                 new MCPServerProtocol.MCPCall(
-                        modern.id(),
-                        modern.method(),
-                        modern.params(),
-                        modern.meta(),
+                        stateless.id(),
+                        stateless.method(),
+                        stateless.params(),
+                        stateless.meta(),
                         false,
-                        modern.headers(),
+                        stateless.headers(),
                         MCPProtocolVersion.V2025_11_25);
         long before = System.currentTimeMillis();
-        JsonNode result = methods(tool("slow")).toolsCall(legacy).block();
+        JsonNode result = methods(tool("slow")).toolsCall(handshake).block();
         assertThat(System.currentTimeMillis() - before)
                 .isGreaterThanOrEqualTo(900)
                 .isLessThan(3000);

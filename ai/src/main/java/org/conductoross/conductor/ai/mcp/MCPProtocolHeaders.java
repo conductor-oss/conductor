@@ -20,8 +20,11 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Request fields and HTTP headers for MCP requests in the {@code 2026-07-28} form. Used only for
- * calls that select {@code mcpOptions.protocolVersion}; the legacy request is untouched.
+ * Protocol constants and HTTP headers shared by the MCP request forms in {@code MCPService}: the
+ * stateless {@code 2026-07-28} form ({@link #meta} and {@link #apply}), used by calls that select
+ * {@code mcpOptions.protocolVersion} and by the default path's fallback when {@code initialize} is
+ * rejected; and the default path's handshake form, which uses the session and protocol-version
+ * header names, {@link #ACCEPT}, and the {@code clientInfo} implementation name/version.
  *
  * <p>All protocol constants for this revision are kept here, so a change to the specification text
  * touches only this class and {@code MCPTasksCall}.
@@ -39,6 +42,7 @@ public final class MCPProtocolHeaders {
     public static final String HEADER_PROTOCOL_VERSION = "MCP-Protocol-Version";
     public static final String HEADER_METHOD = "Mcp-Method";
     public static final String HEADER_NAME = "Mcp-Name";
+    public static final String HEADER_SESSION_ID = "Mcp-Session-Id";
     public static final String ACCEPT = "application/json, text/event-stream";
 
     /** Conductor's name in {@code clientInfo} and {@code serverInfo}. */

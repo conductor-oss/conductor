@@ -699,9 +699,9 @@ class MCPServerWorkflowEndToEndTest {
                                         == Workflow.WorkflowStatus.TERMINATED);
     }
 
-    // ---- existing (legacy) clients ----------------------------------------------------------
+    // ---- existing (handshake) clients ----------------------------------------------------------
 
-    private Raw legacy(String method, ObjectNode params, String versionHeader) throws Exception {
+    private Raw handshake(String method, ObjectNode params, String versionHeader) throws Exception {
         ObjectNode body = mapper.createObjectNode();
         body.put("jsonrpc", "2.0");
         body.put("id", UUID.randomUUID().toString());
@@ -723,32 +723,32 @@ class MCPServerWorkflowEndToEndTest {
     }
 
     @Test
-    void legacyClientInitializesListsAndCalls() throws Exception {
+    void handshakeClientInitializesListsAndCalls() throws Exception {
         String tool = registerQuickTool(true);
         ObjectNode init = mapper.createObjectNode().put("protocolVersion", "2025-06-18");
         init.putObject("capabilities");
-        init.putObject("clientInfo").put("name", "legacy-client").put("version", "1");
-        JsonNode initialized = legacy("initialize", init, null).body().get("result");
+        init.putObject("clientInfo").put("name", "handshake-client").put("version", "1");
+        JsonNode initialized = handshake("initialize", init, null).body().get("result");
         assertEquals("2025-06-18", initialized.get("protocolVersion").asString());
 
         String tools =
-                legacy("tools/list", mapper.createObjectNode(), "2025-06-18").body().toString();
+                handshake("tools/list", mapper.createObjectNode(), "2025-06-18").body().toString();
         assertTrue(tools.contains("\"" + tool + "\""));
 
         ObjectNode call = mapper.createObjectNode().put("name", tool);
         call.putObject("arguments").put("name", "World");
-        JsonNode result = legacy("tools/call", call, "2025-06-18").body().get("result");
+        JsonNode result = handshake("tools/call", call, "2025-06-18").body().get("result");
         assertFalse(result.has("resultType"), result.toString());
         assertFalse(result.get("isError").asBoolean());
         assertEquals("Hello, World!", result.get("structuredContent").get("greeting").asString());
     }
 
     @Test
-    void legacyLongCallBlocksToTheCap_withoutATask() throws Exception {
+    void handshakeLongCallBlocksToTheCap_withoutATask() throws Exception {
         String tool = registerWaitingTool(0);
         long before = System.currentTimeMillis();
         JsonNode result =
-                legacy("tools/call", mapper.createObjectNode().put("name", tool), null)
+                handshake("tools/call", mapper.createObjectNode().put("name", tool), null)
                         .body()
                         .get("result");
         assertTrue(System.currentTimeMillis() - before >= 1500);
@@ -758,11 +758,12 @@ class MCPServerWorkflowEndToEndTest {
     }
 
     @Test
-    void legacyUnsupportedVersionHeaderIs400() throws Exception {
-        assertEquals(400, legacy("tools/list", mapper.createObjectNode(), "2024-01-01").status());
+    void handshakeUnsupportedVersionHeaderIs400() throws Exception {
+        assertEquals(
+                400, handshake("tools/list", mapper.createObjectNode(), "2024-01-01").status());
     }
 
-    private Raw legacyRaw(String body, String versionHeader) throws Exception {
+    private Raw handshakeRaw(String body, String versionHeader) throws Exception {
         HttpRequest.Builder request =
                 HttpRequest.newBuilder(URI.create(url()))
                         .timeout(Duration.ofSeconds(30))
@@ -781,7 +782,7 @@ class MCPServerWorkflowEndToEndTest {
                         : mapper.readTree(response.body()));
     }
 
-    private ObjectNode legacyCall(String tool, String argumentsJson) {
+    private ObjectNode handshakeCall(String tool, String argumentsJson) {
         ObjectNode call = mapper.createObjectNode().put("name", tool);
         if (argumentsJson != null) {
             call.set("arguments", mapper.readTree(argumentsJson));
@@ -792,24 +793,25 @@ class MCPServerWorkflowEndToEndTest {
     // happy paths
 
     @Test
-    void legacyHappyPathForEverySupportedVersion() throws Exception {
+    void handshakeHappyPathForEverySupportedVersion() throws Exception {
         String tool = registerQuickTool(true);
         for (String version : new String[] {"2025-03-26", "2025-06-18", "2025-11-25"}) {
             ObjectNode init = mapper.createObjectNode().put("protocolVersion", version);
             init.putObject("capabilities");
-            init.putObject("clientInfo").put("name", "legacy-" + version);
-            Raw initialized = legacy("initialize", init, null);
+            init.putObject("clientInfo").put("name", "handshake-" + version);
+            Raw initialized = handshake("initialize", init, null);
             assertEquals(200, initialized.status(), version);
             assertEquals(
                     version,
                     initialized.body().get("result").get("protocolVersion").asString(),
                     version);
 
-            Raw list = legacy("tools/list", mapper.createObjectNode(), version);
+            Raw list = handshake("tools/list", mapper.createObjectNode(), version);
             assertEquals(200, list.status(), version);
             assertTrue(list.body().toString().contains("\"" + tool + "\""), version);
 
-            Raw call = legacy("tools/call", legacyCall(tool, "{\"name\":\"World\"}"), version);
+            Raw call =
+                    handshake("tools/call", handshakeCall(tool, "{\"name\":\"World\"}"), version);
             assertEquals(200, call.status(), version);
             JsonNode result = call.body().get("result");
             assertFalse(result.get("isError").asBoolean(), version);
@@ -830,21 +832,21 @@ class MCPServerWorkflowEndToEndTest {
     }
 
     @Test
-    void legacyCallWithoutHeaderOrInitialize() throws Exception {
+    void handshakeCallWithoutHeaderOrInitialize() throws Exception {
         String tool = registerQuickTool(true);
         JsonNode result =
-                legacy("tools/call", legacyCall(tool, "{\"name\":\"World\"}"), null)
+                handshake("tools/call", handshakeCall(tool, "{\"name\":\"World\"}"), null)
                         .body()
                         .get("result");
         assertFalse(result.get("isError").asBoolean(), result.toString());
     }
 
     @Test
-    void legacyInitializeWithAnUnsupportedVersionGetsTheNewest() throws Exception {
+    void handshakeInitializeWithAnUnsupportedVersionGetsTheNewest() throws Exception {
         for (String requested : new String[] {"2024-11-05", "2099-01-01"}) {
             ObjectNode init = mapper.createObjectNode().put("protocolVersion", requested);
             init.putObject("capabilities");
-            JsonNode result = legacy("initialize", init, null).body().get("result");
+            JsonNode result = handshake("initialize", init, null).body().get("result");
             assertEquals("2025-11-25", result.get("protocolVersion").asString(), requested);
             assertTrue(result.get("capabilities").has("tools"));
             assertEquals("conductor", result.get("serverInfo").get("name").asString());
@@ -852,13 +854,13 @@ class MCPServerWorkflowEndToEndTest {
     }
 
     @Test
-    void legacyPingAndNotification() throws Exception {
-        Raw ping = legacy("ping", mapper.createObjectNode(), "2025-06-18");
+    void handshakePingAndNotification() throws Exception {
+        Raw ping = handshake("ping", mapper.createObjectNode(), "2025-06-18");
         assertEquals(200, ping.status());
         assertEquals(0, ping.body().get("result").size());
 
         Raw notification =
-                legacyRaw(
+                handshakeRaw(
                         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
                         "2025-06-18");
         assertEquals(202, notification.status());
@@ -867,45 +869,46 @@ class MCPServerWorkflowEndToEndTest {
     // bad cases
 
     @Test
-    void legacyToolFailureIsAnErrorResult() throws Exception {
+    void handshakeToolFailureIsAnErrorResult() throws Exception {
         String tool = registerFailingTool();
-        JsonNode result = legacy("tools/call", legacyCall(tool, "{}"), null).body().get("result");
+        JsonNode result =
+                handshake("tools/call", handshakeCall(tool, "{}"), null).body().get("result");
         assertTrue(result.get("isError").asBoolean(), result.toString());
         assertTrue(result.get("content").get(0).get("text").asString().contains("card declined"));
         assertFalse(result.has("resultType"));
     }
 
     @Test
-    void legacyUnknownOrHiddenToolIsInvalidParams() throws Exception {
+    void handshakeUnknownOrHiddenToolIsInvalidParams() throws Exception {
         String hidden = registerQuickTool(false);
         for (String name : new String[] {"no_such_tool_" + UUID.randomUUID(), hidden}) {
-            Raw response = legacy("tools/call", legacyCall(name, "{}"), "2025-06-18");
+            Raw response = handshake("tools/call", handshakeCall(name, "{}"), "2025-06-18");
             assertEquals(200, response.status(), name);
             assertEquals(-32602, response.body().get("error").get("code").asInt(), name);
         }
     }
 
     @Test
-    void legacyNonObjectArgumentsIsInvalidParams() throws Exception {
+    void handshakeNonObjectArgumentsIsInvalidParams() throws Exception {
         String tool = registerQuickTool(true);
-        Raw response = legacy("tools/call", legacyCall(tool, "[1, 2]"), "2025-06-18");
+        Raw response = handshake("tools/call", handshakeCall(tool, "[1, 2]"), "2025-06-18");
         assertEquals(200, response.status());
         assertEquals(-32602, response.body().get("error").get("code").asInt());
     }
 
     @Test
-    void legacyTaskAndDiscoverMethodsAreNotFound() throws Exception {
+    void handshakeTaskAndDiscoverMethodsAreNotFound() throws Exception {
         for (String method : new String[] {"tasks/get", "tasks/cancel", "server/discover"}) {
             ObjectNode params = mapper.createObjectNode().put("taskId", "x");
-            Raw response = legacy(method, params, "2025-11-25");
+            Raw response = handshake(method, params, "2025-11-25");
             assertEquals(200, response.status(), method);
             assertEquals(-32601, response.body().get("error").get("code").asInt(), method);
         }
     }
 
     @Test
-    void legacyMalformedJsonIsAParseError() throws Exception {
-        Raw response = legacyRaw("{not json", "2025-06-18");
+    void handshakeMalformedJsonIsAParseError() throws Exception {
+        Raw response = handshakeRaw("{not json", "2025-06-18");
         assertEquals(400, response.status());
         assertEquals(-32700, response.body().get("error").get("code").asInt());
     }
@@ -928,7 +931,8 @@ class MCPServerWorkflowEndToEndTest {
         assertEquals(Boolean.TRUE, call.getOutputData().get("isError"), describe(done));
         assertTrue(call.getOutputData().toString().contains("still running"), describe(done));
         assertFalse(
-                call.getOutputData().containsKey("mcpTask"), "a legacy client never gets a task");
+                call.getOutputData().containsKey("mcpTask"),
+                "a handshake client never gets a task");
     }
 
     @Test

@@ -87,7 +87,8 @@ class MCPWorkersTest {
     // ---- 1.1 CALL_MCP_TOOL request ------------------------------------------------------------
 
     @Test
-    void callToolSendsTodaysRequestBodyAndHeaders() throws Exception {
+    void callToolInitializesThenSendsRequestBodyAndHeaders() throws Exception {
+        enqueueInitialize();
         enqueueJson(
                 result("{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}],\"isError\":false}"));
 
@@ -102,6 +103,11 @@ class MCPWorkersTest {
                         "headers",
                         Map.of("Authorization", "Bearer t", "X-Custom", "v")));
 
+        RecordedRequest initialize = takeRequest();
+        JsonNode initializeBody = json(initialize.getBody().readUtf8());
+        assertEquals("initialize", initializeBody.get("method").asString());
+        assertEquals("2025-11-25", initializeBody.at("/params/protocolVersion").asString());
+        takeRequest();
         RecordedRequest request = takeRequest();
         assertEquals("POST", request.getMethod());
         assertEquals("/mcp", request.getPath());
@@ -121,6 +127,7 @@ class MCPWorkersTest {
 
     @Test
     void textAndJsonTextAndImageContentMapToTodaysOutput() throws Exception {
+        enqueueInitialize();
         enqueueJson(
                 result(
                         "{\"content\":["
@@ -144,6 +151,7 @@ class MCPWorkersTest {
 
     @Test
     void toolErrorResultCompletesWithIsErrorTrue() throws Exception {
+        enqueueInitialize();
         enqueueJson(
                 result(
                         "{\"content\":[{\"type\":\"text\",\"text\":\"bad input\"}],\"isError\":true}"));
@@ -160,6 +168,7 @@ class MCPWorkersTest {
 
     @Test
     void absentIsErrorIsOmittedFromOutput() throws Exception {
+        enqueueInitialize();
         enqueueJson(result("{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}"));
 
         TaskModel task = runCallTool(defaultInput());
@@ -172,6 +181,7 @@ class MCPWorkersTest {
 
     @Test
     void singleEventSseResponseMapsLikeJson() throws Exception {
+        enqueueInitialize();
         server.enqueue(
                 new MockResponse()
                         .setHeader("Content-Type", "text/event-stream")
@@ -213,6 +223,7 @@ class MCPWorkersTest {
 
     @Test
     void jsonRpcErrorFailsWithTodaysReason() {
+        enqueueInitialize();
         enqueueJson(
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"bad\"}}");
 
@@ -254,6 +265,7 @@ class MCPWorkersTest {
      */
     @Test
     void resultWithoutContentFailsToday() {
+        enqueueInitialize();
         enqueueJson(result("{\"isError\":false}"));
 
         TaskModel task = runCallTool(defaultInput());
@@ -271,6 +283,7 @@ class MCPWorkersTest {
 
     @Test
     void unknownTopLevelInputIsNotSentAndArgumentsAreForwardedVerbatim() throws Exception {
+        enqueueInitialize();
         enqueueJson(
                 result("{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"isError\":false}"));
 
@@ -288,6 +301,7 @@ class MCPWorkersTest {
         TaskModel task = runCallTool(input);
 
         assertCompleted(task);
+        takeRequests(2);
         RecordedRequest request = takeRequest();
         assertEquals(
                 json(
@@ -301,7 +315,8 @@ class MCPWorkersTest {
     // ---- 1.5 LIST_MCP_TOOLS ---------------------------------------------------------------------
 
     @Test
-    void listToolsSendsTodaysRequestAndMapsTools() throws Exception {
+    void listToolsInitializesThenSendsRequestAndMapsTools() throws Exception {
+        enqueueInitialize();
         enqueueJson(
                 result(
                         "{\"tools\":[{\"name\":\"echo\",\"description\":\"Echo\","
@@ -315,6 +330,7 @@ class MCPWorkersTest {
                         MCPWorkers.class.getMethod("listTools", MCPListToolsRequest.class),
                         Map.of("mcpServer", url, "headers", Map.of("Authorization", "Bearer t")));
 
+        takeRequests(2);
         RecordedRequest request = takeRequest();
         assertEquals(
                 json("{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\",\"id\":1}"),
@@ -339,15 +355,19 @@ class MCPWorkersTest {
     void emptyMcpOptionsProducesTheSameRequestAndOutputAsMcpOptionsAbsent() throws Exception {
         String body =
                 result("{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"isError\":false}");
+        enqueueInitialize();
         enqueueJson(body);
+        enqueueInitialize();
         enqueueJson(body);
 
         TaskModel absent = runCallTool(defaultInput());
+        takeRequests(2);
         RecordedRequest absentRequest = takeRequest();
 
         Map<String, Object> disabledInput = new HashMap<>(defaultInput());
         disabledInput.put("mcpOptions", Map.of());
         TaskModel disabled = runCallTool(disabledInput);
+        takeRequests(2);
         RecordedRequest disabledRequest = takeRequest();
 
         assertEquals(
@@ -356,7 +376,7 @@ class MCPWorkersTest {
         assertEquals(absentRequest.getHeaders(), disabledRequest.getHeaders());
         assertCompleted(disabled);
         assertEquals(output(absent), output(disabled));
-        assertEquals(2, server.getRequestCount());
+        assertEquals(6, server.getRequestCount());
     }
 
     @Test
@@ -407,7 +427,7 @@ class MCPWorkersTest {
                     task,
                     "Unsupported mcpOptions.protocolVersion '" + version + "'",
                     "supported versions: [2026-07-28]",
-                    "Remove protocolVersion to use the legacy MCP request");
+                    "Remove protocolVersion to use the default MCP request");
         }
         assertEquals(0, server.getRequestCount());
     }
@@ -447,7 +467,8 @@ class MCPWorkersTest {
     }
 
     @Test
-    void nullProtocolVersionIsALegacyCall() throws Exception {
+    void nullProtocolVersionIsAHandshakeCall() throws Exception {
+        enqueueInitialize();
         enqueueJson(result("{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}"));
         Map<String, Object> options = new HashMap<>();
         options.put("protocolVersion", null);
@@ -455,10 +476,11 @@ class MCPWorkersTest {
         TaskModel task = runCallTool(inputWithMcpOptions(options));
 
         assertCompleted(task);
+        takeRequests(2);
         RecordedRequest request = takeRequest();
         assertFalse(json(request.getBody().readUtf8()).at("/params").has("_meta"));
         assertNoMcpProtocolHeaders(request);
-        assertEquals(1, server.getRequestCount());
+        assertEquals(3, server.getRequestCount());
     }
 
     // ---- 3.5 Immediate results with mcpOptions.protocolVersion ----------------------------------
@@ -674,6 +696,7 @@ class MCPWorkersTest {
 
     @Test
     void credentialErrorOnToolsCallFailsWithTheOptOutReason() {
+        enqueueInitialize();
         server.enqueue(new MockResponse().setResponseCode(403).setBody("forbidden"));
         TaskModel optOut = runCallTool(defaultInput());
 
@@ -746,33 +769,35 @@ class MCPWorkersTest {
     void completedTaskHasTheSynchronousOutputPlusThePollingState() throws Exception {
         String callToolResult =
                 "{\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":\"{\\\"a\\\":1}\"}]}";
+        enqueueInitialize();
         enqueueJson(result(callToolResult));
-        TaskModel legacy = runCallTool(defaultInput());
+        TaskModel handshake = runCallTool(defaultInput());
 
         TaskModel task = startCreatedTask(5000L);
         enqueueTaskStatus("\"status\":\"completed\",\"result\":" + callToolResult);
         poll(task);
 
         assertCompleted(task);
-        JsonNode expected = output(legacy).deepCopy();
+        JsonNode expected = output(handshake).deepCopy();
         ((tools.jackson.databind.node.ObjectNode) expected)
                 .set("mcpTask", json("{\"taskId\":\"t-1\",\"pollFailures\":0,\"retryCount\":0}"));
         assertEquals(expected, output(task));
     }
 
     @Test
-    void completedTaskWithToolErrorMatchesTheLegacyOutcome() {
+    void completedTaskWithToolErrorMatchesTheHandshakeOutcome() {
         String callToolResult =
                 "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"no row\"}]}";
+        enqueueInitialize();
         enqueueJson(result(callToolResult));
-        TaskModel legacy = runCallTool(defaultInput());
+        TaskModel handshake = runCallTool(defaultInput());
 
         TaskModel task = startCreatedTask(5000L);
         enqueueTaskStatus("\"status\":\"completed\",\"result\":" + callToolResult);
         poll(task);
 
-        assertEquals(legacy.getStatus(), task.getStatus());
-        JsonNode expected = output(legacy).deepCopy();
+        assertEquals(handshake.getStatus(), task.getStatus());
+        JsonNode expected = output(handshake).deepCopy();
         ((tools.jackson.databind.node.ObjectNode) expected)
                 .set("mcpTask", json("{\"taskId\":\"t-1\",\"pollFailures\":0,\"retryCount\":0}"));
         assertEquals(expected, output(task));
@@ -929,6 +954,7 @@ class MCPWorkersTest {
     @Test
     void synchronousCall_isCountedCompleted() {
         double before = calls("completed");
+        enqueueInitialize();
         enqueueJson(result("{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}"));
 
         runCallTool(defaultInput());
@@ -1689,17 +1715,17 @@ class MCPWorkersTest {
     }
 
     @Test
-    void noCancelForALegacyCallOrForListMcpTools() throws Exception {
-        TaskModel legacy = pollingTaskModel("CALL_MCP_TOOL", defaultInput());
+    void noCancelForAHandshakeCallOrForListMcpTools() throws Exception {
+        TaskModel handshake = pollingTaskModel("CALL_MCP_TOOL", defaultInput());
         TaskModel list = pollingTaskModel("LIST_MCP_TOOLS", optedInInput());
 
-        cancelCallTool(legacy);
+        cancelCallTool(handshake);
         cancel(
                 MCPWorkers.class.getMethod("listTools", MCPListToolsRequest.class),
                 "LIST_MCP_TOOLS",
                 list);
 
-        assertEquals(TaskModel.Status.CANCELED, legacy.getStatus());
+        assertEquals(TaskModel.Status.CANCELED, handshake.getStatus());
         assertEquals(TaskModel.Status.CANCELED, list.getStatus());
         assertEquals(0, server.getRequestCount());
     }
@@ -1873,16 +1899,16 @@ class MCPWorkersTest {
         assertEquals(0, server.getRequestCount());
     }
 
-    // ---- S2: reason parity for failures a legacy call can also have ---------------------------
+    // ---- S2: reason parity for failures a call without mcpOptions can also have ---------------
 
     @Test
     void invalidServerUrlFailsWithTheOptOutReason() {
-        Map<String, Object> legacy = new HashMap<>(defaultInput());
-        legacy.put("mcpServer", "ftp://example.invalid/mcp");
+        Map<String, Object> handshake = new HashMap<>(defaultInput());
+        handshake.put("mcpServer", "ftp://example.invalid/mcp");
         Map<String, Object> optedIn = new HashMap<>(optedInInput());
         optedIn.put("mcpServer", "ftp://example.invalid/mcp");
 
-        TaskModel optOut = runCallTool(legacy);
+        TaskModel optOut = runCallTool(handshake);
         TaskModel withVersion = runCallTool(optedIn);
 
         assertEquals(TaskModel.Status.FAILED, optOut.getStatus());
@@ -1894,6 +1920,7 @@ class MCPWorkersTest {
     void oversizedResponseFailsWithTheOptOutReason() {
         okio.Buffer oversized = new okio.Buffer();
         oversized.write(new byte[10 * 1024 * 1024 + 1]);
+        enqueueInitialize();
         server.enqueue(new MockResponse().setBody(oversized.clone()));
         TaskModel optOut = runCallTool(defaultInput());
 
@@ -1950,6 +1977,7 @@ class MCPWorkersTest {
     void toolsCallJsonRpcErrorFailsWithTheOptOutReason() {
         String error =
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32603,\"message\":\"x\"}}";
+        enqueueInitialize();
         enqueueJson(error);
         TaskModel optOut = runCallTool(defaultInput());
 
@@ -1996,12 +2024,13 @@ class MCPWorkersTest {
     // ---- helpers --------------------------------------------------------------------------------
 
     /**
-     * Runs the same {@code CallToolResult} as a legacy call and with {@code
+     * Runs the same {@code CallToolResult} as a call without {@code mcpOptions} and with {@code
      * mcpOptions.protocolVersion}, and asserts the same status and output, with no polling-state
      * key.
      */
     private void assertOptedInMatchesOptOut(String optOutResponse, String optedInResponse)
             throws Exception {
+        enqueueInitialize();
         enqueueJson(optOutResponse);
         TaskModel optOut = runCallTool(defaultInput());
 
@@ -2161,6 +2190,20 @@ class MCPWorkersTest {
                 + "\"properties\":{\"region\":{\"type\":\"string\""
                 + (annotated ? ",\"x-mcp-header\":\"Region\"" : "")
                 + "}}}}]}";
+    }
+
+    /**
+     * The {@code initialize} handshake a synchronous call makes first: an {@code initialize} result
+     * and the 202 for its {@code notifications/initialized}. It negotiates {@code 2025-03-26}, the
+     * version whose requests carry no {@code MCP-Protocol-Version} header, so the request
+     * assertions in this suite stay about the JSON-RPC form.
+     */
+    private void enqueueInitialize() {
+        enqueueJson(
+                result(
+                        "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},"
+                                + "\"serverInfo\":{\"name\":\"mock\",\"version\":\"1\"}}"));
+        server.enqueue(new MockResponse().setResponseCode(202));
     }
 
     private void enqueueToolList() {

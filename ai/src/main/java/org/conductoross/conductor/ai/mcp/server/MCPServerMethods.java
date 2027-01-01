@@ -323,11 +323,11 @@ public class MCPServerMethods {
                 registry.resolve(name).orElseThrow(() -> MCPServerException.unknownTool(name));
         MCPTool tool = resolved.tool();
 
-        // Legacy clients send no Mcp-Param-* headers; the rule is 2026-07-28 only.
+        // Handshake clients send no Mcp-Param-* headers; the rule is 2026-07-28 only.
         String mismatch;
         try {
             mismatch =
-                    call.version().isLegacy()
+                    call.version().usesHandshake()
                             ? null
                             : paramHeaderMismatch(tool, arguments, call.headers(), mapper);
         } catch (MCPCallException e) {
