@@ -1,5 +1,6 @@
 import {
   Box,
+  ClickAwayListener,
   IconButton,
   Tooltip,
   TooltipProps,
@@ -13,10 +14,11 @@ import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import { commonlyUsedDateTime, getSearchDateTime } from "utils/date";
 
 import { featureFlags, FEATURES } from "utils/flags";
+import { forwardRef, useImperativeHandle, useState } from "react";
 
 const textStyle = {
   fontWeight: "500",
-  color: "#858585",
+  color: "#060606",
   fontSize: "13px",
 };
 
@@ -32,7 +34,7 @@ const timeTextStyle = {
 const CustomisedTooltip = styled(({ className, ...props }: TooltipProps) => (
   <Tooltip
     arrow
-    placement="bottom"
+    placement="bottom-start"
     disableFocusListener
     disableHoverListener
     disableTouchListener
@@ -71,49 +73,59 @@ export interface DateControlComponentProps {
   setFromDisplayTime: (val: string) => void;
   toDisplayTime: string;
   setToDisplayTime: (val: string) => void;
-  openDateSelect: boolean;
-  setOpenDateSelect: (val: boolean) => void;
-  openStartDatePicker: boolean;
-  setStartOpenDatePicker: (val: boolean) => void;
-  openEndDatePicker: boolean;
-  setEndOpenDatePicker: (val: boolean) => void;
   disabled?: boolean;
   recentSearches: { start: string; end: string };
   startTimeLabel?: string;
   endTimeLabel?: string;
+  tooltipZIndex?: number;
   startDialogTitle?: string | null;
   startDialogHelpText?: string | null;
   endDialogTitle?: string | null;
   endDialogHelpText?: string | null;
-  menuPlacement?: TooltipProps["placement"];
 }
 
-export const DateControlComponent = ({
-  startTime,
-  onStartFromChange,
-  startTimeEnd,
-  onStartToChange,
-  endTimeStart,
-  onEndFromChange,
-  endTime,
-  onEndToChange,
-  fromDisplayTime,
-  setFromDisplayTime,
-  toDisplayTime,
-  setToDisplayTime,
-  setOpenDateSelect,
-  openStartDatePicker,
-  setStartOpenDatePicker,
-  openEndDatePicker,
-  setEndOpenDatePicker,
-  startTimeLabel = "Start Time",
-  endTimeLabel = "End Time",
-  startDialogTitle = null,
-  startDialogHelpText = null,
-  endDialogTitle = null,
-  endDialogHelpText = null,
-  menuPlacement = "bottom",
-}: DateControlComponentProps) => {
+/** Imperative handle exposed via ref so a parent ButtonBase can own all toggle/close
+ *  logic without holding any open/close state internally. */
+export interface DateControlHandle {
+  toggle: () => void;
+  close: () => void;
+}
+
+export const DateControlComponent = forwardRef<
+  DateControlHandle,
+  DateControlComponentProps
+>(function DateControlComponent(
+  {
+    startTime,
+    onStartFromChange,
+    startTimeEnd,
+    onStartToChange,
+    endTimeStart,
+    onEndFromChange,
+    endTime,
+    onEndToChange,
+    fromDisplayTime,
+    setFromDisplayTime,
+    toDisplayTime,
+    setToDisplayTime,
+    startTimeLabel = "Start Time",
+    endTimeLabel = "End Time",
+    tooltipZIndex = 1200,
+    startDialogTitle = null,
+    startDialogHelpText = null,
+    endDialogTitle = null,
+    endDialogHelpText = null,
+  },
+  ref,
+) {
+  const [openStartDatePicker, setOpenStartDatePicker] = useState(false);
+  const [openEndDatePicker, setOpenEndDatePicker] = useState(false);
+
+  useImperativeHandle(ref, () => ({
+    toggle: () => setOpenStartDatePicker((prev) => !prev),
+    close: () => setOpenStartDatePicker(false),
+  }));
+
   const handleCommonStartDate = (time: string) => {
     const { rangeStart, rangeEnd } = commonlyUsedDateTime(time);
     setFromDisplayTime(getSearchDateTime(rangeStart, rangeEnd));
@@ -132,18 +144,6 @@ export const DateControlComponent = ({
     FEATURES.SHOW_END_TIME_IN_DATEPICKER,
   );
 
-  const toggleStartPicker = () => {
-    setStartOpenDatePicker(!openStartDatePicker);
-    setOpenDateSelect(false);
-    setEndOpenDatePicker(false);
-  };
-
-  const toggleEndPicker = () => {
-    setEndOpenDatePicker(!openEndDatePicker);
-    setOpenDateSelect(false);
-    setStartOpenDatePicker(false);
-  };
-
   return (
     <Box
       sx={{
@@ -153,81 +153,46 @@ export const DateControlComponent = ({
         justifyContent: "start",
       }}
     >
-      <Box sx={{ display: "flex", alignItems: "center", height: 42 }}>
-        <Box
-          sx={{
-            display: "flex",
-            alignItems: "center",
-          }}
+      <Box sx={{ display: "flex", alignItems: "center" }}>
+        {/* ── Start date picker ── */}
+        <ClickAwayListener
+          mouseEvent="onMouseDown"
+          onClickAway={() =>
+            openStartDatePicker && setOpenStartDatePicker(false)
+          }
         >
-          <Box
-            id="date-picker-start-time"
-            sx={{
-              display: "flex",
-              alignItems: "center",
-            }}
-          >
-            <MuiTypography
-              onClick={toggleStartPicker}
-              sx={{ ...textStyle, cursor: "pointer" }}
-            >
-              {startTimeLabel}:
-            </MuiTypography>
+          <Box>
             <CustomisedTooltip
-              placement={menuPlacement}
               open={openStartDatePicker}
               slotProps={{
                 popper: {
                   modifiers: [
-                    {
-                      name: "offset",
-                      options: {
-                        offset: [0, 8],
-                      },
-                    },
+                    { name: "offset", options: { offset: [-90, 10] } },
                   ],
-                  style: {
-                    zIndex: 1200,
-                  },
+                  style: { zIndex: tooltipZIndex },
                 },
               }}
-              sx={{
-                "& .MuiTooltip-tooltip": {
-                  minWidth: "500px",
-                },
-              }}
+              sx={{ "& .MuiTooltip-tooltip": { minWidth: "500px" } }}
               title={
-                <Box>
+                <Box
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => e.stopPropagation()}
+                >
                   {startDialogTitle && startDialogHelpText ? (
-                    <Box
-                      sx={{
-                        marginLeft: 2,
-                        marginRight: 2,
-                        paddingTop: 2,
-                        paddingBottom: 2,
-                        marginBottom: 2,
-                      }}
-                    >
-                      <Typography
-                        variant="h6"
-                        sx={{
-                          paddingBottom: 1,
-                          fontSize: "11pt",
-                        }}
-                      >
+                    <Box sx={{ mx: 2, py: 2, mb: 2 }}>
+                      <Typography variant="h6" sx={{ pb: 1, fontSize: "11pt" }}>
                         {startDialogTitle}
                       </Typography>
                       <Typography>{startDialogHelpText}</Typography>
                     </Box>
                   ) : null}
-
                   <DatePickerComponent
                     startDateTime={startTime}
                     endDateTime={startTimeEnd}
                     label="Start"
                     handleFrom={onStartFromChange}
                     handleTo={onStartToChange}
-                    openPicker={setStartOpenDatePicker}
+                    openPicker={setOpenStartDatePicker}
                     setDisplayName={setFromDisplayTime}
                     maxDate={true}
                     handleCommonDate={handleCommonStartDate}
@@ -235,107 +200,80 @@ export const DateControlComponent = ({
                 </Box>
               }
             >
-              <Box
-                component="span"
-                onClick={toggleStartPicker}
-                sx={{ display: "inline-flex" }}
-              >
-                <MuiTypography
+              <Box sx={{ display: "flex", alignItems: "center" }}>
+                <Box
+                  id="date-picker-start-time"
                   sx={{
-                    ...timeTextStyle,
-                    background: openStartDatePicker ? "#E3F2FD" : "none",
+                    display: "flex",
+                    alignItems: "center",
+                    cursor: "pointer",
                   }}
+                  onClick={() => setOpenStartDatePicker((prev) => !prev)}
                 >
-                  {fromDisplayTime}
-                </MuiTypography>
+                  <MuiTypography sx={{ ...textStyle }}>
+                    {startTimeLabel}:
+                  </MuiTypography>
+                  <MuiTypography
+                    sx={{
+                      ...timeTextStyle,
+                      background: openStartDatePicker ? "#E3F2FD" : "none",
+                    }}
+                  >
+                    {fromDisplayTime}
+                  </MuiTypography>
+                </Box>
+                {startTime || startTimeEnd ? (
+                  <IconButton
+                    size="small"
+                    color="primary"
+                    disableRipple
+                    sx={{ padding: 0, height: "fit-content", minHeight: 0 }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onStartFromChange("");
+                      onStartToChange("");
+                      setFromDisplayTime("Select time range");
+                    }}
+                  >
+                    <CloseOutlinedIcon
+                      color="primary"
+                      sx={{ fontSize: "12pt" }}
+                    />
+                  </IconButton>
+                ) : null}
               </Box>
             </CustomisedTooltip>
           </Box>
-          {startTime || startTimeEnd ? (
-            <IconButton
-              size="small"
-              color="primary"
-              disableRipple
-              sx={{
-                padding: 0,
-                height: "fit-content",
-                minHeight: 0,
-              }}
-              onClick={() => {
-                onStartFromChange("");
-                onStartToChange("");
-                setFromDisplayTime("Select time range");
-              }}
-            >
-              <CloseOutlinedIcon
-                color="primary"
-                sx={{
-                  fontSize: "12pt",
-                }}
-              />
-            </IconButton>
-          ) : null}
-        </Box>
+        </ClickAwayListener>
+
+        {/* ── End date picker (feature-flagged) ── */}
         {showEndDatePicker ? (
-          <Box
-            sx={{
-              display: "flex",
-              alignItems: "center",
-            }}
+          <ClickAwayListener
+            mouseEvent="onMouseDown"
+            onClickAway={() => openEndDatePicker && setOpenEndDatePicker(false)}
           >
-            <Box
-              sx={{
-                display: "flex",
-                alignItems: "center",
-              }}
-            >
-              <MuiTypography
-                onClick={toggleEndPicker}
-                sx={{ ...textStyle, cursor: "pointer" }}
-              >
-                {endTimeLabel}:
-              </MuiTypography>
+            <Box>
               <CustomisedTooltip
-                placement={menuPlacement}
                 open={openEndDatePicker}
                 slotProps={{
                   popper: {
                     modifiers: [
-                      {
-                        name: "offset",
-                        options: {
-                          offset: [0, 8],
-                        },
-                      },
+                      { name: "offset", options: { offset: [-90, 10] } },
                     ],
-                    style: {
-                      zIndex: 1200,
-                    },
+                    style: { zIndex: tooltipZIndex },
                   },
                 }}
-                sx={{
-                  "& .MuiTooltip-tooltip": {
-                    minWidth: "500px",
-                  },
-                }}
+                sx={{ "& .MuiTooltip-tooltip": { minWidth: "500px" } }}
                 title={
-                  <Box>
+                  <Box
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     {endDialogTitle && endDialogHelpText ? (
-                      <Box
-                        sx={{
-                          marginLeft: 2,
-                          marginRight: 2,
-                          paddingTop: 2,
-                          paddingBottom: 2,
-                          marginBottom: 2,
-                        }}
-                      >
+                      <Box sx={{ mx: 2, py: 2, mb: 2 }}>
                         <Typography
                           variant="h6"
-                          sx={{
-                            paddingBottom: 1,
-                            fontSize: "11pt",
-                          }}
+                          sx={{ pb: 1, fontSize: "11pt" }}
                         >
                           {endDialogTitle}
                         </Typography>
@@ -348,7 +286,7 @@ export const DateControlComponent = ({
                       label="End"
                       handleFrom={onEndFromChange}
                       handleTo={onEndToChange}
-                      openPicker={setEndOpenDatePicker}
+                      openPicker={setOpenEndDatePicker}
                       setDisplayName={setToDisplayTime}
                       maxDate={false}
                       handleCommonDate={handleCommonEndDate}
@@ -356,50 +294,51 @@ export const DateControlComponent = ({
                   </Box>
                 }
               >
-                <Box
-                  component="span"
-                  onClick={toggleEndPicker}
-                  sx={{ display: "inline-flex" }}
-                >
-                  <MuiTypography
+                <Box sx={{ display: "flex", alignItems: "center" }}>
+                  <Box
                     sx={{
-                      ...timeTextStyle,
-                      background: openEndDatePicker ? "#E3F2FD" : "none",
+                      display: "flex",
+                      alignItems: "center",
+                      cursor: "pointer",
                     }}
+                    onClick={() => setOpenEndDatePicker((prev) => !prev)}
                   >
-                    {toDisplayTime}
-                  </MuiTypography>
+                    <MuiTypography sx={{ ...textStyle }}>
+                      {endTimeLabel}:
+                    </MuiTypography>
+                    <MuiTypography
+                      sx={{
+                        ...timeTextStyle,
+                        background: openEndDatePicker ? "#E3F2FD" : "none",
+                      }}
+                    >
+                      {toDisplayTime}
+                    </MuiTypography>
+                  </Box>
+                  {endTimeStart || endTime ? (
+                    <IconButton
+                      size="small"
+                      color="primary"
+                      disableRipple
+                      sx={{ padding: 0, height: "fit-content", minHeight: 0 }}
+                      onClick={() => {
+                        onEndFromChange("");
+                        onEndToChange("");
+                        setToDisplayTime("Select time range");
+                      }}
+                    >
+                      <CloseOutlinedIcon
+                        color="primary"
+                        sx={{ fontSize: "11pt" }}
+                      />
+                    </IconButton>
+                  ) : null}
                 </Box>
               </CustomisedTooltip>
             </Box>
-
-            {endTimeStart || endTime ? (
-              <IconButton
-                size="small"
-                color="primary"
-                disableRipple
-                sx={{
-                  padding: 0,
-                  height: "fit-content",
-                  minHeight: 0,
-                }}
-                onClick={() => {
-                  onEndFromChange("");
-                  onEndToChange("");
-                  setToDisplayTime("Select time range");
-                }}
-              >
-                <CloseOutlinedIcon
-                  color="primary"
-                  sx={{
-                    fontSize: "11pt",
-                  }}
-                />
-              </IconButton>
-            ) : null}
-          </Box>
+          </ClickAwayListener>
         ) : null}
       </Box>
     </Box>
   );
-};
+});

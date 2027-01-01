@@ -1,6 +1,8 @@
 import { ReactNode, useEffect, useState } from "react";
 import { DataTable, NavLink, Paper, Text } from "components";
-import { LinearProgress } from "@mui/material";
+import { Box, LinearProgress } from "@mui/material";
+import { Button } from "components";
+import MuiTypography from "components/ui/MuiTypography";
 import BulkActionModule from "./BulkActionModule";
 import executionsStyles from "./executionsStyles";
 import StatusBadge from "components/StatusBadge";
@@ -183,9 +185,77 @@ const executionFields: LegacyColumn[] = [
   },
 ];
 
+export interface SearchFailure {
+  message?: string;
+  status?: number;
+}
+
+/**
+ * Shown in place of the rows when the search request itself failed, so a
+ * broken query is never mistaken for "no runs match".
+ */
+function SearchFailed({
+  failure,
+  onRetry,
+}: {
+  failure: SearchFailure;
+  onRetry?: () => void;
+}) {
+  const badQuery = failure.status === 400;
+  return (
+    <Box
+      role="alert"
+      id="search-failed"
+      sx={{
+        width: "100%",
+        px: 5,
+        py: 6,
+        borderTop: `1px solid ${colors.sidebarFaintGrey}`,
+      }}
+    >
+      <MuiTypography sx={{ fontSize: 14, fontWeight: 500, mb: 1 }}>
+        {badQuery ? "The server couldn't run this search" : "Search failed"}
+      </MuiTypography>
+      {failure.message && (
+        <Box
+          component="pre"
+          sx={{
+            m: 0,
+            mb: 2,
+            p: 2,
+            fontFamily: "monospace",
+            fontSize: 12,
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-word",
+            backgroundColor: colors.gray14,
+            borderRadius: "4px",
+            maxWidth: 880,
+          }}
+        >
+          {failure.message}
+        </Box>
+      )}
+      <MuiTypography sx={{ fontSize: 13, color: colors.gray06, mb: 3 }}>
+        {badQuery
+          ? "Check the field names, quotes and operators in the query, then search again."
+          : "No results were loaded. Try again, or check that the Conductor server is reachable."}
+      </MuiTypography>
+      {!badQuery && onRetry && (
+        <Button id="search-retry-btn" color="secondary" onClick={onRetry}>
+          Try again
+        </Button>
+      )}
+    </Box>
+  );
+}
+
 export interface ResultsTableProps {
   resultObj: any;
+  /** Errors from row actions (bulk retry, terminate...), shown as a toast. */
   error?: any;
+  /** The search request failed; replaces the rows with an explanation. */
+  searchFailure?: SearchFailure | null;
+  onRetry?: () => void;
   busy?: boolean;
   page: number;
   rowsPerPage: number;
@@ -216,6 +286,8 @@ export default function ResultsTable({
   handleClearError,
   filterOn,
   handleReset,
+  searchFailure,
+  onRetry,
 }: ResultsTableProps) {
   const [selectedRows, setSelectedRows] = useState<string[]>([]);
   const [toggleCleared, setToggleCleared] = useState(false);
@@ -249,7 +321,7 @@ export default function ResultsTable({
           onDismiss={handleClearError}
         />
       )}
-      {!resultObj && !error && (
+      {!resultObj && !error && !searchFailure && (
         <Text sx={executionsStyles.clickSearch}>
           Click "Search" to submit query.
         </Text>
@@ -258,14 +330,16 @@ export default function ResultsTable({
         progressComponent={<LinearIndeterminate />}
         progressPending={busy}
         title={
-          title ||
-          ` Page ${page} of ${totalPages(
-            page,
-            rowsPerPage.toString(),
-            resultObj?.results?.length,
-          )}`
+          searchFailure
+            ? "Results not loaded"
+            : title ||
+              ` Page ${page} of ${totalPages(
+                page,
+                rowsPerPage.toString(),
+                resultObj?.results?.length,
+              )}`
         }
-        data={resultObj?.results ? resultObj?.results : []}
+        data={!searchFailure && resultObj?.results ? resultObj.results : []}
         columns={executionFields}
         defaultShowColumns={[
           "startTime",
@@ -280,7 +354,7 @@ export default function ResultsTable({
         paginationServer
         paginationDefaultPage={page}
         paginationPerPage={rowsPerPage}
-        paginationTotalRows={totalCount}
+        paginationTotalRows={searchFailure ? 0 : totalCount}
         onChangeRowsPerPage={setRowsPerPage ? setRowsPerPage : undefined}
         onChangePage={(page) => setPage(page)}
         sortServer
@@ -318,7 +392,9 @@ export default function ResultsTable({
           },
         }}
         noDataComponent={
-          filterOn ? (
+          searchFailure ? (
+            <SearchFailed failure={searchFailure} onRetry={onRetry} />
+          ) : filterOn ? (
             <NoDataComponent
               id="no-data-component-with-filters"
               title="Empty"
