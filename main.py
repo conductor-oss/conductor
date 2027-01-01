@@ -73,7 +73,7 @@ SDK_PAGE_CONFIG = {
     "javascript": {
         "name": "JavaScript / TypeScript",
         "examples": "https://github.com/conductor-oss/javascript-sdk/tree/main/examples",
-        "agentic_examples": "https://github.com/conductor-oss/javascript-sdk/tree/main/examples/agentic-workflows",
+        "agentic_examples": "https://github.com/conductor-oss/javascript-sdk/tree/main/examples/agents",
         "api_examples": "https://github.com/conductor-oss/javascript-sdk/tree/main/examples/api-journeys",
         "agent": True,
     },
