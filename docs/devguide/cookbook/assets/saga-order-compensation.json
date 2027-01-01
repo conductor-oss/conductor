@@ -1,6 +1,6 @@
 {
   "name": "saga_order_compensation",
-  "description": "Compensation workflow for saga_order_fulfillment. Reads the failed execution to learn which steps completed, then undoes only those, in reverse order, idempotently.",
+  "description": "Compensation workflow for saga_order_fulfillment. Reads the failed execution to learn which steps started, then undoes those, in reverse order, idempotently.",
   "version": 1,
   "schemaVersion": 2,
   "timeoutSeconds": 900,
@@ -14,12 +14,12 @@
   ],
   "tasks": [
     {
-      "name": "determine_what_completed",
-      "taskReferenceName": "completed_steps",
+      "name": "determine_what_started",
+      "taskReferenceName": "started_steps",
       "type": "JSON_JQ_TRANSFORM",
       "inputParameters": {
         "failed": "${workflow.input.failedWorkflow}",
-        "queryExpression": "((.failed.tasks // []) | map(select(.status == \"COMPLETED\")) | map(.referenceTaskName)) as $done | {done: $done, orderId: ((.failed.input.orderId) // \"unknown\"), undoPayment: ($done | index(\"charge_payment\") != null), undoInventory: ($done | index(\"reserve_inventory\") != null)}"
+        "queryExpression": "((.failed.tasks // []) | map(select((.startTime // 0) > 0)) | map(.referenceTaskName)) as $started | {started: $started, orderId: ((.failed.input.orderId) // \"unknown\"), undoPayment: ($started | index(\"charge_payment\") != null), undoInventory: ($started | index(\"reserve_inventory\") != null)}"
       }
     },
     {
@@ -29,7 +29,7 @@
       "evaluatorType": "value-param",
       "expression": "undoPayment",
       "inputParameters": {
-        "undoPayment": "${completed_steps.output.result.undoPayment}"
+        "undoPayment": "${started_steps.output.result.undoPayment}"
       },
       "decisionCases": {
         "true": [
@@ -41,9 +41,9 @@
               "http_request": {
                 "uri": "http://localhost:8088/payments/refund",
                 "method": "POST",
-                "headers": { "Idempotency-Key": "${completed_steps.output.result.orderId}-refund" },
+                "headers": { "Idempotency-Key": "${started_steps.output.result.orderId}-refund" },
                 "body": {
-                  "orderId": "${completed_steps.output.result.orderId}",
+                  "orderId": "${started_steps.output.result.orderId}",
                   "reason": "${workflow.input.reason}"
                 },
                 "connectionTimeOut": 10000,
@@ -71,7 +71,7 @@
       "evaluatorType": "value-param",
       "expression": "undoInventory",
       "inputParameters": {
-        "undoInventory": "${completed_steps.output.result.undoInventory}"
+        "undoInventory": "${started_steps.output.result.undoInventory}"
       },
       "decisionCases": {
         "true": [
@@ -83,8 +83,8 @@
               "http_request": {
                 "uri": "http://localhost:8088/inventory/release",
                 "method": "POST",
-                "headers": { "Idempotency-Key": "${completed_steps.output.result.orderId}-release" },
-                "body": { "orderId": "${completed_steps.output.result.orderId}" },
+                "headers": { "Idempotency-Key": "${started_steps.output.result.orderId}-release" },
+                "body": { "orderId": "${started_steps.output.result.orderId}" },
                 "connectionTimeOut": 10000,
                 "readTimeOut": 40000
               }
@@ -105,10 +105,10 @@
     }
   ],
   "outputParameters": {
-    "compensatedOrder": "${completed_steps.output.result.orderId}",
-    "stepsCompleted": "${completed_steps.output.result.done}",
-    "paymentRefunded": "${completed_steps.output.result.undoPayment}",
-    "inventoryReleased": "${completed_steps.output.result.undoInventory}",
+    "compensatedOrder": "${started_steps.output.result.orderId}",
+    "stepsStarted": "${started_steps.output.result.started}",
+    "paymentRefunded": "${started_steps.output.result.undoPayment}",
+    "inventoryReleased": "${started_steps.output.result.undoInventory}",
     "originalFailure": "${workflow.input.reason}"
   }
 }
