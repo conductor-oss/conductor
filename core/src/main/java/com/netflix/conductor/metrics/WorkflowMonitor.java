@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -57,6 +58,8 @@ public class WorkflowMonitor {
     private List<TaskDef> taskDefs;
     private List<WorkflowDef> workflowDefs;
     private int refreshCounter = 0;
+    private final AtomicBoolean pendingWorkflowCountUnsupportedLogged = new AtomicBoolean(false);
+    private final AtomicBoolean inProgressTaskCountUnsupportedLogged = new AtomicBoolean(false);
 
     public WorkflowMonitor(
             MetadataService metadataService,
@@ -87,37 +90,70 @@ public class WorkflowMonitor {
             getPendingWorkflowToOwnerAppMap(workflowDefs)
                     .forEach(
                             (workflowName, ownerApp) -> {
-                                long count =
-                                        executionDAOFacade.getPendingWorkflowCount(workflowName);
-                                Monitors.recordRunningWorkflows(count, workflowName, ownerApp);
+                                try {
+                                    long count =
+                                            executionDAOFacade.getPendingWorkflowCount(
+                                                    workflowName);
+                                    Monitors.recordRunningWorkflows(count, workflowName, ownerApp);
+                                } catch (UnsupportedOperationException e) {
+                                    logUnsupportedOnce(
+                                            pendingWorkflowCountUnsupportedLogged,
+                                            "pending workflow count",
+                                            e);
+                                }
                             });
 
             taskDefs.forEach(
                     taskDef -> {
                         long size = queueDAO.getSize(taskDef.getName());
-                        long inProgressCount =
-                                executionDAOFacade.getInProgressTaskCount(taskDef.getName());
                         Monitors.recordQueueDepth(taskDef.getName(), size, taskDef.getOwnerApp());
                         if (taskDef.concurrencyLimit() > 0) {
-                            Monitors.recordTaskInProgress(
-                                    taskDef.getName(), inProgressCount, taskDef.getOwnerApp());
+                            try {
+                                long inProgressCount =
+                                        executionDAOFacade.getInProgressTaskCount(
+                                                taskDef.getName());
+                                Monitors.recordTaskInProgress(
+                                        taskDef.getName(), inProgressCount, taskDef.getOwnerApp());
+                            } catch (UnsupportedOperationException e) {
+                                logUnsupportedOnce(
+                                        inProgressTaskCountUnsupportedLogged,
+                                        "in-progress task count",
+                                        e);
+                            }
                         }
                     });
 
             asyncSystemTasks.forEach(
                     workflowSystemTask -> {
                         long size = queueDAO.getSize(workflowSystemTask.getTaskType());
-                        long inProgressCount =
-                                executionDAOFacade.getInProgressTaskCount(
-                                        workflowSystemTask.getTaskType());
                         Monitors.recordQueueDepth(workflowSystemTask.getTaskType(), size, "system");
-                        Monitors.recordTaskInProgress(
-                                workflowSystemTask.getTaskType(), inProgressCount, "system");
+                        try {
+                            long inProgressCount =
+                                    executionDAOFacade.getInProgressTaskCount(
+                                            workflowSystemTask.getTaskType());
+                            Monitors.recordTaskInProgress(
+                                    workflowSystemTask.getTaskType(), inProgressCount, "system");
+                        } catch (UnsupportedOperationException e) {
+                            logUnsupportedOnce(
+                                    inProgressTaskCountUnsupportedLogged,
+                                    "in-progress task count",
+                                    e);
+                        }
                     });
 
             refreshCounter--;
         } catch (Exception e) {
             LOGGER.error("Error while publishing scheduled metrics", e);
+        }
+    }
+
+    private void logUnsupportedOnce(
+            AtomicBoolean logged, String metricName, UnsupportedOperationException e) {
+        if (logged.compareAndSet(false, true)) {
+            LOGGER.warn(
+                    "Skipping {} metric because the configured backend does not support it: {}",
+                    metricName,
+                    e.getMessage());
         }
     }
 
