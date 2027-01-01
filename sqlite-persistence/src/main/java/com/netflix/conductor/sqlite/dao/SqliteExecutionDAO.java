@@ -690,6 +690,7 @@ public class SqliteExecutionDAO extends SqliteBaseDAO
 
         if (task.getStatus() != null && task.getStatus().isTerminal()) {
             removeTaskInProgress(connection, task);
+            removeScheduledTask(connection, task, taskKey(task));
         }
 
         addWorkflowToTaskMapping(connection, task);
