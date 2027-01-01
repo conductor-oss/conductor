@@ -24,6 +24,12 @@ RUN apt-get update \
 
 FROM java-base AS jdk
 
+# ARG values do not cross stage boundaries: TEMURIN_VERSION is declared in java-base above, so it
+# must be re-declared here or ${TEMURIN_VERSION} expands empty and the pinned install fails. This
+# only surfaces on the PREBUILT=false path (the publish uses PREBUILT=true), which is what
+# docker-compose and a plain `docker build` use.
+ARG TEMURIN_VERSION=25.0.5.0.0+8-0
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends "temurin-25-jdk=${TEMURIN_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
