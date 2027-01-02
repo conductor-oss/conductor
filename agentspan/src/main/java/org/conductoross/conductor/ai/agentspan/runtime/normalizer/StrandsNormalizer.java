@@ -26,7 +26,8 @@ import org.springframework.stereotype.Component;
  *
  * <ul>
  *   <li><b>translate</b> — the LLM loop runs on the server and each Strands tool is a worker task.
- *   <li><b>passthrough</b> — the whole Strands agent runs inside a single worker task.
+ *   <li><b>passthrough</b> — the whole Strands agent runs inside a worker task. An agent that stops
+ *       on a Strands interrupt waits in a {@code HUMAN} task and then resumes.
  * </ul>
  */
 @Component
@@ -132,6 +133,7 @@ public class StrandsNormalizer implements AgentConfigNormalizer {
 
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("_framework_passthrough", true);
+        metadata.put("_framework_interrupts", true);
         config.setMetadata(metadata);
 
         config.setTools(
